@@ -22,10 +22,15 @@ struct EndpointTestClient: Sendable {
                   let url = URL(string: "http://127.0.0.1:\(port)") else { throw EndpointTestError.changed }
             let session = HostHTTPClient.session()
             defer { session.invalidateAndCancel() }
-            return try await OpenAIEndpointProber(session: session, requestTimeout: 120,
-                bearerToken: try server.apiKeySHA256.map(credential),
-                maximumResponseBytes: 1_048_576, maximumLineBytes: 65_536)
-                .chat(baseURL: url, model: server.modelIdentity, prompt: prompt, maxTokens: limit)
+            return try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                return try await OpenAIEndpointProber(session: session, requestTimeout: 120,
+                    bearerToken: try server.apiKeySHA256.map(credential),
+                    maximumResponseBytes: 1_048_576, maximumLineBytes: 65_536)
+                    .chat(baseURL: url, model: server.modelIdentity, prompt: prompt, maxTokens: limit)
+            } onCancel: {
+                session.invalidateAndCancel()
+            }
         })
     }
 }
