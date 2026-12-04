@@ -1272,7 +1272,6 @@ final class InferenceTaskCoordinator: ObservableObject {
         if let previous, previous.state.isSupported {
             if !previous.state.isActive, previous.state != record.state { return previous }
             if !record.state.isSupported { return previous }
-            if tracksLocalActivity, fromHistory, previous.state.isActive, !record.state.isActive { return previous }
             if previous.state == .running, record.state == .starting { return previous }
             if previous.cancelRequested, !record.cancelRequested, record.state.isActive { return previous }
             if fromHistory && record.state.isActive { record.progress = record.progress ?? previous.progress }

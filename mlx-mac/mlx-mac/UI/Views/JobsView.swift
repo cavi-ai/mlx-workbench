@@ -567,7 +567,7 @@ struct JobsView: View {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
-        async let inference: Void = appHost.inferenceTasks.retryFailedActiveTaskDiscovery()
+        async let inference: Void = appHost.inferenceTasks.refreshRecent()
         async let studies: Void = appHost.lab.refresh()
         async let training: Void = refreshTraining()
         async let queue: Void = refreshQueue()
