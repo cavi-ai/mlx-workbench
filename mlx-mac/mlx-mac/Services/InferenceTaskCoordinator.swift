@@ -828,6 +828,9 @@ final class InferenceTaskCoordinator: ObservableObject {
             startOutcomeUnknown = true
             if tracksLocalActivity { activity.submission?.outcomeUnknown = true }
             error = "Start outcome unknown. Refresh Recent tasks before starting again."
+            if tracksLocalActivity {
+                Task { [weak self] in await self?.refreshRecent() }
+            }
         } catch let engine as TaskEngineError {
             if invokedStart, let known = engine.task, Self.isCanonicalID(known.id) {
                 if recordMatchesRequest(known, request: request) {

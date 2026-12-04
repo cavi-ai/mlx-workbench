@@ -123,11 +123,11 @@ actor WorkbenchAPI {
     }
 
     func taskCapabilities() async throws -> TaskCapabilities {
-        try Self.decodeTask(TaskCapabilities.self, envelope: await taskEnvelope(["task", "capabilities"]))
+        try Self.decodeTask(TaskCapabilities.self, envelope: await taskEnvelope(["task", "capabilities"], timeout: 15))
     }
 
     func taskMediaCapabilities(modelPath: String) async throws -> TaskCapabilities {
-        try Self.decodeTask(TaskCapabilities.self, envelope: await taskEnvelope(["task", "capabilities", "--model-path", modelPath]))
+        try Self.decodeTask(TaskCapabilities.self, envelope: await taskEnvelope(["task", "capabilities", "--model-path", modelPath], timeout: 15))
     }
 
     func taskStart(_ request: TaskRequest) async throws -> TaskRecord {
@@ -140,7 +140,9 @@ actor WorkbenchAPI {
             throw BridgeError.skillUnavailable
         }
         let envelope: [String: Any]
-        do { envelope = try await taskEnvelope(taskArguments(["task", "start", "--request", file.path])) }
+        do {
+            envelope = try await taskEnvelope(taskArguments(["task", "start", "--request", file.path]), timeout: 20)
+        }
         catch let failure as TaskInvocationFailure {
             if failure.launched { throw TaskStartOutcomeUnknown() }
             throw failure.underlying
