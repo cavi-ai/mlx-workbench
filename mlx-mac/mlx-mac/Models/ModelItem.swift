@@ -412,6 +412,8 @@ struct ServerInfo: Codable, Equatable, Identifiable {
     /// Allocator memory a load-on-request worker reports; nil when it reports none.
     var splashConfiguredContextTokens: Int? = nil
     var splashEffectiveContextTokens: Int? = nil
+    var splashLaunchMemoryGB: Double? = nil
+    var splashLaunchDraftPath: String? = nil
     var workerMemory: WorkerMemoryReading? = nil
     /// Whether the worker can release its free MLX buffers on request.
     var allocatorCache: AllocatorCacheReading? = nil
@@ -443,6 +445,8 @@ struct ServerInfo: Codable, Equatable, Identifiable {
         case inferenceTelemetry = "inference_telemetry", requestDefaults = "request_defaults"
         case splashConfiguredContextTokens = "splash_configured_context_tokens"
         case splashEffectiveContextTokens = "splash_effective_context_tokens"
+        case splashLaunchMemoryGB = "splash_launch_memory_gb"
+        case splashLaunchDraftPath = "splash_launch_draft_path"
         case lastError = "last_error"
         case logPath = "log_path"
         case startedAt = "started_at"

@@ -536,6 +536,8 @@ struct EndpointSlot: Codable, Equatable, Sendable, Identifiable {
     var port: Int
     var modelPath: String
     var role: ServingRole?
+    /// The slot is disabled and retained until its removal can confirm the server stopped.
+    var removalStopPending: Bool? = nil
     /// Absent in legacy fleets: preserve their eager-serving behavior.
     var loadOnRequest: Bool?
     var memoryPolicy: EndpointMemoryPolicy?

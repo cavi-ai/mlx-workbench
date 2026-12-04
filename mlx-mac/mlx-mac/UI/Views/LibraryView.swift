@@ -226,12 +226,11 @@ enum LibraryPresentation {
         }
     }
 
-    static func selectionCandidate(in groups: [LibraryGroupViewModel], currentPath: String?) -> String? {
-        if let currentPath,
-           groups.contains(where: { group in group.variants.contains(where: { $0.item.path == currentPath }) }) {
+    static func selectionCandidate(in visiblePaths: [String], currentPath: String?) -> String? {
+        if let currentPath, visiblePaths.contains(currentPath) {
             return currentPath
         }
-        return groups.first?.variants.first?.item.path
+        return visiblePaths.first
     }
 
     static func userFacingEvidence(_ evidence: [String]) -> [String] {
@@ -299,6 +298,65 @@ enum LibraryPresentation {
 
     private static func firstPath(in group: ModelGroup) -> String {
         group.variants.map(\.item.path).sorted().first ?? ""
+    }
+}
+
+struct LibraryBrowseProjection {
+    private let groups: [LibraryGroupViewModel]
+    let rows: [LibraryRow]
+    let visiblePaths: [String]
+
+    init(
+        snapshot: LibrarySnapshot?,
+        search: String,
+        readiness: ModelReadiness?,
+        quantization: String?,
+        sidebarFilter: LibrarySidebarFilter,
+        groupMode: LibraryGroupMode,
+        sortOrder: [KeyPathComparator<LibraryRow>],
+        contextTokens: Int
+    ) {
+        let filtered = snapshot.map {
+            LibraryPresentation.filteredGroups(in: $0, search: search, readiness: readiness, quantization: quantization)
+        } ?? []
+        if sidebarFilter == .all {
+            groups = filtered
+        } else {
+            groups = filtered.compactMap { group in
+                let variants = group.variants.filter(sidebarFilter.contains)
+                return variants.isEmpty ? nil : LibraryGroupViewModel(sourceGroup: group.sourceGroup, variants: variants)
+            }
+        }
+        switch groupMode {
+        case .list:
+            rows = LibraryTablePresentation.listRows(groups: groups, sortOrder: sortOrder, contextTokens: contextTokens)
+        case .type:
+            rows = LibraryTablePresentation.typeRows(groups: groups, sortOrder: sortOrder, contextTokens: contextTokens)
+        case .family:
+            rows = LibraryTablePresentation.rows(groups: groups, sortOrder: sortOrder, contextTokens: contextTokens)
+        }
+        visiblePaths = groups.flatMap { $0.variants.map(\.item.path) }
+    }
+
+    /// A single-model heading has the same actions as its only child. A
+    /// multi-model family never silently chooses a variant for deletion.
+    func contextModel(for id: String?) -> LibraryModel? {
+        guard let id else { return nil }
+        if let path = LibraryTablePresentation.modelPath(forSelection: id) {
+            for group in groups {
+                if let model = group.variants.first(where: { $0.item.path == path }) {
+                    return model
+                }
+            }
+        }
+        guard let row = LibraryTablePresentation.row(withID: id, in: rows) else { return nil }
+        let models = row.fitModels
+        return models.count == 1 ? models.first : nil
+    }
+
+    func family(for id: String?) -> LibraryRow? {
+        guard let id, id.hasPrefix(LibraryRow.familyIDPrefix) else { return nil }
+        return LibraryTablePresentation.row(withID: id, in: rows)
     }
 }
 
@@ -559,47 +617,10 @@ struct LibraryView: View {
         .derive(hasSnapshot: snapshot != nil, isScanning: appHost.isScanning, error: appHost.lastError)
     }
 
-    private var groups: [LibraryGroupViewModel] {
-        guard let snapshot else { return [] }
-        let filtered = LibraryPresentation.filteredGroups(
-            in: snapshot,
-            search: searchIsLink ? "" : search,
-            readiness: readinessFilter,
-            quantization: quantizationFilter
-        )
-        let sidebarFilter = LibrarySidebarFilter(rawValue: sidebarFilterRaw)
-        guard sidebarFilter != .all else { return filtered }
-        return filtered.compactMap { group in
-            let variants = group.variants.filter(sidebarFilter.contains)
-            return variants.isEmpty ? nil : LibraryGroupViewModel(sourceGroup: group.sourceGroup, variants: variants)
-        }
-    }
-
     /// A pasted Hugging Face link is an intake request, not a filter.
     private var searchIsLink: Bool { IntakeCoordinator.looksLikeHFLink(search) }
 
     private var groupMode: LibraryGroupMode { LibraryGroupMode(rawValue: groupModeRaw) ?? .family }
-
-    private var rows: [LibraryRow] {
-        switch groupMode {
-        case .list: return LibraryTablePresentation.listRows(groups: groups, sortOrder: sortOrder, contextTokens: contextTokens)
-        case .type: return LibraryTablePresentation.typeRows(groups: groups, sortOrder: sortOrder, contextTokens: contextTokens)
-        case .family: return LibraryTablePresentation.rows(groups: groups, sortOrder: sortOrder, contextTokens: contextTokens)
-        }
-    }
-
-    private var visiblePaths: [String] {
-        groups.flatMap { $0.variants.map(\.item.path) }
-    }
-
-    private var selectedModel: LibraryModel? {
-        contextModel(for: selection)
-    }
-
-    private var selectedFamily: LibraryRow? {
-        guard let selection, selection.hasPrefix(LibraryRow.familyIDPrefix) else { return nil }
-        return LibraryTablePresentation.row(withID: selection, in: rows)
-    }
 
     private var quantizationOptions: [String] {
         guard let snapshot else { return [] }
@@ -616,6 +637,18 @@ struct LibraryView: View {
     }
 
     var body: some View {
+        let projection = LibraryBrowseProjection(
+            snapshot: snapshot,
+            search: searchIsLink ? "" : search,
+            readiness: readinessFilter,
+            quantization: quantizationFilter,
+            sidebarFilter: LibrarySidebarFilter(rawValue: sidebarFilterRaw),
+            groupMode: groupMode,
+            sortOrder: sortOrder,
+            contextTokens: contextTokens
+        )
+        let selectedModel = projection.contextModel(for: selection)
+
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 searchBar
@@ -644,12 +677,13 @@ struct LibraryView: View {
                         .padding([.horizontal, .top], WorkbenchSpacing.pageInset)
                         .accessibilityIdentifier("library-reveal-error")
                 }
-                content
+                content(projection, selectedModel: selectedModel)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             if showInspector && selection != nil && isRouteActive && usesInspectorColumn {
                 Divider()
-                inspector.frame(width: inspectorIdealWidth).frame(maxHeight: .infinity)
+                inspector(projection, selectedModel: selectedModel)
+                    .frame(width: inspectorIdealWidth).frame(maxHeight: .infinity)
             }
         }
             .sheet(isPresented: Binding(get: { reclaim.libraryTrashPlan != nil && isRouteActive }, set: { if !$0 { reclaim.cancelLibraryTrash() } })) {
@@ -709,7 +743,7 @@ struct LibraryView: View {
                     }
                     .padding(WorkbenchSpacing.md)
                     Divider()
-                    inspector
+                    inspector(projection, selectedModel: selectedModel)
                 }
                 .frame(width: size.width, height: size.height)
             }
@@ -729,10 +763,10 @@ struct LibraryView: View {
                 if appHost.librarySnapshot == nil, !appHost.isScanning {
                     appHost.requestRescan()
                 }
-                syncSelection()
+                syncSelection(in: projection.visiblePaths)
             }
-            .onChange(of: visiblePaths) {
-                syncSelection()
+            .onChange(of: projection.visiblePaths) { _, paths in
+                syncSelection(in: paths)
             }
             .onChange(of: selection) { _, newValue in
                 if let path = LibraryTablePresentation.modelPath(forSelection: newValue) {
@@ -741,7 +775,7 @@ struct LibraryView: View {
             }
             .onChange(of: appHost.selectedModelPath) { _, path in
                 // Other tabs (Activity, Overview) can select a model; follow them.
-                if let path, visiblePaths.contains(path), selection != path {
+                if let path, projection.visiblePaths.contains(path), selection != path {
                     selection = path
                 }
             }
@@ -768,7 +802,7 @@ struct LibraryView: View {
     }
 
     @ViewBuilder
-    private var content: some View {
+    private func content(_ projection: LibraryBrowseProjection, selectedModel: LibraryModel?) -> some View {
         if let snapshot {
             VStack(spacing: 0) {
                 Divider()
@@ -778,7 +812,7 @@ struct LibraryView: View {
                     Text(note).font(WorkbenchTypography.secondary).textSelection(.enabled)
                         .padding(.horizontal, WorkbenchSpacing.sm)
                 }
-                if rows.isEmpty {
+                if projection.rows.isEmpty {
                     LibraryEmptyView(
                         presentation: LibraryEmptyPresentation(modelCount: snapshot.models.count, search: search,
                             readiness: readinessFilter, quantization: quantizationFilter),
@@ -790,7 +824,11 @@ struct LibraryView: View {
                         onClearFilters: { readinessFilter = nil; quantizationFilter = nil }
                     )
                 } else {
-                    if viewAsTable { table } else { modelList }
+                    if viewAsTable {
+                        table(projection, selectedModel: selectedModel)
+                    } else {
+                        modelList(projection, selectedModel: selectedModel)
+                    }
                 }
                 Divider()
                 footer(LibraryPresentation.summary(for: snapshot, familyCount: Set(snapshot.models.map(ComparePresentation.familyLabel)).count))
@@ -876,12 +914,12 @@ struct LibraryView: View {
 
     // MARK: - Table
 
-    private var modelList: some View {
+    private func modelList(_ projection: LibraryBrowseProjection, selectedModel: LibraryModel?) -> some View {
         List(selection: Binding(get: { selection }, set: {
             selection = $0
             if !usesInspectorColumn { showInspector = $0 != nil }
         })) {
-            OutlineGroup(rows, children: \.children) { row in
+            OutlineGroup(projection.rows, children: \.children) { row in
                 HStack {
                     LibraryNameCell(row: row, isSelected: selection == row.id, plain: groupMode == .list)
                     Spacer(minLength: WorkbenchSpacing.xs)
@@ -896,11 +934,11 @@ struct LibraryView: View {
         .listStyle(.inset)
         .scrollContentBackground(.hidden)
         .contextMenu(forSelectionType: LibraryRow.ID.self) { ids in
-            if let model = contextModel(for: ids.first) {
+            if let model = projection.contextModel(for: ids.first) {
                 contextMenuItems(for: ModelActions(appHost: appHost, model: model, onRouteSelection: onRouteSelection))
             }
         } primaryAction: { ids in
-            if contextModel(for: ids.first) != nil {
+            if projection.contextModel(for: ids.first) != nil {
                 showInspector = true
                 if usesInspectorColumn { showDetails = true }
             }
@@ -908,15 +946,14 @@ struct LibraryView: View {
         .onPasteCommand(of: [.plainText, .url]) { _ in pasteIntake() }
         .copyable(selectedModel.map { [$0.item.path] } ?? [])
         .onKeyPress(.return) {
-            guard selectedModel != nil else { return .ignored }
+            guard projection.contextModel(for: selection) != nil else { return .ignored }
             showInspector = true
             if usesInspectorColumn { showDetails = true }
             return .handled
         }
     }
 
-    private var table: some View {
-        let largestLeafBytes = LibraryTablePresentation.largestLeafBytes(in: rows)
+    private func table(_ projection: LibraryBrowseProjection, selectedModel: LibraryModel?) -> some View {
         let isList = groupMode == .list
         return Table(of: LibraryRow.self, selection: Binding(get: { selection }, set: {
             selection = $0
@@ -938,7 +975,7 @@ struct LibraryView: View {
             .customizationID("type")
 
             TableColumn("Size", value: \.bytes) { row in
-                LibrarySizeCell(row: row, largestLeafBytes: largestLeafBytes, showsBar: false)
+                LibrarySizeCell(row: row)
             }
             .width(min: WorkbenchSize.Library.sizeMinimum, ideal: WorkbenchSize.Library.sizeIdeal, max: WorkbenchSize.Library.sizeMaximum)
             .customizationID("size")
@@ -977,7 +1014,7 @@ struct LibraryView: View {
             .customizationID("modified")
             .defaultVisibility(.hidden)
         } rows: {
-            tableRows(rows)
+            tableRows(projection.rows)
         }
         .tableStyle(.inset(alternatesRowBackgrounds: false))
         .accessibilityIdentifier("library-table")
@@ -989,11 +1026,11 @@ struct LibraryView: View {
             applyTier(newTier)
         }
         .contextMenu(forSelectionType: LibraryRow.ID.self) { ids in
-            if let model = contextModel(for: ids.first) {
+            if let model = projection.contextModel(for: ids.first) {
                 contextMenuItems(for: ModelActions(appHost: appHost, model: model, onRouteSelection: onRouteSelection))
             }
         } primaryAction: { ids in
-            if contextModel(for: ids.first) != nil {
+            if projection.contextModel(for: ids.first) != nil {
                 showInspector = true
                 if usesInspectorColumn { showDetails = true }
             }
@@ -1001,7 +1038,7 @@ struct LibraryView: View {
         .onPasteCommand(of: [.plainText, .url]) { _ in pasteIntake() }
         .copyable(selectedModel.map { [$0.item.path] } ?? [])
         .onKeyPress(.return) {
-            guard selectedModel != nil else { return .ignored }
+            guard projection.contextModel(for: selection) != nil else { return .ignored }
             showInspector = true
             if usesInspectorColumn { showDetails = true }
             return .handled
@@ -1094,7 +1131,7 @@ struct LibraryView: View {
     // MARK: - Inspector
 
     @ViewBuilder
-    private var inspector: some View {
+    private func inspector(_ projection: LibraryBrowseProjection, selectedModel: LibraryModel?) -> some View {
         if let selectedModel {
             VStack(spacing: 0) {
                 LibraryServingLinks(model: selectedModel, inventory: appHost.servingInventory) {
@@ -1103,7 +1140,7 @@ struct LibraryView: View {
                 ModelDetailsView(appHost: appHost, model: selectedModel, prominentTitle: usesInspectorColumn, onRouteSelection: onRouteSelection)
             }
             .accessibilityIdentifier("library-model-inspector")
-        } else if let family = selectedFamily {
+        } else if let family = projection.family(for: selection) {
             ContentUnavailableView(family.name, systemImage: "square.stack.3d.up", description: Text("\(family.detail) · \(LibraryTablePresentation.byteCount(family.bytes)). Select a variant to inspect it."))
         } else {
             ContentUnavailableView("No model selected", systemImage: "square.and.pencil", description: Text("Choose a row to inspect its evidence and route it to Convert, Compare, or Run."))
@@ -1196,32 +1233,13 @@ struct LibraryView: View {
 
     // MARK: - Helpers
 
-    private func model(at path: String?) -> LibraryModel? {
-        guard let path else { return nil }
-        for group in groups {
-            if let model = group.variants.first(where: { $0.item.path == path }) {
-                return model
-            }
-        }
-        return nil
-    }
-
-    /// A single-model heading has the same actions as its only child. A
-    /// multi-model family never silently chooses a variant for deletion.
-    private func contextModel(for id: String?) -> LibraryModel? {
-        if let model = model(at: LibraryTablePresentation.modelPath(forSelection: id)) { return model }
-        guard let id, let row = LibraryTablePresentation.row(withID: id, in: rows),
-              row.fitModels.count == 1 else { return nil }
-        return row.fitModels.first
-    }
-
-    private func syncSelection() {
+    private func syncSelection(in visiblePaths: [String]) {
         // Apply explicit navigation before normal table reconciliation.
         if revealError != nil { return }
         if let request = appHost.handoffs[.revealModel] ?? revealRequest, request.id != handledRevealID { return }
         let hadSelection = selection != nil
         let candidate = LibraryPresentation.selectionCandidate(
-            in: groups,
+            in: visiblePaths,
             currentPath: appHost.selectedModelPath
         )
         appHost.selectedModelPath = candidate

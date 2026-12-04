@@ -137,6 +137,25 @@ Choose a ready model and fill its task form in the inspector. **Start** submits
 one task to the engine and shows its ID and state. Editing inputs does not run
 the model. If the engine is busy or its backend is unavailable, the form keeps
 your inputs and shows the error.
+
+For a one-off run, the **Activity** button in the window toolbar shows the
+current state and elapsed time even after you leave the inspector. Select it
+to see the run in Activity. When the engine reports generation steps,
+Workbench shows completed steps and the measured step rate when available.
+Activity estimates the percentage and time remaining while a current report
+shows generation in progress. Runs without step counters still show elapsed time.
+
+Workbench keeps **Start** unavailable while it knows a one-off run is
+starting or running. If a status check fails, Activity shows the last known
+state and offers **Retry inference status**. If startup discovery fails,
+the Activity toolbar's **Refresh** also retries discovery. A failed task
+shows the engine's recorded error. A successful task can open its verified result.
+
+If a one-off start loses its response, refresh **Recent tasks** before trying
+again. When the engine's history is too short to confirm the start, review the
+visible jobs and use **Allow another submission…** once no known job is active.
+Confirmation re-enables **Start** for an explicit retry.
+
 If the selected engine does not support the task, **Open Health…** takes you to
 the setup assistant action. In the assistant, **Use bundled engine…** offers an
 explicit preparation and confirmation step. Your task inputs stay in the form; try **Start** again after

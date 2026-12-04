@@ -45,7 +45,7 @@ The sidebar groups seventeen screens. The first group has no heading. **Models**
 | | **Experiments** | Controlled experiments, generation jobs and blind review |
 | | **Training** | Text LoRA training and base-versus-adapter evaluation |
 | | **Terminal** | OpenCode or a shell in a chosen folder, run through your login shell |
-| System | **Activity** | Conversion, server, experiment and training jobs on one timeline |
+| System | **Activity** | Inference runs, conversions, servers, experiments and training |
 | | **Health** | Runtime readiness, model health and the Setup Assistant |
 | | **Settings** | Engine, model locations, storage, defaults, advisors and updates |
 

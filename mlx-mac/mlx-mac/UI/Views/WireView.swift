@@ -236,7 +236,11 @@ struct WireView: View {
             ClientSetupWizard(appHost: appHost, server: selectedServer, onRouteSelection: onRouteSelection)
         }
         .sheet(item: $promptPresentation) { presentation in
-            EndpointTestSheet(presentation: presentation, coordinator: endpointTest, configureClients: {})
+            EndpointTestSheet(presentation: presentation, coordinator: endpointTest, showActivity: { id in
+                promptPresentation = nil
+                appHost.handoffs.send(ActivityInferenceRequest(target: .prompt(id)), as: .revealInference)
+                onRouteSelection(.activity)
+            }, configureClients: {})
         }
         .sheet(item: $capture, onDismiss: {
             if importAfterCapture { importAfterCapture = false; reviewReport() }
@@ -614,8 +618,8 @@ struct WireView: View {
             selectedServerID = matching.count == 1 ? matching[0].id : nil
             if matching.isEmpty {
                 serverMessage = request.expectedServer == nil
-                    ? "The chosen model is not running. Start it in Run, then refresh here."
-                    : "The selected server changed or stopped. Refresh Run and choose Configure clients again."
+                    ? "The chosen model is not running. Start it in Serving, then refresh here."
+                    : "The selected server changed or stopped. Refresh Serving and choose Connect app again."
             }
             else if matching.count > 1 { serverMessage = "The chosen model has multiple running endpoints. Choose the port to wire." }
             appHost.handoffs.finish(request, as: .wireClient)

@@ -1317,6 +1317,7 @@ class AppHost {
             await comparison.waitForHistory()
             if comparison.hasLoadedHistory { await endpoint.startMonitoring(on: liveClock) }
         }
+        inferenceTasks.beginActiveTaskRecovery()
         Task { await useWorkspace.load() }
         Task { await servedTasks.refreshHistories() }
         resources.startMonitoring()

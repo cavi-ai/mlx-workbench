@@ -156,6 +156,88 @@ struct ServingCaption: View {
     }
 }
 
+/// A discovery response describes what the endpoint advertises. Only the runtime status
+/// can report the effective context of the loaded worker.
+struct AdvertisedModelContext: Decodable {
+    struct Model: Decodable {
+        let id: String
+        let contextLength: Int?
+        let maximumModelLength: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case id
+            case contextLength = "context_length"
+            case maximumModelLength = "max_model_len"
+        }
+    }
+
+    let data: [Model]
+
+    func tokens(for identity: String) -> Int? {
+        let matches = data.filter { $0.id == identity }
+        guard matches.count == 1, let model = matches.first,
+              let tokens = model.contextLength ?? model.maximumModelLength, tokens > 0,
+              model.maximumModelLength == nil || model.maximumModelLength == tokens else { return nil }
+        return tokens
+    }
+}
+
+struct SplashContextRows: View {
+    let server: ServerInfo
+    let isActive: Bool
+    @State private var latest: AdvertisedContext?
+
+    private struct Probe: Equatable {
+        let port: Int
+        let identity: String
+        let pid: Int?
+        let processStartedAt: String?
+    }
+
+    private struct AdvertisedContext {
+        let probe: Probe
+        let tokens: Int
+    }
+
+    private var probe: Probe? {
+        guard isActive, server.state == "running", server.apiKeySHA256 == nil,
+              server.splashEffectiveContextTokens == nil,
+              let port = server.port, ServingPortBounds.range.contains(port) else { return nil }
+        return Probe(port: port, identity: server.modelIdentity, pid: server.pid, processStartedAt: server.processStartedAt)
+    }
+
+    var body: some View {
+        let observed = probe
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+            if let effective = server.splashEffectiveContextTokens {
+                LabeledContent("Effective context", value: "\(effective.formatted()) tokens")
+            } else if let latest, latest.probe == observed {
+                LabeledContent("Advertised context", value: "\(latest.tokens.formatted()) tokens")
+            }
+            if let configured = server.splashConfiguredContextTokens {
+                LabeledContent("Configured context", value: "\(configured.formatted()) tokens")
+            }
+            if let memory = server.splashLaunchMemoryGB {
+                LabeledContent("Launch memory limit", value: "\(memory.formatted()) GB")
+            }
+            if let draft = server.splashLaunchDraftPath {
+                LabeledContent("Draft model", value: URL(fileURLWithPath: draft).lastPathComponent)
+                    .help(draft)
+            }
+        }
+        .task(id: observed) {
+            guard let observed else { return }
+            if latest?.probe == observed { return }
+            let host = ModelHost(name: "Splash", provider: .openAICompatible, baseURL: "http://127.0.0.1:\(observed.port)")
+            guard let data = try? await HostHTTPClient().request(host: host, path: "v1/models", token: nil,
+                      maximumBytes: 1_048_576, timeout: 3), !Task.isCancelled,
+                  let inventory = try? JSONDecoder().decode(AdvertisedModelContext.self, from: data),
+                  let tokens = inventory.tokens(for: observed.identity) else { return }
+            latest = AdvertisedContext(probe: observed, tokens: tokens)
+        }
+    }
+}
+
 /// The selected row's settings as grouped sections. Inference edits keep the preview, recheck and confirm path.
 struct ServingInspector<Content: View>: View {
     typealias Section = ServingInspectorPresentation.Section
@@ -185,25 +267,23 @@ struct ServingInspector<Content: View>: View {
         _options = State(initialValue: slot.map { endpoint.effectiveSlot($0).inferenceOptions } ?? .init())
     }
 
-    /// Wide: endpoint, load and server on the left; inference, experimental and presets on the right.
-    /// Narrow: one column with presets after Status.
     var body: some View {
-        Group {
-            if let slot {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: WorkbenchSpacing.lg) {
-                        sectionStack(configuration: nil, only: [.status, .load, .access, .tasks])
-                            .frame(minWidth: 480, idealWidth: 560, maxWidth: 640, alignment: .leading)
-                        VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
-                            sectionStack(configuration: nil, only: [.inference, .acceleration])
-                            ServingConfigurationPanel(endpoint: endpoint, slot: slot)
-                        }
-                        .frame(minWidth: 420, idealWidth: 520, maxWidth: 640, alignment: .topLeading)
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
+            sectionStack([.status])
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: WorkbenchSpacing.lg) {
+                    sectionStack([.load, .inference, .acceleration])
+                        .frame(minWidth: 460, maxWidth: .infinity, alignment: .topLeading)
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
+                        sectionStack([.access, .tasks])
+                        if let slot { ServingConfigurationPanel(endpoint: endpoint, slot: slot) }
                     }
-                    sectionStack(configuration: slot).frame(maxWidth: 640, alignment: .leading)
+                    .frame(minWidth: 390, maxWidth: .infinity, alignment: .topLeading)
                 }
-            } else {
-                sectionStack(configuration: nil).frame(maxWidth: 640, alignment: .leading)
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
+                    sectionStack([.load, .inference, .acceleration, .access, .tasks])
+                    if let slot { ServingConfigurationPanel(endpoint: endpoint, slot: slot) }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -213,9 +293,9 @@ struct ServingInspector<Content: View>: View {
         .accessibilityIdentifier("serving-inspector")
     }
 
-    private func sectionStack(configuration slot: EndpointSlot?, only: [Section]? = nil) -> some View {
+    private func sectionStack(_ includedSections: [Section]) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
-            ForEach(sections.filter { only?.contains($0) ?? true }) { section in
+            ForEach(sections.filter { includedSections.contains($0) }) { section in
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
                     Text(section.title).font(WorkbenchTypography.cardTitle)
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.md) { rows(section) }
@@ -223,7 +303,6 @@ struct ServingInspector<Content: View>: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
                 }.id(section)
-                if section == .status, let slot { ServingConfigurationPanel(endpoint: endpoint, slot: slot) }
             }
         }
         .labeledContentStyle(ServingRowStyle())

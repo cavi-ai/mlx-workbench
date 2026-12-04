@@ -85,6 +85,8 @@ Jobs and artifacts remain in their engine-owned store. After restart, select a
 recorded job to inspect, play or export its verified output. A missing model does
 not remove recorded results. [Local inference tasks](library.md#local-inference-tasks)
 describes cancellation, input reuse and unconfirmed-submission recovery.
+The window toolbar's **Activity** button follows an active one-off run when
+you switch conversations or leave Use.
 
 When checking media reuse support across multiple models, capability queries run
 concurrently with bounded parallelism; a failure for one model records its error

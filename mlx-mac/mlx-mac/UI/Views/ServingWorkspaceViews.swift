@@ -256,13 +256,15 @@ struct ServingModelList: View {
     let choose: (ServingRole, LibraryModel) -> Void
     let change: (EndpointSlot, LibraryModel) -> Void
     let toggle: (EndpointSlot) -> Void
+    let removalAvailable: Bool
+    let remove: (EndpointSlot) -> Void
     let add: () -> Void
     let monitor: () -> Void
     let refresh: () -> Void
     let showSources: () -> Void
     @State private var query = ""
     @State private var showsKeyWizard = false
-    @State private var othersExpanded = false
+    @State private var othersExpanded = true
     @State private var rolesExpanded = false
     private func visible(_ rows: [ServingRow]) -> [ServingRow] {
         rows.filter { query.isEmpty || (ServingWorkspacePresentation.name($0, models: models) + " " + ServingWorkspacePresentation.provider($0)).localizedCaseInsensitiveContains(query) }
@@ -279,6 +281,13 @@ struct ServingModelList: View {
         .disabled(candidates.isEmpty)
         .help(candidates.isEmpty ? "No ready \(role.title) models in Library." : "")
         .accessibilityIdentifier("serving-role-\(role.rawValue)-\(assigned ? "change" : "choose")")
+    }
+
+    private func removeServerMenuItem(_ slot: EndpointSlot) -> some View {
+        Button(role: .destructive) { remove(slot) } label: {
+            Label("Remove server…", systemImage: "trash")
+        }
+        .disabled(!removalAvailable)
     }
 
     @ViewBuilder
@@ -307,6 +316,9 @@ struct ServingModelList: View {
         .padding(.vertical, WorkbenchSpacing.xs)
         .tag(entry.row?.id ?? entry.id)
         .accessibilityIdentifier("serving-\(entry.id)")
+        .contextMenu {
+            if let slot = entry.slot { removeServerMenuItem(slot) }
+        }
     }
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
@@ -336,6 +348,20 @@ struct ServingModelList: View {
                         ServingModelRow(row: row, models: models, states: states)
                             .padding(.vertical, WorkbenchSpacing.xs).tag(row.id)
                             .accessibilityIdentifier("serving-model-\(row.id)")
+                            .contextMenu {
+                                if case .endpoint(let slot, _, _) = row { removeServerMenuItem(slot) }
+                            }
+                    }
+                }
+                if !otherRows.isEmpty {
+                    Section {
+                        DisclosureGroup(ServingRolesPresentation.othersTitle(count: otherRows.count), isExpanded: $othersExpanded) {
+                            ForEach(visible(otherRows)) { row in
+                                ServingModelRow(row: row, models: models, states: states)
+                                    .padding(.vertical, WorkbenchSpacing.xs).tag(row.id)
+                                    .accessibilityIdentifier("serving-model-\(row.id)")
+                            }
+                        }.accessibilityIdentifier("serving-other-servers")
                     }
                 }
                 Section {
@@ -346,15 +372,6 @@ struct ServingModelList: View {
                 Section {
                     WorkbenchAPIRowView(appHost: appHost, coordinator: appHost.frontDoor, endpoint: appHost.endpoint)
                         .accessibilityIdentifier("serving-workbench-api")
-                }
-                Section {
-                    DisclosureGroup(ServingRolesPresentation.othersTitle(count: otherRows.count), isExpanded: $othersExpanded) {
-                        ForEach(visible(otherRows)) { row in
-                            ServingModelRow(row: row, models: models, states: states)
-                                .padding(.vertical, WorkbenchSpacing.xs).tag(row.id)
-                                .accessibilityIdentifier("serving-model-\(row.id)")
-                        }
-                    }.accessibilityIdentifier("serving-other-servers")
                 }
             }
             .listStyle(.inset)

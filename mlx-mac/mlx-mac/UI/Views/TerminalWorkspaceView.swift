@@ -137,7 +137,7 @@ struct TerminalWorkspaceView: View {
         case .notServing(let port): detail = "Its Workbench provider points at port \(port), where no running chat server serves its model."
         case .unreadable(let reason): detail = "Its config needs review: \(reason)."
         }
-        let stopped = chat.isEmpty && !frontDoor ? " No chat server is running; start one in Run." : ""
+        let stopped = chat.isEmpty && !frontDoor ? " No chat server is running; start one in Serving." : ""
         return SetupNotice(text: "OpenCode has no Workbench models. \(detail)\(stopped)",
                            server: !frontDoor && chat.count == 1 ? chat[0] : nil, serverRunning: frontDoor || !chat.isEmpty,
                            frontDoor: frontDoor)
@@ -153,7 +153,7 @@ struct TerminalWorkspaceView: View {
                 Button("Set up OpenCode") { showsSetup = true }
                     .accessibilityIdentifier("terminal-setup-opencode")
             } else {
-                Button("Open Run") { onRouteSelection(.run) }
+                Button("Open Serving") { onRouteSelection(.run) }
                     .accessibilityIdentifier("terminal-open-run")
             }
             Button("Launch anyway") { setupNotice = nil; session.launch(.opencode, in: folder) }

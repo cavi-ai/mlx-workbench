@@ -196,6 +196,11 @@ struct ServingMonitorView: View {
         guard ServingWorkspacePresentation.isRunning(row) else { return nil }
         return ServingTelemetry(raw: ServingWorkspacePresentation.server(row)?.inferenceTelemetry)
     }
+    private func settingsActionTitle(_ row: ServingRow) -> String {
+        if case .endpoint = row { return "Edit settings…" }
+        return "View in Serving"
+    }
+
     private func openSettings(_ row: ServingRow) {
         appHost.handoffs.send(ServingFocusRequest(rowID: row.id), as: .openServing)
         onRouteSelection(.run)
@@ -225,7 +230,8 @@ struct ServingMonitorView: View {
                     if let title = ServingWorkspacePresentation.runtimeTitle(runtime) ?? runtime { MonitorChip(text: title) }
                     if let port = ServingWorkspacePresentation.server(row)?.port { MonitorChip(text: ":\(port)") }
                     Spacer(minLength: WorkbenchSpacing.xs)
-                    Button("Edit settings…") { openSettings(row) }.accessibilityIdentifier("monitor-open-settings")
+                    Button(settingsActionTitle(row)) { openSettings(row) }
+                        .accessibilityIdentifier("monitor-open-settings")
                 }
                 if let reason = ServingWorkspacePresentation.attentionReason(row) {
                     Label {
@@ -310,7 +316,7 @@ struct ServingMonitorView: View {
 
     private func reportedSettingsCard(_ server: ServerInfo, row: ServingRow) -> some View {
         MonitorCard(title: "Settings") {
-            Button("Edit…") { openSettings(row) }
+            Button("View in Serving") { openSettings(row) }
         } content: {
             Text("Reported by the running server").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {

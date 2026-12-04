@@ -88,6 +88,10 @@ Behavior detail for each area is in the operator guide; this lists owners.
   `model-hosts.json`, tokens in Keychain).
   `HostHTTPClient` receives bounded data chunks with a per-task redirect fence;
   cancellation and response rejection cancel only that request.
+- Inference activity: `InferenceTaskCoordinator` owns one-off task polling by
+  engine task ID across routes and recovers active records at app launch.
+  `EndpointTestCoordinator` owns transient prompt requests. `ContentView` shows
+  their toolbar status and `JobsView` presents details and recovery in Activity.
 - Model sources: `ModelSourcesView` combines existing serving inventory and registered
   folders; connection changes reuse `ModelHostEditor` and `ModelHostsCoordinator`.
   Inventory entries remain provider-bound and are never treated as physical duplicates.

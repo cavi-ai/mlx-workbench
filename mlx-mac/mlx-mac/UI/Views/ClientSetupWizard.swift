@@ -14,7 +14,12 @@ struct ClientSetupWizard: View {
         self.appHost = appHost; self.onRouteSelection = onRouteSelection
         _wiring = ObservedObject(wrappedValue: appHost.wiring)
         _session = StateObject(wrappedValue: ClientSetupSession(wiring: appHost.wiring, client: client, server: server,
-            prefersFrontDoor: prefersFrontDoor, servers: { try await appHost.api.serveStatus() },
+            prefersFrontDoor: prefersFrontDoor, servers: {
+                if let directory = server?.receiptsDirectory {
+                    return try await appHost.api.serveStatus(receiptsDirectory: directory)
+                }
+                return try await appHost.api.serveStatus()
+            },
             frontDoor: { await appHost.frontDoor.refresh(); return appHost.frontDoor.endpoint },
             fleet: { appHost.endpoint.fleet }))
     }

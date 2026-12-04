@@ -115,12 +115,15 @@ struct UseTaskHistory: View {
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             RecentTaskList(coordinator: coordinator, filterModelPath: modelPath)
-            if let task = coordinator.selectedTask, task.state.isActive {
+            if let task = coordinator.selectedTask, task.state.isActive,
+               Quarantine.resolve(task.modelPath) == Quarantine.resolve(modelPath) {
                 Button("Cancel job") { Task { await coordinator.cancel(id: task.id) } }
+                    .disabled(task.cancelRequested)
             }
         }
         .task { if isRouteActive { await coordinator.refreshRecent() } }
         .task(id: "\(isRouteActive):\(coordinator.selectedTask?.id ?? ""):\(coordinator.selectedTask?.state.wireValue ?? "")") {
+            guard !coordinator.tracksLocalActivity else { return }
             guard isRouteActive, let task = coordinator.selectedTask, task.state.isActive else {
                 coordinator.stopPolling(owner: "use-task-history"); return
             }

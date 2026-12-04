@@ -323,7 +323,13 @@ struct CLIProcess {
         }
 
         let stderrText = String(decoding: stderrData, as: UTF8.self)
-        let envelope = parseEnvelope(stdoutData, stderr: stderrText)
+        var envelope = parseEnvelope(stdoutData, stderr: stderrText)
+        if argv.starts(with: ["task", "list", "--active"]), stdoutData.isEmpty,
+           process.terminationReason == .exit, process.terminationStatus == 2,
+           stderrText.hasPrefix("usage: "),
+           stderrText.split(whereSeparator: \.isNewline).last?.hasSuffix(": error: unrecognized arguments: --active") == true {
+            envelope["__mlx_cli_task_active_list_unsupported"] = true
+        }
         if preserveEnvelope { return envelope }
         return try unwrap(envelope)
     }

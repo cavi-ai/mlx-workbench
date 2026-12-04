@@ -39,7 +39,7 @@ final class EndpointSupervisor: ObservableObject {
     @Published private(set) var restartAttempts = 0
     @Published private(set) var lastError: String?
     @Published private(set) var persistenceError: String?
-    /// Servers whose stop could not be confirmed remain visible after removal.
+    /// Stops awaiting confirmation, including saved removals recovered at launch.
     @Published private(set) var pendingStops: [UUID: EndpointSlot] = [:]
     @Published private(set) var isUnloading = false
     @Published private var isReconciling = false
@@ -156,6 +156,9 @@ final class EndpointSupervisor: ObservableObject {
         self.restartWindow = restartWindow
         let loaded = self.fleetStore.load()
         self.fleet = loaded.config
+        for slot in loaded.config.slots where slot.removalStopPending == true {
+            pendingStops[slot.id] = slot
+        }
         self.persistenceError = loaded.problem
         self.cachedFleetLoad = (
             FleetFileStamp.capture(at: self.fleetStore.fleetStore.url),
@@ -477,12 +480,47 @@ final class EndpointSupervisor: ObservableObject {
     func removeSlot(id: UUID) async {
         guard beginUserOperation() else { return }
         defer { activeUserOperations -= 1; servingChanged?() }
-        guard let slot = fleet.slots.first(where: { $0.id == id }) else { return }
+        guard var slot = fleet.slots.first(where: { $0.id == id }) else { return }
+        if pendingStops[id] != nil && slot.removalStopPending != true {
+            lastError = "Retry the pending server stop before removing this endpoint."
+            return
+        }
+        // Preserve the saved endpoint until its owned server has stopped. Persist
+        // the disabled state first so reconciliation cannot restart it on retry.
+        if slot.enabled {
+            slot.enabled = false
+            slot.removalStopPending = true
+            guard commit(replacing: slot) else { return }
+            pendingStops[id] = slot
+            pendingUserServeBySlot.removeValue(forKey: id)
+        }
+        if slot.removalStopPending == true, !(await stopForRemoval(slot)) { syncShim(); return }
+        finishRemoving(slot)
+    }
+
+    private func stopForRemoval(_ slot: EndpointSlot) async -> Bool {
+        let saved = loadPersistedFleet()
+        guard saved.problem == nil, saved.config.slots.contains(slot) else {
+            lastError = "Saved endpoint settings changed. Reopen Workbench before retrying removal."
+            return false
+        }
+        guard mayStopSlot?(slot) != false else {
+            lastError = "Finish the operation using this model before removing its endpoint."
+            return false
+        }
+        return await stopServing(slot)
+    }
+
+    private func finishRemoving(_ slot: EndpointSlot) {
+        let id = slot.id
         var candidate = fleet
         candidate.slots.removeAll { $0.id == id }
-        guard commit(candidate) else { return }
+        guard commit(candidate) else {
+            if slot.removalStopPending == true { pendingStops[id] = slot }
+            syncShim()
+            return
+        }
         pendingUserServeBySlot.removeValue(forKey: id)
-        if slot.enabled, !(await stopServing(slot)) { syncShim(); return }
         if let key = slot.apiKeySHA256, !keyInUse(key) {
             do { try removeAPIKey(key) } catch { lastError = AppHost.render(error) }
         }
@@ -639,7 +677,9 @@ final class EndpointSupervisor: ObservableObject {
         guard beginUserOperation() else { return }
         defer { activeUserOperations -= 1 }
         for slot in Array(pendingStops.values) {
-            if await stopServing(slot), let desired = fleet.slots.first(where: { $0.id == slot.id && $0.enabled }) {
+            if slot.removalStopPending == true {
+                if await stopForRemoval(slot) { finishRemoving(slot) }
+            } else if await stopServing(slot), let desired = fleet.slots.first(where: { $0.id == slot.id && $0.enabled }) {
                 pendingUserServeBySlot[desired.id] = (desired.modelPath, desired.port)
             }
         }
@@ -2079,6 +2119,12 @@ final class EndpointSupervisor: ObservableObject {
 
     /// Publish desired state only after the durable configuration accepts it.
     private func commit(_ candidate: EndpointFleetConfig) -> Bool {
+        for slot in fleet.slots where slot.removalStopPending == true {
+            if let proposed = candidate.slots.first(where: { $0.id == slot.id }), proposed != slot {
+                lastError = "Retry the pending server removal before changing this endpoint."
+                return false
+            }
+        }
         do {
             let saved = loadPersistedFleet()
             guard saved.problem == nil, saved.config == fleet else {

@@ -597,8 +597,12 @@ struct LibraryQuantCell: View {
 struct LibrarySizeCell: View {
     let row: LibraryRow
     let largestLeafBytes: Int64
-    let showsBar: Bool
     @Environment(\.backgroundProminence) private var prominence
+
+    init(row: LibraryRow, largestLeafBytes: Int64 = 0) {
+        self.row = row
+        self.largestLeafBytes = largestLeafBytes
+    }
 
     private var number: some View {
         Text(LibraryTablePresentation.byteCount(row.bytes))
@@ -607,7 +611,7 @@ struct LibrarySizeCell: View {
             .lineLimit(1)
     }
 
-    private var hasBar: Bool { showsBar && row.isLeaf && largestLeafBytes > 0 }
+    private var hasBar: Bool { row.isLeaf && largestLeafBytes > 0 }
 
     var body: some View {
         if hasBar {
