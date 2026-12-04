@@ -50,7 +50,9 @@ struct EndpointTestSheet: View {
                     if let reason = EndpointTestCoordinator.promptError(prompt) {
                         Text(reason).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.warning)
                     }
-                    if coordinator.isSending { ProgressView("Waiting for an answer…") }
+                    if let activity = coordinator.activeActivity {
+                        ProgressView(ActivityInferenceRow(prompt: activity).status)
+                    }
                     ErrorBanner(text: coordinator.error)
                     if let sample = coordinator.sample {
                         Divider()
