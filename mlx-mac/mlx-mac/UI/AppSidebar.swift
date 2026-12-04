@@ -116,7 +116,7 @@ struct AppSidebar: View {
     var models: [LibraryModel] = []
     @AppStorage(LibrarySidebarFilter.storageKey) private var filterRaw = ""
     @AppStorage("sidebar.workspacesExpanded") private var workspacesExpanded = true
-    @AppStorage("sidebar.systemExpanded") private var systemExpanded = false
+    @AppStorage("sidebar.systemExpanded") private var systemExpanded = true
 
     /// A collapsed section totals its pages' counts, so a count on a hidden row stays visible.
     static func headerBadge(for group: AppRoute.Group, expanded: Bool, badges: [AppRoute: String]) -> String? {

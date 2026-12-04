@@ -197,7 +197,8 @@ struct CLIProcess {
     /// Run one mlx-agent subcommand and return its unwrapped `data` payload.
     func run(agentPath: String, argv: [String], isScout: Bool = false,
              timeout: TimeInterval? = nil, cancellation: CLIInvocationCancellation? = nil,
-             preserveEnvelope: Bool = false, onChildLaunched: (() -> Void)? = nil) throws -> [String: Any] {
+             preserveEnvelope: Bool = false, useWorker: Bool = true,
+             onChildLaunched: (() -> Void)? = nil) throws -> [String: Any] {
         if cancellation?.isRequested == true { throw CancellationError() }
         let script = try cliScript(agentPath: agentPath)
         let time = timeout ?? (isScout ? scoutTimeout : defaultTimeout)
@@ -217,7 +218,7 @@ struct CLIProcess {
         let pythonDirectory = pythonURL.deletingLastPathComponent().path
         environment["PATH"] = pythonDirectory + ":" + (environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
 
-        if AgentWorker.handles(argv), onChildLaunched == nil,
+        if useWorker, AgentWorker.handles(argv), onChildLaunched == nil,
            let reply = try worker.run(python: pythonURL, agentRoot: script.deletingLastPathComponent().deletingLastPathComponent(),
                 argv: Array(command[2...]), environment: environment, deadline: deadline, cancellation: cancellation, registry: registry) {
             if cancellation?.isRequested == true { throw CancellationError() }

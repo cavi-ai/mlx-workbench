@@ -14,9 +14,9 @@ struct EndpointTestClient: Sendable {
                      credential: @escaping @Sendable (String) throws -> String = EndpointCredentialStore.token) -> Self {
         Self(servers: { server in
             if let directory = server.receiptsDirectory {
-                return try await api.serveStatus(receiptsDirectory: directory)
+                return try await api.serveStatus(receiptsDirectory: directory, timeout: 8, useWorker: false)
             }
-            return try await api.serveStatus()
+            return try await api.serveStatus(timeout: 8)
         }, ask: { server, prompt, limit in
             guard EndpointTestCoordinator.supports(server), let port = server.port,
                   let url = URL(string: "http://127.0.0.1:\(port)") else { throw EndpointTestError.changed }

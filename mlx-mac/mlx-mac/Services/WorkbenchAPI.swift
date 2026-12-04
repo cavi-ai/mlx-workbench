@@ -81,7 +81,8 @@ actor WorkbenchAPI {
 
     /// Blocking subprocess waits belong on a dispatch worker, not Swift's cooperative pool.
     /// Suspending this actor also lets serve status, scan and endpoint reconciliation proceed.
-    func raw(_ argv: [String], isScout: Bool = false, timeout: TimeInterval? = nil, cancellable: Bool = false) async throws -> [String: Any] {
+    func raw(_ argv: [String], isScout: Bool = false, timeout: TimeInterval? = nil, cancellable: Bool = false,
+             useWorker: Bool = true) async throws -> [String: Any] {
         let command = self.command
         let cli = self.cli
         let agentPath = self.agentPath
@@ -94,7 +95,7 @@ actor WorkbenchAPI {
                         if cancellation?.isRequested == true { throw CancellationError() }
                         let result: [String: Any]
                         if let command { result = try command(agentPath, argv, isScout, timeout) }
-                        else { result = try cli.run(agentPath: agentPath, argv: argv, isScout: isScout, timeout: timeout, cancellation: cancellation) }
+                        else { result = try cli.run(agentPath: agentPath, argv: argv, isScout: isScout, timeout: timeout, cancellation: cancellation, useWorker: useWorker) }
                         if cancellation?.isRequested == true { throw CancellationError() }
                         continuation.resume(returning: result)
                     } catch { continuation.resume(throwing: error) }
@@ -603,9 +604,9 @@ actor WorkbenchAPI {
         try await serveStatus(receiptsDirectory: receiptDirectory, timeout: timeout)
     }
 
-    func serveStatus(receiptsDirectory: String, timeout: TimeInterval? = nil) async throws -> [ServerInfo] {
+    func serveStatus(receiptsDirectory: String, timeout: TimeInterval? = nil, useWorker: Bool = true) async throws -> [ServerInfo] {
         let receiptDirectory = receiptsDirectory
-        let data = try await raw(["serve", "status", "--receipts-dir", receiptDirectory], timeout: timeout, cancellable: timeout != nil)
+        let data = try await raw(["serve", "status", "--receipts-dir", receiptDirectory], timeout: timeout, cancellable: timeout != nil, useWorker: useWorker)
         guard let servers = Self.servers(from: data, defaultReceiptsDirectory: receiptDirectory) else {
             throw BridgeError.remote(code: "invalid_service_inventory", message: "The engine returned unreadable server status.", remediation: "Update the engine and refresh serving status.")
         }
