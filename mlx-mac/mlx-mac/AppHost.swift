@@ -340,7 +340,8 @@ class AppHost {
             return self.hostedComparison.activeRunID != nil || self.comparison.activeRunID != nil
         }
         self.endpoint.mayStopSlot = { [weak self] slot in
-            self?.servedModelChange(identity: slot.modelPath, workbenchManaged: true).allowed ?? false
+            // The supervisor already owns the fleet mutation when it rechecks model use.
+            self?.servedModelChange(identity: slot.modelPath, workbenchManaged: false).allowed ?? false
         }
         self.servingInventory.mayChange = { [weak self] service in
             self?.servedModelChange(identity: service.modelID, workbenchManaged: service.isWorkbenchManaged).allowed ?? false
