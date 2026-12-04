@@ -7,12 +7,17 @@ struct EndpointTestPresentation: Identifiable {
 }
 
 struct EndpointTestClient: Sendable {
-    var servers: @Sendable () async throws -> [ServerInfo]
+    var servers: @Sendable (ServerInfo) async throws -> [ServerInfo]
     var ask: @Sendable (ServerInfo, String, Int) async throws -> ProbeSample
 
     static func live(api: WorkbenchAPI,
                      credential: @escaping @Sendable (String) throws -> String = EndpointCredentialStore.token) -> Self {
-        Self(servers: { try await api.serveStatus() }, ask: { server, prompt, limit in
+        Self(servers: { server in
+            if let directory = server.receiptsDirectory {
+                return try await api.serveStatus(receiptsDirectory: directory)
+            }
+            return try await api.serveStatus()
+        }, ask: { server, prompt, limit in
             guard EndpointTestCoordinator.supports(server), let port = server.port,
                   let url = URL(string: "http://127.0.0.1:\(port)") else { throw EndpointTestError.changed }
             let session = HostHTTPClient.session()
@@ -29,7 +34,7 @@ private enum EndpointTestError: LocalizedError {
     case changed, occupied
     var errorDescription: String? {
         switch self {
-        case .changed: "The endpoint changed or is unavailable. Close this window and choose Try a prompt from Run again."
+        case .changed: "The endpoint changed or is unavailable. Close this window and choose Try a prompt from Serving again."
         case .occupied: "Wait for model operations to finish and refresh serving status before sending a prompt."
         }
     }
@@ -197,7 +202,7 @@ final class EndpointTestCoordinator: ObservableObject {
     }
 
     private func checkIdentity(_ expected: ServerInfo) async throws {
-        let servers = try await client.servers()
+        let servers = try await client.servers(expected)
         try Task.checkCancellation()
         let candidates = servers.filter { $0.port == expected.port }
         guard candidates.count == 1, let current = candidates.first,

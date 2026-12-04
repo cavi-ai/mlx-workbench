@@ -59,7 +59,7 @@ final class EndpointTestTests: XCTestCase {
         let entered = expectation(description: "request started")
         let release = PromptRelease()
         let target = server
-        let coordinator = EndpointTestCoordinator(client: EndpointTestClient(servers: { [target] }, ask: { _, _, _ in
+        let coordinator = EndpointTestCoordinator(client: EndpointTestClient(servers: { _ in [target] }, ask: { _, _, _ in
             entered.fulfill()
             await release.wait()
             return ProbeSample(text: "Private answer", completionTokens: 21, promptTokens: 8,
@@ -160,7 +160,7 @@ final class EndpointTestTests: XCTestCase {
         let entered = expectation(description: "request started")
         let release = PromptRelease()
         let target = server
-        let coordinator = EndpointTestCoordinator(client: EndpointTestClient(servers: { [target] }, ask: { _, _, _ in
+        let coordinator = EndpointTestCoordinator(client: EndpointTestClient(servers: { _ in [target] }, ask: { _, _, _ in
             entered.fulfill()
             await release.wait()
             return Self.answer
@@ -197,7 +197,7 @@ final class EndpointTestTests: XCTestCase {
         let entered = expectation(description: "request started")
         let release = PromptRelease()
         let target = server
-        let coordinator = EndpointTestCoordinator(client: EndpointTestClient(servers: { [target] }, ask: { _, _, _ in
+        let coordinator = EndpointTestCoordinator(client: EndpointTestClient(servers: { _ in [target] }, ask: { _, _, _ in
             entered.fulfill()
             await release.wait()
             throw URLError(.timedOut)
@@ -256,7 +256,7 @@ private actor PromptEngine {
         self.server = server; self.before = before ?? [server]; self.after = after ?? [server]
     }
     nonisolated var client: EndpointTestClient {
-        EndpointTestClient(servers: { await self.status() }, ask: { server, prompt, limit in
+        EndpointTestClient(servers: { _ in await self.status() }, ask: { server, prompt, limit in
             await self.answer(server, prompt: prompt, limit: limit)
         })
     }
