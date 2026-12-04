@@ -592,19 +592,27 @@ struct ServeView: View {
                                 .disabled(inventory.isChanging || !inventory.mayChange(service))
                                 .accessibilityIdentifier("serving-unload-model")
                         }
-                        slotMenu(slot, server: server, service: service, name: name)
-                        Button(role: .destructive) { reviewServerRemoval(slot) } label: {
-                            Image(systemName: "trash")
-                                .foregroundStyle(WorkbenchColor.failure)
+                        if slot.removalStopPending == true {
+                            Button("Retry removal…") { reviewServerRemoval(slot) }
+                                .disabled(endpoint.isChanging)
+                                .accessibilityIdentifier("serving-retry-removal")
+                        } else {
+                            slotMenu(slot, server: server, service: service, name: name)
+                            Button(role: .destructive) { reviewServerRemoval(slot) } label: {
+                                Image(systemName: "trash")
+                                    .foregroundStyle(WorkbenchColor.failure)
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(endpoint.isChanging)
+                            .accessibilityLabel("Remove server")
+                            .accessibilityIdentifier("serving-remove-server")
+                            .help("Remove this saved server…")
                         }
-                        .buttonStyle(.borderless)
-                        .disabled(endpoint.isChanging)
-                        .accessibilityLabel("Remove server")
-                        .accessibilityIdentifier("serving-remove-server")
-                        .help("Remove this saved server…")
                     }
                 }
-                if let server { HStack(spacing: WorkbenchSpacing.sm) { promptButtons(server, name: name) } }
+                if let server, !ServingWorkspacePresentation.removalPending(row) {
+                    HStack(spacing: WorkbenchSpacing.sm) { promptButtons(server, name: name) }
+                }
             }
             ServingSiblingEndpoints(row: row, rows: workspaceRows) { workspaceSelection = $0 }
             statusConnection(row)

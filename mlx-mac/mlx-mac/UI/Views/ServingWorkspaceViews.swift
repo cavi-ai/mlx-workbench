@@ -49,7 +49,13 @@ enum ServingWorkspacePresentation {
         case .service(let service): service
         }
     }
+    static func removalPending(_ row: ServingRow) -> Bool {
+        guard case .endpoint(let slot, _, _) = row else { return false }
+        return slot.removalStopPending == true
+    }
+
     static func status(_ row: ServingRow, states: [UUID: EndpointState] = [:]) -> String {
+        if removalPending(row) { return "Removal pending" }
         if case .endpoint(let slot, let server, _) = row, server == nil { return MenuBarPresentation.availability(slot, state: states[slot.id], residency: nil) }
         if let server = server(row) {
             if (server.activeRequests ?? 0) > 0 { return "Busy" }
