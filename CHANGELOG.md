@@ -12,6 +12,22 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-04
+### Added
+
+- Activity shows one-off inference and endpoint prompt runs across the app. Open it from the toolbar for elapsed time, step progress and estimated time remaining when reported, and token counts and throughput for prompts when available.
+- Serving offers **Remove Server…** from the selected endpoint and its contextual menu. Removal stops the managed server and keeps its model files.
+
+### Changed
+
+- Serving uses side-by-side sections in wide windows and stacks them on narrow ones. Discovered servers show reported launch settings and open client setup with the selected endpoint filled in.
+- Library filters and groups the model catalog with less repeated work.
+
+### Fixed
+
+- One-off submissions guard against duplicate starts and reconcile delayed and terminal records from task history.
+- Prompt cancellation closes its request. Saved server removal can be retried after an interrupted stop.
+
 ## [0.13.0] - 2026-11-26
 ### Added
 
@@ -638,7 +654,8 @@ the same agent boundary.
 - Quarantine operations are constrained to configured model roots and
   `.gguf` files; nothing is deleted.
 
-[Unreleased]: https://github.com/cavi-ai/mlx-workbench/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/cavi-ai/mlx-workbench/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.14.0
 [0.13.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.13.0
 [0.12.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.12.0
 [0.11.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.11.0
