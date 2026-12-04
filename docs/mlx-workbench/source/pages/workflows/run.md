@@ -18,26 +18,13 @@ Music task forms offer a **Purpose** picker: **Music**, **Sound effects** or
 model. These modes are experimental: a music model can still produce music.
 They reuse the existing music API, worker and memory policy.
 
-In **Settings → Artist Brain local audio**, choose **Use music model
-(experimental)** to share Artist Brain's music endpoint, or **Specific served
-audio model** to select a running local endpoint advertising `music_generation`
-or `sound_effects`. Save the audio choice to apply it. A specific music endpoint
-also uses experimental FX prompting. Models without a compatible installed
-execution adapter are not offered. No weights or dependencies are downloaded.
-
-Artist Brain profiles opt into this preference with `audio_routing_file` pointing
-to `local-audio-routing.json` under Workbench's Application Support directory.
-The shared option follows the profile's music route; the specific option records
-the selected model, loopback port and receipts directory. The plugin verifies
-the live service and its task capability before submitting. Unloading a shared
-FX route also unloads its music worker. In Serving, the purpose picker always uses
-the model being inspected.
-
 ## Serve a model
 
 1. Select a ready model in Library, then open **Serving**, or use **+** in the endpoint list. Choose the model in the setup form. Supported standalone model types can serve without a conversion record; speculative drafters remain paired with their target.
 2. **Save as endpoint** keeps a stable loopback port. Review the port, authentication, residency and inference settings, then confirm. **Start now** offers a temporary server with a runtime preview before confirmation.
 3. Select an endpoint to work in one scrolling form. A bar pinned above the form keeps the endpoint in view while you scroll: its state and model, the base URL with a copy button, the port with **Change…**, a lock that turns Workbench key protection on or off, and **Start server…** or **Stop server**. The sections are **Status** (model, role, state, model ID), **Load** (runtime, system headroom, load on request, residency, memory check and reserve, execution wait, Splash preset, with **Review memory policy…**, **Model router…** and the login item in one row), **Inference** and **Experimental** (chat roles only), **Server** (API key, Tailscale share, app setup) and **Tasks** (typed roles only). Hover a control for a plain-English explanation and its valid range. **Preview settings** and **Discard changes** are available only while an inference setting differs from what the endpoint serves with.
+
+To remove a saved Workbench server, use the trash button in its **Status** card or right-click its endpoint row and choose **Remove server…**. Review the model and port, then confirm. Workbench removes the saved address and tries to stop the endpoint if it is running. If stopping fails, use **Retry stopping servers**. The model files remain in Library.
 
 When a discovered endpoint already serves the selected model, **Open existing endpoint** takes you to its settings. The endpoint keeps its existing configuration. If the engine refuses a start because the model already has an endpoint, the message names that endpoint's address, runtime, state and whether it requires an API key.
 
@@ -134,10 +121,16 @@ system or developer prompt. Typed task endpoints retain their per-request
 settings. A saved endpoint must be stopped to edit launch defaults; preview and
 confirm the new configuration before starting it again.
 
-Choose **Configure clients…** on a running endpoint to open the app setup in its
-**Server** section. Clients rechecks its process and adapter identity; a changed or
-stopped server requires a fresh selection from Serving. Opening Clients does not
-write configuration. Preview and confirm client wiring before applying it.
+Choose **Connect app…** in a running endpoint’s Status card. Setup opens with
+that endpoint selected and rechecks its process and adapter identity before
+applying changes. If the endpoint changed or stopped, choose a running endpoint.
+Review the configuration, apply it, then choose **Test connection**.
+Connection examples are available under **Server**.
+
+For an MLX Agent server started outside Workbench, Serving shows the launch
+settings reported by the engine. For Splash workers, **Effective context** comes
+from the running worker and **Advertised context** comes from the server’s model
+list. **Configured context** records the launch setting.
 
 Model-only Run and endpoint setup do not reuse a server reported with an adapter
 as its base model. Unknown adapter metadata also prevents adoption. A conflicting
@@ -165,11 +158,16 @@ the model verified or establish its quality, and tests do not enter comparison
 history. **Configure clients…** after a finished answer opens the existing client
 configuration review for this endpoint.
 
-**Cancel request**, closing the window or leaving Run cancels Workbench's request;
-the server remains running and may still be finishing generation. Requests time
-out after at most two minutes of transport activity. Errors retain the prompt for
-an explicit retry; there is no automatic resubmission. Closing clears the test's
-prompt and output from the window.
+Choose **View in Activity** to follow the request while it runs. Activity shows
+elapsed time and any reported input tokens, output tokens, and generation
+speed. Estimates are labeled. **Open prompt test** returns to the test and its
+answer. Workbench holds the prompt and answer in memory for the current test.
+
+**Cancel request** stops Workbench from waiting, and the server may still be
+finishing generation. Closing the prompt window or leaving Run also cancels
+the request when it is still attached to the window. Requests time out after
+at most two minutes of transport activity. Errors retain the prompt for an
+explicit retry.
 
 ## Serve a trained adapter
 
@@ -208,9 +206,9 @@ and, when a matching running server reports it, **Copy model ID** in the other
 application's matching provider settings. The toolbar popover and the menu bar list the same
 rows with status and copy controls. **Start…** reviews fit and verification before starting; **Stop** stops its endpoint.
 
-**Remove…** in a row's overflow menu removes an endpoint and stops it after confirmation.
-The model files stay in Library. Work using that model must finish before its
-endpoint can stop. **Change model…** on an assigned role swaps its model on the same port. The overflow menu also holds load mode, memory management, inference settings,
+Use the trash button or right-click a saved endpoint and choose **Remove server…**.
+Confirm to stop the server and remove the saved endpoint. The model files stay in
+Library. If stopping fails, the saved endpoint remains available for retry. **Change model…** on an assigned role swaps its model on the same port. The overflow menu also holds load mode, memory management, inference settings,
 API key and **Show in Library** actions, and **Wire roles…** and login startup sit below the list. Acceleration remains opt-in; serving a
 model does not establish that one configuration is fastest for every workload.
 

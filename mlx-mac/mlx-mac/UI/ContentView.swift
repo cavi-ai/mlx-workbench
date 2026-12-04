@@ -259,13 +259,14 @@ struct ContentView: View {
             let unacknowledged = (workflow.state == .failed || workflow.state == .verificationFailed)
                 && Self.showsWorkflowBadge(route: selectedRoute, state: workflow.state,
                                            acknowledged: acknowledgedOutcome == Self.outcomeKey(workflow))
-            ActivityToolbarButton(status: ActivityToolbarStatus(
+            ActivityToolbarItem(inference: appHost.inferenceTasks, endpointTest: appHost.endpointTest, status: ActivityToolbarStatus(
                 workflow: workflow, history: modelWorkflow.history,
                 statusUnavailable: appHost.conversionStatusError != nil,
                 unacknowledgedFailure: unacknowledged, verifying: verification.activeModelPath != nil,
                 comparing: comparison.activeRunID != nil, reading: modelWorkflow.isLoadingHistory,
                 saving: modelWorkflow.isSavingHistory), selected: selectedRoute == .activity,
-                compact: viewport.width < 920) {
+                compact: viewport.width < 920) { target in
+                if let target { appHost.handoffs.send(ActivityInferenceRequest(target: target), as: .revealInference) }
                 navigate(to: .activity)
             }
         }
@@ -317,15 +318,36 @@ struct ActivityToolbarStatus: Equatable {
     }
 }
 
+private struct ActivityToolbarItem: View {
+    @ObservedObject var inference: InferenceTaskCoordinator
+    @ObservedObject var endpointTest: EndpointTestCoordinator
+    let status: ActivityToolbarStatus
+    let selected: Bool
+    let compact: Bool
+    let action: (ActivityInferenceID?) -> Void
+
+    var body: some View {
+        let active = ActivityInferenceRows.current(tasks: inference.activity, activePrompt: endpointTest.activeActivity).first
+        ActivityToolbarButton(status: status, selected: selected, compact: compact, inference: active) { action(active?.id) }
+    }
+}
+
 struct ActivityToolbarButton: View {
     let status: ActivityToolbarStatus
     let selected: Bool
     var compact = false
+    var inference: ActivityInferenceRow?
     let action: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var kind: ActivityToolbarStatus.Kind {
+        guard let inference else { return status.kind }
+        return inference.tone == .attention ? .attention : .working
+    }
 
     private var tint: Color {
-        switch status.kind {
+        switch kind {
         case .idle: selected ? WorkbenchColor.accent : WorkbenchColor.muted
         case .working: WorkbenchColor.accent
         case .queued, .attention: WorkbenchColor.warning
@@ -333,10 +355,35 @@ struct ActivityToolbarButton: View {
     }
 
     var body: some View {
-        Button(action: action) {
+        if inference?.startedAt != nil, scenePhase == .active {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                button(at: context.date)
+            }
+        } else {
+            button(at: .now)
+        }
+    }
+
+    private func button(at now: Date) -> some View {
+        let summary = accessibilitySummary(at: now)
+        return Button(action: action) {
             HStack(spacing: WorkbenchSpacing.xs) {
                 glyph
-                if !compact {
+                if let inference {
+                    let label = compact ? (inference.statusUnavailable ? "Unconfirmed" : inference.shortTitle)
+                        : "\(inference.title) · \(inference.status)"
+                    Text(([label] + timeAndProgress(at: now, compact: compact)).joined(separator: " · "))
+                        .font(WorkbenchTypography.metadata)
+                        .monospacedDigit()
+                        .foregroundStyle(tint)
+                        .lineLimit(1)
+                    if status.kind == .attention {
+                        Image(systemName: "exclamationmark.circle")
+                            .font(WorkbenchTypography.metadata)
+                            .foregroundStyle(WorkbenchColor.warning)
+                            .accessibilityHidden(true)
+                    }
+                } else if !compact {
                     Text("Activity").font(WorkbenchTypography.metadata.weight(.semibold))
                     if let detail = status.detail {
                         Divider().frame(height: 12)
@@ -353,18 +400,37 @@ struct ActivityToolbarButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Activity")
-        .accessibilityValue(status.detail ?? "Idle")
-        .accessibilityHint("Opens Activity")
+        .accessibilityValue(summary ?? "Idle")
+        .accessibilityHint(inference == nil ? "Opens Activity" : "Shows this inference in Activity")
         .accessibilityIdentifier("activity-toolbar-button")
-        .help(status.detail.map { "Activity · " + $0 } ?? "Open Activity")
+        .help(summary.map { "Activity · " + $0 } ?? "Open Activity")
+    }
+
+    private func accessibilitySummary(at now: Date) -> String? {
+        guard let inference else { return status.detail }
+        return ([inference.title, inference.model, inference.status] + timeAndProgress(at: now, compact: false)
+            + [status.detail].compactMap { $0 }).joined(separator: ", ")
+    }
+
+    private func timeAndProgress(at now: Date, compact: Bool) -> [String] {
+        guard let inference else { return [] }
+        var details: [String] = []
+        if let seconds = inference.elapsed(at: now), let elapsed = ActivityFormat.duration(seconds) {
+            details.append(compact ? elapsed : "\(elapsed) elapsed")
+        }
+        if let percent = inference.remainingPercent { details.append("\(percent)% left") }
+        if let seconds = inference.estimatedRemaining, let remaining = ActivityFormat.duration(seconds, roundUp: true) {
+            details.append(compact ? "~\(remaining)" : "About \(remaining) remaining")
+        }
+        return details
     }
 
     private var glyph: some View {
-        Image(systemName: status.symbol)
+        Image(systemName: inference == nil ? status.symbol : (kind == .attention ? "exclamationmark" : "waveform"))
             .font(WorkbenchTypography.metadata.weight(.semibold))
             .symbolRenderingMode(.hierarchical)
             .symbolEffect(.variableColor.iterative, options: .repeating,
-                          isActive: status.kind == .working && !reduceMotion)
+                          isActive: kind == .working && !reduceMotion)
             .foregroundStyle(tint)
             .frame(width: 20, height: 20)
             .background(tint.opacity(WorkbenchTint.fill), in: Circle())

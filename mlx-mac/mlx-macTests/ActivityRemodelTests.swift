@@ -107,6 +107,81 @@ private enum Fixture {
 
 @MainActor
 final class ActivityRemodelTests: XCTestCase {
+    func testMediaEstimateUsesCompletedStepsOnlyWhileGenerationStatusIsCurrent() async throws {
+        let generating = try await taskWithProgress(phase: "generating", completedSteps: 8, elapsed: 4)
+        let current = ActivityInferenceRow(task: generating, statusUnavailable: false)
+        XCTAssertEqual(current.remainingPercent, 60)
+        XCTAssertEqual(current.estimatedRemaining, 6)
+        XCTAssertEqual(current.stepsPerSecond, 2)
+        XCTAssertEqual(current.progress?.completedSteps, 8)
+        let inspectedAt = try XCTUnwrap(ConversionProgressReader.date(fromAgentTimestamp: "2026-12-04T18:00:10Z"))
+        XCTAssertEqual(current.elapsed(at: inspectedAt), 10)
+        XCTAssertNil(ActivityInferenceRow(task: generating, statusUnavailable: true).estimatedRemaining)
+        XCTAssertNil(ActivityInferenceRow(task: generating, statusUnavailable: true).remainingPercent)
+        let startingRecord = try await taskWithProgress(phase: "generating", completedSteps: 0, elapsed: 1)
+        let starting = ActivityInferenceRow(task: startingRecord, statusUnavailable: false)
+        XCTAssertEqual(starting.remainingPercent, 100)
+        XCTAssertNil(starting.estimatedRemaining)
+        let finalizingRecord = try await taskWithProgress(phase: "finalizing", completedSteps: 20, elapsed: 10)
+        let finalizing = ActivityInferenceRow(task: finalizingRecord, statusUnavailable: false)
+        XCTAssertEqual(finalizing.status, "Finalizing")
+        XCTAssertNil(finalizing.remainingPercent)
+        XCTAssertNil(finalizing.estimatedRemaining)
+    }
+
+    func testSubmissionNavigationResolvesOnlyAnAcceptedReceipt() {
+        let submitted = UUID()
+        let unrelatedSubmission = UUID()
+        let target = ActivityInferenceID.submission(submitted)
+        XCTAssertEqual(target.resolved(using: [unrelatedSubmission: "another-receipt"]), target)
+        XCTAssertEqual(target.resolved(using: [submitted: "exact-receipt", unrelatedSubmission: "another-receipt"]),
+                       .task("exact-receipt"))
+        XCTAssertEqual(ActivityInferenceID.prompt(submitted).resolved(using: [submitted: "exact-receipt"]), .prompt(submitted))
+    }
+
+    func testAnUnavailableTaskDoesNotHideAnotherTasksMeasuredProgress() async throws {
+        let stale = try await taskWithProgress(phase: "generating", completedSteps: 8, elapsed: 4)
+        let healthyID = "774156d5-5ad0-4af4-a21f-a49a4d69e38a"
+        let healthy = try await taskWithProgress(phase: "generating", completedSteps: 10, elapsed: 5, id: healthyID)
+        var snapshot = InferenceTaskActivitySnapshot(records: [stale, healthy], statusError: "Timed out")
+        snapshot.unavailableTaskIDs = [stale.id]
+        let rows = ActivityInferenceRows.current(tasks: snapshot, activePrompt: nil)
+        let unavailable = try XCTUnwrap(rows.first { $0.id == .task(stale.id) })
+        let reported = try XCTUnwrap(rows.first { $0.id == .task(healthyID) })
+        XCTAssertTrue(unavailable.statusUnavailable)
+        XCTAssertNil(unavailable.estimatedRemaining)
+        XCTAssertFalse(reported.statusUnavailable)
+        XCTAssertEqual(reported.estimatedRemaining, 5)
+    }
+
+    func testPromptNeverDerivesProgressFromOutputLength() {
+        var prompt = EndpointTestActivity(model: "org/model", port: 8333, startedAt: Fixture.stamp)
+        prompt.state = .completed("Token limit reached")
+        prompt.endedAt = Fixture.stamp.addingTimeInterval(1)
+        prompt.metrics = EndpointTestMetrics(sample: ProbeSample(text: "Answer", completionTokens: 256, promptTokens: 3,
+            timeToFirstTokenSeconds: 0.2, durationSeconds: 0.9, metricsEstimated: false, finishReason: "length"))
+        let row = ActivityInferenceRow(prompt: prompt)
+        XCTAssertEqual(row.status, "Token limit reached")
+        XCTAssertNil(row.remainingPercent)
+        XCTAssertNil(row.estimatedRemaining)
+        XCTAssertEqual(row.elapsed(at: Fixture.stamp.addingTimeInterval(20)), 1)
+    }
+
+    private func taskWithProgress(phase: String, completedSteps: Int, elapsed: Double,
+                                  id: String = "ab94c9f1-9a64-4398-9a39-c60e76f43a10") async throws -> TaskRecord {
+        let source = """
+        {"status":"ok","data":{"task":{"schema":"task-run/2","id":"\(id)","kind":"image_generation",
+         "state":"running","model_path":"/models/image","created_at":"2026-12-04T18:00:00Z",
+         "started_at":"2026-12-04T18:00:01Z","cancel_requested":false,"identity":{},
+         "request":{"path":"request.json","sha256":"digest","bytes":0},"execution_unresolved":false},
+         "progress":{"schema":"task-progress/1","phase":"\(phase)","completed_steps":\(completedSteps),"total_steps":20,"elapsed_seconds":\(elapsed)}}}
+        """
+        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/fixture", taskEnvelopeCommand: { _, _, _ in
+            try XCTUnwrap(JSONSerialization.jsonObject(with: Data(source.utf8)) as? [String: Any])
+        })
+        return try await api.taskStatus(id: id)
+    }
+
     func testTimelineSeparatesActiveFailuresAndCompletedHistoryWithoutDuplicates() {
         let active = Fixture.workflow(state: .running)
         let failed = Fixture.workflow(state: .failed, updated: Fixture.stamp.addingTimeInterval(10))

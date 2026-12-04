@@ -1248,9 +1248,9 @@ final class EndpointSupervisorTests: XCTestCase {
             let world = FakeServeWorld()
             let live = world.lifecycle
             let gate = RetryableEndpointStop(stop: live.stop)
-            let supervisor = EndpointSupervisor(lifecycle: ServeLifecycle(preview: live.preview, start: live.start,
-                stop: { try await gate.stop($0) }), statusProvider: { try world.status() },
-                store: JSONStore<EndpointConfig>(fileURL: temporaryURL("\(action).json")))
+            let store = JSONStore<EndpointConfig>(fileURL: temporaryURL("\(action).json"))
+            let lifecycle = ServeLifecycle(preview: live.preview, start: live.start, stop: { try await gate.stop($0) })
+            var supervisor = EndpointSupervisor(lifecycle: lifecycle, statusProvider: { try world.status() }, store: store)
             await supervisor.enable(modelPath: "/Models/a", port: 8766)
             let id = try XCTUnwrap(supervisor.fleet.slots.first?.id)
             switch action {
@@ -1261,11 +1261,25 @@ final class EndpointSupervisorTests: XCTestCase {
             XCTAssertEqual(try world.status().count, 1, action)
             XCTAssertEqual(supervisor.pendingStops[id]?.port, 8766, action)
             XCTAssertNotNil(supervisor.lastError, action)
+            if action == "remove" {
+                supervisor = EndpointSupervisor(lifecycle: lifecycle, statusProvider: { try world.status() }, store: store)
+                let retained = try XCTUnwrap(supervisor.fleet.slots.first { $0.id == id })
+                XCTAssertFalse(retained.enabled)
+                XCTAssertEqual(retained.removalStopPending, true)
+                XCTAssertEqual(supervisor.pendingStops[id], retained)
+                let reenabled = await supervisor.setSlotEnabled(id: id, true)
+                XCTAssertFalse(reenabled)
+                world.preload(repo: "/Models/unrelated", port: 8767)
+            }
             await supervisor.reconcile()
             XCTAssertNotEqual(supervisor.state, .disabled, action)
             await gate.allowStop()
             await supervisor.retryPendingStops()
-            XCTAssertTrue(try world.status().isEmpty, action)
+            if action == "remove" {
+                XCTAssertTrue(supervisor.fleet.slots.isEmpty)
+                XCTAssertEqual(try world.status().map(\.port), [8767])
+                XCTAssertEqual(try JSONStore<EndpointFleetConfig>(fileURL: supervisor.fleetFileURL).load().first?.slots, [])
+            } else { XCTAssertTrue(try world.status().isEmpty, action) }
             XCTAssertTrue(supervisor.pendingStops.isEmpty, action)
             XCTAssertNil(supervisor.lastError, action)
             XCTAssertEqual(supervisor.state, .disabled, action)

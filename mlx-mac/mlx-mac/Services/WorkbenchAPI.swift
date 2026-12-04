@@ -151,12 +151,20 @@ actor WorkbenchAPI {
     }
 
     func taskStatus(id: String) async throws -> TaskRecord {
-        try Self.decodeTaskRecord(await taskEnvelope(taskArguments(["task", "status", "--id", try Self.taskUUID(id)])))
+        try Self.decodeTaskRecord(await taskEnvelope(taskArguments(["task", "status", "--id", try Self.taskUUID(id)]), timeout: 10), includeProgress: true)
     }
 
     func taskList(limit: Int = 20) async throws -> TaskPage {
         guard (1...100).contains(limit) else { throw TaskProtocolError.invalidRequest }
-        return try Self.decodeTask(TaskPage.self, envelope: await taskEnvelope(taskArguments(["task", "list", "--limit", String(limit)])))
+        return try Self.decodeTask(TaskPage.self, envelope: await taskEnvelope(taskArguments(["task", "list", "--limit", String(limit)]), timeout: 15))
+    }
+
+    func taskActiveList() async throws -> TaskPage {
+        let envelope = try await taskEnvelope(taskArguments(["task", "list", "--active", "--limit", "100"]), timeout: 15)
+        if envelope["__mlx_cli_task_active_list_unsupported"] as? Bool == true {
+            return try await taskList(limit: 100)
+        }
+        return try Self.decodeTask(TaskPage.self, envelope: envelope)
     }
 
     func taskResult(id: String) async throws -> TaskResultResponse {
@@ -198,7 +206,7 @@ actor WorkbenchAPI {
         return uuid.uuidString.lowercased()
     }
 
-    private func taskEnvelope(_ argv: [String]) async throws -> [String: Any] {
+    private func taskEnvelope(_ argv: [String], timeout: TimeInterval = 300) async throws -> [String: Any] {
         let cli = self.cli, agentPath = self.agentPath
         let injected = self.taskEnvelopeCommand, legacyInjected = self.command
         let launched = ChildLaunchState()
@@ -207,11 +215,11 @@ actor WorkbenchAPI {
                 DispatchQueue.global(qos: .userInitiated).async {
                     do {
                         let envelope: [String: Any]
-                        if let injected { envelope = try injected(agentPath, argv + ["--json"], 300) }
+                        if let injected { envelope = try injected(agentPath, argv + ["--json"], timeout) }
                         else if let legacyInjected {
-                            envelope = ["status": "ok", "data": try legacyInjected(agentPath, argv + ["--json"], false, 300)]
+                            envelope = ["status": "ok", "data": try legacyInjected(agentPath, argv + ["--json"], false, timeout)]
                         } else {
-                            envelope = try cli.run(agentPath: agentPath, argv: argv, timeout: 300, preserveEnvelope: true, onChildLaunched: launched.mark)
+                            envelope = try cli.run(agentPath: agentPath, argv: argv, timeout: timeout, preserveEnvelope: true, onChildLaunched: launched.mark)
                         }
                         continuation.resume(returning: envelope)
                     } catch { continuation.resume(throwing: TaskInvocationFailure(launched: launched.value, underlying: error)) }
@@ -228,12 +236,16 @@ actor WorkbenchAPI {
         return try decode(type, from: data)
     }
 
-    private static func decodeTaskRecord(_ envelope: [String: Any]) throws -> TaskRecord {
+    private static func decodeTaskRecord(_ envelope: [String: Any], includeProgress: Bool = false) throws -> TaskRecord {
         if let error = taskError(envelope) { throw error }
         guard envelope["status"] as? String == "ok",
               let data = envelope["data"] as? [String: Any],
               let record = data["task"] as? [String: Any] else { throw BridgeError.skillOutputUnreadable }
-        return try decode(TaskRecord.self, from: record)
+        var decoded = try decode(TaskRecord.self, from: record)
+        if includeProgress, decoded.state.isActive, let progress = data["progress"] as? [String: Any] {
+            decoded.progress = try? decode(TaskProgress.self, from: progress)
+        }
+        return decoded
     }
 
     private static func taskError(_ envelope: [String: Any]) -> TaskEngineError? {
@@ -1381,6 +1393,8 @@ actor WorkbenchAPI {
             )
             server.splashConfiguredContextTokens = r.int("splash_configured_context_tokens")
             server.splashEffectiveContextTokens = r.int("splash_effective_context_tokens")
+            server.splashLaunchMemoryGB = r.double("splash_launch_memory_gb")
+            server.splashLaunchDraftPath = r.string("splash_launch_draft_path")
             server.workerMemory = WorkerMemoryReading(r["worker_memory"])
             server.allocatorCache = AllocatorCacheReading(r["allocator_cache"])
             return server

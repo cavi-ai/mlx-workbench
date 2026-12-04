@@ -15,6 +15,7 @@ struct InferenceTaskPanel: View {
     @Environment(\.isRouteActive) private var isRouteActive
     @State private var understandingMode: UnderstandingMode = .image
     @State private var videoPreviewLoadRevision = UUID()
+    @State private var submissionReviewID: UUID?
 
     init(coordinator: InferenceTaskCoordinator, model: LibraryModel, onEngineSetup: (() -> Void)? = nil,
          promptSets: [PromptSet] = [], onScoreSet: ((String) -> Void)? = nil) {
@@ -62,6 +63,7 @@ struct InferenceTaskPanel: View {
         .onChange(of: coordinator.selectedTask?.kind) { _, kind in synchronizeUnderstandingMode(kind) }
         .onChange(of: coordinator.reuseRevision) { _, _ in synchronizeUnderstandingMode(coordinator.lastReusedTaskKind) }
         .task(id: "\(isRouteActive):\(coordinator.selectedTask?.id ?? ""):\(coordinator.selectedTask?.state.wireValue ?? "")") {
+            guard !coordinator.tracksLocalActivity else { return }
             guard isRouteActive, let task = coordinator.selectedTask, task.state.isActive else {
                 coordinator.stopPolling(owner: "model-inspector")
                 return
@@ -73,6 +75,13 @@ struct InferenceTaskPanel: View {
         }
         .onChange(of: model.item.path) { _, _ in coordinator.stopPlayback(); coordinator.mediaReview = nil }
         .onDisappear { coordinator.stopPolling(owner: "model-inspector"); coordinator.stopPlayback() }
+        .alert("Allow another submission?", isPresented: Binding(get: { submissionReviewID != nil },
+            set: { if !$0 { submissionReviewID = nil } }), presenting: submissionReviewID) { id in
+            Button("Keep blocked", role: .cancel) {}
+            Button("Allow another submission") { coordinator.allowAnotherSubmission(afterReview: id) }
+        } message: { _ in
+            Text("The engine may have accepted the previous request. Allowing another submission clears this hold. Start still requires a separate action.")
+        }
         .sheet(item: Binding(get: { isRouteActive ? coordinator.mediaReview : nil }, set: { coordinator.mediaReview = $0 })) { review in
             MediaReuseReviewSheet(review: review, modelName: model.item.name, busy: coordinator.busy,
                 onCancel: { coordinator.requestCancelDuringStart(); coordinator.mediaReview = nil }) {
@@ -493,26 +502,46 @@ struct InferenceTaskPanel: View {
 
     private func taskActions(kind: TaskKind) -> some View {
         let adaptive = kind == .meshGeneration ? coordinator.meshGenerationDraft.reuse.adaptive : kind == .videoGeneration && coordinator.videoGenerationDraft.reuse.adaptive
+        let modelPath = Quarantine.resolve(model.item.path)
+        let submission = coordinator.activity.submission
+        let isSubmissionSource = submission?.kind == kind && submission.map { Quarantine.resolve($0.modelPath) } == modelPath
+        let submittingHere = coordinator.busy && (!coordinator.tracksLocalActivity || isSubmissionSource)
+        let records = coordinator.tracksLocalActivity ? coordinator.activity.records : [coordinator.selectedTask].compactMap { $0 }
+        let active = records.first { $0.state.isActive && $0.kind == kind && Quarantine.resolve($0.modelPath) == modelPath }
         return VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
             if let error = coordinator.error { InlineMessage(kind: .warning, text: error) }
+            if coordinator.recoveringActiveTasks {
+                Text("Checking for active one-off jobs…").font(WorkbenchTypography.secondary)
+            } else if let active {
+                Text(active.cancelRequested ? "Cancelling…" : active.state == .starting ? "Starting…" : "Running…")
+                    .font(WorkbenchTypography.secondary)
+            } else if coordinator.hasActiveLocalTask {
+                Text("A one-off job is running. View it in Activity.").font(WorkbenchTypography.secondary)
+            }
             if coordinator.needsEngineSetup, let onEngineSetup {
                 Button("Open Health…", action: onEngineSetup)
                     .accessibilityIdentifier("task-engine-setup")
             }
             HStack {
-                Button(coordinator.busy ? "Preparing…" : adaptive ? "Review job" : "Start") { Task { await coordinator.start(kind: kind, model: model) } }
+                Button(submittingHere ? "Preparing…" : adaptive ? "Review job" : "Start") { Task { await coordinator.start(kind: kind, model: model) } }
                     .buttonStyle(.borderedProminent)
                     .disabled(!coordinator.canStart || !coordinator.isDraftValid(for: kind) || (adaptive && !mediaCapabilities.allowsAdaptive(kind: kind, paths: [model.item.path])))
                     .accessibilityIdentifier("task-start")
-                if let task = coordinator.selectedTask, task.state.isActive {
+                if let task = active {
                     Button("Cancel") { Task { await coordinator.cancel(id: task.id) } }.accessibilityIdentifier("task-cancel")
+                        .disabled(task.cancelRequested)
                     Button("Refresh") { Task { await coordinator.refresh(id: task.id) } }.accessibilityIdentifier("task-refresh")
-                } else if coordinator.busy {
+                } else if submittingHere {
                     Button("Cancel") { coordinator.requestCancelDuringStart() }.accessibilityIdentifier("task-cancel")
+                        .disabled(coordinator.cancellationPending)
                 }
                 if coordinator.startOutcomeUnknown {
                     Button("Refresh Recent tasks") { Task { await coordinator.refreshRecent() } }.accessibilityIdentifier("task-status")
                 }
+            }
+            if isSubmissionSource, let id = coordinator.reviewableUncertainSubmissionID {
+                Button("Allow another submission…") { submissionReviewID = id }
+                    .accessibilityIdentifier("task-resolve-local-submission")
             }
         }
     }
@@ -566,34 +595,16 @@ struct RecentTaskList: View {
                 Spacer(minLength: WorkbenchSpacing.xs)
                 Button("Refresh") { Task { await coordinator.refreshRecent() } }
             }
-            if let readError = coordinator.readError {
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-                        Text("Could not refresh task history: \(readError)")
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let known = visibleSelectedTask {
-                            Text("Showing last known status: \(known.state.wireValue.capitalized).")
-                                .font(WorkbenchTypography.secondary)
-                        }
-                    }
-                    Button("Retry") {
-                        if let selected = visibleSelectedTask {
-                            Task {
-                                if selected.state.isActive { await coordinator.refresh(id: selected.id) }
-                                else { await coordinator.inspect(id: selected.id) }
-                            }
-                        } else { Task { await coordinator.refreshRecent() } }
-                    }
+            if let error = coordinator.historyError {
+                retryMessage("Could not refresh task history. \(error)", id: "task-read-error") {
+                    Task { await coordinator.refreshRecent() }
                 }
-                .font(WorkbenchTypography.secondary)
-                .foregroundStyle(WorkbenchColor.failure)
-                .accessibilityIdentifier("task-read-error")
             }
             if visibleTasks.isEmpty {
                 Text("No recent inference tasks.").font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             }
             if coordinator.hasMoreRecent {
-                Text("Showing the 100 newest tasks. Older tasks are not available in this list.")
+                Text("History is limited to the most recent tasks.")
                     .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             }
             ForEach(visibleTasks, id: \.id) { task in
@@ -602,7 +613,7 @@ struct RecentTaskList: View {
                         Task { await coordinator.selectTask(id: task.id) }
                     } label: {
                         VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                            Text("\(task.kind.title) · \(task.state.wireValue.capitalized)")
+                            Text("\(task.kind.title) · \(taskStatusTitle(task))")
                             Text(URL(fileURLWithPath: task.modelPath).lastPathComponent).font(WorkbenchTypography.secondary)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -623,13 +634,24 @@ struct RecentTaskList: View {
             if let error = exportError { Text(error).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.failure) }
             if let task = visibleSelectedTask {
                 Divider()
-                Text("\(task.kind.title) · \(task.state.wireValue.capitalized)").font(WorkbenchTypography.value)
+                Text("\(task.kind.title) · \(taskStatusTitle(task))").font(WorkbenchTypography.value)
                     .accessibilityIdentifier("task-status")
+                if let error = coordinator.selectedStatusError {
+                    retryMessage("Could not read the latest status. Showing the last recorded state. \(error)", id: "task-status-error") {
+                        Task { await coordinator.refresh(id: task.id) }
+                    }
+                }
+                if let error = coordinator.resultReadError {
+                    retryMessage("Could not read the result. \(error)", id: "task-result-error") {
+                        Task { await coordinator.inspect(id: task.id) }
+                    }
+                }
                 Text("Task ID: \(task.id)").font(WorkbenchTypography.secondary).textSelection(.enabled)
                 Text("Recorded model: \(task.modelPath)").font(WorkbenchTypography.secondary).textSelection(.enabled)
                 Text("Engine \(task.identity.engineVersion ?? "unknown") · \(task.identity.backend ?? "backend unknown") \(task.identity.backendVersion ?? "") · Python \(task.identity.pythonVersion ?? "unknown")")
                     .font(WorkbenchTypography.secondary).textSelection(.enabled)
                 if let taskError = task.error { InlineMessage(kind: .warning, text: "\(taskError.message) · \(taskError.remediation)") }
+                if task.executionUnresolved { InlineMessage(kind: .warning, text: "The engine could not verify whether the task process exited.") }
                 if let inputs = task.inputArtifacts {
                     Text("Conditioning inputs: \(inputs.summary)").font(WorkbenchTypography.secondary).textSelection(.enabled)
                         .accessibilityIdentifier("task-conditioning-inputs")
@@ -839,6 +861,20 @@ struct RecentTaskList: View {
             resultJSONExpanded = false
         }
         .onDisappear { audio.stop(); coordinator.video.stop() }
+    }
+
+    private func taskStatusTitle(_ task: TaskRecord) -> String {
+        task.state.isActive && task.cancelRequested ? "Cancelling" : task.state.wireValue.capitalized
+    }
+
+    private func retryMessage(_ message: String, id: String, action: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+            Text(message).fixedSize(horizontal: false, vertical: true)
+            Button("Retry", action: action)
+        }
+        .font(WorkbenchTypography.secondary)
+        .foregroundStyle(WorkbenchColor.failure)
+        .accessibilityIdentifier(id)
     }
 
     private func reuseUnavailableReason(_ task: TaskRecord) -> String? {

@@ -51,6 +51,51 @@ final class EndpointTestTests: XCTestCase {
         await coordinator.send(to: server, prompt: "Hello")?.value
         XCTAssertNil(coordinator.sample)
         XCTAssertTrue(coordinator.error?.contains("changed") == true)
+        XCTAssertEqual(coordinator.recentActivity.first?.state, .endpointChanged)
+        XCTAssertNil(coordinator.recentActivity.first?.metrics)
+    }
+
+    func testViewInActivityKeepsTheOwnedRequestAndRetainsOnlyAttributedMetrics() async throws {
+        let entered = expectation(description: "request started")
+        let release = PromptRelease()
+        let target = server
+        let coordinator = EndpointTestCoordinator(client: EndpointTestClient(servers: { [target] }, ask: { _, _, _ in
+            entered.fulfill()
+            await release.wait()
+            return ProbeSample(text: "Private answer", completionTokens: 21, promptTokens: 8,
+                timeToFirstTokenSeconds: 0.25, durationSeconds: 1.25, metricsEstimated: true,
+                reasoningText: "Private reasoning", finishReason: "length")
+        }))
+        let presentation = try XCTUnwrap(coordinator.open(target))
+        let request = try XCTUnwrap(coordinator.send(to: target, prompt: "Private question", presentationID: presentation.id))
+        let activityID = try XCTUnwrap(coordinator.activeActivity?.id)
+        await fulfillment(of: [entered], timeout: 5)
+        XCTAssertEqual(coordinator.revealActivity(presentationID: presentation.id, draft: "Private question"), activityID)
+        coordinator.close(presentationID: presentation.id)
+        XCTAssertEqual(coordinator.activeActivity?.state, .waitingForAnswer)
+        XCTAssertEqual(coordinator.activeServer, target)
+        await release.finish()
+        await request.value
+        let record = try XCTUnwrap(coordinator.recentActivity.first)
+        XCTAssertEqual(record.id, activityID)
+        XCTAssertEqual(record.state, .completed("Token limit reached"))
+        XCTAssertEqual(record.metrics?.inputTokens, 8)
+        XCTAssertEqual(record.metrics?.outputTokens, 21)
+        XCTAssertEqual(record.metrics?.outputTokensEstimated, true)
+        XCTAssertEqual(record.metrics?.firstTokenSeconds, 0.25)
+        XCTAssertEqual(record.metrics?.decodeRate, 21)
+        XCTAssertEqual(record.metrics?.prefillRate, 32)
+        XCTAssertEqual(record.metrics?.prefillRateEstimated, true)
+        XCTAssertNil(coordinator.presentationID)
+        XCTAssertNil(coordinator.error)
+        XCTAssertFalse(String(reflecting: record).contains("Private"))
+        XCTAssertNil(coordinator.reopenActivity(id: UUID()))
+        let reopened = try XCTUnwrap(coordinator.reopenActivity(id: activityID))
+        XCTAssertNotEqual(reopened.id, presentation.id)
+        XCTAssertEqual(reopened.draft, "Private question")
+        XCTAssertEqual(coordinator.sample?.text, "Private answer")
+        coordinator.close(presentationID: reopened.id)
+        XCTAssertNil(coordinator.sample)
     }
 
     func testOneWindowOwnsThePromptAndOldDismissalCannotClearAnotherWindow() async throws {
@@ -98,6 +143,7 @@ final class EndpointTestTests: XCTestCase {
         await fulfillment(of: [entered], timeout: 5)
         coordinator.cancel()
         XCTAssertTrue(coordinator.isSending)
+        XCTAssertEqual(coordinator.activeActivity?.state, .cancelling)
         XCTAssertEqual(coordinator.activeServer, target)
         await coordinator.send(to: target, prompt: "Duplicate")?.value
         await release.finish()
@@ -106,6 +152,45 @@ final class EndpointTestTests: XCTestCase {
         XCTAssertTrue(coordinator.error?.hasPrefix("Stopped waiting") == true)
         XCTAssertFalse(coordinator.isSending)
         XCTAssertNil(coordinator.activeServer)
+        XCTAssertEqual(coordinator.recentActivity.first?.state, .stoppedWaiting)
+        XCTAssertNil(coordinator.recentActivity.first?.metrics)
+    }
+
+    func testActivityCancellationRejectsAnUnrelatedRequestID() async throws {
+        let entered = expectation(description: "request started")
+        let release = PromptRelease()
+        let target = server
+        let coordinator = EndpointTestCoordinator(client: EndpointTestClient(servers: { [target] }, ask: { _, _, _ in
+            entered.fulfill()
+            await release.wait()
+            return Self.answer
+        }))
+        let presentation = try XCTUnwrap(coordinator.open(target))
+        let request = try XCTUnwrap(coordinator.send(to: target, prompt: "Hello", presentationID: presentation.id))
+        await fulfillment(of: [entered], timeout: 5)
+        let id = try XCTUnwrap(coordinator.revealActivity(presentationID: presentation.id, draft: "Hello"))
+        coordinator.cancelActivity(id: UUID())
+        XCTAssertEqual(coordinator.activeActivity?.state, .waitingForAnswer)
+        coordinator.cancelActivity(id: id)
+        XCTAssertEqual(coordinator.activeActivity?.state, .cancelling)
+        await release.finish()
+        await request.value
+        XCTAssertEqual(coordinator.recentActivity.first?.state, .stoppedWaiting)
+        XCTAssertTrue(coordinator.error?.contains("may still be finishing") == true)
+        XCTAssertNil(coordinator.sample)
+    }
+
+    func testRecentPromptActivityRetainsNewestEightRequests() async {
+        let engine = PromptEngine(server: server)
+        let coordinator = EndpointTestCoordinator(client: engine.client)
+        var ids: [UUID] = []
+        for index in 1...10 {
+            let request = coordinator.send(to: server, prompt: "Prompt \(index)")
+            if let id = coordinator.activeActivity?.id { ids.append(id) }
+            await request?.value
+        }
+        XCTAssertEqual(ids.count, 10)
+        XCTAssertEqual(coordinator.recentActivity.map(\.id), Array(ids.suffix(8).reversed()))
     }
 
     func testDismissClearsOutputAndFencesLateFailure() async throws {

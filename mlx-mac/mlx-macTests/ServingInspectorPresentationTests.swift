@@ -2,6 +2,17 @@ import XCTest
 @testable import mlx_workbench
 
 final class ServingInspectorPresentationTests: XCTestCase {
+    func testAdvertisedContextRequiresOneMatchingModelWithConsistentLimits() throws {
+        let response = Data(#"{"data":[{"id":"model-a","context_length":65536,"max_model_len":65536},{"id":"model-b","max_model_len":32768},{"id":"model-c","context_length":32,"max_model_len":16},{"id":"model-d","max_model_len":0},{"id":"duplicate","max_model_len":128},{"id":"duplicate","max_model_len":256}]}"#.utf8)
+        let inventory = try JSONDecoder().decode(AdvertisedModelContext.self, from: response)
+        XCTAssertEqual(inventory.tokens(for: "model-a"), 65_536)
+        XCTAssertEqual(inventory.tokens(for: "model-b"), 32_768)
+        XCTAssertNil(inventory.tokens(for: "model-c"))
+        XCTAssertNil(inventory.tokens(for: "model-d"))
+        XCTAssertNil(inventory.tokens(for: "duplicate"))
+        XCTAssertNil(inventory.tokens(for: "missing"))
+    }
+
     func testValidationAcceptsBoundsAndRejectsJustOutside() {
         let bounds = LocalInferenceBounds.self
         XCTAssertNil(LocalInferenceOptions(maximumTokens: bounds.maximumTokens.lowerBound).validationError)

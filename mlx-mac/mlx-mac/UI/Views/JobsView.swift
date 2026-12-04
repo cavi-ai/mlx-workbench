@@ -209,36 +209,39 @@ struct JobsView: View {
         let currentTraining = trainingState.jobs.filter(ActivityJobPriority.training)
         let earlierTraining = trainingState.jobs.filter { !ActivityJobPriority.training($0) }
         GeometryReader { viewport in
-            ScrollView {
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
-                    if let error = statusError ?? appHost.conversionStatusError { statusRecovery(error, context: "activity") }
-                    ErrorBanner(text: modelWorkflow.persistenceError)
-                    ActivityComparisonSection(comparison: appHost.comparison) { onRouteSelection(.compare) }
-                    if !page.inFlight.isEmpty { rowSection("In flight", rows: page.inFlight) }
-                    ActivityStudySection(lab: lab, jobs: currentStudies, error: lab.error,
-                        isWorking: lab.runningJobID != nil, isRefreshing: isRefreshing,
-                        onRetry: retryStudies, onHealth: openHealth, onOpen: { onRouteSelection(.studies) })
-                    ActivityTrainingSection(jobs: currentTraining, error: trainingState.error,
-                        isRefreshing: isRefreshing, onRetry: retryTraining, onHealth: openHealth,
-                        onOpen: { onRouteSelection(.training) },
-                        onViewLog: { selectedLog = LogSelection(id: $0, path: $0) }, onCancel: cancelTraining)
-                    if !recent.isEmpty { rowSection("Recent conversions", rows: recent) }
-                    serversSection
-                    queueSection
-                    conversions(page, excluding: recentIDs)
-                    ActivityStudySection(lab: lab, jobs: earlierStudies, error: nil, historical: true,
-                        isRefreshing: isRefreshing, onRetry: retryStudies, onHealth: openHealth,
-                        onOpen: { onRouteSelection(.studies) })
-                    ActivityTrainingSection(jobs: earlierTraining, error: nil, historical: true,
-                        isRefreshing: isRefreshing, onRetry: retryTraining, onHealth: openHealth,
-                        onOpen: { onRouteSelection(.training) },
-                        onViewLog: { selectedLog = LogSelection(id: $0, path: $0) }, onCancel: cancelTraining)
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
+                        ActivityInferenceSection(appHost: appHost, scroll: scroll, onRouteSelection: onRouteSelection)
+                        if let error = statusError ?? appHost.conversionStatusError { statusRecovery(error, context: "activity") }
+                        ErrorBanner(text: modelWorkflow.persistenceError)
+                        ActivityComparisonSection(comparison: appHost.comparison) { onRouteSelection(.compare) }
+                        if !page.inFlight.isEmpty { rowSection("In flight", rows: page.inFlight) }
+                        ActivityStudySection(lab: lab, jobs: currentStudies, error: lab.error,
+                            isWorking: lab.runningJobID != nil, isRefreshing: isRefreshing,
+                            onRetry: retryStudies, onHealth: openHealth, onOpen: { onRouteSelection(.studies) })
+                        ActivityTrainingSection(jobs: currentTraining, error: trainingState.error,
+                            isRefreshing: isRefreshing, onRetry: retryTraining, onHealth: openHealth,
+                            onOpen: { onRouteSelection(.training) },
+                            onViewLog: { selectedLog = LogSelection(id: $0, path: $0) }, onCancel: cancelTraining)
+                        if !recent.isEmpty { rowSection("Recent conversions", rows: recent) }
+                        serversSection
+                        queueSection
+                        conversions(page, excluding: recentIDs)
+                        ActivityStudySection(lab: lab, jobs: earlierStudies, error: nil, historical: true,
+                            isRefreshing: isRefreshing, onRetry: retryStudies, onHealth: openHealth,
+                            onOpen: { onRouteSelection(.studies) })
+                        ActivityTrainingSection(jobs: earlierTraining, error: nil, historical: true,
+                            isRefreshing: isRefreshing, onRetry: retryTraining, onHealth: openHealth,
+                            onOpen: { onRouteSelection(.training) },
+                            onViewLog: { selectedLog = LogSelection(id: $0, path: $0) }, onCancel: cancelTraining)
+                    }
+                    .frame(maxWidth: WorkbenchSize.Run.contentMaxWidth, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                    .padding(WorkbenchSpacing.pageInset)
                 }
-                .frame(maxWidth: WorkbenchSize.Run.contentMaxWidth, alignment: .leading)
-                .frame(maxWidth: .infinity)
-                .padding(WorkbenchSpacing.pageInset)
+                .defaultScrollAnchor(.top)
             }
-            .defaultScrollAnchor(.top)
             .onChange(of: viewport.size.width, initial: true) { _, width in
                 isCompact = ActivityLayout.isCompact(rowWidth: ActivityLayout(viewportWidth: width).rowWidth, wasCompact: isCompact)
             }
@@ -269,7 +272,7 @@ struct JobsView: View {
                         Label("Refresh", systemImage: "arrow.clockwise")
                     }
                     .disabled(isRefreshing)
-                    .help("Refresh conversion and server status")
+                    .help("Refresh Activity status")
                 }
             }
         }
@@ -564,12 +567,13 @@ struct JobsView: View {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
+        async let inference: Void = appHost.inferenceTasks.retryFailedActiveTaskDiscovery()
         async let studies: Void = appHost.lab.refresh()
         async let training: Void = refreshTraining()
         async let queue: Void = refreshQueue()
         async let conversion: Void = refreshConversion()
         async let servers: Void = refreshServers()
-        _ = await (studies, training, queue, conversion, servers)
+        _ = await (inference, studies, training, queue, conversion, servers)
     }
 
     private func cancelTraining(_ job: TrainingJob) {

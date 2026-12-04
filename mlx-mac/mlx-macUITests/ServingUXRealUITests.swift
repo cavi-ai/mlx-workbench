@@ -14,6 +14,62 @@ final class ServingUXRealUITests: XCTestCase {
 
     override func tearDownWithError() throws { app?.terminate() }
 
+    func testStoppedServerRemovalUsesTheInvokedRowAndKeepsModelFiles() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("workbench-remove-server-\(UUID().uuidString)")
+        let support = root.appendingPathComponent("Library/Application Support/mlx-workbench")
+        try files.createDirectory(at: support, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let model = root.appendingPathComponent("SampleModel")
+        try files.createDirectory(at: model, withIntermediateDirectories: true)
+        let modelFile = model.appendingPathComponent("config.json")
+        try Data("{}".utf8).write(to: modelFile)
+        let fleet = support.appendingPathComponent("endpoint-fleet.json")
+        let config = root.appendingPathComponent("config.json")
+        try JSONSerialization.data(withJSONObject: ["mlx_agent_path": root.appendingPathComponent("unavailable-engine").path]).write(to: config)
+        let firstID = UUID().uuidString, secondID = UUID().uuidString
+        let slots: [[String: Any]] = [(firstID, 18761), (secondID, 18762)].map { id, port in
+            ["id": id, "port": port, "enabled": false, "modelPath": model.path]
+        }
+        try JSONSerialization.data(withJSONObject: [["slots": slots, "installedAtLogin": false]]).write(to: fleet)
+
+        let application = XCUIApplication(); app = application
+        application.launchEnvironment["CFFIXED_USER_HOME"] = root.path
+        application.launchEnvironment["XDG_STATE_HOME"] = root.appendingPathComponent("state").path
+        application.launchEnvironment["MLX_WORKBENCH_CONFIG"] = config.path
+        application.launchEnvironment["MLX_WORKBENCH_PYTHON"] = "/usr/bin/false"
+        application.launchArguments = ["-mlx-workbench.setupCompleted.v1", "YES", "-mlx-workbench.selectedRoute", "serve"]
+        application.launch()
+        defer { application.terminate(); app = nil }
+        XCTAssertTrue(application.windows.firstMatch.waitForExistence(timeout: 30))
+        if application.windows.firstMatch.frame.width < 1100 { resize(width: 1280, height: 800) }
+
+        let first = application.descendants(matching: .any)["serving-model-endpoint-\(firstID)"].firstMatch
+        let second = application.descendants(matching: .any)["serving-model-endpoint-\(secondID)"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 15))
+        XCTAssertTrue(second.exists)
+        first.click()
+        let trash = application.buttons["serving-remove-server"].firstMatch
+        XCTAssertTrue(trash.waitForExistence(timeout: 10))
+        trash.click()
+        XCTAssertTrue(text("port 18761", in: application).waitForExistence(timeout: 10))
+        application.buttons["Cancel"].firstMatch.click()
+        XCTAssertTrue(first.exists)
+
+        second.rightClick()
+        let remove = application.menuItems["Remove server…"].firstMatch
+        XCTAssertTrue(remove.waitForExistence(timeout: 10))
+        remove.click()
+        XCTAssertTrue(text("port 18762", in: application).waitForExistence(timeout: 10))
+        application.buttons["serving-confirm-remove-server"].firstMatch.click()
+        let removed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: second)
+        XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 15), .completed)
+        XCTAssertTrue(first.exists)
+        let saved = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: fleet)) as? [[String: Any]])
+        XCTAssertEqual((saved.first?["slots"] as? [[String: Any]])?.compactMap { $0["id"] as? String }, [firstID])
+        XCTAssertTrue(files.fileExists(atPath: modelFile.path))
+    }
+
     func testRealIdleEndpointsAndArchivedFailure() throws {
         let env = ProcessInfo.processInfo.environment
         let archive = URL(fileURLWithPath: try XCTUnwrap(env["MLX_UX_ARCHIVE_PATH"]))

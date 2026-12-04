@@ -74,6 +74,7 @@ struct ServeView: View {
     @State private var inferenceOptions = LocalInferenceOptions()
     @State private var revealInferenceRevision = UUID()
     @State private var promptPresentation: EndpointTestPresentation?
+    @State private var clientSetupServer: ServerInfo?
     @State private var portText = ""
     @State private var endpointPortText = ""
     @State private var newSlotLoadOnRequest = true
@@ -157,6 +158,7 @@ struct ServeView: View {
                             sourceIssueCount: inventory.snapshot.sourceErrors.count,
                             selectedID: $workspaceSelection, includesAvailable: $includesAvailable,
                             choose: chooseModel, change: changeModel, toggle: toggleEndpoint,
+                            removalAvailable: !endpoint.isChanging, remove: reviewServerRemoval,
                             add: openServerSetup, monitor: { onRouteSelection(.monitor) },
                             refresh: { Task { await refreshServing() } }, showSources: { showsSourceIssues = true })
                         Divider()
@@ -209,6 +211,7 @@ struct ServeView: View {
         }
         .onChange(of: appHost.handoffs[.openServing], initial: true) { _, _ in focusRequestedServer() }
         .onChange(of: appHost.handoffs[.serveWithRuntime], initial: true) { _, _ in applyRequestedRuntime() }
+        .onChange(of: appHost.handoffs[.reopenPromptTest], initial: true) { _, _ in reopenPrompt() }
         .sheet(item: $tailnetServer) { server in
             TailnetSharingWizard(server: server, coordinator: appHost.tailnetSharing)
         }
@@ -219,11 +222,18 @@ struct ServeView: View {
         .sheet(item: gated($keyResetReview)) { review in keyResetConfirmation(review) }
         .sheet(isPresented: $showsKeyWizard) { WorkbenchKeyWizard(appHost: appHost) }
         .sheet(item: $promptPresentation) { presentation in
-            EndpointTestSheet(presentation: presentation, coordinator: endpointTest) {
+            EndpointTestSheet(presentation: presentation, coordinator: endpointTest, showActivity: { id in
+                promptPresentation = nil
+                appHost.handoffs.send(ActivityInferenceRequest(target: .prompt(id)), as: .revealInference)
+                onRouteSelection(.activity)
+            }) {
                 guard let request = ClientWiringRequest.forServer(presentation.server) else { return }
                 appHost.handoffs.send(request, as: .wireClient)
                 onRouteSelection(.clientSetup)
             }
+        }
+        .sheet(item: $clientSetupServer) { server in
+            ClientSetupWizard(appHost: appHost, server: server, onRouteSelection: onRouteSelection)
         }
         .sheet(item: $memoryReviewSlot) { slot in
             EndpointMemoryReviewSheet(slot: slot, endpoint: endpoint, api: appHost.api)
@@ -284,7 +294,7 @@ struct ServeView: View {
             onServersChanged: { servers in trainedAdapters.receiveServers(servers, error: modelWorkflow.serversError) },
             onServersErrorChanged: { error in trainedAdapters.receiveServers(modelWorkflow.servers, error: error) },
             onRouteActiveChanged: { active in
-                if active { focusShownModel(); focusRequestedServer(); applyRequestedRuntime() }
+                if active { focusShownModel(); focusRequestedServer(); applyRequestedRuntime(); reopenPrompt() }
                 else { closePrompt() }
             },
             onDisappear: closePrompt,
@@ -524,8 +534,10 @@ struct ServeView: View {
         if case .endpoint(let value, _, _) = row { slot = value }
         let server = ServingWorkspacePresentation.server(row)
         let context = workspaceContext(row)
+        let sections = ServingInspectorPresentation.sections(for: slot?.role, typedTasks: server?.runtime == "tasks")
+            .filter { $0 != .acceleration || slot != nil || !unmanagedAcceleration(server).isEmpty }
         return ServingInspector(
-            sections: ServingInspectorPresentation.sections(for: slot?.role, typedTasks: server?.runtime == "tasks"),
+            sections: sections,
             endpoint: endpoint, slot: slot, context: context,
             onManageProfile: { profile in
                 guard let slot, let model = models.first(where: { $0.item.path == slot.modelPath || $0.outputPaths.contains(slot.modelPath) }),
@@ -540,7 +552,8 @@ struct ServeView: View {
             switch section {
             case .status: statusSection(row)
             case .load: loadSection(row)
-            case .inference, .acceleration: unmanagedInferenceSection(row, section)
+            case .inference: unmanagedInferenceSection(row)
+            case .acceleration: ServingInferenceEvidenceView(rows: unmanagedAcceleration(server))
             case .access: accessSection(row)
             case .tasks: tasksSection(row)
             }
@@ -580,6 +593,15 @@ struct ServeView: View {
                                 .accessibilityIdentifier("serving-unload-model")
                         }
                         slotMenu(slot, server: server, service: service, name: name)
+                        Button(role: .destructive) { reviewServerRemoval(slot) } label: {
+                            Image(systemName: "trash")
+                                .foregroundStyle(WorkbenchColor.failure)
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(endpoint.isChanging)
+                        .accessibilityLabel("Remove server")
+                        .accessibilityIdentifier("serving-remove-server")
+                        .help("Remove this saved server…")
                     }
                 }
                 if let server { HStack(spacing: WorkbenchSpacing.sm) { promptButtons(server, name: name) } }
@@ -598,18 +620,8 @@ struct ServeView: View {
                 Text(server.runtime == "tasks" ? "Typed task API · /v1/tasks" : server.jit == true ? "OpenAI Chat Completions · Responses · Anthropic Messages" : "OpenAI Chat Completions")
                     .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             }
-            if let quickTarget = quickConnectTarget(for: row) {
-                QuickConnectStrip(target: quickTarget, frontDoorTarget: quickConnectFrontDoorTarget(for: row))
-            }
             if let server, server.runtime == "splash" {
-                if let effective = server.splashEffectiveContextTokens {
-                    LabeledContent("Effective context", value: "\(effective.formatted()) tokens")
-                } else {
-                    LabeledContent("Effective context", value: "Not reported")
-                }
-                if let configured = server.splashConfiguredContextTokens {
-                    LabeledContent("Configured context", value: "\(configured.formatted()) tokens")
-                }
+                SplashContextRows(server: server, isActive: isRouteActive)
                 if case .endpoint(let slot, _, _) = row,
                    let presetName = slot.splashPresetName,
                    let preset = splashPresets.first(where: { $0.name == presetName }) {
@@ -681,6 +693,13 @@ struct ServeView: View {
                 Text(server?.runtime == "tasks" ? "This model uses the typed task API. Copy its API address and run a task from Tasks." : "Start this endpoint to connect an app.")
                     .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             }
+            if let quickTarget = quickConnectTarget(for: row) {
+                DisclosureGroup("Connection examples") {
+                    QuickConnectStrip(target: quickTarget, frontDoorTarget: quickConnectFrontDoorTarget(for: row))
+                        .padding(.top, WorkbenchSpacing.sm)
+                }
+                .accessibilityIdentifier("serving-connection-examples")
+            }
         }
     }
 
@@ -715,15 +734,13 @@ struct ServeView: View {
         return target
     }
 
-    /// Inference and Acceleration for rows without a saved endpoint: launch evidence only.
-    @ViewBuilder
-    private func unmanagedInferenceSection(_ row: ServingRow, _ section: ServingInspectorPresentation.Section) -> some View {
-        if let server = ServingWorkspacePresentation.server(row) {
-            if section == .acceleration {
-                ServingInferenceEvidenceView(rows: InferenceOptionEvidence.rows(prefill: server.prefillKernel, lookup: server.decodeProfile, vision: server.visionProfile))
-            } else {
-                ServingCaption("This server was started outside a saved endpoint. Its launch settings are owned by the process that started it.")
-            }
+    private func unmanagedAcceleration(_ server: ServerInfo?) -> [InferenceOptionEvidence] {
+        InferenceOptionEvidence.rows(prefill: server?.prefillKernel, lookup: server?.decodeProfile, vision: server?.visionProfile)
+    }
+
+    private func unmanagedInferenceSection(_ row: ServingRow) -> some View {
+        if ServingWorkspacePresentation.server(row) != nil {
+            ServingCaption("Launch settings are controlled by the app or command that started this server.")
         } else {
             ServingCaption("Inference settings are managed by \(ServingWorkspacePresentation.provider(row)).")
         }
@@ -921,6 +938,12 @@ struct ServeView: View {
         guard let presentation = promptPresentation else { return }
         endpointTest.close(presentationID: presentation.id)
         promptPresentation = nil
+    }
+
+    private func reopenPrompt() {
+        guard isRouteActive, promptPresentation == nil,
+              let request = appHost.handoffs.take(.reopenPromptTest) else { return }
+        promptPresentation = endpointTest.reopenActivity(id: request.activityID)
     }
 
     private func designedState(symbol: String, text: String) -> some View {
@@ -1502,17 +1525,14 @@ struct ServeView: View {
             .accessibilityLabel("Try a prompt with \(name) on port \(String(server.port ?? 0))")
             .help("Send one prompt to this endpoint. Load-on-request endpoints may load the model.")
         }
-        if let request = ClientWiringRequest.forServer(server) {
-            Button("Configure clients…") {
-                guard modelWorkflow.serversError == nil else { return }
-                appHost.handoffs.send(request, as: .wireClient)
-                inspectorScroll = .access
+        if WireEndpoint(server: server) != nil {
+            Button("Connect app…") {
+                clientSetupServer = server
             }
             .buttonStyle(.bordered).controlSize(.small)
             .disabled(modelWorkflow.serversError != nil)
             .accessibilityIdentifier("run-configure-clients-\(server.port ?? 0)")
-            .accessibilityLabel("Configure clients for \(name) on port \(server.port ?? 0)")
-            .help("Select this endpoint in Clients. Preview and confirm before changing client configuration.")
+            .accessibilityLabel("Connect an app to \(name) on port \(server.port ?? 0)")
         }
     }
 
@@ -1582,7 +1602,8 @@ struct ServeView: View {
                 Button("Show in Library") { revealModel(slot.modelPath) }
             }
             Divider()
-            Button("Remove…", role: .destructive) { prepare(slot: slot, remove: true) }
+            Button("Remove server…", role: .destructive) { reviewServerRemoval(slot) }
+                .disabled(endpoint.isChanging)
                 .help("Remove this endpoint. Model files stay in Library.")
         }
     }
@@ -1803,12 +1824,18 @@ struct ServeView: View {
         action = changes.review(slot: slot, remove: remove)
     }
 
+    private func reviewServerRemoval(_ slot: EndpointSlot) {
+        guard !endpoint.isChanging else { return }
+        actionError = nil
+        prepare(slot: slot, remove: true)
+    }
+
     private func confirmation(_ pending: EndpointChangeReview) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-            Text(pending.remove ? "Remove endpoint?" : pending.slot == nil ? "Add this endpoint?" : pending.swapTo != nil ? "Change this endpoint's model?" : "Start this endpoint?")
+            Text(pending.remove ? "Remove server?" : pending.slot == nil ? "Add this endpoint?" : pending.swapTo != nil ? "Change this endpoint's model?" : "Start this endpoint?")
                 .font(WorkbenchTypography.cardTitle)
             Text(pending.model?.displayName ?? pending.slot?.modelPath ?? "Model").textSelection(.enabled)
-            Text(verbatim: pending.remove ? "Its endpoint will stop. Model files stay in Library."
+            Text(verbatim: pending.remove ? "Remove the saved server on port \(pending.port). Workbench tries to stop the endpoint if it is running. Model files stay in Library."
                  : "Other apps can connect to http://127.0.0.1:\(pending.port)/v1.")
             if !pending.remove && pending.slot == nil {
                 Text(verbatim: "\(pending.role.map { "Role: \($0.title). " } ?? "")\(pending.loadOnRequest ? (pending.keepLoaded ? "Loads on request and stays loaded." : "Loads on request and releases weights after each request.") : "Always loaded.")")
@@ -1831,9 +1858,15 @@ struct ServeView: View {
             HStack {
                 Button("Cancel") { action = nil }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Button(pending.remove ? "Remove endpoint" : pending.swapTo != nil ? (pending.unverified ? "Change to unverified model" : "Change model") : pending.slot != nil ? "Start endpoint" : pending.unverified ? "Add unverified endpoint" : "Add endpoint") {
-                    Task { await apply(pending) }
-                }.buttonStyle(.workbenchPrimary).disabled(endpoint.isChanging)
+                if pending.remove {
+                    Button("Remove server", role: .destructive) { Task { await apply(pending) } }
+                        .disabled(endpoint.isChanging)
+                        .accessibilityIdentifier("serving-confirm-remove-server")
+                } else {
+                    Button(pending.swapTo != nil ? (pending.unverified ? "Change to unverified model" : "Change model") : pending.slot != nil ? "Start endpoint" : pending.unverified ? "Add unverified endpoint" : "Add endpoint") {
+                        Task { await apply(pending) }
+                    }.buttonStyle(.workbenchPrimary).disabled(endpoint.isChanging)
+                }
             }
         }.padding(WorkbenchSpacing.lg).frame(width: 460)
     }

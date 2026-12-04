@@ -36,6 +36,7 @@ struct LibraryRecentTasks: View {
         .frame(minWidth: 560, minHeight: 520)
         .task(id: selectedID) { if isRouteActive { await sessions.load(); await coordinator.refreshRecent() } }
         .task(id: "\(isRouteActive):\(coordinator.selectedTask?.id ?? ""):\(coordinator.selectedTask?.state.wireValue ?? "")") {
+            guard !coordinator.tracksLocalActivity else { return }
             guard isRouteActive, let task = coordinator.selectedTask, task.state.isActive else {
                 coordinator.stopPolling(owner: "recent-task-sheet")
                 return
