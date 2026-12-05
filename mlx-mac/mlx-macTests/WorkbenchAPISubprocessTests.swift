@@ -736,7 +736,7 @@ final class WorkbenchAPISubprocessTests: XCTestCase {
         let expected = ComparisonServerReceipt(port: 9997, pid: 131071, modelIdentity: "/Models/a", previewHash: "owned", startedAt: "original")
         let original: [String: Any] = ["port": 9997, "pid": 131071, "path": "/Models/a", "preview_hash": "owned", "started_at": "original"]
         let base: [String: Any] = ["port": 9997, "pid": 131071, "path": "/Models/a", "started_at": "original",
-            "receipt": receipt.path, "alive": true, "argv_match": true]
+            "receipt": receipt.path, "alive": true, "argv_match": true, "process_started_at": "original-birth"]
         for scenario in 0..<9 {
             var row = base, file = original
             if scenario == 1 { file["preview_hash"] = "different" }
@@ -760,6 +760,12 @@ final class WorkbenchAPISubprocessTests: XCTestCase {
                 XCTAssertFalse(expectFailure, "scenario \(scenario)")
             } catch { XCTAssertTrue(expectFailure, "scenario \(scenario): \(error)") }
             XCTAssertEqual(recorder.values.filter { $0.argv.contains("stop") }.count, [0, 4].contains(scenario) ? 1 : 0)
+            XCTAssertEqual(recorder.values.first?.timeout, 5)
+            if let stop = recorder.values.first(where: { $0.argv.contains("stop") }) {
+                XCTAssertEqual(stop.argv, ["serve", "stop", "--port", "9997", "--receipts-dir", root.path,
+                                           "--expected-pid", "131071", "--expected-start", "original-birth"])
+                XCTAssertEqual(stop.timeout, 14)
+            }
         }
     }
     func testCancelledInvocationDoesNotLaunchAndCleanupIgnoresTaskCancellation() async throws {

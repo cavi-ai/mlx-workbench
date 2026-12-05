@@ -102,7 +102,7 @@ From **Library**, **Select for Compare** opens the model's supported mode with t
 
 **Activity** also shows the active comparison's prompt set, mode and progress, with the same **Cancel comparison** or **Retry cleanup** action. **Open Compare** returns to its setup and recorded results. Unavailable saved comparison state appears there with its storage error; settled comparisons leave no empty card.
 
-Confirmed chat-server ownership is saved before warm-up or measured prompts. Unresolved cleanup survives restart and blocks new comparisons until explicit **Retry cleanup** checks the original server's receipt and process identity. Changed ownership is not stopped; an already-exited original needs no signal. The cleanup record clears only after a successful durable save. Unreadable comparison state blocks new runs, and failed ownership saves stop before inference.
+Confirmed chat-server ownership is saved before warm-up or measured prompts. If a run is interrupted, the toolbar shows **Comparison cleanup needed** and opens Compare at the recovery action. Compare restores the recorded model selections and prompts when available. New runs wait until **Retry cleanup** checks the original server's receipt and process identity. Changed ownership is not stopped; an already-exited original needs no signal. The cleanup record clears only after a successful durable save. Unreadable comparison state blocks new runs, and failed ownership saves stop before inference.
 
 Cancelled runs and runs interrupted by an app restart remain explicit in history and do not supply completed-run recommendations, champions or winner promotion. An interrupted run with no recorded completion time keeps that time unavailable.
 

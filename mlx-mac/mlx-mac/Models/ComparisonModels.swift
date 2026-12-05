@@ -542,7 +542,7 @@ struct PromptSetDraft: Identifiable {
     }
 }
 
-/// Recorded inputs from a completed run, prepared for a new run. Model paths are
+/// Recorded inputs prepared for a new run. Model paths are
 /// retained for review; signatures, results and reviews are never carried forward.
 struct ComparisonRunSetup: Identifiable {
     let id: UUID
@@ -553,8 +553,9 @@ struct ComparisonRunSetup: Identifiable {
     private let useCase: UseCase?
     var draft: PromptSetDraft
 
-    init(run: ComparisonRun, outputStore: ComparisonOutputStore? = nil) throws {
-        guard run.state == .completed, let entries = run.promptEntries, !entries.isEmpty else {
+    init(run: ComparisonRun, outputStore: ComparisonOutputStore? = nil, recovering: Bool = false) throws {
+        let recoverable = recovering && run.state != .running
+        guard run.state == .completed || recoverable, let entries = run.promptEntries, !entries.isEmpty else {
             throw PromptSetDraft.InvalidDraft(message: "This run has no recorded setup to reuse.")
         }
         guard !run.variants.isEmpty, run.variants.count <= 4,

@@ -146,8 +146,10 @@ Activity estimates the percentage and time remaining while a current report
 shows generation in progress. Runs without step counters still show elapsed time.
 
 Workbench keeps **Start** unavailable while it knows a one-off run is
-starting or running. If a status check fails, Activity shows the last known
-state and offers **Retry inference status**. If startup discovery fails,
+starting or running. When status is slow or unavailable, Workbench also
+checks the engine's recent task records for a completed outcome. Activity
+keeps showing the last known state until it confirms the outcome. If a status
+check fails, use **Retry inference status** to check again. If startup discovery fails,
 the Activity toolbar's **Refresh** also retries discovery. A failed task
 shows the engine's recorded error. A successful task can open its verified result.
 

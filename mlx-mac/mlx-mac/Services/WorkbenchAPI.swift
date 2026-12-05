@@ -1202,7 +1202,11 @@ actor WorkbenchAPI {
     func recoverComparisonServer(_ expected: ComparisonServerReceipt,
         mayBeAlive: @Sendable (Int) -> Bool = WorkbenchAPI.processOrGroupMayBeAlive) async throws {
         guard expected.isValid else { throw WorkflowEvidenceError.invalid("Recorded comparison server ownership is invalid.") }
-        let data = try await raw(["serve", "status", "--receipts-dir", receiptDirectory])
+        let generation = engineGeneration
+        // A recovery check must not queue behind periodic fleet polling.
+        let data = try await raw(["serve", "status", "--receipts-dir", receiptDirectory],
+                                 timeout: 5, useWorker: false)
+        try requireEngineGeneration(generation)
         guard let rows = data["servers"] as? [[String: Any]], let servers = Self.servers(from: data), rows.count == servers.count,
               servers.allSatisfy({ ($0.pid ?? 0) > 0 && (1...65535).contains($0.port ?? 0) && $0.state != nil }) else {
             throw WorkflowEvidenceError.invalid("Server status is unavailable; comparison cleanup remains pending.")
@@ -1214,7 +1218,11 @@ actor WorkbenchAPI {
            server.receipt.map({ URL(fileURLWithPath: $0).standardizedFileURL == URL(fileURLWithPath: receiptDirectory)
                 .appendingPathComponent(".mlx-agent-receipts/serve/\(expected.port).json").standardizedFileURL }) == true,
            ServingProfile.matchesReceipt(server, previewHash: expected.previewHash, startedAt: expected.startedAt) {
-            do { _ = try await serveStop(port: expected.port); return }
+            var stop = ["serve", "stop", "--port", String(expected.port), "--receipts-dir", receiptDirectory,
+                        "--expected-pid", String(expected.pid)]
+            if let start = server.processStartedAt, !start.isEmpty { stop += ["--expected-start", start] }
+            // The engine gives Splash 20 seconds and other runtimes 10 seconds to stop.
+            do { _ = try await raw(stop, timeout: server.runtime == "splash" ? 24 : 14); return }
             catch {
                 // The stop may have removed its receipt before its reply was lost.
                 if !mayBeAlive(expected.pid) { return }

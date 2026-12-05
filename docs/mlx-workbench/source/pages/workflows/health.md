@@ -52,14 +52,26 @@ Doctor checks explicit client configuration files and Workbench’s receipt dire
 
 ## Activity recovery
 
-When Activity cannot read conversion, study, training, queue or server status,
-the error offers **Retry status** and **Open Health**. Retry reads only the affected source and refreshes its existing
+When Activity cannot read conversion, queue or server status, the error offers
+**Retry status** and **Open Health**. Activity also shows study and training
+status errors when it has a job to track. Open **Experiments** or **Training**
+to check setup and discovery for those workflows. Retry reads only the affected source and refreshes its existing
 records without resubmitting jobs. Normal conversion-completion reconciliation,
 including its fresh scan and verification gate, still applies. Repeated retries are disabled while
 the read is in progress. Health opens the existing engine and runtime checks;
 installation still requires its separate confirmation.
 
-Activity shows in-flight work and recent conversions first; older conversion, training and study records are available in their history sections. While Workbench runs, active conversions are checked every five seconds from any page. After a failed read, the last known state stays visible and checks continue every 20 seconds until one succeeds. Use **Refresh** in Activity to check at once.
+Activity shows active inference and the latest completed inference above older
+inference history. Choose **Open result** on a completed task to read its
+transcript, play or preview its output, or export the result for that task.
+Clicking a task in the toolbar opens its row in Activity.
+
+Activity also shows in-flight work and recent conversions. Older conversion,
+training and study records are available in their history sections. While
+Workbench runs, active conversions are checked every five seconds from any
+page. After a failed read, the last known state stays visible and checks
+continue every 20 seconds until one succeeds. Use **Refresh** in Activity to
+check at once.
 
 Previously loaded jobs remain visible when a status read fails. Those records
 may have changed since the last successful read. A successful retry replaces
