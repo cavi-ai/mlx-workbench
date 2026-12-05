@@ -553,8 +553,12 @@ final class InferenceTaskCoordinator: ObservableObject {
     private var recoveryError: String?
     private var activeInventoryHasMore = false
     private var historyRead: Task<Void, Never>?
+    private var historyPageRead: Task<TaskPage, Error>?
+    private var ledgerSettlementRead: Task<Void, Never>?
     private var statusReads: [String: Task<Void, Never>] = [:]
     private var localPollers: [String: Task<Void, Never>] = [:]
+    private var initialSettlementChecks: [String: Task<Void, Never>] = [:]
+    private var lastSettlementCheck: [String: ContinuousClock.Instant] = [:]
     private var nextStatusCheck: [String: ContinuousClock.Instant] = [:]
     private var consecutiveStatusFailures: [String: Int] = [:]
     private var lastTaskProgress: [String: TaskProgress] = [:]
@@ -583,6 +587,7 @@ final class InferenceTaskCoordinator: ObservableObject {
     deinit {
         pollingTask?.cancel()
         for poller in localPollers.values { poller.cancel() }
+        for check in initialSettlementChecks.values { check.cancel() }
     }
 
     var tracksLocalActivity: Bool { clearsUncertainStartOnRefresh }
@@ -662,15 +667,14 @@ final class InferenceTaskCoordinator: ObservableObject {
 
     func refreshRecent() async {
         if let historyRead { await historyRead.value; return }
-        let api = self.api
         let revision = recordRevision
         let uncertainSubmission = activity.submission.flatMap { $0.outcomeUnknown ? $0 : nil }
         if uncertainSubmission != nil { reviewedUncoveredSubmissionID = nil }
         let read = Task { [weak self] in
+            guard let self else { return }
             var history: TaskPage?
             do {
-                let page = try await api.taskList(limit: 100)
-                guard let self else { return }
+                let page = try await self.readRecentTaskPage()
                 history = page
                 let wasActive = self.selectedTask?.state.isActive == true
                 self.applyHistory(page, since: revision)
@@ -678,8 +682,7 @@ final class InferenceTaskCoordinator: ObservableObject {
                 if wasActive, let selected = self.selectedTask, selected.state == .succeeded {
                     await self.inspectSelected(id: selected.id)
                 }
-            } catch { self?.historyError = AppHost.render(error) }
-            guard let self else { return }
+            } catch { self.historyError = AppHost.render(error) }
             if self.tracksLocalActivity, uncertainSubmission != nil || self.recoveryError != nil || self.activeInventoryHasMore {
                 await self.beginActiveTaskRecovery()?.value
                 if self.recoveryError == nil, let uncertainSubmission,
@@ -696,6 +699,15 @@ final class InferenceTaskCoordinator: ObservableObject {
         }
         historyRead = read
         await read.value
+    }
+
+    private func readRecentTaskPage() async throws -> TaskPage {
+        if let historyPageRead { return try await historyPageRead.value }
+        let api = self.api
+        let read = Task { try await api.taskList(limit: 100) }
+        historyPageRead = read
+        defer { historyPageRead = nil }
+        return try await read.value
     }
 
     private static func history(_ page: TaskPage, covers submissionDate: Date) -> Bool {
@@ -881,6 +893,8 @@ final class InferenceTaskCoordinator: ObservableObject {
         let revision = recordRevisions[id]
         let known = knownRecord(id)
         let read = Task { [weak self] in
+            var readFailed = false
+            var readSuccess = false
             do {
                 let record = try await api.taskStatus(id: id)
                 guard let self else { return }
@@ -890,9 +904,11 @@ final class InferenceTaskCoordinator: ObservableObject {
                     self.statusReadErrors[id] = nil
                     self.consecutiveStatusFailures[id] = nil
                     self.remember(record)
+                    readSuccess = record.state == .succeeded
                 }
             } catch {
                 if let self, self.recordRevisions[id] == revision {
+                    readFailed = true
                     self.statusReadErrors[id] = AppHost.render(error)
                     if self.localPollers[id] != nil {
                         self.consecutiveStatusFailures[id] = min((self.consecutiveStatusFailures[id] ?? 0) + 1, 4)
@@ -900,10 +916,11 @@ final class InferenceTaskCoordinator: ObservableObject {
                 }
             }
             guard let self else { return }
-            self.statusReads[id] = nil
             self.scheduleNextStatusCheck(id: id)
             self.publishActivityStatusError()
-            if self.selectedTaskID == id, self.selectedTask?.state == .succeeded, self.selectedResult == nil {
+            if readFailed { await self.reconcileLocalTaskLedger(for: id) }
+            self.statusReads[id] = nil
+            if readSuccess, self.selectedTaskID == id, self.selectedTask?.state == .succeeded, self.selectedResult == nil {
                 await self.inspectSelected(id: id)
             }
         }
@@ -1240,11 +1257,47 @@ final class InferenceTaskCoordinator: ObservableObject {
         }
     }
 
+    private func canReconcileLocalReceipt(_ record: TaskRecord, includeRunning: Bool = false) -> Bool {
+        guard tracksLocalActivity, record.isSupported,
+              let current = knownRecord(record.id), current.state.isActive, record.schema == current.schema,
+              (try? validateRecord(record, for: current.id, known: current)) != nil else { return false }
+        if record.state.isActive { return includeRunning && current.state == .starting && record.state == .running }
+        return record.completedAt?.isEmpty == false
+    }
+
+    private func reconcileLocalTaskLedger(for id: String, initial: Bool = false) async {
+        guard tracksLocalActivity, knownRecord(id)?.state.isActive == true else { return }
+        if let ledgerSettlementRead { await ledgerSettlementRead.value; return }
+        let now = clock.now
+        // Let the initial check follow an earlier failure without adding a second recurring poller.
+        let minimumInterval = initial ? min(pollInterval, .seconds(1)) : .seconds(15)
+        if let previous = lastSettlementCheck[id], previous.duration(to: now) < minimumInterval { return }
+        for record in activity.records where record.state.isActive { lastSettlementCheck[record.id] = now }
+        let read = Task { [weak self] in
+            guard let self else { return }
+            guard let page = try? await self.readRecentTaskPage() else {
+                self.ledgerSettlementRead = nil
+                return
+            }
+            var selectedSettlementID: String?
+            for record in page.tasks where self.canReconcileLocalReceipt(record, includeRunning: true) {
+                self.remember(record, fromHistory: true)
+                if self.selectedTaskID == record.id, record.state == .succeeded { selectedSettlementID = record.id }
+            }
+            self.ledgerSettlementRead = nil
+            if let selectedSettlementID { await self.inspectSelected(id: selectedSettlementID) }
+        }
+        ledgerSettlementRead = read
+        await read.value
+    }
+
     private func applyHistory(_ page: TaskPage, since revision: UInt64) {
         var listed: Set<String> = []
         var rows: [TaskRecord] = []
         for record in page.tasks where Self.isCanonicalID(record.id) && listed.insert(record.id).inserted {
-            if (recordRevisions[record.id] ?? 0) <= revision {
+            // The engine never transitions a terminal receipt. A matching terminal row may settle
+            // a record even if a status reply advanced its active state during this read.
+            if (recordRevisions[record.id] ?? 0) <= revision || canReconcileLocalReceipt(record) {
                 rows.append(remember(record, fromHistory: true, updateRecent: false) ?? record)
             } else if let known = knownRecord(record.id) {
                 rows.append(known)
@@ -1281,6 +1334,7 @@ final class InferenceTaskCoordinator: ObservableObject {
             if !record.state.isActive {
                 let lastProgress = lastTaskProgress.removeValue(forKey: record.id) ?? previous?.progress
                 record.progress = record.progress ?? lastProgress
+                if record.state.isSupported, statusReadErrors[record.id] != nil { statusReadErrors[record.id] = nil }
             }
         }
         if previous != record {
@@ -1326,6 +1380,8 @@ final class InferenceTaskCoordinator: ObservableObject {
         let id = record.id
         guard record.state.isActive else {
             localPollers.removeValue(forKey: id)?.cancel()
+            initialSettlementChecks.removeValue(forKey: id)?.cancel()
+            lastSettlementCheck[id] = nil
             nextStatusCheck[id] = nil
             consecutiveStatusFailures[id] = nil
             publishActivityStatusError()
@@ -1340,6 +1396,17 @@ final class InferenceTaskCoordinator: ObservableObject {
                 guard let self, !Task.isCancelled, let next = self.nextStatusCheck[id] else { return }
                 if next <= self.clock.now { await self.refresh(id: id) }
             }
+        }
+        // One independent check covers short jobs while their first status read is still pending.
+        // Long-running jobs continue on the ordinary status cadence.
+        let delay = min(pollInterval * 2, .seconds(4))
+        initialSettlementChecks[id] = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self else { return }
+            self.initialSettlementChecks[id] = nil
+            guard !Task.isCancelled, self.knownRecord(id)?.state == .starting || self.statusReadErrors[id] != nil
+                    || self.statusReads[id] != nil else { return }
+            await self.reconcileLocalTaskLedger(for: id, initial: true)
         }
     }
 

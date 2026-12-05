@@ -3,6 +3,10 @@ import SwiftUI
 // MARK: - Inference
 
 struct ActivityInferenceSection: View {
+    private struct ResultSelection: Identifiable {
+        let id: String
+    }
+
     private struct Reveal: Equatable {
         enum Location: Equatable { case active, recent, missing }
         let request: ActivityInferenceRequest
@@ -27,6 +31,7 @@ struct ActivityInferenceSection: View {
     @Environment(\.isRouteActive) private var isRouteActive
     @State private var focusedRequest: ActivityInferenceRequest?
     @State private var showsRecent = false
+    @State private var resultSelection: ResultSelection?
     @AccessibilityFocusState private var accessibleRow: ActivityInferenceID?
 
     init(appHost: AppHost, scroll: ScrollViewProxy, onRouteSelection: @escaping (AppRoute) -> Void) {
@@ -42,11 +47,17 @@ struct ActivityInferenceSection: View {
         let rows = ActivityInferenceRows(tasks: tasks, activePrompt: endpointTest.activeActivity, recentPrompts: endpointTest.recentActivity)
         let request = isRouteActive ? appHost.handoffs[.revealInference] ?? focusedRequest : nil
         let reveal = request.map { Reveal(request: $0, acceptedTaskIDs: tasks.acceptedTaskIDs, rows: rows) }
-        let recent = recentRows(rows.recent, focused: reveal?.target)
+        let recent = rows.presentedRecent(focused: reveal?.target, resumable: endpointTest.detachedActivityID.map(ActivityInferenceID.prompt))
 
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-            if !rows.active.isEmpty || !recent.isEmpty || reveal != nil || tasks.statusError != nil || tasks.recoveryCoverageNote != nil {
+            if !rows.active.isEmpty || recent.featured != nil || reveal != nil || tasks.statusError != nil || tasks.recoveryCoverageNote != nil {
                 SectionTitle(text: "Inference")
+                ForEach(rows.active) { row in
+                    card(row, reveal: reveal?.target == row.id ? reveal : nil)
+                }
+                if let row = recent.featured {
+                    card(row, reveal: reveal?.target == row.id ? reveal : nil)
+                }
                 if reveal?.location == .missing {
                     InlineMessage(kind: .warning, text: "This inference is no longer available in Activity.")
                 }
@@ -63,13 +74,10 @@ struct ActivityInferenceSection: View {
                     }
                     .disabled(inference.recoveringActiveTasks)
                 }
-                ForEach(rows.active) { row in
-                    card(row, reveal: reveal?.target == row.id ? reveal : nil)
-                }
-                if !recent.isEmpty {
+                if !recent.history.isEmpty {
                     DisclosureGroup("Recent inference", isExpanded: $showsRecent) {
                         VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                            ForEach(recent) { row in
+                            ForEach(recent.history) { row in
                                 card(row, reveal: reveal?.target == row.id ? reveal : nil)
                             }
                         }
@@ -79,13 +87,18 @@ struct ActivityInferenceSection: View {
             }
         }
         .id("activity-inference")
+        .sheet(item: $resultSelection) { selection in
+            ActivityInferenceResultSheet(inference: inference, taskID: selection.id)
+        }
         .onChange(of: isRouteActive) { _, active in
-            if !active { focusedRequest = nil }
+            if !active {
+                focusedRequest = nil
+                resultSelection = nil
+            }
         }
         .task(id: reveal) {
             guard let reveal else { return }
             focusedRequest = reveal.request
-            if reveal.location == .recent { showsRecent = true }
             guard reveal.location == .missing else { return }
             await Task.yield()
             guard !Task.isCancelled else { return }
@@ -94,32 +107,50 @@ struct ActivityInferenceSection: View {
         }
     }
 
-    private func recentRows(_ rows: [ActivityInferenceRow], focused: ActivityInferenceID?) -> [ActivityInferenceRow] {
-        let included = Set(rows.prefix(8).map(\.id))
-        let resumable = endpointTest.detachedActivityID.map(ActivityInferenceID.prompt)
-        return rows.filter { included.contains($0.id) || $0.id == focused || $0.id == resumable }
-    }
-
     private func card(_ row: ActivityInferenceRow, reveal: Reveal?) -> some View {
         ActivityInferenceCard(row: row, focused: reveal != nil, isRouteActive: isRouteActive,
                              resumable: endpointTest.detachedActivityID.map(ActivityInferenceID.prompt) == row.id,
-                             onCancel: endpointTest.cancelActivity) { id in
-            appHost.handoffs.send(EndpointTestResumeRequest(activityID: id), as: .reopenPromptTest)
-            onRouteSelection(.run)
-        }
+                             onCancel: endpointTest.cancelActivity,
+                             onResume: { id in
+                                 appHost.handoffs.send(EndpointTestResumeRequest(activityID: id), as: .reopenPromptTest)
+                                 onRouteSelection(.run)
+                             },
+                             onOpenResult: { resultSelection = ResultSelection(id: $0) })
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(row.id.accessibilityID)
         .accessibilityFocused($accessibleRow, equals: row.id)
         .id(row.id)
         .task(id: reveal) {
             guard let reveal else { return }
-            // A recent row starts this task once its disclosure has mounted it.
             await Task.yield()
             guard !Task.isCancelled else { return }
             scroll.scrollTo(row.id, anchor: .top)
             accessibleRow = row.id
             appHost.handoffs.finish(reveal.request, as: .revealInference)
         }
+    }
+}
+
+private struct ActivityInferenceResultSheet: View {
+    let inference: InferenceTaskCoordinator
+    let taskID: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+            HStack {
+                Text("Inference result").font(WorkbenchTypography.pageTitle)
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            ScrollView {
+                RecentTaskList(coordinator: inference, resultTaskID: taskID)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(WorkbenchSpacing.lg)
+        .frame(minWidth: 560, idealWidth: 680, minHeight: 300, idealHeight: 480)
+        .accessibilityIdentifier("activity-inference-result")
     }
 }
 
@@ -130,6 +161,7 @@ private struct ActivityInferenceCard: View {
     let resumable: Bool
     let onCancel: (UUID) -> Void
     let onResume: (UUID) -> Void
+    let onOpenResult: (String) -> Void
     @Environment(\.scenePhase) private var scenePhase
 
     private var statusColor: Color {
@@ -170,6 +202,12 @@ private struct ActivityInferenceCard: View {
                 if let message = row.message {
                     Text(message).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+                if let id = row.resultTaskID {
+                    Button("Open result") { onOpenResult(id) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("activity-open-result-\(id)")
                 }
                 if case .prompt(let id) = row.id, resumable || row.canCancelPrompt {
                     HStack(spacing: WorkbenchSpacing.sm) {

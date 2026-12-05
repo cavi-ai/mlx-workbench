@@ -95,6 +95,11 @@ struct QuantView: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
+                    if comparison.cleanupPending {
+                        ComparisonProgressControls(message: comparison.progressMessage ?? "Comparison cleanup needed",
+                            isCancelling: comparison.isCancelling, cleanupPending: true,
+                            onCancel: comparison.cancel, onRetry: comparison.retryCleanup)
+                    }
                     if shownRun == nil {
                         HStack {
                             Spacer()
@@ -221,10 +226,13 @@ struct QuantView: View {
         .onChange(of: comparison.activeRunID) { _, newValue in
             if let newValue { selectedRunID = newValue }
         }
+        .onChange(of: comparison.recoveredSetupRunID, initial: true) { _, id in
+            if let id, let run = comparison.runs.first(where: { $0.id == id }) { restoreInterruptedSetup(run) }
+        }
         .disabled(comparison.isLoadingHistory)
         .task(id: comparison.isLoadingHistory) {
             guard !comparison.isLoadingHistory, !Task.isCancelled else { return }
-            if !initializedSuggestions,
+            if comparison.recoveredSetupRunID == nil, !initializedSuggestions,
                let restored = ComparePresentation.restoredPromptSetID(runs: comparison.runs, mode: mode, promptSets: modePromptSets) {
                 selectedPromptSetID = restored
             }
@@ -562,7 +570,7 @@ struct QuantView: View {
                 Text("To compare runtimes, select the same model in another lane and choose Splash for one of them.")
                     .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
             }
-            if comparison.activeRunID != nil {
+            if comparison.activeRunID != nil && !comparison.cleanupPending {
                 ComparisonProgressControls(message: comparison.progressMessage ?? "Measuring…",
                     isCancelling: comparison.isCancelling, cleanupPending: comparison.cleanupPending,
                     onCancel: comparison.cancel, onRetry: comparison.retryCleanup)
@@ -1196,6 +1204,29 @@ struct QuantView: View {
 
     private func applyReusedSetup(_ setup: ComparisonRunSetup, _ promptSet: PromptSet) -> String? {
         guard comparison.activeRunID == nil else { return "Wait for the current comparison to finish." }
+        loadRecordedSetup(setup, promptSet)
+        pendingReuseSetup = nil
+        return nil
+    }
+
+    private func restoreInterruptedSetup(_ run: ComparisonRun) {
+        selectedRunID = run.id
+        do {
+            let setup = try ComparisonRunSetup(run: run, outputStore: comparison.outputStore, recovering: true)
+            let snapshot = try setup.draft.promptSet()
+            let stored = comparison.promptSets.first {
+                $0.id == run.promptSetID && $0.effectiveMode == run.effectiveMode && $0.prompts == snapshot.prompts
+            }
+            if let lanes = setup.laneConfigurations {
+                slotIDs = lanes.map(\.id) + (lanes.count..<ComparePresentation.maxSlots).map { _ in UUID().uuidString }
+            }
+            loadRecordedSetup(setup, stored ?? snapshot)
+            if stored != nil { reusedPromptSet = nil }
+            settingsSearchGoal = run.settingsSearchGoal
+        } catch { reuseError = "The interrupted comparison setup could not be restored. \(AppHost.render(error))" }
+    }
+
+    private func loadRecordedSetup(_ setup: ComparisonRunSetup, _ promptSet: PromptSet) {
         strataSettings = [:]
         laneSources = [:]
         laneRuntimes = [:]
@@ -1209,8 +1240,6 @@ struct QuantView: View {
             }
         }
         useRecordedSetup(mode: setup.draft.mode, paths: setup.modelPaths, name: setup.sourceName, promptSet: promptSet)
-        pendingReuseSetup = nil
-        return nil
     }
 
     private func useRecordedSetup(mode: ComparisonMode, paths: [String], name: String, promptSet: PromptSet) {

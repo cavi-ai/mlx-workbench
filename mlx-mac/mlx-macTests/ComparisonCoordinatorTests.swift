@@ -340,6 +340,7 @@ final class ComparisonCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinator.activeRunID, run.id)
         XCTAssertTrue(coordinator.cleanupPending)
         XCTAssertEqual(coordinator.runs.first?.state, .interrupted)
+        XCTAssertEqual(coordinator.recoveredSetupRunID, run.id)
         XCTAssertEqual(try store.load().first?.pendingServerCleanup, run.pendingServerCleanup)
     }
 
@@ -1621,12 +1622,19 @@ final class ComparisonCoordinatorTests: XCTestCase {
         let store = JSONStore<ComparisonRun>(fileURL: url)
         let measured = VariantResult(modelPath: "/Models/a", modelSignature: "a", samples: [Self.sample(tps: 10)],
             aggregateTokensPerSecond: 10, aggregateTTFTSeconds: 1, error: nil)
-        try store.upsert(makeRun(results: [measured], state: .running), id: \.id)
+        var saved = makeRun(results: [measured], state: .running)
+        let lane = ComparisonLaneConfiguration(id: "lane-a", modelPath: "/Models/a", modelSignature: "a", runtime: "mlx_lm")
+        saved.laneConfigurations = [lane]
+        try store.upsert(saved, id: \.id)
 
         let coordinator = makeCoordinator(runStoreURL: url)
 
         XCTAssertEqual(coordinator.runs.first?.state, .interrupted)
         XCTAssertNil(coordinator.runs.first?.finishedAt)
+        let interrupted = try XCTUnwrap(coordinator.runs.first(where: { $0.id == coordinator.recoveredSetupRunID }))
+        let setup = try ComparisonRunSetup(run: interrupted, recovering: true)
+        XCTAssertEqual(setup.laneConfigurations, [lane])
+        XCTAssertEqual(try setup.draft.promptSet().prompts, saved.promptEntries)
         XCTAssertEqual(coordinator.runs.first?.results, [measured])
         XCTAssertTrue(coordinator.aggregateBenchmarks().isEmpty)
         XCTAssertEqual(try store.load().first?.state, .interrupted)

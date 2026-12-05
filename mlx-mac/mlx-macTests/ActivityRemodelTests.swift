@@ -139,6 +139,47 @@ final class ActivityRemodelTests: XCTestCase {
         XCTAssertEqual(ActivityInferenceID.prompt(submitted).resolved(using: [submitted: "exact-receipt"]), .prompt(submitted))
     }
 
+    func testActivitySurfacesLatestResultAndKeepsAnOlderRequestedTaskVisible() throws {
+        let completed = try (1...10).map { try speechReceipt(second: $0, state: "succeeded", hasResult: true) }
+        let failed = try speechReceipt(second: 11, state: "failed", hasResult: false)
+        let active = try speechReceipt(second: 12, state: "running", hasResult: false)
+        var prompt = EndpointTestActivity(model: "org/model", port: 8333, startedAt: Fixture.stamp)
+        prompt.state = .completed("Completed")
+        prompt.endedAt = Fixture.stamp
+        let rows = ActivityInferenceRows(tasks: InferenceTaskActivitySnapshot(records: completed + [active]),
+                                         activePrompt: nil, recentPrompts: [prompt])
+        XCTAssertEqual(rows.active.map(\.id), [.task(active.id)])
+        let initial = rows.presentedRecent(focused: nil, resumable: .prompt(prompt.id))
+        XCTAssertEqual(initial.featured?.resultTaskID, completed.last?.id)
+        XCTAssertFalse(initial.history.contains { $0.id == initial.featured?.id })
+        XCTAssertTrue(initial.history.contains { $0.id == .prompt(prompt.id) })
+
+        let afterFailure = ActivityInferenceRows(tasks: InferenceTaskActivitySnapshot(records: completed + [failed, active]),
+                                                 activePrompt: nil, recentPrompts: [prompt])
+        let latest = afterFailure.presentedRecent(focused: nil, resumable: nil)
+        XCTAssertEqual(latest.featured?.id, .task(failed.id))
+        XCTAssertNil(latest.featured?.resultTaskID)
+        XCTAssertTrue(latest.history.contains { $0.resultTaskID == completed.last?.id })
+
+        let first = try XCTUnwrap(completed.first)
+        let focused = rows.presentedRecent(focused: .task(first.id), resumable: nil)
+        XCTAssertEqual(focused.featured?.resultTaskID, first.id)
+        XCTAssertFalse(focused.history.contains { $0.id == .task(first.id) })
+        XCTAssertTrue(focused.history.contains { $0.resultTaskID == completed.last?.id })
+    }
+
+    private func speechReceipt(second: Int, state: String, hasResult: Bool) throws -> TaskRecord {
+        let id = String(format: "00000000-0000-0000-0000-%012d", second)
+        let timestamp = String(format: "2026-12-05T04:00:%02dZ", second)
+        let result = hasResult ? #"{"path":"result.json","sha256":"digest","bytes":0}"# : "null"
+        let source = """
+        {"schema":"task-run/2","id":"\(id)","kind":"transcribe","state":"\(state)","model_path":"/models/speech",
+         "created_at":"\(timestamp)","completed_at":"\(timestamp)","cancel_requested":false,"identity":{},
+         "request":{"path":"request.json","sha256":"digest","bytes":0},"result":\(result),"execution_unresolved":false}
+        """
+        return try JSONDecoder().decode(TaskRecord.self, from: Data(source.utf8))
+    }
+
     func testAnUnavailableTaskDoesNotHideAnotherTasksMeasuredProgress() async throws {
         let stale = try await taskWithProgress(phase: "generating", completedSteps: 8, elapsed: 4)
         let healthyID = "774156d5-5ad0-4af4-a21f-a49a4d69e38a"
@@ -201,10 +242,12 @@ final class ActivityRemodelTests: XCTestCase {
         let job = TrainingJob(receipt: "train", repo: "org/model", out: "/adapter", pid: 42,
             state: "running", logPath: nil, adapterIdentity: nil)
         var state = ActivityTrainingState()
+        state.failed("Training status unavailable")
+        XCTAssertNil(ActivityJobPriority.statusError(state.error, hasKnownWork: !state.jobs.isEmpty))
         state.received([job])
         state.failed("Training status unavailable")
         XCTAssertEqual(state.jobs.map(\.receipt), [job.receipt])
-        XCTAssertEqual(state.error, "Training status unavailable")
+        XCTAssertEqual(ActivityJobPriority.statusError(state.error, hasKnownWork: !state.jobs.isEmpty), "Training status unavailable")
         state.received([])
         XCTAssertTrue(state.jobs.isEmpty)
         XCTAssertNil(state.error)

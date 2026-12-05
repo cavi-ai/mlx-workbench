@@ -206,8 +206,10 @@ struct JobsView: View {
         let studyJobs = lab.snapshot.queue ?? []
         let currentStudies = studyJobs.filter { ActivityJobPriority.study($0, runningJobID: lab.runningJobID) }
         let earlierStudies = studyJobs.filter { !ActivityJobPriority.study($0, runningJobID: lab.runningJobID) }
+        let studyError = ActivityJobPriority.statusError(lab.error, hasKnownWork: lab.runningJobID != nil || !studyJobs.isEmpty)
         let currentTraining = trainingState.jobs.filter(ActivityJobPriority.training)
         let earlierTraining = trainingState.jobs.filter { !ActivityJobPriority.training($0) }
+        let trainingError = ActivityJobPriority.statusError(trainingState.error, hasKnownWork: !trainingState.jobs.isEmpty)
         GeometryReader { viewport in
             ScrollViewReader { scroll in
                 ScrollView {
@@ -217,11 +219,11 @@ struct JobsView: View {
                         ErrorBanner(text: modelWorkflow.persistenceError)
                         ActivityComparisonSection(comparison: appHost.comparison) { onRouteSelection(.compare) }
                         if !page.inFlight.isEmpty { rowSection("In flight", rows: page.inFlight) }
-                        ActivityStudySection(lab: lab, jobs: currentStudies, error: lab.error,
-                            isWorking: lab.runningJobID != nil, isRefreshing: isRefreshing,
+                        ActivityStudySection(lab: lab, jobs: currentStudies, error: studyError,
+                            isWorking: lab.runningJobID != nil, isRefreshing: lab.isRefreshing,
                             onRetry: retryStudies, onHealth: openHealth, onOpen: { onRouteSelection(.studies) })
-                        ActivityTrainingSection(jobs: currentTraining, error: trainingState.error,
-                            isRefreshing: isRefreshing, onRetry: retryTraining, onHealth: openHealth,
+                        ActivityTrainingSection(jobs: currentTraining, error: trainingError,
+                            isRefreshing: trainingRefreshing, onRetry: retryTraining, onHealth: openHealth,
                             onOpen: { onRouteSelection(.training) },
                             onViewLog: { selectedLog = LogSelection(id: $0, path: $0) }, onCancel: cancelTraining)
                         if !recent.isEmpty { rowSection("Recent conversions", rows: recent) }
@@ -527,6 +529,13 @@ struct JobsView: View {
         await modelWorkflow.refreshServers()
     }
 
+    private func refreshKnownStudies() async {
+        let database = lab.store.appendingPathComponent("experiments.sqlite3")
+        guard lab.runningJobID != nil || lab.snapshot.queue?.isEmpty == false
+            || FileManager.default.fileExists(atPath: database.path) else { return }
+        await lab.refresh()
+    }
+
     private func refreshTraining() async {
         guard !trainingRefreshing else { return }
         trainingRefreshing = true
@@ -568,7 +577,7 @@ struct JobsView: View {
         isRefreshing = true
         defer { isRefreshing = false }
         async let inference: Void = appHost.inferenceTasks.refreshRecent()
-        async let studies: Void = appHost.lab.refresh()
+        async let studies: Void = refreshKnownStudies()
         async let training: Void = refreshTraining()
         async let queue: Void = refreshQueue()
         async let conversion: Void = refreshConversion()

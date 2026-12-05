@@ -263,11 +263,13 @@ struct ContentView: View {
                 workflow: workflow, history: modelWorkflow.history,
                 statusUnavailable: appHost.conversionStatusError != nil,
                 unacknowledgedFailure: unacknowledged, verifying: verification.activeModelPath != nil,
-                comparing: comparison.activeRunID != nil, reading: modelWorkflow.isLoadingHistory,
+                comparing: comparison.activeRunID != nil, cleanupPending: comparison.cleanupPending,
+                retryingCleanup: comparison.cleanupPending && comparison.isCancelling, reading: modelWorkflow.isLoadingHistory,
                 saving: modelWorkflow.isSavingHistory), selected: selectedRoute == .activity,
-                compact: viewport.width < 920) { target in
+                compact: viewport.width < 920) { target, route in
                 if let target { appHost.handoffs.send(ActivityInferenceRequest(target: target), as: .revealInference) }
-                navigate(to: .activity)
+                if route == .compare { appHost.compareHostedModels = false }
+                navigate(to: route)
             }
         }
     }
@@ -278,14 +280,18 @@ struct ActivityToolbarStatus: Equatable {
 
     let kind: Kind
     let detail: String?
+    let destination: AppRoute
 
     init(workflow: ConversionWorkflow, history: [ConversionWorkflow], statusUnavailable: Bool = false,
          unacknowledgedFailure: Bool = false, verifying: Bool = false, comparing: Bool = false,
-         reading: Bool = false, saving: Bool = false) {
+         cleanupPending: Bool = false, retryingCleanup: Bool = false, reading: Bool = false, saving: Bool = false) {
         let earlier = history.lazy.filter { $0.id != workflow.id }
         let converting = workflow.state == .running || earlier.contains { $0.state == .running }
         let queued = earlier.reduce(workflow.state == .queued ? 1 : 0) { $0 + ($1.state == .queued ? 1 : 0) }
-        if statusUnavailable && (converting || queued > 0) {
+        if cleanupPending {
+            self.init(retryingCleanup ? .working : .attention,
+                      retryingCleanup ? "Cleaning up comparison" : "Comparison cleanup needed", destination: .compare)
+        } else if statusUnavailable && (converting || queued > 0) {
             self.init(.attention, "Status unavailable")
         } else if unacknowledgedFailure {
             self.init(.attention, workflow.state == .verificationFailed ? "Verification failed" : "Conversion failed")
@@ -304,9 +310,10 @@ struct ActivityToolbarStatus: Equatable {
         }
     }
 
-    private init(_ kind: Kind, _ detail: String?) {
+    private init(_ kind: Kind, _ detail: String?, destination: AppRoute = .activity) {
         self.kind = kind
         self.detail = detail
+        self.destination = destination
     }
 
     var symbol: String {
@@ -324,11 +331,13 @@ private struct ActivityToolbarItem: View {
     let status: ActivityToolbarStatus
     let selected: Bool
     let compact: Bool
-    let action: (ActivityInferenceID?) -> Void
+    let action: (ActivityInferenceID?, AppRoute) -> Void
 
     var body: some View {
         let active = ActivityInferenceRows.current(tasks: inference.activity, activePrompt: endpointTest.activeActivity).first
-        ActivityToolbarButton(status: status, selected: selected, compact: compact, inference: active) { action(active?.id) }
+        ActivityToolbarButton(status: status, selected: selected, compact: compact, inference: active) {
+            action(active?.id, active == nil ? status.destination : .activity)
+        }
     }
 }
 
@@ -383,10 +392,10 @@ struct ActivityToolbarButton: View {
                             .foregroundStyle(WorkbenchColor.warning)
                             .accessibilityHidden(true)
                     }
-                } else if !compact {
-                    Text("Activity").font(WorkbenchTypography.metadata.weight(.semibold))
+                } else if !compact || status.destination == .compare {
+                    if !compact { Text("Activity").font(WorkbenchTypography.metadata.weight(.semibold)) }
                     if let detail = status.detail {
-                        Divider().frame(height: 12)
+                        if !compact { Divider().frame(height: 12) }
                         Text(detail).font(WorkbenchTypography.metadata).foregroundStyle(tint)
                     }
                 }
@@ -401,7 +410,7 @@ struct ActivityToolbarButton: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Activity")
         .accessibilityValue(summary ?? "Idle")
-        .accessibilityHint(inference == nil ? "Opens Activity" : "Shows this inference in Activity")
+        .accessibilityHint(inference != nil ? "Shows this inference in Activity" : status.destination == .compare ? "Opens Compare" : "Opens Activity")
         .accessibilityIdentifier("activity-toolbar-button")
         .help(summary.map { "Activity · " + $0 } ?? "Open Activity")
     }

@@ -72,6 +72,7 @@ struct ActivityInferenceRow: Identifiable, Equatable {
     let promptMetrics: EndpointTestMetrics?
     let port: Int?
     let canCancelPrompt: Bool
+    let resultTaskID: String?
     private let allowsRemainingEstimate: Bool
 
     init(submission: InferenceTaskSubmission) {
@@ -90,6 +91,7 @@ struct ActivityInferenceRow: Identifiable, Equatable {
         promptMetrics = nil
         port = nil
         canCancelPrompt = false
+        resultTaskID = nil
         allowsRemainingEstimate = false
     }
 
@@ -108,6 +110,7 @@ struct ActivityInferenceRow: Identifiable, Equatable {
         promptMetrics = nil
         port = nil
         canCancelPrompt = false
+        resultTaskID = task.state == .succeeded && task.result != nil && !task.executionUnresolved ? task.id : nil
 
         if self.statusUnavailable {
             status = "Status unconfirmed"
@@ -142,6 +145,7 @@ struct ActivityInferenceRow: Identifiable, Equatable {
         promptMetrics = prompt.metrics
         port = prompt.port
         canCancelPrompt = isActive && prompt.state != .cancelling
+        resultTaskID = nil
         allowsRemainingEstimate = false
 
         let phase: (String, Tone, String?) = switch prompt.state {
@@ -217,6 +221,15 @@ struct ActivityInferenceRows {
         if let submission = tasks.submission { current.append(ActivityInferenceRow(submission: submission)) }
         if let activePrompt { current.append(ActivityInferenceRow(prompt: activePrompt)) }
         return current.sorted { ($0.startedAt ?? .distantPast) > ($1.startedAt ?? .distantPast) }
+    }
+
+    func presentedRecent(focused: ActivityInferenceID?, resumable: ActivityInferenceID?) -> (
+        featured: ActivityInferenceRow?, history: [ActivityInferenceRow]
+    ) {
+        let featured = recent.first { $0.id == focused } ?? recent.first
+        let included = Set(recent.prefix(8).map(\.id))
+        let history = recent.filter { $0.id != featured?.id && (included.contains($0.id) || $0.id == resumable) }
+        return (featured, history)
     }
 }
 
@@ -418,6 +431,12 @@ enum ActivityJobPriority {
 
     static func training(_ job: TrainingJob) -> Bool {
         !["done", "cancelled"].contains(job.state)
+    }
+
+    /// Workspace setup and discovery errors belong to their own workflow
+    /// until Activity has a job whose status could be affected.
+    static func statusError(_ error: String?, hasKnownWork: Bool) -> String? {
+        hasKnownWork ? error : nil
     }
 }
 
