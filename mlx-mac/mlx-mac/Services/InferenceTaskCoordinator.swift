@@ -864,6 +864,7 @@ final class InferenceTaskCoordinator: ObservableObject {
     private func acceptStartedRecord(_ record: TaskRecord, submissionID: UUID, selectionAtStart: UUID) async {
         remember(record, acceptingSubmissionID: submissionID)
         if selectionRevision == selectionAtStart { beginSelection(id: record.id, record: knownRecord(record.id)) }
+        if tracksLocalActivity, record.state.isActive { scheduleInitialSettlementCheck(id: record.id) }
         if cancellationPending && record.state.isActive { await cancel(id: record.id) }
         else if record.state == .succeeded, selectedTaskID == record.id { await inspectSelected(id: record.id) }
     }
@@ -1265,13 +1266,32 @@ final class InferenceTaskCoordinator: ObservableObject {
         return record.completedAt?.isEmpty == false
     }
 
-    private func reconcileLocalTaskLedger(for id: String, initial: Bool = false) async {
+    private func scheduleInitialSettlementCheck(id: String) {
+        let delay = min(pollInterval * 2, .seconds(4))
+        let api = self.api
+        // Start the read independently of the window's rendering and the ordinary status poll.
+        initialSettlementChecks[id] = Task.detached(priority: .userInitiated) { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard !Task.isCancelled else { return }
+            let page = try? await api.taskList(limit: 100)
+            guard !Task.isCancelled else { return }
+            await self?.applyInitialSettlement(page, id: id)
+        }
+    }
+
+    private func applyInitialSettlement(_ page: TaskPage?, id: String) async {
+        initialSettlementChecks[id] = nil
+        guard let record = page?.tasks.first(where: { $0.id == id }),
+              canReconcileLocalReceipt(record, includeRunning: true) else { return }
+        remember(record, fromHistory: true)
+        if record.state == .succeeded, selectedTaskID == id { await inspectSelected(id: id) }
+    }
+
+    private func reconcileLocalTaskLedger(for id: String) async {
         guard tracksLocalActivity, knownRecord(id)?.state.isActive == true else { return }
         if let ledgerSettlementRead { await ledgerSettlementRead.value; return }
         let now = clock.now
-        // Let the initial check follow an earlier failure without adding a second recurring poller.
-        let minimumInterval = initial ? min(pollInterval, .seconds(1)) : .seconds(15)
-        if let previous = lastSettlementCheck[id], previous.duration(to: now) < minimumInterval { return }
+        if let previous = lastSettlementCheck[id], previous.duration(to: now) < .seconds(15) { return }
         for record in activity.records where record.state.isActive { lastSettlementCheck[record.id] = now }
         let read = Task { [weak self] in
             guard let self else { return }
@@ -1396,17 +1416,6 @@ final class InferenceTaskCoordinator: ObservableObject {
                 guard let self, !Task.isCancelled, let next = self.nextStatusCheck[id] else { return }
                 if next <= self.clock.now { await self.refresh(id: id) }
             }
-        }
-        // One independent check covers short jobs while their first status read is still pending.
-        // Long-running jobs continue on the ordinary status cadence.
-        let delay = min(pollInterval * 2, .seconds(4))
-        initialSettlementChecks[id] = Task { [weak self] in
-            do { try await Task.sleep(for: delay) } catch { return }
-            guard let self else { return }
-            self.initialSettlementChecks[id] = nil
-            guard !Task.isCancelled, self.knownRecord(id)?.state == .starting || self.statusReadErrors[id] != nil
-                    || self.statusReads[id] != nil else { return }
-            await self.reconcileLocalTaskLedger(for: id, initial: true)
         }
     }
 
