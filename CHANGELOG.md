@@ -12,6 +12,15 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 ## [Unreleased]
 
+### Changed
+
+- Activity puts the latest finished inference above its history and lets you open verified results directly. Study and Training status warnings appear when there are known jobs to check.
+
+### Fixed
+
+- One-off runs check the engine’s task records independently of the window’s rendering, so short jobs can settle even when live status updates are delayed.
+- Compare identifies interrupted runs that need cleanup, restores their saved models and prompts, and checks ownership before stopping the original server.
+
 ## [0.14.0] - 2026-12-04
 ### Added
 
