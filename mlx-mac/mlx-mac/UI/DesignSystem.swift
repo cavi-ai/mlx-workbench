@@ -308,7 +308,6 @@ enum WorkbenchSize {
         static let historyWidth: CGFloat = 210
         static let readingWidth: CGFloat = 780
         static let composerMinimum: CGFloat = 56
-        static let composerMaximum: CGFloat = 112
         static let settingsWidth: CGFloat = 440
         static let settingsHeight: CGFloat = 380
         static let historyHeight: CGFloat = 480
