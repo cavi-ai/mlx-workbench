@@ -14,6 +14,7 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 ### Changed
 
+- Use gives new conversations a centered message field and puts server setup beside the draft when a connection is needed. In the transcript, your prompts are distinct from model replies.
 - Activity puts the latest finished inference above its history and lets you open verified results directly. Study and Training status warnings appear when there are known jobs to check.
 
 ### Fixed
