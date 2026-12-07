@@ -9,6 +9,7 @@ struct UseWorkspaceView: View {
     @ObservedObject private var workflow: ModelWorkflowCoordinator
     @ObservedObject private var servedTasks: ServedTaskSessions
     @Environment(\.isRouteActive) private var isRouteActive
+    @FocusState private var messageFocused: Bool
     @State private var showHistory = false
     @State private var showSettings = false
     @State private var filePanelPresented = false
@@ -193,10 +194,14 @@ struct UseWorkspaceView: View {
     }
     private func connection(_ session: UseSession, index: UseLibraryIndex) -> some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: WorkbenchSpacing.sm) { endpointPicker(session); refreshServersButton; manageServer(session, index: index) }
+            HStack(spacing: WorkbenchSpacing.sm) {
+                endpointPicker(session)
+                refreshServersButton
+                if session.endpoint != nil { manageServer(session, index: index) }
+            }
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
                 HStack(spacing: WorkbenchSpacing.sm) { endpointPicker(session); refreshServersButton }
-                manageServer(session, index: index)
+                if session.endpoint != nil { manageServer(session, index: index) }
             }
         }
     }
@@ -208,7 +213,7 @@ struct UseWorkspaceView: View {
                 endpointPicker(session)
                 HStack(spacing: WorkbenchSpacing.sm) {
                     refreshServersButton
-                    manageServer(session, index: index)
+                    if session.endpoint != nil { manageServer(session, index: index) }
                 }
                 Divider()
                 HStack {
@@ -404,31 +409,35 @@ struct UseWorkspaceView: View {
         }
     }
     private func chat(_ session: UseSession, index: UseLibraryIndex) -> some View {
-        let modelName = index.displayName(for: session)
-        return VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
-                        if session.turns.isEmpty {
-                            Text("What would you like to work on?").font(WorkbenchTypography.title)
-                                .foregroundStyle(WorkbenchColor.muted).padding(.vertical, WorkbenchSpacing.xl)
-                        }
-                        ForEach(session.turns) { turn in
-                            UseTurnView(turn: turn, modelName: modelName, isLast: session.turns.last?.id == turn.id,
-                                        canRetry: coordinator.canChange) { coordinator.retryLastTurn() }
-                        }
-                        Color.clear.frame(height: WorkbenchSpacing.hairline).id("use-tail")
-                    }
-                    .frame(maxWidth: WorkbenchSize.Use.readingWidth, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(WorkbenchSpacing.md)
-                }
-                .defaultScrollAnchor(.bottom)
-                .onChange(of: session.id) { _, _ in proxy.scrollTo("use-tail", anchor: .bottom) }
-                .accessibilityIdentifier("use-transcript")
+        VStack(spacing: 0) {
+            if session.turns.isEmpty {
+                Spacer(minLength: 0)
+            } else {
+                transcript(session, modelName: index.displayName(for: session))
             }
-            Divider()
             composer(session, index: index)
+            if session.turns.isEmpty {
+                Spacer(minLength: 0)
+            }
+        }
+    }
+    private func transcript(_ session: UseSession, modelName: String) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: WorkbenchSpacing.xl) {
+                    ForEach(session.turns) { turn in
+                        UseTurnView(turn: turn, modelName: modelName, isLast: session.turns.last?.id == turn.id,
+                                    canRetry: coordinator.canChange) { coordinator.retryLastTurn() }
+                    }
+                    Color.clear.frame(height: WorkbenchSpacing.hairline).id("use-tail")
+                }
+                .frame(maxWidth: WorkbenchSize.Use.readingWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(WorkbenchSpacing.md)
+            }
+            .defaultScrollAnchor(.bottom)
+            .onChange(of: session.id) { _, _ in proxy.scrollTo("use-tail", anchor: .bottom) }
+            .accessibilityIdentifier("use-transcript")
         }
     }
     private func composer(_ session: UseSession, index: UseLibraryIndex) -> some View {
@@ -449,40 +458,64 @@ struct UseWorkspaceView: View {
             }
             TextEditor(text: Binding(get: { session.draft }, set: { coordinator.updateDraft($0) }))
                 .font(WorkbenchTypography.body)
-                .frame(minHeight: WorkbenchSize.Use.composerMinimum, maxHeight: WorkbenchSize.Use.composerMaximum)
                 .scrollContentBackground(.hidden)
-                .padding(WorkbenchSpacing.xs)
-                .background(WorkbenchColor.canvas, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
-                .overlay(RoundedRectangle(cornerRadius: WorkbenchRadius.control).strokeBorder(WorkbenchColor.hairline, lineWidth: 1))
+                .frame(height: WorkbenchSize.Use.composerMinimum)
+                .focused($messageFocused)
+                .overlay(alignment: .topLeading) {
+                    if session.draft.isEmpty && !coordinator.isSending {
+                        Text("Write a message…")
+                            .font(WorkbenchTypography.body)
+                            .foregroundStyle(WorkbenchColor.muted)
+                            .padding(.horizontal, WorkbenchSpacing.xxs)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .accessibilityLabel("Message").accessibilityIdentifier("use-message")
                 .disabled(coordinator.isSending || coordinator.isChanging)
             if let reason = sendBlockReason(session, index: index) {
                 Text(reason).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                     .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("use-send-reason")
             }
-            HStack(spacing: WorkbenchSpacing.sm) {
-                if UseChatClient.supportsImages(session.endpoint) {
-                    Button { chooseImage() } label: { Label("Image", systemImage: "photo.badge.plus") }
-                        .disabled(!coordinator.canChange || session.draftImages.count >= 4)
-                        .accessibilityIdentifier("use-add-image")
-                }
-                Spacer(minLength: 0)
-                if coordinator.isSending {
-                    Button("Stop waiting") { coordinator.stop() }.accessibilityIdentifier("use-stop")
-                } else {
-                    Button("Send") { coordinator.send() }
-                        .buttonStyle(.workbenchPrimary)
-                        .disabled(!isRouteActive || !coordinator.canSend || selected == nil || workflow.serversError != nil)
-                        .accessibilityIdentifier("use-send")
-                }
-            }
-            if selected == nil {
-                Button("Find this model in Library") { onRouteSelection(.library) }
-            }
+            actionRow(session, index: index, hasModel: selected != nil)
+        }
+        .padding(WorkbenchSpacing.sm)
+        .background(WorkbenchColor.surface, in: RoundedRectangle(cornerRadius: WorkbenchRadius.surface))
+        .overlay {
+            RoundedRectangle(cornerRadius: WorkbenchRadius.surface)
+                .strokeBorder(messageFocused ? WorkbenchColor.action : WorkbenchColor.hairline)
+                .allowsHitTesting(false)
         }
         .frame(maxWidth: WorkbenchSize.Use.readingWidth, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .center)
         .padding(WorkbenchSpacing.md)
+    }
+    private func actionRow(_ session: UseSession, index: UseLibraryIndex, hasModel: Bool) -> some View {
+        HStack(spacing: WorkbenchSpacing.sm) {
+            if !hasModel {
+                Button("Find model in Library") { onRouteSelection(.library) }
+            } else if session.endpoint == nil {
+                manageServer(session, index: index)
+            } else if UseChatClient.supportsImages(session.endpoint) {
+                Button { chooseImage() } label: { Label("Image", systemImage: "photo.badge.plus") }
+                    .disabled(!coordinator.canChange || session.draftImages.count >= 4)
+                    .accessibilityIdentifier("use-add-image")
+            }
+            Spacer(minLength: 0)
+            if coordinator.isSending {
+                Button {
+                    coordinator.stop()
+                } label: { Label("Stop waiting", systemImage: "stop.fill") }
+                    .accessibilityIdentifier("use-stop")
+            } else {
+                Button {
+                    coordinator.send()
+                } label: { Label("Send", systemImage: "arrow.up") }
+                .buttonStyle(.workbenchPrimary)
+                .disabled(!isRouteActive || !coordinator.canSend || !hasModel || workflow.serversError != nil)
+                .accessibilityIdentifier("use-send")
+            }
+        }
     }
     @ViewBuilder
     private func tasks(_ session: UseSession, index: UseLibraryIndex) -> some View {

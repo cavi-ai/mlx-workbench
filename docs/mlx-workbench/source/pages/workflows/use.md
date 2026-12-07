@@ -7,7 +7,9 @@ server in Run. **New** starts another work session with a ready model.
 ## Conversations
 
 Choose a running connection in **Server**, enter a message and choose **Send**
-(⌘Return). Each request includes the conversation's completed turns. History
+(⌘Return). The message field starts in the center of a new conversation and
+moves below the transcript after the first message. Each request includes the
+conversation's completed turns. History
 is stored locally and reopens without relying on a server response cache.
 For models that stream inline reasoning, Chat shows the reasoning separately
 and groups incoming chunks into updates as the response arrives.
@@ -18,8 +20,9 @@ snapshot id with the model's current Library name. A conversation that already
 has a title and turns keeps that title.
 
 If no server is available, the conversation shows the model's name and says it
-is not running. **Send** stays unavailable and the draft is kept. **Start server…**
-reviews a loopback server in the chat. If the model has no endpoint, it asks which
+is not running. **Send** stays unavailable and the draft is kept. Choose
+**Start server…** beside the draft to review a loopback server in the chat.
+If the model has no endpoint, it asks which
 chat role to use, listing each role that accepts the model with its port. A free role reviews a new
 server on that port; a taken role names the model it replaces and reviews moving
 that endpoint to this model. A new server loads on the first message and
