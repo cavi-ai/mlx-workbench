@@ -9,16 +9,19 @@ struct UseTurnView: View {
     let onRetry: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                Text("You").font(WorkbenchTypography.emphasis)
-                Text(turn.prompt).font(WorkbenchTypography.body).textSelection(.enabled)
-                ForEach(turn.images) { image in
-                    Label(image.name, systemImage: "photo").font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+            HStack(alignment: .top, spacing: 0) {
+                Spacer(minLength: WorkbenchSpacing.xl)
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                    Text("You").font(WorkbenchTypography.label).foregroundStyle(WorkbenchColor.muted)
+                    Text(turn.prompt).font(WorkbenchTypography.body).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ForEach(turn.images) { image in
+                        Label(image.name, systemImage: "photo").font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+                    }
                 }
+                .padding(WorkbenchSpacing.sm)
+                .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.surface))
             }
-            .padding(WorkbenchSpacing.sm)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
             VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
                 HStack {
                     Text(modelName).font(WorkbenchTypography.emphasis)
@@ -34,7 +37,7 @@ struct UseTurnView: View {
                     if turn.state == .sending { Text(turn.answer.isEmpty ? "Waiting for the model…" : turn.answer) }
                     else { Text(.init(turn.answer)) }
                 }
-                .font(WorkbenchTypography.reading).textSelection(.enabled)
+                .font(WorkbenchTypography.reading).lineSpacing(WorkbenchSpacing.xxs).textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("use-answer-\(turn.id)")
                 HStack(spacing: WorkbenchSpacing.sm) {
