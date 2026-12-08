@@ -202,6 +202,148 @@ final class QuickConnectSnippetsTests: XCTestCase {
         XCTAssertTrue(ghost.quickConnectSnippets.isEmpty)
     }
 
+    // MARK: - Typed Classification / System One Routes & Unstarted Direct Slots
+
+    private func decodeCurlJSON(_ curl: String) throws -> [String: Any] {
+        let marker = "  -d '"
+        let range = try XCTUnwrap(curl.range(of: marker))
+        let tail = String(curl[range.upperBound...])
+        XCTAssertTrue(tail.hasSuffix("'"))
+        let shellInner = String(tail.dropLast())
+        let jsonText = shellInner.replacingOccurrences(of: "'\\''", with: "'")
+        let data = try XCTUnwrap(jsonText.data(using: .utf8))
+        return try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    func testHasClassificationTaskKindMatchesClassificationAndSystemOneCaseInsensitively() {
+        XCTAssertTrue(QuickConnectTarget.hasClassificationTaskKind(["classification"]))
+        XCTAssertTrue(QuickConnectTarget.hasClassificationTaskKind(["Classification"]))
+        XCTAssertTrue(QuickConnectTarget.hasClassificationTaskKind(["systemone"]))
+        XCTAssertTrue(QuickConnectTarget.hasClassificationTaskKind(["SystemOne"]))
+        XCTAssertFalse(QuickConnectTarget.hasClassificationTaskKind(["embedding"]))
+        XCTAssertFalse(QuickConnectTarget.hasClassificationTaskKind([]))
+        XCTAssertFalse(QuickConnectTarget.hasClassificationTaskKind(nil))
+    }
+
+    func testDirectAndFrontDoorClassificationRoutesProduceCurlSystemOneWithValidJSON() throws {
+        let directServer = ServerInfo(
+            path: "/models/classifier",
+            runtime: "tasks",
+            port: 8096,
+            state: "running",
+            taskKinds: ["classification"]
+        )
+        let directTarget = try XCTUnwrap(QuickConnectTarget.direct(server: directServer))
+        XCTAssertFalse(directTarget.supportsChat)
+        XCTAssertFalse(directTarget.supportsEmbeddings)
+        XCTAssertTrue(directTarget.supportsClassification)
+        XCTAssertEqual(QuickConnectSnippets.availableFormats(for: directTarget), [.curlSystemOne])
+
+        let directSnippets = QuickConnectSnippets.snippets(for: directTarget)
+        XCTAssertEqual(directSnippets.map(\.format), [.curlSystemOne])
+        let directCurl = try XCTUnwrap(directSnippets.first?.code)
+        XCTAssertTrue(directCurl.contains("curl -sS 'http://127.0.0.1:8096/v1/systemone'"))
+        XCTAssertFalse(directCurl.contains("Authorization:"))
+
+        let directDecoded = try decodeCurlJSON(directCurl)
+        XCTAssertEqual(Set(directDecoded.keys), ["model", "state", "questions"])
+        XCTAssertEqual(directDecoded["model"] as? String, directServer.modelIdentity)
+        XCTAssertFalse((directDecoded["state"] as? String ?? "").isEmpty)
+        XCTAssertFalse((directDecoded["questions"] as? [String: Any] ?? [:]).isEmpty)
+
+        let digest = String(repeating: "c", count: 64)
+        let listener = FrontDoorListener(
+            port: 8792,
+            apiKeySHA256: digest,
+            routes: [FrontDoorRoute(id: "classifier", taskKinds: ["classification"])]
+        )
+        let liveFrontDoorServer = ServerInfo(
+            path: "/models/classifier",
+            runtime: "tasks",
+            port: 8096,
+            state: "running",
+            taskKinds: ["classification"],
+            apiKeySHA256: digest
+        )
+
+        for target in [
+            try XCTUnwrap(QuickConnectTarget.frontDoor(listener)),
+            try XCTUnwrap(QuickConnectTarget.frontDoor(listener, server: liveFrontDoorServer))
+        ] {
+            XCTAssertFalse(target.supportsChat)
+            XCTAssertFalse(target.supportsEmbeddings)
+            XCTAssertTrue(target.supportsClassification)
+            XCTAssertEqual(QuickConnectSnippets.availableFormats(for: target), [.curlSystemOne])
+
+            let curl = QuickConnectSnippets.curlSystemOne(for: target)
+            XCTAssertTrue(curl.contains("curl -sS 'http://127.0.0.1:8792/v1/systemone'"))
+            XCTAssertTrue(curl.contains("-H \"Authorization: Bearer ${MLX_AGENT_API_KEY}\""))
+            XCTAssertFalse(curl.contains(digest))
+
+            let decoded = try decodeCurlJSON(curl)
+            XCTAssertEqual(Set(decoded.keys), ["model", "state", "questions"])
+            XCTAssertEqual(decoded["model"] as? String, "classifier")
+        }
+    }
+
+    func testCurlSystemOneWithHostileModelIDProducesValidJSONAndSingleQuotedShellArg() throws {
+        let hostileModel = "org/sys1'$(touch /tmp/pwned)\"\n`id`"
+        let target = QuickConnectTarget(
+            baseURL: "http://127.0.0.1:8096/v1",
+            modelID: hostileModel,
+            requiresAPIKey: true,
+            supportsChat: false,
+            supportsClassification: true
+        )
+
+        let curl = QuickConnectSnippets.curlSystemOne(for: target)
+        XCTAssertTrue(curl.contains("curl -sS 'http://127.0.0.1:8096/v1/systemone'"))
+        XCTAssertTrue(curl.contains("-H \"Authorization: Bearer ${MLX_AGENT_API_KEY}\""))
+
+        let decoded = try decodeCurlJSON(curl)
+        XCTAssertEqual(Set(decoded.keys), ["model", "state", "questions"])
+        XCTAssertEqual(decoded["model"] as? String, hostileModel)
+    }
+
+    func testUnstartedDirectSlotInfersCapabilitiesFromServingRole() {
+        let embeddingSlot = EndpointSlot(enabled: true, port: 8091, modelPath: "/models/embed", role: .embedding)
+        let embeddingTarget = QuickConnectTarget.direct(slot: embeddingSlot)
+        XCTAssertFalse(embeddingTarget.supportsChat)
+        XCTAssertTrue(embeddingTarget.supportsEmbeddings)
+        XCTAssertFalse(embeddingTarget.supportsClassification)
+        XCTAssertEqual(QuickConnectSnippets.availableFormats(for: embeddingTarget), [.curlEmbeddings, .pythonOpenAI])
+
+        let classificationSlot = EndpointSlot(enabled: false, port: 8096, modelPath: "/models/cls", role: .classification)
+        let classificationTarget = QuickConnectTarget.direct(slot: classificationSlot)
+        XCTAssertFalse(classificationTarget.supportsChat)
+        XCTAssertFalse(classificationTarget.supportsEmbeddings)
+        XCTAssertTrue(classificationTarget.supportsClassification)
+        XCTAssertEqual(QuickConnectSnippets.availableFormats(for: classificationTarget), [.curlSystemOne])
+
+        let imageSlot = EndpointSlot(enabled: true, port: 8097, modelPath: "/models/flux", role: .image)
+        let imageTarget = QuickConnectTarget.direct(slot: imageSlot)
+        XCTAssertFalse(imageTarget.supportsChat)
+        XCTAssertFalse(imageTarget.supportsEmbeddings)
+        XCTAssertFalse(imageTarget.supportsClassification)
+        XCTAssertEqual(QuickConnectSnippets.availableFormats(for: imageTarget), [])
+        XCTAssertTrue(QuickConnectSnippets.snippets(for: imageTarget).isEmpty)
+
+        let codingSlot = EndpointSlot(enabled: true, port: 8095, modelPath: "/models/coder", role: .coding, loadOnRequest: true)
+        let codingTarget = QuickConnectTarget.direct(slot: codingSlot)
+        XCTAssertTrue(codingTarget.supportsChat)
+        XCTAssertTrue(codingTarget.supportsResponses)
+        XCTAssertTrue(codingTarget.supportsAnthropic)
+        XCTAssertEqual(
+            QuickConnectSnippets.availableFormats(for: codingTarget),
+            [.curlChat, .curlResponses, .curlAnthropic, .pythonOpenAI, .pythonAnthropic]
+        )
+
+        let unassignedSlot = EndpointSlot(enabled: true, port: 8766, modelPath: "/models/chat", role: nil)
+        let unassignedTarget = QuickConnectTarget.direct(slot: unassignedSlot)
+        XCTAssertTrue(unassignedTarget.supportsChat)
+        XCTAssertEqual(QuickConnectSnippets.availableFormats(for: unassignedTarget), [.curlChat, .pythonOpenAI])
+    }
+
     func testURLNormalizationHandlesTrailingSlashesAndV1Suffix() {
         XCTAssertEqual(QuickConnectSnippets.normalizedV1BaseURL("http://127.0.0.1:8766"), "http://127.0.0.1:8766/v1")
         XCTAssertEqual(QuickConnectSnippets.normalizedV1BaseURL("http://127.0.0.1:8766/v1/"), "http://127.0.0.1:8766/v1")

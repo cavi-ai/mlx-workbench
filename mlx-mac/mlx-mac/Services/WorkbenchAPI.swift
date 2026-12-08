@@ -33,7 +33,7 @@ actor WorkbenchAPI {
     private let taskEnvelopeCommand: TaskEnvelopeCommand?
     private let endpointKeyFile: @Sendable (String) throws -> String
     private var agentPath: String
-    private let receiptDirectory: String
+    let receiptDirectory: String
     private var engineGeneration = UUID()
     private var discoverySupported: Bool?
     private var discoveryCheckedAt: Date?
@@ -691,7 +691,7 @@ actor WorkbenchAPI {
                                                    processStart: start, onlyWhenIdle: onlyWhenIdle)
         if action == "policy" {
             guard live.jit == true, let policy, policy.isValid else { throw WorkflowEvidenceError.invalid("Review a valid load-on-request memory policy.") }
-            argv += policy.arguments
+            argv += policy.policyUpdateArguments
             if policy.modelMemoryBudgetGB == nil, live.memoryPolicy?.modelMemoryBudgetGB != nil { argv.append("--clear-memory-budget") }
         }
         _ = try await raw(argv, timeout: onlyWhenIdle ? 25 : 20)
@@ -710,7 +710,9 @@ actor WorkbenchAPI {
                 throw WorkflowEvidenceError.invalid("The cache release could not be confirmed. Refresh serving status.")
             }
         default:
-            guard remaining?.pid == pid, remaining?.processStartedAt == start, remaining?.memoryPolicy == policy else {
+            guard remaining?.pid == pid, remaining?.processStartedAt == start,
+                  let observedPolicy = remaining?.memoryPolicy, let expectedPolicy = policy,
+                  observedPolicy.matchesEffective(expectedPolicy) else {
                 throw WorkflowEvidenceError.invalid("Memory policy readback did not match. Refresh before changing it again.")
             }
         }
@@ -1247,7 +1249,7 @@ actor WorkbenchAPI {
 
     func serveMemoryPolicy(port: Int, expectedPID: Int, policy: EndpointMemoryPolicy) async throws -> [String: Any] {
         var argv = ["serve", "policy", "--port", String(port), "--expected-pid", String(expectedPID),
-                    "--receipts-dir", receiptDirectory] + policy.arguments
+                    "--receipts-dir", receiptDirectory] + policy.policyUpdateArguments
         if policy.modelMemoryBudgetGB == nil { argv.append("--clear-memory-budget") }
         return try await raw(argv)
     }
@@ -1364,7 +1366,7 @@ actor WorkbenchAPI {
             }
         }
         return raw.map { r in
-            let adapterFields = r.filter { ["adapter_path", "adapter_identity", "adapter_status", "training_binding", "prefill_kernel", "decode_profile", "vision_profile", "memory_allocation"].contains($0.key) }
+            let adapterFields = r.filter { ["adapter_path", "adapter_identity", "adapter_status", "training_binding", "prefill_kernel", "decode_profile", "vision_profile", "shared_prefix_cache", "memory_allocation"].contains($0.key) }
             let adapter = (try? JSONSerialization.data(withJSONObject: adapterFields))
                 .flatMap { try? JSONDecoder().decode(ServerInfo.self, from: $0) }
             var server = ServerInfo(
@@ -1390,6 +1392,7 @@ actor WorkbenchAPI {
                 prefillKernel: adapter?.prefillKernel,
                 decodeProfile: adapter?.decodeProfile,
                 visionProfile: adapter?.visionProfile,
+                sharedPrefixCache: adapter?.sharedPrefixCache,
                 receiptsDirectory: r.string("receipts_dir") ?? defaultReceiptsDirectory,
                 serviceID: r.string("service_id"),
                 processStartedAt: r.string("process_started_at"),
