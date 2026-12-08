@@ -11,7 +11,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 COPIED = ("scripts/pin_guard.py", ".github/workflows/pr.yml", ".github/workflows/pin-engine.yml", ".gitmodules")
 OLD, NEW = "d50e662bd207bc0a2beea845f0cdeddc85551b57", "063ee59" + "0" * 33
-BOT = ("github-actions[bot]", "41898282+github-actions[bot]@users.noreply.github.com")
+BOT = ("cavi-ai pin bot", "pin-bot@noreply.cavi-ai.xyz")
 PERSON = ("Pin Test", "pin@example.invalid")
 
 
@@ -99,6 +99,13 @@ class PinGuardTests(unittest.TestCase):
             self.edit(".github/workflows/pr.yml", "        run: make docs-test",
                       "        run: make docs-test\n        timeout-minutes: 20")
         result = self.pull_request("ci/docs-timeout", tune_a_gate)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_runner_and_time_limit_may_move(self):
+        def move_the_host():
+            self.edit(".github/workflows/pr.yml", "  pin-guard:\n    runs-on: linux-x64\n    timeout-minutes: 5\n",
+                      "  pin-guard:\n    runs-on: linux-arm64\n    timeout-minutes: 7\n")
+        result = self.pull_request("ci/runner", move_the_host)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
