@@ -53,9 +53,11 @@ Opening intake does not download a model. If search or filters hide existing mod
 
 ### Model details
 
-The inspector names the model with its type, quantization and size. Ready chat
-models offer **Chat** to open a persistent conversation; ready task models offer
-**Use** for their typed task workspace. **Serve** opens the server preview and
+The inspector groups the model’s type, quantization, size, readiness and next
+action. It shows known runtime or backend information and explains why a model
+needs preparation. Ready chat models offer **Chat** to open a persistent
+conversation. Ready task models offer **Use** for their typed task workspace.
+**Serve** opens the server preview and
 **Compare** selects the model for comparison. See [Use models](use.md).
 
 **Memory** shows the model against this Mac's budget and the space left at the

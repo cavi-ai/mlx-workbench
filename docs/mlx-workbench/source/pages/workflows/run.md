@@ -34,7 +34,7 @@ To reach several endpoints through one address, use the **Workbench API** row at
 
 The endpoint list has three sections. **Roles** has one row per serving role, in catalog order, each on its own canonical port; an assigned role shows its model, port and status with **Stop** or **Start** and **Change model…**, and an unassigned role shows **Not assigned - :port** and **Choose model…**. **Custom endpoints** lists saved endpoints without a role and **Add custom endpoint…**. **Other servers on this Mac** is collapsed, with a count, and lists external servers and inventory entries. **Choose model…** lists ready Library models whose task the role accepts; the review shows the role's port and a confirmation adds the endpoint. Each row shows model, provider, address and status. **Include available models** adds external models that are not loaded; these are hidden by default. When live endpoints identify the same local model path, select an address in the model details to manage that endpoint. Filtering changes only this list. Sources that missed the latest refresh are listed under the endpoint list, with each source and its message in the sheet. They do not cover the working endpoints with diagnostics. Refresh reads status without loading models.
 
-The pinned bar holds the base URL, port and key lock; **Status** shows the model ID and **Server** copies or resets the API key. Stop a saved endpoint before changing its port, enabling/disabling authentication or resetting its key. Authentication changes are previewed and confirmed. The endpoint remains bound to loopback.
+The pinned bar keeps the selected model, endpoint state, base URL and start or stop action in view. Its connection controls wrap onto additional lines in smaller windows. **Status** shows the model ID and **Server** copies or resets the API key. Stop a saved endpoint before changing its port, enabling/disabling authentication or resetting its key. Authentication changes are previewed and confirmed. The endpoint remains bound to loopback.
 
 ## Share a chat endpoint with Tailscale
 
@@ -248,10 +248,11 @@ Endpoints saved by earlier releases keep all of their own values.
 
 ### Serving inspector layout, presets and profiles
 
-In a wide window the inspector has two columns: **Status**, **Load**, **Server** and **Tasks**
-(up to 640 pt), with **Inference**, **Experimental** and **Presets** beside them. Narrower
-windows use one column with **Presets** after **Status**. Numeric fields and pickers size to
-their content; the system prompt takes the column width.
+The inspector starts with **Status**. Wide windows put **Load** and **Inference** alongside
+**Server** and **Tasks**. Narrower windows stack the same sections. Open **Advanced settings**
+below them for acceleration options and endpoint presets. Preview and save inference changes
+below the settings. Numeric fields and pickers size to their content, and the system prompt
+takes the column width.
 
 **Presets** lists only the settings of the chosen preset that differ from the model default,
 each with its value and a source badge (**This endpoint**, **Model default** or **Profile**).

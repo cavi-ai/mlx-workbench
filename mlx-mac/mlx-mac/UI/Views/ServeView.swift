@@ -70,6 +70,7 @@ struct ServeView: View {
     @State private var revealedModelPath: String?
     @State private var reportedActionError: String?
     private let onRouteSelection: (AppRoute) -> Void
+    private let onEndpointSelection: (String?) -> Void
     @State private var runtime = "auto"
     @State private var inferenceOptions = LocalInferenceOptions()
     @State private var revealInferenceRevision = UUID()
@@ -102,6 +103,7 @@ struct ServeView: View {
     }
 
     init(appHost: AppHost, initialReview: EndpointChangeReview? = nil, fleetHold: FleetOverrideHold? = nil,
+         onEndpointSelection: @escaping (String?) -> Void = { _ in },
          onRouteSelection: @escaping (AppRoute) -> Void = { _ in }) {
         self.appHost = appHost
         _servedTasks = ObservedObject(wrappedValue: appHost.servedTasks)
@@ -118,6 +120,7 @@ struct ServeView: View {
         _tailnet = ObservedObject(wrappedValue: appHost.tailnetSharing)
         _frontDoor = ObservedObject(wrappedValue: appHost.frontDoor)
         self.onRouteSelection = onRouteSelection
+        self.onEndpointSelection = onEndpointSelection
     }
 
     // MARK: - State
@@ -194,6 +197,9 @@ struct ServeView: View {
         }
         .onChange(of: workspaceSelection) { _, new in
             if new != nil { showsServerSetup = false; synchronizeConnectionPort() }
+        }
+        .onChange(of: selectedWorkspaceRow.map { ServingWorkspacePresentation.name($0, models: models) }, initial: true) { _, name in
+            onEndpointSelection(name)
         }
         .onChange(of: workspaceRows.map(\.id), initial: true) { _, ids in
             if isRouteActive, shownPath != revealedModelPath { focusShownModel() }
@@ -452,8 +458,26 @@ struct ServeView: View {
     /// Pinned above the scrolling inspector: state, address, port, key and Start or Stop.
     private func connectionBar(_ row: ServingRow) -> some View {
         ViewThatFits(in: .horizontal) {
-            connectionBarContent(row, showsStatus: true)
-            connectionBarContent(row, showsStatus: false)
+            HStack(spacing: WorkbenchSpacing.md) {
+                connectionIdentity(row).fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 0)
+                connectionAddress(row)
+                connectionControls(row)
+            }
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                connectionIdentity(row)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: WorkbenchSpacing.sm) {
+                        connectionAddress(row)
+                        Spacer(minLength: 0)
+                        connectionControls(row)
+                    }
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                        connectionAddress(row)
+                        connectionControls(row)
+                    }
+                }
+            }
         }
         .controlSize(.small)
         .padding(.horizontal, WorkbenchSpacing.lg)
@@ -466,26 +490,40 @@ struct ServeView: View {
         .accessibilityIdentifier("serving-connection-bar")
     }
 
-    private func connectionBarContent(_ row: ServingRow, showsStatus: Bool) -> some View {
-        let server = ServingWorkspacePresentation.server(row)
+    private func connectionIdentity(_ row: ServingRow) -> some View {
         let name = ServingWorkspacePresentation.name(row, models: models)
-        return HStack(spacing: WorkbenchSpacing.sm) {
-            Circle().fill(ServingWorkspacePresentation.dotColor(row)).frame(width: 8, height: 8).accessibilityHidden(true)
-            Text(name).font(WorkbenchTypography.emphasis).lineLimit(1).truncationMode(.middle).help(name)
-            if showsStatus {
+        return HStack(spacing: WorkbenchSpacing.xs) {
+            Circle().fill(ServingWorkspacePresentation.dotColor(row, states: endpoint.slotStates)).frame(width: 8, height: 8)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                Text(name).font(WorkbenchTypography.emphasis).lineLimit(1).truncationMode(.middle).help(name)
                 ServingStatusLabel(row: row, states: endpoint.slotStates)
-                    .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted).lineLimit(1).fixedSize()
+                    .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+                    .lineLimit(1).truncationMode(.tail)
             }
-            Spacer(minLength: WorkbenchSpacing.sm)
-            if let url = ServingWorkspacePresentation.baseURL(row) {
-                HStack(spacing: WorkbenchSpacing.xxs) {
-                    Text(url).font(WorkbenchTypography.compactValue).textSelection(.enabled).lineLimit(1).fixedSize()
-                        .help("Base URL. Loopback only: reachable from this Mac.")
-                    Button { ServedModelsSelection.copy(url) } label: { Image(systemName: "doc.on.doc") }
-                        .buttonStyle(.borderless).help("Copy base URL")
-                        .accessibilityLabel("Copy base URL").accessibilityIdentifier("serving-copy-base-url")
-                }
+        }
+    }
+
+    @ViewBuilder
+    private func connectionAddress(_ row: ServingRow) -> some View {
+        if let url = ServingWorkspacePresentation.baseURL(row) {
+            HStack(spacing: WorkbenchSpacing.xs) {
+                Text(url).font(WorkbenchTypography.value).textSelection(.enabled)
+                    .lineLimit(1).truncationMode(.middle)
+                    .help("Base URL. Loopback only: reachable from this Mac.")
+                Button { ServedModelsSelection.copy(url) } label: { Image(systemName: "doc.on.doc") }
+                    .buttonStyle(.borderless).help("Copy base URL")
+                    .accessibilityLabel("Copy base URL").accessibilityIdentifier("serving-copy-base-url")
             }
+            .padding(.horizontal, WorkbenchSpacing.xs)
+            .padding(.vertical, WorkbenchSpacing.xxs)
+            .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.chip))
+        }
+    }
+
+    private func connectionControls(_ row: ServingRow) -> some View {
+        let server = ServingWorkspacePresentation.server(row)
+        return HStack(spacing: WorkbenchSpacing.sm) {
             if case .endpoint(let slot, _, _) = row {
                 HStack(spacing: WorkbenchSpacing.xxs) {
                     TextField("Port", text: $connectionPort).labelsHidden().textFieldStyle(.roundedBorder)
@@ -567,9 +605,7 @@ struct ServeView: View {
         var role = ServingWorkspacePresentation.provider(row)
         if case .endpoint(let slot, _, _) = row { role = slot.role?.title ?? "Unassigned" }
         return VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-            LabeledContent("Model") { Text(name).textSelection(.enabled) }
             LabeledContent("Role", value: role)
-            LabeledContent("State") { ServingStatusLabel(row: row, states: endpoint.slotStates) }
             if let server, server.jit == true {
                 LabeledContent("Model state", value: (server.modelState ?? "unknown").capitalized)
             }

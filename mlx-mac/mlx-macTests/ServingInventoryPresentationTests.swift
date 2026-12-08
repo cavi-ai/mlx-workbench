@@ -4,6 +4,22 @@ import XCTest
 @testable import mlx_workbench
 
 final class ServingInventoryPresentationTests: XCTestCase {
+    func testUnavailableEndpointDoesNotShowCachedReadyStatus() {
+        let slot = EndpointSlot(enabled: true, port: 8000, modelPath: "/models/ready")
+        let cached = ServerInfo(path: slot.modelPath, port: slot.port, pid: 100,
+                                state: "running", modelState: "unloaded")
+        let row = ServingRow.endpoint(slot: slot, server: cached, service: nil)
+        XCTAssertEqual(ServingWorkspacePresentation.status(row, states: [slot.id: .running(modelPath: slot.modelPath, port: slot.port)]), "Ready on request")
+        XCTAssertEqual(ServingWorkspacePresentation.status(row, states: [slot.id: .degraded(reason: "Disconnected")]), "Degraded: Disconnected")
+        XCTAssertEqual(ServingWorkspacePresentation.status(row, states: [slot.id: .waitingForServer]), "Waiting for server…")
+        var stoppedSlot = slot
+        stoppedSlot.enabled = false
+        let stopped = ServingRow.endpoint(slot: stoppedSlot, server: cached, service: nil)
+        XCTAssertEqual(ServingWorkspacePresentation.status(stopped), "Stopped")
+        XCTAssertEqual(ServingWorkspacePresentation.status(stopped, states: [slot.id: .degraded(reason: "Stop could not be confirmed")]),
+                       "Degraded: Stop could not be confirmed")
+    }
+
     func testTallySeparatesUnknownAndUnloadingFromLoaded() {
         let states: [String?] = ["loaded", "loading", "unloading", "unloaded", nil, "failed"]
         let servers = states.enumerated().map { index, state in
