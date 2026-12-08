@@ -1101,7 +1101,16 @@ final class EndpointSupervisor: ObservableObject {
 
     private func unauthenticatedLifecycle(_ slot: EndpointSlot) throws -> ServeLifecycle {
         if let name = slot.splashPresetName {
-            _ = try ServeLaunch.saved(splashPresetName: name, hasServingProfile: slot.servingProfile != nil, jit: slot.usesJIT, accelerationRequested: slot.inferenceOptions.accelerationRequested, thinkingOff: slot.inferenceOptions.thinkingOff)
+            _ = try ServeLaunch.saved(
+                splashPresetName: name,
+                hasServingProfile: slot.servingProfile != nil,
+                jit: slot.usesJIT,
+                accelerationRequested: slot.inferenceOptions.accelerationRequested,
+                thinkingOff: slot.inferenceOptions.thinkingOff,
+                sharedPrefixCacheMiB: slot.inferenceOptions.sharedPrefixCacheMiB,
+                hasAPIKey: slot.apiKeySHA256 != nil,
+                systemPrompt: slot.inferenceOptions.systemPrompt
+            )
             guard let factory = splashLifecycle else { throw WorkflowEvidenceError.invalid("Splash preset is unavailable for this endpoint.") }
             let selected = try factory(name)
             guard slot.inferenceOptions.requested else { return selected }
@@ -1109,7 +1118,12 @@ final class EndpointSupervisor: ObservableObject {
             return configured(slot.inferenceOptions)
         }
         if let profile = slot.servingProfile {
-            guard profile.modelPath == slot.modelPath, ServeLaunch.profileAllows(accelerationRequested: slot.inferenceOptions.accelerationRequested, thinkingOff: slot.inferenceOptions.thinkingOff),
+            guard profile.modelPath == slot.modelPath,
+                  ServeLaunch.profileAllows(
+                      accelerationRequested: slot.inferenceOptions.accelerationRequested,
+                      thinkingOff: slot.inferenceOptions.thinkingOff,
+                      sharedPrefixCacheRequested: slot.inferenceOptions.sharedPrefixCacheRequested
+                  ),
                   let factory = profileLifecycle else { throw WorkflowEvidenceError.invalid("Serving profile is unavailable or changed.") }
             let selected = try factory(profile)
             guard slot.inferenceOptions.requested else { return selected }
@@ -1849,7 +1863,7 @@ final class EndpointSupervisor: ObservableObject {
     private func reconcileSlot(_ stored: EndpointSlot, running: [ServerInfo]) async {
         guard pendingStops[stored.id] == nil, fleet.slots.contains(stored) else { return }
         let slot = effectiveSlot(stored)
-        if let profile = slot.servingProfile, !profile.isValid || profile.modelPath != slot.modelPath || slot.inferenceOptions.accelerationRequested || slot.inferenceOptions.thinkingOff {
+        if let profile = slot.servingProfile, !profile.isValid || profile.modelPath != slot.modelPath || !ServeLaunch.profileAllows(accelerationRequested: slot.inferenceOptions.accelerationRequested, thinkingOff: slot.inferenceOptions.thinkingOff, sharedPrefixCacheRequested: slot.inferenceOptions.sharedPrefixCacheRequested) {
             slotStates[slot.id] = .degraded(reason: "The endpoint serving profile is invalid."); return
         }
         if let ours = running.first(where: { $0.port == slot.port }) {

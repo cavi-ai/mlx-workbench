@@ -20,6 +20,7 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 ### Fixed
 
+- Serving clears previous execution-wait and release-after-request settings when they are turned off. Workbench API setup offers chat-capable routes, and classification endpoints get a System One connection example.
 - One-off runs check the engine’s task records independently of the window’s rendering, so short jobs can settle even when live status updates are delayed.
 - Compare identifies interrupted runs that need cleanup, restores their saved models and prompts, and checks ownership before stopping the original server.
 

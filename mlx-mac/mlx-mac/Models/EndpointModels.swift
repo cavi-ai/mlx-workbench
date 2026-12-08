@@ -218,6 +218,38 @@ struct EndpointMemoryPolicy: Codable, Equatable, Sendable {
         (executionWaitSeconds.map { (0...3600).contains($0) } ?? true)
     }
 
+    /// Canonical form treating omitted and default-off optional fields identically:
+    /// `executionWaitSeconds: 0 == nil`, `releaseAfterRequest: false == nil`, and `unloadUnderPressure: false == nil`.
+    var normalized: EndpointMemoryPolicy {
+        EndpointMemoryPolicy(
+            idleTimeoutSeconds: idleTimeoutSeconds,
+            keepLoaded: keepLoaded,
+            minimumHeadroomGB: minimumHeadroomGB,
+            modelMemoryBudgetGB: modelMemoryBudgetGB,
+            unloadUnderPressure: unloadUnderPressure == true ? true : nil,
+            contextTokens: contextTokens,
+            releaseAfterRequest: releaseAfterRequest == true ? true : nil,
+            executionWaitSeconds: executionWaitSeconds.flatMap { $0 == 0 ? nil : $0 }
+        )
+    }
+
+    func matchesEffective(_ other: EndpointMemoryPolicy) -> Bool {
+        let lhs = normalized
+        let rhs = other.normalized
+        return lhs.idleTimeoutSeconds == rhs.idleTimeoutSeconds
+            && lhs.keepLoaded == rhs.keepLoaded
+            && lhs.minimumHeadroomGB == rhs.minimumHeadroomGB
+            && lhs.modelMemoryBudgetGB == rhs.modelMemoryBudgetGB
+            && lhs.unloadUnderPressure == rhs.unloadUnderPressure
+            && lhs.contextTokens == rhs.contextTokens
+            && lhs.releaseAfterRequest == rhs.releaseAfterRequest
+            && lhs.executionWaitSeconds == rhs.executionWaitSeconds
+    }
+
+    static func == (lhs: EndpointMemoryPolicy, rhs: EndpointMemoryPolicy) -> Bool {
+        lhs.matchesEffective(rhs)
+    }
+
     var arguments: [String] {
         var result = ["--idle-timeout", String(idleTimeoutSeconds)]
         if keepLoaded { result.append("--keep-loaded") }
@@ -227,6 +259,20 @@ struct EndpointMemoryPolicy: Codable, Equatable, Sendable {
         if unloadUnderPressure == true { result.append("--unload-under-pressure") }
         if let contextTokens { result += ["--context-tokens", String(contextTokens)] }
         if let executionWaitSeconds { result += ["--execution-wait", String(executionWaitSeconds)] }
+        return result
+    }
+
+    /// Replacement arguments for `serve policy`: always emits explicit reset flags for
+    /// `releaseAfterRequest` and `executionWaitSeconds` so the live gateway clears stale values.
+    var policyUpdateArguments: [String] {
+        var result = ["--idle-timeout", String(idleTimeoutSeconds)]
+        if keepLoaded { result.append("--keep-loaded") }
+        result.append(releaseAfterRequest == true ? "--release-after-request" : "--no-release-after-request")
+        if let minimumHeadroomGB { result += ["--min-headroom-gb", String(minimumHeadroomGB)] }
+        if let modelMemoryBudgetGB { result += ["--memory-budget-gb", String(modelMemoryBudgetGB)] }
+        if unloadUnderPressure == true { result.append("--unload-under-pressure") }
+        if let contextTokens { result += ["--context-tokens", String(contextTokens)] }
+        result += ["--execution-wait", String(executionWaitSeconds ?? 0)]
         return result
     }
 }

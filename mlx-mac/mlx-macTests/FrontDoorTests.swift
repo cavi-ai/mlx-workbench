@@ -10,12 +10,13 @@ final class FrontDoorTests: XCTestCase {
 
     func testRunBindsPortAndKeyDigestAndStopsWithTheApp() async throws {
         let calls = FrontDoorCalls()
-        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/fixture", command: { _, argv, _, timeout in
+        let customReceipts = "/tmp/custom-receipts"
+        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/fixture", receiptDirectory: customReceipts, command: { _, argv, _, timeout in
             calls.record(argv.joined(separator: " ") + " timeout=\(timeout.map { String($0) } ?? "none")")
             return ["state": "listening"]
         })
         try await api.frontDoorRun(port: 8939, keySHA256: digest)
-        XCTAssertEqual(calls.values, ["serve front-door --port 8939 --api-key-sha256 \(digest) --json --watch-parent timeout=inf"])
+        XCTAssertEqual(calls.values, ["serve front-door --port 8939 --api-key-sha256 \(digest) --receipts-dir \(customReceipts) --json --watch-parent timeout=inf"])
     }
 
     func testStartPublishesRoutedModelsAndStopEndsTheChild() async throws {
@@ -113,11 +114,12 @@ final class FrontDoorTests: XCTestCase {
         XCTAssertEqual(coordinator.listening?.routes, mixedRoutes)
         XCTAssertEqual(coordinator.listening?.chatModels, ["gemma-3"])
         XCTAssertEqual(coordinator.listening?.typedRoutes.map(\.id), ["bge-small", "systemone-clf"])
+        XCTAssertEqual(coordinator.listening?.allModelIDs, ["bge-small", "gemma-3", "systemone-clf"])
         XCTAssertEqual(coordinator.endpoint, WireEndpoint(
             baseURL: "http://127.0.0.1:8939/v1",
             modelName: "gemma-3",
             apiKeySHA256: digest,
-            models: ["bge-small", "gemma-3", "systemone-clf"]
+            models: ["gemma-3"]
         ))
         await coordinator.stop()
 

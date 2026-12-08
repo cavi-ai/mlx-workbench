@@ -69,7 +69,7 @@ struct ServeLaunch: Equatable, Sendable {
     static func sharedPrefixCacheIsLegal(runtime: String, jit: Bool, hasAPIKey: Bool, hasSplashPreset: Bool = false, hasServingProfile: Bool = false, hasTrainingReceipt: Bool = false, options: LocalInferenceOptions) -> Bool {
         guard let mib = options.sharedPrefixCacheMiB else { return true }
         guard (16...2048).contains(mib) else { return false }
-        guard runtime == "mlx_lm" else { return false }
+        guard runtime == "mlx_lm" || runtime == "auto" else { return false }
         guard jit, hasAPIKey, !hasSplashPreset, !hasServingProfile, !hasTrainingReceipt else { return false }
         guard !options.accelerationRequested, options.systemPrompt.isEmpty else { return false }
         return true

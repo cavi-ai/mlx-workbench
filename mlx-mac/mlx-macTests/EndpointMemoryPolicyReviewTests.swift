@@ -207,4 +207,77 @@ final class EndpointMemoryPolicyReviewTests: XCTestCase {
             previewHash: "reviewed", allocation: nil, estimatedResidentBytes: nil)
         XCTAssertFalse(EndpointMemoryReviewRules.canConfirm(mismatched, draft: draft, slots: [target], freshHash: "reviewed"))
     }
+
+    func testPolicyUpdateArgumentsAlwaysEmitExplicitResetFlags() {
+        let automatic = EndpointMemoryPolicy.automatic
+        XCTAssertFalse(automatic.arguments.contains("--no-release-after-request"))
+        XCTAssertFalse(automatic.arguments.contains("--execution-wait"))
+        XCTAssertTrue(automatic.policyUpdateArguments.contains("--no-release-after-request"))
+        if let idx = automatic.policyUpdateArguments.firstIndex(of: "--execution-wait"), idx + 1 < automatic.policyUpdateArguments.count {
+            XCTAssertEqual(automatic.policyUpdateArguments[idx + 1], "0")
+        } else {
+            XCTFail("policyUpdateArguments must emit --execution-wait 0 when executionWaitSeconds is nil")
+        }
+
+        let explicitOff = EndpointMemoryPolicy(
+            idleTimeoutSeconds: 600, keepLoaded: false, minimumHeadroomGB: 2,
+            releaseAfterRequest: false, executionWaitSeconds: 0
+        )
+        XCTAssertTrue(explicitOff.policyUpdateArguments.contains("--no-release-after-request"))
+        if let idx = explicitOff.policyUpdateArguments.firstIndex(of: "--execution-wait"), idx + 1 < explicitOff.policyUpdateArguments.count {
+            XCTAssertEqual(explicitOff.policyUpdateArguments[idx + 1], "0")
+        } else {
+            XCTFail("policyUpdateArguments must emit --execution-wait 0 when executionWaitSeconds is 0")
+        }
+
+        let active = EndpointMemoryPolicy(
+            idleTimeoutSeconds: 0, keepLoaded: false, minimumHeadroomGB: 2,
+            releaseAfterRequest: true, executionWaitSeconds: 120
+        )
+        XCTAssertTrue(active.policyUpdateArguments.contains("--release-after-request"))
+        XCTAssertFalse(active.policyUpdateArguments.contains("--no-release-after-request"))
+        if let idx = active.policyUpdateArguments.firstIndex(of: "--execution-wait"), idx + 1 < active.policyUpdateArguments.count {
+            XCTAssertEqual(active.policyUpdateArguments[idx + 1], "120")
+        } else {
+            XCTFail("policyUpdateArguments must emit configured --execution-wait value")
+        }
+
+        // keep_loaded=true combined with --no-release-after-request is valid in memory_policy.py:57
+        let keepLoadedNilRelease = EndpointMemoryPolicy(idleTimeoutSeconds: 600, keepLoaded: true, minimumHeadroomGB: 2)
+        XCTAssertTrue(keepLoadedNilRelease.isValid)
+        XCTAssertTrue(keepLoadedNilRelease.policyUpdateArguments.contains("--keep-loaded"))
+        XCTAssertTrue(keepLoadedNilRelease.policyUpdateArguments.contains("--no-release-after-request"))
+        XCTAssertTrue(keepLoadedNilRelease.policyUpdateArguments.contains("--execution-wait"))
+    }
+
+    func testCanonicalPolicyEquivalenceMatchesDefaultOffValuesAndPreservesRawStorage() throws {
+        let gatewayJSON = Data(#"{"idle_timeout_seconds":600,"keep_loaded":false,"minimum_headroom_gb":2,"execution_wait_seconds":0,"release_after_request":false}"#.utf8)
+        let decoded = try JSONDecoder().decode(EndpointMemoryPolicy.self, from: gatewayJSON)
+        XCTAssertEqual(decoded.executionWaitSeconds, 0)
+        XCTAssertEqual(decoded.releaseAfterRequest, false)
+        XCTAssertEqual(decoded, EndpointMemoryPolicy.automatic)
+        XCTAssertTrue(decoded.matchesEffective(.automatic))
+        XCTAssertTrue(EndpointMemoryPolicy.automatic.matchesEffective(decoded))
+        XCTAssertNil(decoded.normalized.executionWaitSeconds)
+        XCTAssertNil(decoded.normalized.releaseAfterRequest)
+
+        let withPressureFalseJSON = Data(#"{"idle_timeout_seconds":600,"keep_loaded":false,"minimum_headroom_gb":2,"unload_under_pressure":false,"execution_wait_seconds":0,"release_after_request":false}"#.utf8)
+        let decodedPressureFalse = try JSONDecoder().decode(EndpointMemoryPolicy.self, from: withPressureFalseJSON)
+        XCTAssertEqual(decodedPressureFalse.unloadUnderPressure, false)
+        XCTAssertEqual(decodedPressureFalse, EndpointMemoryPolicy.automatic)
+        XCTAssertNil(decodedPressureFalse.normalized.unloadUnderPressure)
+
+        let legacyJSON = Data(#"{"idle_timeout_seconds":600,"keep_loaded":false,"minimum_headroom_gb":2}"#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(EndpointMemoryPolicy.self, from: legacyJSON)
+        XCTAssertNil(decodedLegacy.executionWaitSeconds)
+        XCTAssertNil(decodedLegacy.releaseAfterRequest)
+        XCTAssertEqual(decodedLegacy, EndpointMemoryPolicy.automatic)
+
+        let withWait = EndpointMemoryPolicy(idleTimeoutSeconds: 600, keepLoaded: false, minimumHeadroomGB: 2, executionWaitSeconds: 60)
+        XCTAssertNotEqual(withWait, EndpointMemoryPolicy.automatic)
+        let withRelease = EndpointMemoryPolicy(idleTimeoutSeconds: 600, keepLoaded: false, minimumHeadroomGB: 2, releaseAfterRequest: true)
+        XCTAssertNotEqual(withRelease, EndpointMemoryPolicy.automatic)
+        let withPressure = EndpointMemoryPolicy(idleTimeoutSeconds: 600, keepLoaded: false, minimumHeadroomGB: 2, unloadUnderPressure: true)
+        XCTAssertNotEqual(withPressure, EndpointMemoryPolicy.automatic)
+    }
 }
