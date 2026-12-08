@@ -56,7 +56,19 @@ enum ServingWorkspacePresentation {
 
     static func status(_ row: ServingRow, states: [UUID: EndpointState] = [:]) -> String {
         if removalPending(row) { return "Removal pending" }
-        if case .endpoint(let slot, let server, _) = row, server == nil { return MenuBarPresentation.availability(slot, state: states[slot.id], residency: nil) }
+        if case .endpoint(let slot, _, _) = row {
+            let state = states[slot.id]
+            switch state {
+            case .modelMismatch, .degraded:
+                return state?.summary ?? "Needs attention"
+            case .starting, .waitingForServer, .disabled:
+                return MenuBarPresentation.availability(slot, state: state, residency: nil)
+            case .running, nil:
+                if !slot.enabled || server(row) == nil {
+                    return MenuBarPresentation.availability(slot, state: state, residency: nil)
+                }
+            }
+        }
         if let server = server(row) {
             if (server.activeRequests ?? 0) > 0 { return "Busy" }
             switch server.modelState {
@@ -86,7 +98,15 @@ enum ServingWorkspacePresentation {
         }
     }
     /// Red when the row needs attention, green while running, muted otherwise.
-    static func dotColor(_ row: ServingRow) -> Color {
+    static func dotColor(_ row: ServingRow, states: [UUID: EndpointState] = [:]) -> Color {
+        if case .endpoint(let slot, _, _) = row {
+            switch states[slot.id] {
+            case .modelMismatch, .degraded: return WorkbenchColor.failure
+            case .starting, .waitingForServer, .disabled: return WorkbenchColor.muted
+            case .running, nil:
+                if !slot.enabled { return WorkbenchColor.muted }
+            }
+        }
         if attentionReason(row) != nil { return WorkbenchColor.failure }
         return isRunning(row) ? WorkbenchColor.success : WorkbenchColor.muted
     }
@@ -233,7 +253,7 @@ private struct ServingModelRow: View {
                 }
             }
             HStack(spacing: WorkbenchSpacing.xs) {
-                Circle().fill(ServingWorkspacePresentation.dotColor(row)).frame(width: 7, height: 7).accessibilityHidden(true)
+                Circle().fill(ServingWorkspacePresentation.dotColor(row, states: states)).frame(width: 7, height: 7).accessibilityHidden(true)
                 if case .endpoint(let slot, _, _) = row, let role = slot.role {
                     Text(role.title)
                     Text("·")

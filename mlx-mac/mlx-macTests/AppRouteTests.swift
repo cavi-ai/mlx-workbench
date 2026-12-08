@@ -44,7 +44,7 @@ final class AppRouteTests: XCTestCase {
             createdAt: timestamp, updatedAt: timestamp, lastKnownAgentState: nil
         )
         for route in AppRoute.allCases {
-            let subtitle = ContentView.subtitle(route: route, workflow: workflow, selectedModelPath: "/models/other-model")
+            let subtitle = ContentView.subtitle(route: route, workflow: workflow, servingName: "Other endpoint")
             if route == .prepare || route == .run {
                 XCTAssertFalse(subtitle.isEmpty, "\(route.label) names its model")
             } else {

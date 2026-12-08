@@ -640,10 +640,8 @@ extension RunRemodelTests {
 
     func testSubtitleNamesTheModelThePageShows() {
         let completed = Fixture.workflow(state: .verified, completedModelPath: "/models/atlas-mlx")
-        XCTAssertEqual(ContentView.subtitle(route: .run, workflow: completed, selectedModelPath: "/models/other"), "atlas-mlx")
-        XCTAssertEqual(ContentView.subtitle(route: .run, workflow: Fixture.workflow(), selectedModelPath: "/models/other"), "other")
-        XCTAssertEqual(ContentView.subtitle(route: .run, workflow: Fixture.workflow(), selectedModelPath: nil), "")
-        XCTAssertEqual(ContentView.subtitle(route: .run, workflow: Fixture.workflow(), selectedModelPath: ""), "")
+        XCTAssertEqual(ContentView.subtitle(route: .run, workflow: completed, servingName: "Other endpoint"), "Other endpoint")
+        XCTAssertEqual(ContentView.subtitle(route: .run, workflow: completed, servingName: nil), "")
     }
 }
 

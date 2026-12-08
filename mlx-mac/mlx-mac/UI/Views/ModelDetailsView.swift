@@ -266,7 +266,7 @@ enum ModelDetailsPresentation {
             }
             return "The scan marked this local model ready."
         case .needsConversion:
-            return "No local MLX output was detected, so this model still needs Prepare work."
+            return "No local MLX conversion was found for this source."
         case .companion:
             if model.item.draft != nil {
                 return "No MLX port converts this drafter; it runs beside its target model."
@@ -278,7 +278,10 @@ enum ModelDetailsPresentation {
             }
             return "The scan marked the runtime as missing for this model."
         case .incompleteCache:
-            return model.item.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "The scan reported incomplete local metadata for this model."
+            if let reason = model.item.error?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
+                return reason
+            }
+            return "The scan reported incomplete local metadata for this model."
         case .unsupported:
             if model.item.readable == false {
                 return "The local file was not readable during the scan."
@@ -448,24 +451,19 @@ struct ModelDetailsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-                header
-                actionStack
+                modelSummary
+                if showsTaskPanel, UseMode.modes(for: model).first != .chat { taskPanel }
                 LibraryInspectorFit(
                     resources: appHost.resources,
                     reserveGB: appHost.config.fitReserveGB,
                     hardware: appHost.hardwareProfile,
                     model: model
                 )
-                if showsTaskPanel, UseMode.modes(for: model).first != .chat { taskPanel }
                 measuredSection
 
                 let inference = ModelInferencePresentation.options(for: model, chip: appHost.hardwareProfile.chip)
                 if !inference.isEmpty {
                     inferenceSection(inference)
-                }
-
-                if let error = model.item.error?.trimmingCharacters(in: .whitespacesAndNewlines), !error.isEmpty {
-                    InlineMessage(kind: .warning, text: error)
                 }
 
                 // A chat model's tasks are secondary to Chat; a task model's panel sits right under its main action.
@@ -524,15 +522,61 @@ struct ModelDetailsView: View {
                              promptSets: comparison.promptSets, onScoreSet: { actions.compare(promptSetID: $0) })
     }
 
+    private var modelSummary: some View {
+        WorkbenchSurface {
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+                header
+                HStack(spacing: WorkbenchSpacing.sm) {
+                    StatusBadge(state: model.readiness.rawValue)
+                    if let runtimeName {
+                        Text(runtimeName)
+                            .font(WorkbenchTypography.secondary)
+                            .foregroundStyle(WorkbenchColor.muted)
+                    }
+                }
+                if model.readiness != .ready || model.projectorOutputPaths?.isEmpty == false {
+                    Text(ModelDetailsPresentation.readinessExplanation(for: model))
+                        .font(WorkbenchTypography.secondary)
+                        .foregroundStyle(WorkbenchColor.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if model.readiness != .incompleteCache,
+                   let error = model.item.error?.trimmingCharacters(in: .whitespacesAndNewlines), !error.isEmpty {
+                    InlineMessage(kind: .warning, text: error)
+                }
+                actionStack
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("library-model-summary")
+    }
+
+    private var runtimeName: String? {
+        if let runtime = ServingWorkspacePresentation.runtimeTitle(model.item.servingRuntime) {
+            return "Runtime · \(runtime)"
+        }
+        if let backend = model.item.backend {
+            return "Backend · \(backend.id)"
+        }
+        guard model.readiness == .ready, ModelTaskPresentation.supportsEndpoint(model),
+              !model.item.isCompanion else { return nil }
+        let context = ServingInferenceContext.resolve(model: model)
+        return ServingWorkspacePresentation.runtimeTitle(context.runtime).map { "Serving · \($0)" }
+    }
+
     private var header: some View {
         let lines = ModelDetailsPresentation.headerLines(for: model)
+        let name = model.displayName.split(separator: "/").last.map(String.init) ?? model.displayName
         return HStack(alignment: .top, spacing: WorkbenchSpacing.sm) {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                Text(model.displayName.split(separator: "/").last.map(String.init) ?? model.displayName)
-                    .font(prominentTitle ? WorkbenchTypography.pageTitle : WorkbenchTypography.inspectorTitle)
-                    .lineLimit(2)
-                    .truncationMode(.tail)
-                    .help(model.displayName)
+                ViewThatFits(in: .horizontal) {
+                    Text(name)
+                        .font(prominentTitle ? WorkbenchTypography.pageTitle : WorkbenchTypography.inspectorTitle)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Text(name).font(WorkbenchTypography.inspectorTitle).lineLimit(2)
+                }
+                .help(model.displayName)
+                .accessibilityAddTraits(.isHeader)
                 ViewThatFits(in: .horizontal) {
                     ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
                         Text(line)
@@ -542,9 +586,6 @@ struct ModelDetailsView: View {
                             .truncationMode(.tail)
                             .fixedSize(horizontal: index < lines.count - 1, vertical: false)
                     }
-                }
-                if model.readiness != .ready {
-                    StatusBadge(state: model.readiness.rawValue)
                 }
             }
             Spacer(minLength: 0)
@@ -564,7 +605,7 @@ struct ModelDetailsView: View {
         return .none
     }
 
-    private var showsServe: Bool { actions.canServe && primary != .serve && model.readiness != .needsRuntime }
+    private var showsServe: Bool { model.readiness == .ready && actions.canServe && primary != .serve }
 
     /// One full-width primary action, then Serve and Compare side by side.
     /// Copy Path and Reveal in Finder live in the overflow menu.
