@@ -18,6 +18,7 @@ struct ContentView: View {
     /// The workflow outcome last seen on Prepare or Activity; a failure stays in the toolbar until then.
     @AppStorage(Self.acknowledgedOutcomeStorageKey) private var acknowledgedOutcome = ""
     @State private var visitedRoutes: Set<AppRoute> = []
+    @State private var servingEndpointName: String?
     @State private var viewport = CGSize(width: WorkbenchSize.windowDefaultWidth, height: WorkbenchSize.windowDefaultHeight)
 
     init(appHost: AppHost) {
@@ -144,7 +145,7 @@ struct ContentView: View {
         case .compare:
             ComparisonWorkspace(appHost: appHost, onRouteSelection: navigate)
         case .run:
-            ServeView(appHost: appHost, onRouteSelection: navigate)
+            ServeView(appHost: appHost, onEndpointSelection: { servingEndpointName = $0 }, onRouteSelection: navigate)
         case .monitor:
             ServingMonitorView(appHost: appHost, onRouteSelection: navigate)
         case .sources:
@@ -194,24 +195,17 @@ struct ContentView: View {
 
     // MARK: - Window chrome
 
-    /// The selected model is context for Prepare and Run only; elsewhere
-    /// the title stands alone.
     private var subtitle: String {
-        if selectedRoute == .run, let job = trainedAdapters.selectedJob { return job.repo + " · trained adapter" }
-        return Self.subtitle(route: selectedRoute, workflow: modelWorkflow.workflow, selectedModelPath: appHost.selectedModelPath)
+        let servingName = trainedAdapters.selectedJob.map { $0.repo + " · trained adapter" } ?? servingEndpointName
+        return Self.subtitle(route: selectedRoute, workflow: modelWorkflow.workflow, servingName: servingName)
     }
 
-    /// Prepare names the workflow's source, which can differ from the Library
-    /// selection; Run names the model it shows.
-    static func subtitle(route: AppRoute, workflow: ConversionWorkflow, selectedModelPath: String?) -> String {
-        guard route == .prepare || route == .run else { return "" }
-        if route == .prepare { return PrepareWorkflowPresentation(workflow: workflow).displayName }
-        if route == .run {
-            guard let path = RunPresentation.shownModelPath(workflow: workflow, selectedModelPath: selectedModelPath) else { return "" }
-            return HFRepoID.forPath(path) ?? URL(fileURLWithPath: path).lastPathComponent
+    static func subtitle(route: AppRoute, workflow: ConversionWorkflow, servingName: String?) -> String {
+        switch route {
+        case .prepare: return PrepareWorkflowPresentation(workflow: workflow).displayName
+        case .run: return servingName ?? ""
+        default: return ""
         }
-        guard let path = selectedModelPath, !path.isEmpty else { return "No model selected" }
-        return HFRepoID.forPath(path) ?? URL(fileURLWithPath: path).lastPathComponent
     }
 
     static let acknowledgedOutcomeStorageKey = "acknowledgedWorkflowOutcome"

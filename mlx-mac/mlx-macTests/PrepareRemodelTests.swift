@@ -394,21 +394,21 @@ final class PrepareRemodelTests: XCTestCase {
         XCTAssertEqual(PrepareWorkflowPresentation(workflow: workflow(sourcePath: "", state: .idle)).displayName, "")
     }
 
-    func testPrepareSubtitleNamesTheWorkflowSourceNotTheLibrarySelection() {
+    func testPrepareSubtitleNamesTheWorkflowSource() {
         var repo = workflow(sourcePath: "hf://org/thing", state: .inspectingSource)
         repo.sourceRepo = "org/thing"
-        let selected = "/models/other-model"
-        XCTAssertEqual(ContentView.subtitle(route: .prepare, workflow: repo, selectedModelPath: selected), "org/thing")
-        XCTAssertEqual(ContentView.subtitle(route: .prepare, workflow: workflow(sourcePath: "hf://org/thing", state: .completed), selectedModelPath: selected), "org/thing")
-        XCTAssertEqual(ContentView.subtitle(route: .prepare, workflow: workflow(state: .inspectingSource), selectedModelPath: selected), "atlas.gguf")
-        XCTAssertEqual(ContentView.subtitle(route: .prepare, workflow: workflow(sourcePath: "", state: .idle), selectedModelPath: selected), "")
+        let endpoint = "Other endpoint"
+        XCTAssertEqual(ContentView.subtitle(route: .prepare, workflow: repo, servingName: endpoint), "org/thing")
+        XCTAssertEqual(ContentView.subtitle(route: .prepare, workflow: workflow(sourcePath: "hf://org/thing", state: .completed), servingName: endpoint), "org/thing")
+        XCTAssertEqual(ContentView.subtitle(route: .prepare, workflow: workflow(state: .inspectingSource), servingName: endpoint), "atlas.gguf")
+        XCTAssertEqual(ContentView.subtitle(route: .prepare, workflow: workflow(sourcePath: "", state: .idle), servingName: endpoint), "")
     }
 
     func testOtherRoutesKeepTheirSubtitles() {
         let record = workflow(state: .inspectingSource)
-        XCTAssertEqual(ContentView.subtitle(route: .compare, workflow: record, selectedModelPath: "/models/other-model"), "")
-        XCTAssertEqual(ContentView.subtitle(route: .run, workflow: record, selectedModelPath: nil), "")
-        XCTAssertEqual(ContentView.subtitle(route: .overview, workflow: record, selectedModelPath: "/models/other-model"), "")
+        XCTAssertEqual(ContentView.subtitle(route: .compare, workflow: record, servingName: "Other endpoint"), "")
+        XCTAssertEqual(ContentView.subtitle(route: .run, workflow: record, servingName: nil), "")
+        XCTAssertEqual(ContentView.subtitle(route: .overview, workflow: record, servingName: "Other endpoint"), "")
     }
 
     func testToolbarBadgeNeverRepeatsPrepareAndHidesSuccesses() {
