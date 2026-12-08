@@ -18,12 +18,15 @@ struct ChatComparisonLayout {
         let maximum = size.boardModelMaximum + count * size.boardPromptMaximum + size.boardMetricColumn + chrome
         isWide = contentWidth >= size.boardBreakpoint
         if isWide {
-            matrixWidth = min(min(max(minimum, contentWidth * size.boardMatrixShare), maximum),
+            matrixWidth = min(min(contentWidth * size.boardMatrixShare, maximum),
                               contentWidth - size.boardInspectorMinimum - WorkbenchSpacing.lg)
         } else { matrixWidth = max(0, contentWidth) }
         let extra = max(0, matrixWidth - minimum)
         let modelGrowth = min(extra, size.boardModelMaximum - size.boardModelColumn)
-        modelColumn = size.boardModelColumn + modelGrowth
+        let modelWidth = size.boardModelColumn + modelGrowth
+        modelColumn = promptCount == 1
+            ? max(size.boardPromptColumn, modelWidth - max(0, minimum - matrixWidth))
+            : modelWidth
         promptColumn = size.boardPromptColumn + (count > 0
             ? min((extra - modelGrowth) / count, size.boardPromptMaximum - size.boardPromptColumn) : 0)
     }
@@ -75,8 +78,8 @@ struct ChatComparisonResultsView<Actions: View>: View {
                 noOutput
             } else if wide {
                 HStack(alignment: .top, spacing: WorkbenchSpacing.lg) {
-                    matrix.frame(width: layout.matrixWidth)
                     inspector
+                    matrix.frame(width: layout.matrixWidth)
                 }
             } else {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
@@ -134,7 +137,8 @@ struct ChatComparisonResultsView<Actions: View>: View {
             HStack {
                 Text("Models in this run").font(WorkbenchTypography.section)
                 Spacer(minLength: 0)
-                Text("\(prompts.count) prompts").font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+                Text(prompts.count == 1 ? "1 prompt" : "\(prompts.count) prompts")
+                    .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             }
             ScrollView(.horizontal) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -243,7 +247,7 @@ struct ChatComparisonResultsView<Actions: View>: View {
                         showChanges: true, store: store, name: name, onReview: onReview)
                 } else if wide || secondID == nil {
                     output(firstID, prompt: prompt, first: true)
-                    if secondID != nil { Divider(); output(secondID, prompt: prompt, first: false) }
+                    if secondID != nil { output(secondID, prompt: prompt, first: false) }
                 } else {
                     Picker("Visible output", selection: $secondVisible) {
                         Text("Read left").tag(false)
@@ -274,7 +278,6 @@ struct ChatComparisonResultsView<Actions: View>: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .padding(WorkbenchSpacing.md)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("comparison-reading-inspector")
     }
@@ -327,7 +330,7 @@ private struct ChatInspectorOutput: View {
 
     var body: some View {
         let outcome = ChatComparisonPresentation.outcome(result, prompt: prompt, in: run)
-        VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             HStack {
                 LetterChip(letter: lane.letter)
                 Menu {
@@ -364,8 +367,6 @@ private struct ChatInspectorOutput: View {
                 }
                 if !display.answer.isEmpty {
                     RecordedAnswerView(text: display.answer, reading: true)
-                        .padding(WorkbenchSpacing.sm)
-                        .background(WorkbenchColor.surface, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
                 } else {
                     Text(run.historyDetailsOmitted == true || sample?.historyAnswerPresent == true ? "Recorded output details are unavailable."
                          : outcome == .tokenLimit ? "The token limit was reached before an answer was recorded."
@@ -386,7 +387,11 @@ private struct ChatInspectorOutput: View {
                     .font(WorkbenchTypography.secondary)
             }
         }
-        .padding(.vertical, WorkbenchSpacing.xs)
+        .padding(WorkbenchSpacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(WorkbenchColor.surface, in: RoundedRectangle(cornerRadius: WorkbenchRadius.surface))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("comparison-output-\(lane.index)")
     }
 
     private func evidence(_ sample: ComparisonSample) -> some View {

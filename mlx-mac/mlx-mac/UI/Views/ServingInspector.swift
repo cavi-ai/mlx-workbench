@@ -272,18 +272,27 @@ struct ServingInspector<Content: View>: View {
             sectionStack([.status])
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top, spacing: WorkbenchSpacing.lg) {
-                    sectionStack([.load, .inference, .acceleration])
+                    sectionStack([.load, .inference])
                         .frame(minWidth: 460, maxWidth: .infinity, alignment: .topLeading)
+                    sectionStack([.access, .tasks])
+                        .frame(minWidth: 390, maxWidth: .infinity, alignment: .topLeading)
+                }
+                sectionStack([.load, .inference, .access, .tasks])
+            }
+            if sections.contains(.acceleration) || slot != nil {
+                DisclosureGroup {
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
-                        sectionStack([.access, .tasks])
+                        sectionStack([.acceleration])
                         if let slot { ServingConfigurationPanel(endpoint: endpoint, slot: slot) }
                     }
-                    .frame(minWidth: 390, maxWidth: .infinity, alignment: .topLeading)
+                    .padding(.top, WorkbenchSpacing.sm)
+                } label: {
+                    Text("Advanced settings").font(WorkbenchTypography.emphasis)
                 }
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
-                    sectionStack([.load, .inference, .acceleration, .access, .tasks])
-                    if let slot { ServingConfigurationPanel(endpoint: endpoint, slot: slot) }
-                }
+                .accessibilityIdentifier("serving-advanced-settings")
+            }
+            if let slot, sections.contains(.inference), !slot.enabled || error != nil {
+                inferenceReview(slot)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -295,7 +304,7 @@ struct ServingInspector<Content: View>: View {
 
     private func sectionStack(_ includedSections: [Section]) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
-            ForEach(sections.filter { includedSections.contains($0) }) { section in
+            ForEach(includedSections.filter { sections.contains($0) }) { section in
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
                     Text(section.title).font(WorkbenchTypography.cardTitle)
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.md) { rows(section) }
@@ -388,7 +397,6 @@ struct ServingInspector<Content: View>: View {
                     }
                 }.accessibilityIdentifier("serve-save-model-default")
             }
-            if let error { InlineMessage(kind: .error, text: error) }
         }.disabled(busy)
     }
 
@@ -407,16 +415,26 @@ struct ServingInspector<Content: View>: View {
                     Button("Manage profile in Run") { onManageProfile(profile) }.disabled(slot.enabled)
                 }
             }
-            if let message = options.validationError { InlineMessage(kind: .warning, text: message) }
-            if let error { InlineMessage(kind: .error, text: error) }
-            if busy { ProgressView("Checking launch configuration…") }
-            if let preview {
-                Text("Launch preview: \(preview.hash)").font(WorkbenchTypography.metadata)
-                    .foregroundStyle(WorkbenchColor.muted).textSelection(.enabled)
-            }
-            actions(slot)
-                .help("After saving, start the endpoint. Reinstall an existing login item to capture the changed settings.")
         }.disabled(busy)
+    }
+
+    private func inferenceReview(_ slot: EndpointSlot) -> some View {
+        WorkbenchSurface {
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+                if let message = options.validationError { InlineMessage(kind: .warning, text: message) }
+                if let error { InlineMessage(kind: .error, text: error) }
+                if busy { ProgressView("Checking launch configuration…") }
+                if let preview {
+                    Text("Launch preview: \(preview.hash)").font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.muted).textSelection(.enabled)
+                }
+                if !slot.enabled {
+                    actions(slot)
+                        .help("After saving, start the endpoint. Reinstall an existing login item to capture the changed settings.")
+                }
+            }
+            .disabled(busy)
+        }
     }
 
     private var sharedPrefixCache: some View {
