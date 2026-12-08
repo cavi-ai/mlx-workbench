@@ -13,13 +13,30 @@
 
 ## Build and test
 
+Set `WORKBENCH_CLONE_URL` to the HTTPS clone URL shown by the Workbench repository in Forgejo.
+
 ```bash
-git clone --recurse-submodules https://github.com/cavi-ai/mlx-workbench.git
+git clone --no-recurse-submodules "${WORKBENCH_CLONE_URL:?Set the Workbench clone URL}" mlx-workbench
 cd mlx-workbench
+git config --local submodule.vendor/mlx-agent.url "${WORKBENCH_CLONE_URL%/*}/mlx-agent.git"
+git submodule update --init -- vendor/mlx-agent
 make install
 make test
 make test-swift
 make start
+```
+
+The pinned engine comes from the sibling `mlx-agent` repository. To migrate an existing checkout, set the Workbench remote and the local submodule URL. If the engine is already checked out, update its remote too.
+
+```bash
+git remote set-url origin "${WORKBENCH_CLONE_URL:?Set the Workbench clone URL}"
+git config --local submodule.vendor/mlx-agent.url "${WORKBENCH_CLONE_URL%/*}/mlx-agent.git"
+if test -e vendor/mlx-agent/.git; then
+    git -C vendor/mlx-agent remote set-url origin "${WORKBENCH_CLONE_URL%/*}/mlx-agent.git"
+fi
+git fetch origin
+git merge --ff-only origin/main  # from the local main branch
+git submodule update --init -- vendor/mlx-agent
 ```
 
 `make test-swift` runs the XCTest suite hosted in the app. By default, hosted tests skip launch-time live work and resolve state paths into a fresh temporary directory per test. Tests that call the engine run `mlx-agent` with the repository's `.venv` interpreter, Python 3.11 or later, which `make install` creates. Explicit real-runtime acceptance tests require their opt-in environment variables. UI tests run a separate app process.
