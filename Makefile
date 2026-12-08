@@ -29,7 +29,7 @@ DOCS_EPOCH   ?= $(shell git show -s --format=%ct $(DOCS_COMMIT))
 DOCS_RELEASE_DIR ?= .release
 
 .PHONY: help mac-only install setup agent-bootstrap venv _pkgs install-convert pip-audit _audit_pkgs deps \
-	start run test test-live-scan test-swift test-native-ui test-swift-live-scan accept-native-gguf accept-native-mlx accept-native-training open check check-convert doctor clean clean-venv \
+	start run test e2e-contract-test test-live-scan test-swift test-native-ui test-swift-live-scan accept-native-gguf accept-native-mlx accept-native-training open check check-convert doctor clean clean-venv \
 	docs-test docs-build docs-verify docs-release version-bump dmg build-swift-dist build-swift-devid
 
 help:
@@ -49,6 +49,7 @@ help:
 	row "make install-app" "build, sign and replace /Applications/MLX Workbench.app"; \
 	hdr "Test"; \
 	row "make test" "Python compatibility and contract tests"; \
+	row "make e2e-contract-test" "fast Swift <-> mlx-agent CLI, schema, and loopback front-door contract tests"; \
 	row "make test-swift" "unit tests for Swift app"; \
 	row "make test-native-ui" "isolated macOS VM UI tests; NATIVE_UI_BASE_VM names a prepared Tart VM"; \
 	row "make test-live-scan" "validate live model bytes against configured filesystem paths"; \
@@ -183,6 +184,9 @@ start run open: run-swift
 
 test:
 	$(PYTHON) -m unittest discover -s tests -t .
+
+e2e-contract-test:
+	$(PYTHON) -m unittest tests.test_swift_mlx_agent_contract -v
 
 .PHONY: install-strata
 install-strata: mac-only

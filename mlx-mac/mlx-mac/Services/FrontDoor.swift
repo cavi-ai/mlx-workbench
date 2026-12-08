@@ -3,8 +3,12 @@ import Foundation
 extension WorkbenchAPI {
     /// Runs the front door until it stops; it exits with the app through `--watch-parent`.
     func frontDoorRun(port: Int, keySHA256: String) async throws {
-        _ = try await raw(["serve", "front-door", "--port", String(port), "--api-key-sha256", keySHA256, "--json", "--watch-parent"],
-                          timeout: .infinity, cancellable: true)
+        var args = ["serve", "front-door", "--port", String(port), "--api-key-sha256", keySHA256]
+        if !receiptDirectory.isEmpty {
+            args.append(contentsOf: ["--receipts-dir", receiptDirectory])
+        }
+        args.append(contentsOf: ["--json", "--watch-parent"])
+        _ = try await raw(args, timeout: .infinity, cancellable: true)
     }
 }
 
@@ -106,10 +110,10 @@ final class FrontDoorCoordinator: ObservableObject {
 
     var isRunning: Bool { session != nil }
 
-    /// The front door as a client address: defaults to the first chat-capable model while exposing all routed models.
+    /// The front door as a client address: defaults to the first chat-capable model and exposes only chat-capable models.
     var endpoint: WireEndpoint? {
         guard session != nil, let listening, let firstChat = listening.chatModels.first else { return nil }
-        return WireEndpoint(baseURL: listening.apiBase, modelName: firstChat, apiKeySHA256: listening.apiKeySHA256, models: listening.allModelIDs)
+        return WireEndpoint(baseURL: listening.apiBase, modelName: firstChat, apiKeySHA256: listening.apiKeySHA256, models: listening.chatModels)
     }
 
     func updateCollisions(slots: [EndpointSlot], frontDoorKeySHA256: String?) {

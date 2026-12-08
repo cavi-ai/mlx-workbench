@@ -371,6 +371,8 @@ The menu bar lists observed models and residency and opens the same controls, Se
 
 For a load-on-request endpoint, **Review memory policy…** previews idle unloading, reserve, pressure handling and supported context or Strata budget settings before confirmation. A changed endpoint or launch preview requires reviewing again.
 
+Switching away from **Release weights after each request** or setting execution wait to **Off** clears that setting on the running endpoint.
+
 Pressure handling checks reserve before new requests and unloads idle weights when headroom falls below it. Active requests finish first. Keep loaded disables automatic pressure unloading. For native text runtimes, admission context changes the KV-cache estimate used before loading; it does not change the runtime’s context limit. Strata uses the context from its serving profile.
 
 A Strata total model budget estimates fixed weights, runtime and context requirements, then assigns the remaining allowance to the expert cache. It cannot be combined with a fixed expert-memory profile. Changing a budget schedules a loaded worker to reload after active requests finish. This is an estimated allowance, not a measured allocation or an operating-system memory cap.
