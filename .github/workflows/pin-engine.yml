@@ -1,8 +1,6 @@
 name: pin-engine
 on:
   workflow_dispatch:
-  repository_dispatch:
-    types: [server-merged]
 permissions:
   contents: read
 concurrency:
@@ -10,15 +8,19 @@ concurrency:
   cancel-in-progress: false
 jobs:
   pin:
-    runs-on: ubuntu-latest
+    runs-on: linux-x64
     timeout-minutes: 10
     steps:
-      # Fine-grained token: contents read on mlx-agent; contents + pull requests write here.
+      # Token: contents read on mlx-agent; contents and pull requests write here.
       - name: Require CONSUMER_DISPATCH_TOKEN
         env:
           TOKEN: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
         run: test -n "$TOKEN" || { echo "::error::Add the CONSUMER_DISPATCH_TOKEN repository secret"; exit 1; }
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - name: Engine access
+        env:
+          TOKEN: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
+        run: git config --global url."https://x-access-token:${TOKEN}@${GITHUB_SERVER_URL#https://}/cavi-ai/".insteadOf "https://github.com/cavi-ai/"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           token: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
           submodules: true
@@ -35,20 +37,26 @@ jobs:
           fi
       - if: steps.sync.outputs.branch
         env:
-          GH_TOKEN: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
+          TOKEN: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
           BRANCH: ${{ steps.sync.outputs.branch }}
           BODY: ${{ steps.sync.outputs.body }}
         run: |
           if git ls-remote --exit-code origin "refs/heads/$BRANCH" >/dev/null; then
             echo "$BRANCH already proposed"; exit 0
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "cavi-ai pin bot"
+          git config user.email "pin-bot@noreply.cavi-ai.xyz"
           git switch -c "$BRANCH"
           git add vendor/mlx-agent
           git commit -q -m "chore: pin mlx-agent to main"
           git push -q origin "$BRANCH"
-          for old in $(gh pr list --state open --json number,headRefName -q '.[] | select(.headRefName | startswith("bot/pin-engine-")) | .number'); do
-            gh pr close "$old" --delete-branch --comment "Superseded by a newer engine pin."
-          done
-          gh pr create --head "$BRANCH" --title "chore: pin mlx-agent to main" --body "$BODY"
+          repo="$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY"
+          api() { curl -fsS -H "Authorization: token $TOKEN" -H "Content-Type: application/json" "$@"; }
+          api "$repo/pulls?state=open" | jq -r '.[] | select(.head.ref | startswith("bot/pin-engine-")) | "\(.number) \(.head.ref)"' > "$RUNNER_TEMP/superseded.txt"
+          while read -r number ref; do
+            api -X POST "$repo/issues/$number/comments" -d '{"body": "Superseded by a newer engine pin."}' > /dev/null
+            api -X PATCH "$repo/pulls/$number" -d '{"state": "closed"}' > /dev/null
+            api -X DELETE "$repo/branches/$ref"
+          done < "$RUNNER_TEMP/superseded.txt"
+          jq -n --arg head "$BRANCH" --arg body "$BODY" '{head: $head, base: "main", title: "chore: pin mlx-agent to main", body: $body}' > "$RUNNER_TEMP/pull.json"
+          api -X POST "$repo/pulls" -d @"$RUNNER_TEMP/pull.json" > /dev/null
