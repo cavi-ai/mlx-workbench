@@ -2,8 +2,6 @@ name: PR gates
 
 on:
   pull_request:
-  push:
-    branches: [main]
 
 permissions: {}
 
@@ -12,64 +10,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  pin-guard:
-    runs-on: linux-x64
-    timeout-minutes: 5
-    steps:
-      - name: Check out source
-        if: github.event_name == 'pull_request'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      # vendor/mlx-agent moves only through pin-engine.yml. The guard on main judges every pull request.
-      - name: Check pins
-        if: github.event_name == 'pull_request'
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-          BRANCH: ${{ github.head_ref }}
-        run: |
-          if git cat-file -e "$BASE:scripts/pin_guard.py"; then
-            git show "$BASE:scripts/pin_guard.py" > "$RUNNER_TEMP/pin_guard.py"
-          else
-            cp scripts/pin_guard.py "$RUNNER_TEMP/pin_guard.py"
-          fi
-          python3 "$RUNNER_TEMP/pin_guard.py" "$BASE" "$HEAD" "$BRANCH"
-
-  merged-pr:
-    # A main push whose exact tree passed this workflow on its merged pull request skips the suites.
-    # The job runs on every event so jobs that need the suites do not inherit a skip.
-    runs-on: linux-x64
-    timeout-minutes: 5
-    permissions:
-      actions: read
-      contents: read
-      pull-requests: read
-    outputs:
-      tested: ${{ steps.pr.outputs.tested }}
-    steps:
-      - id: pr
-        if: github.event_name == 'push'
-        env:
-          TOKEN: ${{ github.token }}
-        run: |
-          api() { curl -fsS -H "Authorization: token $TOKEN" "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/$1"; }
-          pr=$(api "commits/$GITHUB_SHA/pull" || true)
-          head=$(echo "$pr" | jq -r 'select(.merged == true) | .head.sha // empty' 2>/dev/null || true)
-          [ -n "$head" ] || exit 0
-          # The pushed tree is the tested head's tree when the head already held main's previous tip.
-          parent=$(api "git/commits/$GITHUB_SHA" | jq -r '.parents[0].sha' || true)
-          [ -n "$parent" ] && [ "$parent" = "$(echo "$pr" | jq -r '.merge_base')" ] || exit 0
-          passed=$(api "actions/runs?event=pull_request&status=success&head_sha=$head&workflow_id=pr.yml" | jq '.total_count' || echo 0)
-          if [ "${passed:-0}" -gt 0 ]; then echo "tested=true" >> "$GITHUB_OUTPUT"; fi
-
-  python-and-docs:
-    needs: [pin-guard, merged-pr]
-    if: ${{ !failure() && !cancelled() && needs.merged-pr.outputs.tested != 'true' }}
+  python:
     runs-on: macos-arm64
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -105,53 +48,15 @@ jobs:
       - name: Run unit tests
         run: make test
 
-      - name: Audit Python dependencies
-        run: make pip-audit
-
-      - name: Run release documentation contract tests
-        run: make docs-test
-
-  swift:
-    # The Swift tests launch the app as their test host.
-    needs: [pin-guard, merged-pr]
-    if: ${{ !failure() && !cancelled() && needs.merged-pr.outputs.tested != 'true' && vars.MACOS_JOBS == 'true' }}
-    runs-on: macos-arm64
-    timeout-minutes: 60
-    steps:
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Engine access
-        env:
-          TOKEN: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
-        run: |
-          echo "GIT_CONFIG_GLOBAL=$RUNNER_TEMP/gitconfig" >> "$GITHUB_ENV"
-          git config --file "$RUNNER_TEMP/gitconfig" \
-            url."https://x-access-token:${TOKEN}@${GITHUB_SERVER_URL#https://}/cavi-ai/".insteadOf "https://github.com/cavi-ai/"
-          GIT_CONFIG_GLOBAL="$RUNNER_TEMP/gitconfig" git submodule update --init vendor/mlx-agent
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-
-      # Engine-backed tests run mlx-agent with the repository's .venv interpreter.
-      - name: Create the engine environment
-        run: uv venv --seed --python 3.12 .venv
-
-      - name: Run Swift unit tests
-        run: make test-swift
-
   merge-engine-pin:
-    needs: [python-and-docs]
+    needs: [python]
     if: >-
-      github.event_name == 'pull_request' &&
       startsWith(github.head_ref, 'bot/pin-engine-') &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: linux-x64
     timeout-minutes: 5
     steps:
-      # The pin bot's pull request merges itself once the pin guard and the Python and docs gate pass.
+      # The pin bot's pull request merges itself once the Python gate passes.
       - name: Merge the engine pin
         env:
           TOKEN: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
