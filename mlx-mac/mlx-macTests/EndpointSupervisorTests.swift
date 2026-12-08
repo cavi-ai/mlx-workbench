@@ -2288,6 +2288,245 @@ final class EndpointSupervisorTests: XCTestCase {
         XCTAssertEqual(intentionalModels, [slotB.modelPath])
     }
 
+    private final class PolicyResetGatewayWorld: @unchecked Sendable {
+        private let lock = NSLock()
+        private var policyDict: [String: Any] = [
+            "idle_timeout_seconds": 0,
+            "keep_loaded": false,
+            "minimum_headroom_gb": 2,
+            "release_after_request": true,
+            "execution_wait_seconds": 60,
+        ]
+        private var invocations: [[String]] = []
+
+        var recordedArguments: [[String]] { lock.withLock { invocations } }
+
+        func status() -> [ServerInfo] {
+            let current = lock.withLock { policyDict }
+            let row: [String: Any] = [
+                "path": "/Models/reset-policy",
+                "runtime": "mlx_lm",
+                "port": 8766,
+                "pid": 42,
+                "state": "running",
+                "jit": true,
+                "model_state": "loaded",
+                "active_requests": 0,
+                "memory_policy": current,
+                "process_started_at": "birth-42",
+                "started_at": "2026-11-26T00:00:00Z",
+                "receipt": "/tmp/receipts/.mlx-agent-receipts/serve/8766.json",
+            ]
+            return WorkbenchAPI.servers(from: ["servers": [row]]) ?? []
+        }
+
+        func configure(_ policy: EndpointMemoryPolicy) {
+            lock.withLock {
+                invocations.append(policy.policyUpdateArguments)
+                // Simulate memory_policy.py returning explicit 0 / false for cleared optional fields.
+                policyDict = [
+                    "idle_timeout_seconds": policy.idleTimeoutSeconds,
+                    "keep_loaded": policy.keepLoaded,
+                    "minimum_headroom_gb": policy.minimumHeadroomGB ?? NSNull(),
+                    "release_after_request": policy.releaseAfterRequest ?? false,
+                    "execution_wait_seconds": policy.executionWaitSeconds ?? 0,
+                    "unload_under_pressure": policy.unloadUnderPressure ?? false,
+                ]
+            }
+        }
+    }
+
+    func testPolicyResetCanonicalReadbackPreventsReconcileConfigureLoop() async throws {
+        let initialPolicy = EndpointMemoryPolicy(
+            idleTimeoutSeconds: 0, keepLoaded: false, minimumHeadroomGB: 2,
+            releaseAfterRequest: true, executionWaitSeconds: 60
+        )
+        let gateway = PolicyResetGatewayWorld()
+
+        let fleetURL = temporaryURL("policy-reset-fleet.json")
+        let slot = EndpointSlot(
+            enabled: true, port: 8766, modelPath: "/Models/reset-policy",
+            loadOnRequest: true, memoryPolicy: initialPolicy
+        )
+        try JSONStore<EndpointFleetConfig>(fileURL: fleetURL)
+            .replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false)])
+
+        let lifecycle = ServeLifecycle(
+            preview: { _, _ in "preview" },
+            start: { _, _, _ in XCTFail("Resetting live policy must not restart the server") },
+            stop: { _ in XCTFail("Resetting live policy must not stop the server") },
+            configureMemory: { _, _, policy in gateway.configure(policy) }
+        )
+        let supervisor = EndpointSupervisor(
+            lifecycle: lifecycle,
+            statusProvider: { gateway.status() },
+            store: JSONStore<EndpointConfig>(fileURL: storeURL),
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: fleetURL)
+        )
+
+        // Reset both executionWaitSeconds (nil) and releaseAfterRequest (nil) back to automatic.
+        await supervisor.setSlotMemoryPolicy(id: slot.id, .automatic)
+        XCTAssertNil(supervisor.lastError)
+        let recordedAfterSet = gateway.recordedArguments
+        XCTAssertEqual(recordedAfterSet.count, 1)
+        XCTAssertTrue(recordedAfterSet[0].contains("--no-release-after-request"))
+        if let idx = recordedAfterSet[0].firstIndex(of: "--execution-wait"), idx + 1 < recordedAfterSet[0].count {
+            XCTAssertEqual(recordedAfterSet[0][idx + 1], "0")
+        } else {
+            XCTFail("Expected --execution-wait 0 in policyUpdateArguments")
+        }
+
+        // Subsequent reconciles must treat gateway's 0 / false readback as canonically equal to nil and never retry.
+        await supervisor.reconcile()
+        await supervisor.reconcile()
+        let recordedAfterReconcile = gateway.recordedArguments
+        XCTAssertEqual(recordedAfterReconcile.count, 1, "reconcileSlot must perform zero redundant configureMemory retries")
+        XCTAssertEqual(supervisor.slotStates[slot.id], .running(modelPath: slot.modelPath, port: slot.port))
+    }
+
+    func testServeLaunchStartNowAcceptsAutoRuntimeWithSharedPrefixCache() throws {
+        let prefixOptions = LocalInferenceOptions(sharedPrefixCacheMiB: 256)
+        XCTAssertNoThrow(try ServeLaunch.startNow(runtime: "auto", hasServingProfile: false, options: prefixOptions, jit: true, hasAPIKey: true))
+        XCTAssertNoThrow(try ServeLaunch.startNow(runtime: "mlx_lm", hasServingProfile: false, options: prefixOptions, jit: true, hasAPIKey: true))
+        XCTAssertThrowsError(try ServeLaunch.startNow(runtime: "mlx-vlm", hasServingProfile: false, options: prefixOptions, jit: true, hasAPIKey: true))
+        XCTAssertThrowsError(try ServeLaunch.startNow(runtime: "splash", hasServingProfile: false, options: prefixOptions, jit: true, hasAPIKey: true))
+        XCTAssertThrowsError(try ServeLaunch.startNow(runtime: "auto", hasServingProfile: false, options: prefixOptions, jit: true, hasAPIKey: false))
+        XCTAssertThrowsError(try ServeLaunch.startNow(runtime: "auto", hasServingProfile: false, options: prefixOptions, jit: false, hasAPIKey: true))
+        XCTAssertThrowsError(try ServeLaunch.startNow(runtime: "auto", hasServingProfile: false, options: LocalInferenceOptions(sharedPrefixCacheMiB: 15), jit: true, hasAPIKey: true))
+        XCTAssertThrowsError(try ServeLaunch.startNow(runtime: "auto", hasServingProfile: false, options: LocalInferenceOptions(sharedPrefixCacheMiB: 2049), jit: true, hasAPIKey: true))
+    }
+
+    func testReconcileRejectsSharedPrefixCacheOnSplashPresetAndStrataProfileSlots() async throws {
+        let digest = String(repeating: "a", count: 64)
+        let prefixOptions = LocalInferenceOptions(sharedPrefixCacheMiB: 256)
+
+        // 1. Splash preset slot with shared prefix cache must fail closed and never launch.
+        var splashSlot = EndpointSlot(
+            enabled: true, port: 8771, modelPath: "/Models/splash-conflict",
+            loadOnRequest: true, memoryPolicy: nil
+        )
+        splashSlot.acceleration = prefixOptions
+        splashSlot.apiKeySHA256 = digest
+        splashSlot.splashPresetName = "fast"
+        let splashFleetURL = temporaryURL("splash-prefix-conflict.json")
+        try JSONStore<EndpointFleetConfig>(fileURL: splashFleetURL)
+            .replaceAll([EndpointFleetConfig(slots: [splashSlot], installedAtLogin: false)])
+        let splashRecorder = LifecycleRecorder()
+        let baseLifecycle = ServeLifecycle(
+            preview: { _, _ in "preview" },
+            start: { _, _, _ in splashRecorder.record("start") },
+            stop: { _ in },
+            jitPreview: { _, _, _ in "preview" },
+            jitStart: { _, _, _, _ in splashRecorder.record("jitStart") }
+        )
+        let splashSupervisor = EndpointSupervisor(
+            lifecycle: baseLifecycle,
+            statusProvider: { [] },
+            store: JSONStore<EndpointConfig>(fileURL: storeURL),
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: splashFleetURL)
+        )
+        splashSupervisor.splashLifecycle = { _ in
+            ServeLifecycle(
+                preview: { _, _ in "splash" },
+                start: { _, _, _ in splashRecorder.record("splashStart") },
+                stop: { _ in },
+                jitPreview: { _, _, _ in "splash" },
+                jitStart: { _, _, _, _ in splashRecorder.record("splashJitStart") },
+                authenticated: { _ in baseLifecycle },
+                configured: { _ in baseLifecycle }
+            )
+        }
+        await splashSupervisor.reconcile()
+        XCTAssertTrue(splashRecorder.events.isEmpty, "Splash preset slot with sharedPrefixCacheRequested must not launch")
+        if case .degraded = splashSupervisor.slotStates[splashSlot.id] {
+            // Expected degraded state.
+        } else {
+            XCTFail("Expected Splash preset slot with sharedPrefixCacheRequested to degrade, got \(String(describing: splashSupervisor.slotStates[splashSlot.id]))")
+        }
+
+        // 2. Strata serving-profile slot with shared prefix cache must fail closed and never launch.
+        let profile = ServingProfile(
+            id: UUID(), name: "Strata Profile", modelPath: "/Models/strata-conflict",
+            options: StrataComparisonOptions(expertMemoryGB: nil, contextTokens: 32768)
+        )
+        var strataSlot = EndpointSlot(
+            enabled: true, port: 8772, modelPath: "/Models/strata-conflict",
+            loadOnRequest: true, memoryPolicy: .automatic
+        )
+        strataSlot.acceleration = prefixOptions
+        strataSlot.servingProfile = profile
+        strataSlot.apiKeySHA256 = digest
+        let strataFleetURL = temporaryURL("strata-prefix-conflict.json")
+        try JSONStore<EndpointFleetConfig>(fileURL: strataFleetURL)
+            .replaceAll([EndpointFleetConfig(slots: [strataSlot], installedAtLogin: false)])
+        let strataRecorder = LifecycleRecorder()
+        let strataBaseLifecycle = ServeLifecycle(
+            preview: { _, _ in "preview" },
+            start: { _, _, _ in strataRecorder.record("start") },
+            stop: { _ in },
+            jitPreview: { _, _, _ in "preview" },
+            jitStart: { _, _, _, _ in strataRecorder.record("jitStart") }
+        )
+        let strataSupervisor = EndpointSupervisor(
+            lifecycle: strataBaseLifecycle,
+            statusProvider: { [] },
+            store: JSONStore<EndpointConfig>(fileURL: storeURL),
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: strataFleetURL)
+        )
+        strataSupervisor.profileLifecycle = { _ in strataBaseLifecycle }
+        await strataSupervisor.reconcile()
+        XCTAssertTrue(strataRecorder.events.isEmpty, "Strata profile slot with sharedPrefixCacheRequested must not launch")
+        XCTAssertEqual(strataSupervisor.slotStates[strataSlot.id], .degraded(reason: "The endpoint serving profile is invalid."))
+    }
+
+    func testServerInfoDecodesAndValidatesSharedPrefixCacheInMatchesAcceleration() throws {
+        let validHash = String(repeating: "0123456789abcdef", count: 4)
+        func decodeServer(sharedPrefixCache: Any?) throws -> ServerInfo {
+            var row: [String: Any] = [
+                "path": "/Models/prefix",
+                "runtime": "mlx_lm",
+                "port": 8766,
+                "pid": 10,
+                "state": "running",
+                "jit": true,
+            ]
+            if let sharedPrefixCache { row["shared_prefix_cache"] = sharedPrefixCache }
+            return try XCTUnwrap(WorkbenchAPI.servers(from: ["servers": [row]])?.first)
+        }
+
+        let valid = try decodeServer(sharedPrefixCache: ["mib": 256, "runtime": ["fingerprint": validHash, "version": "1"]])
+        XCTAssertNotNil(valid.sharedPrefixCache)
+        XCTAssertTrue(valid.matchesAcceleration(LocalInferenceOptions(sharedPrefixCacheMiB: 256)))
+        XCTAssertFalse(valid.matchesAcceleration(LocalInferenceOptions(sharedPrefixCacheMiB: 512)))
+        XCTAssertFalse(valid.matchesAcceleration(LocalInferenceOptions()), "Unexpected shared_prefix_cache must fail when unrequested")
+
+        let missing = try decodeServer(sharedPrefixCache: nil)
+        XCTAssertNil(missing.sharedPrefixCache)
+        XCTAssertTrue(missing.matchesAcceleration(LocalInferenceOptions()))
+        XCTAssertFalse(missing.matchesAcceleration(LocalInferenceOptions(sharedPrefixCacheMiB: 256)))
+
+        // Invalid fingerprints, missing runtime, non-integer mib, and out-of-range mib must fail closed.
+        let invalidPayloads: [Any] = [
+            ["mib": 256, "runtime": ["fingerprint": validHash.uppercased()]],
+            ["mib": 256, "runtime": ["fingerprint": String(validHash.dropLast())]],
+            ["mib": 256, "runtime": ["fingerprint": validHash + "\n"]],
+            ["mib": 256],
+            ["mib": 256, "runtime": "not-an-object"],
+            ["mib": 256.5, "runtime": ["fingerprint": validHash]],
+            ["mib": "256", "runtime": ["fingerprint": validHash]],
+            ["mib": true, "runtime": ["fingerprint": validHash]],
+            ["mib": 15, "runtime": ["fingerprint": validHash]],
+            ["mib": 2049, "runtime": ["fingerprint": validHash]],
+            "corrupt-non-object",
+        ]
+        for payload in invalidPayloads {
+            let server = try decodeServer(sharedPrefixCache: payload)
+            XCTAssertFalse(server.matchesAcceleration(LocalInferenceOptions(sharedPrefixCacheMiB: 256)), "Should reject invalid payload: \(payload)")
+            XCTAssertFalse(server.matchesAcceleration(LocalInferenceOptions(sharedPrefixCacheMiB: 15)), "Should reject out-of-range requested MiB")
+            XCTAssertFalse(server.matchesAcceleration(LocalInferenceOptions()), "Should reject unexpected corrupt shared_prefix_cache when unrequested")
+        }
+    }
+
     // MARK: - Helpers
 
     private final class KeyedServeWorld: @unchecked Sendable {

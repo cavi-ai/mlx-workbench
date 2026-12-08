@@ -6,6 +6,7 @@ enum QuickConnectFormat: String, CaseIterable, Identifiable, Sendable {
     case curlResponses = "curl-responses"
     case curlAnthropic = "curl-anthropic"
     case curlEmbeddings = "curl-embeddings"
+    case curlSystemOne = "curl-systemone"
     case pythonOpenAI = "python-openai"
     case pythonAnthropic = "python-anthropic"
 
@@ -17,6 +18,7 @@ enum QuickConnectFormat: String, CaseIterable, Identifiable, Sendable {
         case .curlResponses: return "curl · Responses"
         case .curlAnthropic: return "curl · Anthropic"
         case .curlEmbeddings: return "curl · Embeddings"
+        case .curlSystemOne: return "curl · System One"
         case .pythonOpenAI: return "Python · OpenAI"
         case .pythonAnthropic: return "Python · Anthropic"
         }
@@ -28,6 +30,7 @@ enum QuickConnectFormat: String, CaseIterable, Identifiable, Sendable {
         case .curlResponses: return "Responses"
         case .curlAnthropic: return "Anthropic curl"
         case .curlEmbeddings: return "Embeddings"
+        case .curlSystemOne: return "System One"
         case .pythonOpenAI: return "OpenAI SDK"
         case .pythonAnthropic: return "Anthropic SDK"
         }
@@ -35,7 +38,7 @@ enum QuickConnectFormat: String, CaseIterable, Identifiable, Sendable {
 
     var language: String {
         switch self {
-        case .curlChat, .curlResponses, .curlAnthropic, .curlEmbeddings:
+        case .curlChat, .curlResponses, .curlAnthropic, .curlEmbeddings, .curlSystemOne:
             return "bash"
         case .pythonOpenAI, .pythonAnthropic:
             return "python"
@@ -54,6 +57,7 @@ struct QuickConnectTarget: Equatable, Hashable, Sendable {
     let supportsResponses: Bool
     let supportsAnthropic: Bool
     let supportsEmbeddings: Bool
+    let supportsClassification: Bool
     let statusLabel: String
 
     init(
@@ -65,6 +69,7 @@ struct QuickConnectTarget: Equatable, Hashable, Sendable {
         supportsResponses: Bool = false,
         supportsAnthropic: Bool = false,
         supportsEmbeddings: Bool = false,
+        supportsClassification: Bool = false,
         statusLabel: String = "Running"
     ) {
         self.baseURL = baseURL
@@ -75,6 +80,7 @@ struct QuickConnectTarget: Equatable, Hashable, Sendable {
         self.supportsResponses = supportsResponses
         self.supportsAnthropic = supportsAnthropic
         self.supportsEmbeddings = supportsEmbeddings
+        self.supportsClassification = supportsClassification
         self.statusLabel = statusLabel
     }
 
@@ -83,6 +89,14 @@ struct QuickConnectTarget: Equatable, Hashable, Sendable {
         return taskKinds.contains { kind in
             let lowered = kind.lowercased()
             return lowered == "embeddings" || lowered == "embedding" || lowered == "embed"
+        }
+    }
+
+    static func hasClassificationTaskKind(_ taskKinds: [String]?) -> Bool {
+        guard let taskKinds else { return false }
+        return taskKinds.contains { kind in
+            let lowered = kind.lowercased()
+            return lowered == "classification" || lowered == "systemone"
         }
     }
 
@@ -106,6 +120,7 @@ struct QuickConnectTarget: Equatable, Hashable, Sendable {
             return nil
         }
         let embeddings = hasEmbeddingsTaskKind(server.taskKinds)
+        let classification = hasClassificationTaskKind(server.taskKinds)
         let chat = server.supportsChatCompletions
         let gateway = chat && server.jit == true
         return QuickConnectTarget(
@@ -117,6 +132,7 @@ struct QuickConnectTarget: Equatable, Hashable, Sendable {
             supportsResponses: gateway,
             supportsAnthropic: gateway,
             supportsEmbeddings: embeddings,
+            supportsClassification: classification,
             statusLabel: statusLabel(for: server)
         )
     }
@@ -124,8 +140,9 @@ struct QuickConnectTarget: Equatable, Hashable, Sendable {
     /// Build a direct endpoint target from a saved EndpointSlot and optional live ServerInfo.
     static func direct(slot: EndpointSlot, server: ServerInfo? = nil) -> QuickConnectTarget {
         let modelID = server?.modelIdentity ?? slot.modelPath
-        let embeddings = hasEmbeddingsTaskKind(server?.taskKinds)
-        let chat = server?.supportsChatCompletions ?? true
+        let embeddings = server.map { hasEmbeddingsTaskKind($0.taskKinds) } ?? (slot.role == .embedding)
+        let classification = server.map { hasClassificationTaskKind($0.taskKinds) } ?? (slot.role == .classification)
+        let chat = server?.supportsChatCompletions ?? (slot.role?.isChat ?? true)
         let gateway = chat && ((server?.jit ?? slot.usesJIT) == true)
         let status = server.map(statusLabel(for:)) ?? (slot.enabled ? "Starting" : "Saved")
         return QuickConnectTarget(
@@ -137,6 +154,7 @@ struct QuickConnectTarget: Equatable, Hashable, Sendable {
             supportsResponses: gateway,
             supportsAnthropic: gateway,
             supportsEmbeddings: embeddings,
+            supportsClassification: classification,
             statusLabel: status
         )
     }
@@ -151,6 +169,7 @@ struct QuickConnectTarget: Equatable, Hashable, Sendable {
         }
         guard let selected = route else { return nil }
         let embeddings = hasEmbeddingsTaskKind(selected.taskKinds)
+        let classification = hasClassificationTaskKind(selected.taskKinds)
         let chat = selected.isChat
         return QuickConnectTarget(
             baseURL: listener.apiBase,
@@ -161,6 +180,7 @@ struct QuickConnectTarget: Equatable, Hashable, Sendable {
             supportsResponses: chat,
             supportsAnthropic: chat,
             supportsEmbeddings: embeddings,
+            supportsClassification: classification,
             statusLabel: "Workbench API"
         )
     }
@@ -251,6 +271,9 @@ enum QuickConnectSnippets: Sendable {
         if target.supportsEmbeddings {
             formats.append(.curlEmbeddings)
         }
+        if target.supportsClassification {
+            formats.append(.curlSystemOne)
+        }
         if target.supportsChat || target.supportsEmbeddings {
             formats.append(.pythonOpenAI)
         }
@@ -277,6 +300,8 @@ enum QuickConnectSnippets: Sendable {
             code = curlAnthropic(for: target)
         case .curlEmbeddings:
             code = curlEmbeddings(for: target)
+        case .curlSystemOne:
+            code = curlSystemOne(for: target)
         case .pythonOpenAI:
             code = pythonOpenAI(for: target)
         case .pythonAnthropic:
@@ -337,6 +362,25 @@ enum QuickConnectSnippets: Sendable {
         let payload: [String: Any] = [
             "model": target.modelID,
             "input": "Hello from MLX Workbench"
+        ]
+        return curlCommand(
+            url: url,
+            headers: openAIHeaders(requiresAPIKey: target.requiresAPIKey),
+            payload: payload
+        )
+    }
+
+    static func curlSystemOne(for target: QuickConnectTarget) -> String {
+        let url = normalizedV1BaseURL(target.baseURL) + "/systemone"
+        let payload: [String: Any] = [
+            "model": target.modelID,
+            "state": "Hello from MLX Workbench",
+            "questions": [
+                "approve": [
+                    "type": "noul",
+                    "instructions": "Should this proceed?"
+                ]
+            ]
         ]
         return curlCommand(
             url: url,

@@ -22,7 +22,7 @@ Write targets are these files, in their standard folder or a folder chosen with 
 
 **Connect app…** opens setup for OpenCode, OpenClaw, Hermes, Codex and Claude Code. Choose the app and a running model endpoint, **Review setup**, then **Apply setup**. Workbench creates missing config files, retains unrelated setting values and backs up existing files. JSON5, YAML and TOML files are reformatted; the review warns when comments may be removed. API keys are supplied automatically for protected endpoints, except OpenClaw, which reads `MLX_AGENT_API_KEY`.
 
-For OpenCode, the endpoint list also offers **Workbench API** while it runs (the **Workbench API** row in Serving, see [Run](run.md)). Setup writes the Workbench API's base URL and key and lists every model it routes, with the first as OpenCode's default. Each setup writes exactly the models the endpoint serves, keeping the settings of model names that remain. Workbench reads the Workbench API's model list again before writing and refuses the write when it changed.
+For OpenCode, the endpoint list also offers **Workbench API** while it runs (the **Workbench API** row in Serving, see [Run](run.md)). Setup writes the Workbench API's base URL and key and lists its chat-capable routes, with the first as OpenCode's default. Each setup keeps the settings of model names that remain. Workbench reads the Workbench API's model list again before writing and refuses the write when it changed.
 
 **Test connection** sends a short prompt through the bundled CAVI API client using Chat Completions, Responses or Messages, according to the selected app. It checks the exact written configuration and server identity before and after testing. Testing may load the selected model. Success means the server responded using that protocol; open a new client session to use the configuration. App detection is separate from connection testing. Missing apps have an official installation link and can be configured before installation. OpenClaw gateways need a restart to reload configuration. Project settings and launch options can override user settings.
 
@@ -87,7 +87,7 @@ A partial rollback keeps the action available for retry. Clients already restore
 
 Every running endpoint in **Serving** (under **Server → Connection examples**) and on the **Clients** board exposes a **Quick Connect** strip with a live status pill and one-click copy for ready-to-run API calls:
 
-- **curl**: Chat Completions (`/v1/chat/completions`), Responses (`/v1/responses` on load-on-request gateways and the Workbench API), Anthropic Messages (`/v1/messages`), and Embeddings (`/v1/embeddings` on typed embeddings routes).
+- **curl**: Chat Completions (`/v1/chat/completions`), Responses (`/v1/responses` on load-on-request gateways and the Workbench API), Anthropic Messages (`/v1/messages`), Embeddings (`/v1/embeddings` on typed embeddings routes), and System One (`/v1/systemone` on classification routes).
 - **Python OpenAI SDK**: `OpenAI(base_url=..., api_key=...)` for chat or embeddings routes.
 - **Python Anthropic SDK**: `Anthropic(base_url=..., api_key=...)` pointed at the gateway root URL.
 

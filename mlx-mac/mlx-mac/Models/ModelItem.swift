@@ -397,6 +397,7 @@ struct ServerInfo: Codable, Equatable, Identifiable {
     let prefillKernel: LabValue?
     let decodeProfile: LabValue?
     let visionProfile: LabValue?
+    let sharedPrefixCache: LabValue?
     let receiptsDirectory: String?
     let serviceID: String?
     let processStartedAt: String?
@@ -434,6 +435,7 @@ struct ServerInfo: Codable, Equatable, Identifiable {
         case prefillKernel = "prefill_kernel"
         case decodeProfile = "decode_profile"
         case visionProfile = "vision_profile"
+        case sharedPrefixCache = "shared_prefix_cache"
         case receiptsDirectory = "receipts_dir"
         case serviceID = "service_id"
         case processStartedAt = "process_started_at"
@@ -475,6 +477,7 @@ struct ServerInfo: Codable, Equatable, Identifiable {
         prefillKernel: LabValue? = nil,
         decodeProfile: LabValue? = nil,
         visionProfile: LabValue? = nil,
+        sharedPrefixCache: LabValue? = nil,
         receiptsDirectory: String? = nil,
         serviceID: String? = nil,
         processStartedAt: String? = nil,
@@ -509,6 +512,7 @@ struct ServerInfo: Codable, Equatable, Identifiable {
         self.prefillKernel = prefillKernel
         self.decodeProfile = decodeProfile
         self.visionProfile = visionProfile
+        self.sharedPrefixCache = sharedPrefixCache
         self.receiptsDirectory = receiptsDirectory
         self.serviceID = serviceID
         self.processStartedAt = processStartedAt
@@ -536,11 +540,23 @@ struct ServerInfo: Codable, Equatable, Identifiable {
             guard requested else { return value == nil }
             guard let fields = value?.object, fields["name"]?.text == name,
                   let hash = fields["fingerprint"]?.text else { return false }
-            return hash.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
+            return hash.count == 64 && hash.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
+        }
+        func matchesSharedPrefixCache(_ value: LabValue?, requestedMiB: Int?) -> Bool {
+            guard let expectedMiB = requestedMiB else { return value == nil }
+            guard (16...2048).contains(expectedMiB),
+                  let fields = value?.object,
+                  case .integer(let observedMiB) = fields["mib"],
+                  (16...2048).contains(observedMiB),
+                  observedMiB == expectedMiB,
+                  let runtime = fields["runtime"]?.object,
+                  let fingerprint = runtime["fingerprint"]?.text else { return false }
+            return fingerprint.count == 64 && fingerprint.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
         }
         return matches(prefillKernel, requested: options.m5Prefill, name: "m5-q4-prefill-v1")
             && matches(decodeProfile, requested: options.promptLookup, name: "prompt-lookup-v1")
             && matches(visionProfile, requested: options.visionCache, name: "vision-features-v1")
+            && matchesSharedPrefixCache(sharedPrefixCache, requestedMiB: options.sharedPrefixCacheMiB)
             && ServingRequestDefaults.matches(requestDefaults, options: options)
     }
 
@@ -563,6 +579,7 @@ struct ServerInfo: Codable, Equatable, Identifiable {
         runtime == other.runtime && receipt == other.receipt && startedAt == other.startedAt &&
         adapterPath == other.adapterPath && adapterIdentity == other.adapterIdentity && adapterStatus == other.adapterStatus && trainingBinding == other.trainingBinding &&
         prefillKernel == other.prefillKernel && decodeProfile == other.decodeProfile && visionProfile == other.visionProfile &&
+        sharedPrefixCache == other.sharedPrefixCache &&
         processStartedAt == other.processStartedAt && apiKeySHA256 == other.apiKeySHA256
     }
 
