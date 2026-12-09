@@ -16,4 +16,15 @@ final class ServingRolesPresentationTests: XCTestCase {
         let coding = ServingRolesPresentation.candidates(for: .coding, models: models, slots: [])
         XCTAssertEqual(Set(coding.map(\.item.path)), ["/m/llm", "/m/vlm"])
     }
+
+    func testReplacementSearchKeepsTheRoleAndExcludesAssignedModels() {
+        let current = EndpointSlot(enabled: false, port: 8096, modelPath: "/m/classifier-current", role: .classification)
+        let other = EndpointSlot(enabled: true, port: 8100, modelPath: "/m/classifier-running")
+        let models = [model(current.modelPath, task: .classification), model(other.modelPath, task: .classification),
+                      model("/m/classifier-new", task: .classification), model("/m/classifier-named-llm", task: .textLLM)]
+
+        let matches = ServingRolesPresentation.replacements(for: current, models: models, slots: [current, other], query: " CLASSIFIER ")
+        XCTAssertEqual(matches.map(\.item.path), ["/m/classifier-new"])
+        XCTAssertTrue(ServingRolesPresentation.replacements(for: current, models: models, slots: [current, other], query: "missing").isEmpty)
+    }
 }
