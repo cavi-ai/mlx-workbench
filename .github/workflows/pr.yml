@@ -2,6 +2,9 @@ name: PR gates
 
 on:
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
 
 permissions: {}
 
@@ -47,30 +50,3 @@ jobs:
 
       - name: Run unit tests
         run: make test
-
-  merge-engine-pin:
-    needs: [python]
-    if: >-
-      startsWith(github.head_ref, 'bot/pin-engine-') &&
-      github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: linux-x64
-    timeout-minutes: 5
-    steps:
-      # The pin bot's pull request merges itself once the Python gate passes.
-      - name: Merge the engine pin
-        env:
-          TOKEN: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
-          PR: ${{ github.event.pull_request.number }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          api() { curl -fsS -H "Authorization: token $TOKEN" -H 'Content-Type: application/json' "$@"; }
-          repo="$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY"
-          for file in $(api "$repo/pulls/$PR/files" | jq -r '.[].filename'); do
-            case "$file" in
-              vendor/mlx-agent) ;;
-              *) echo "::error::$file is not part of an engine pin"; exit 1 ;;
-            esac
-          done
-          jq -n --arg h "$HEAD" '{Do: "squash", head_commit_id: $h, delete_branch_after_merge: true}' \
-            | api -X POST "$repo/pulls/$PR/merge" -d @-
