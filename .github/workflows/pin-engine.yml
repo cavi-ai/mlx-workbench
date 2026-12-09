@@ -19,7 +19,7 @@ jobs:
       - name: Engine access
         env:
           TOKEN: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
-        run: git config --global url."https://x-access-token:${TOKEN}@${GITHUB_SERVER_URL#https://}/cavi-ai/".insteadOf "https://github.com/cavi-ai/"
+        run: git config --global url."https://x-access-token:${TOKEN}@${GITHUB_SERVER_URL#https://}/cavi-ai/".insteadOf "${GITHUB_SERVER_URL}/cavi-ai/"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           token: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
