@@ -1288,6 +1288,25 @@ extension RunRemodelTests {
         XCTAssertEqual(try persistedSlots(app).map(\.modelPath), [path])
     }
 
+    func testChangingModelOnStoppedEndpointSavesWithoutStartingIt() async throws {
+        let stopped = EndpointSlot(enabled: false, port: 9200, modelPath: "/models/Alder", role: .coding)
+        let app = try await ServingWorld.host(populated: false, initialSlots: [stopped])
+        let target = try libraryModel(app, ServingWorld.selectedModel)
+        let changes = EndpointChanges(appHost: app)
+        let review = changes.reviewSwap(slot: stopped, to: target)
+        XCTAssertEqual(try persistedSlots(app), [stopped])
+
+        let result = await changes.confirm(review)
+        XCTAssertEqual(result, .completed)
+        let saved = try XCTUnwrap(persistedSlots(app).first)
+        XCTAssertEqual(saved.id, stopped.id)
+        XCTAssertEqual(saved.port, stopped.port)
+        XCTAssertEqual(saved.role, stopped.role)
+        XCTAssertEqual(saved.modelPath, target.item.path)
+        XCTAssertFalse(saved.enabled)
+        XCTAssertEqual(app.endpoint.slotStates[stopped.id], .disabled)
+    }
+
     private func persistedSlots(_ app: AppHost) throws -> [EndpointSlot] {
         try JSONStore<EndpointFleetConfig>(fileURL: app.endpoint.fleetFileURL).load().first?.slots ?? []
     }

@@ -84,6 +84,13 @@ enum ServingRolesPresentation {
         ServedModelsSelection.candidates(models: models, slots: slots, query: "").filter { accepts(role, $0) }
     }
 
+    static func replacements(for slot: EndpointSlot, models: [LibraryModel], slots: [EndpointSlot], query: String) -> [LibraryModel] {
+        guard !slot.isTrainedAdapter, slot.removalStopPending != true else { return [] }
+        return ServedModelsSelection.candidates(models: models, slots: slots, query: query).filter { model in
+            model.item.signature?.isEmpty == false && (slot.role.map { accepts($0, model) } ?? true)
+        }
+    }
+
     /// Whether the role's task types include the model's task.
     static func accepts(_ role: ServingRole, _ model: LibraryModel) -> Bool {
         role.eligibleTaskTypes.contains(model.item.task?.type ?? .textLLM)
