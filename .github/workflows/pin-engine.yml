@@ -11,7 +11,7 @@ jobs:
     runs-on: linux-x64
     timeout-minutes: 10
     steps:
-      # Token: contents read on mlx-agent; contents and pull requests write here.
+      # Token: contents read on mlx-agent; contents write here.
       - name: Require CONSUMER_DISPATCH_TOKEN
         env:
           TOKEN: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
@@ -32,31 +32,20 @@ jobs:
           to=$(git -C vendor/mlx-agent rev-parse FETCH_HEAD)
           if [ "$from" != "$to" ]; then
             git -C vendor/mlx-agent checkout -q "$to"
-            echo "branch=bot/pin-engine-${to:0:7}" >> "$GITHUB_OUTPUT"
-            echo "body=- mlx-agent ${from:0:7} -> ${to:0:7}" >> "$GITHUB_OUTPUT"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
-      - if: steps.sync.outputs.branch
-        env:
-          TOKEN: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
-          BRANCH: ${{ steps.sync.outputs.branch }}
-          BODY: ${{ steps.sync.outputs.body }}
+      # The pin commits straight to main; [skip ci] keeps the commit from starting any workflow.
+      - if: steps.sync.outputs.changed
         run: |
-          if git ls-remote --exit-code origin "refs/heads/$BRANCH" >/dev/null; then
-            echo "$BRANCH already proposed"; exit 0
-          fi
+          set -euo pipefail
           git config user.name "cavi-ai pin bot"
           git config user.email "pin-bot@noreply.cavi-ai.xyz"
-          git switch -c "$BRANCH"
           git add vendor/mlx-agent
-          git commit -q -m "chore: pin mlx-agent to main"
-          git push -q origin "$BRANCH"
-          repo="$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY"
-          api() { curl -fsS -H "Authorization: token $TOKEN" -H "Content-Type: application/json" "$@"; }
-          api "$repo/pulls?state=open" | jq -r '.[] | select(.head.ref | startswith("bot/pin-engine-")) | "\(.number) \(.head.ref)"' > "$RUNNER_TEMP/superseded.txt"
-          while read -r number ref; do
-            api -X POST "$repo/issues/$number/comments" -d '{"body": "Superseded by a newer engine pin."}' > /dev/null
-            api -X PATCH "$repo/pulls/$number" -d '{"state": "closed"}' > /dev/null
-            api -X DELETE "$repo/branches/$ref"
-          done < "$RUNNER_TEMP/superseded.txt"
-          jq -n --arg head "$BRANCH" --arg body "$BODY" '{head: $head, base: "main", title: "chore: pin mlx-agent to main", body: $body}' > "$RUNNER_TEMP/pull.json"
-          api -X POST "$repo/pulls" -d @"$RUNNER_TEMP/pull.json" > /dev/null
+          git commit -q -m "chore: pin mlx-agent to main [skip ci]"
+          for attempt in 1 2 3; do
+            git push -q origin HEAD:main && exit 0
+            echo "main moved; rebasing the pin ($attempt/3)"
+            git pull -q --rebase origin main
+          done
+          echo "::error::Could not push the pin to main"
+          exit 1
