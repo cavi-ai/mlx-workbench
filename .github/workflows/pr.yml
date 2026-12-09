@@ -29,7 +29,7 @@ jobs:
         run: |
           echo "GIT_CONFIG_GLOBAL=$RUNNER_TEMP/gitconfig" >> "$GITHUB_ENV"
           git config --file "$RUNNER_TEMP/gitconfig" \
-            url."https://x-access-token:${TOKEN}@${GITHUB_SERVER_URL#https://}/cavi-ai/".insteadOf "https://github.com/cavi-ai/"
+            url."https://x-access-token:${TOKEN}@${GITHUB_SERVER_URL#https://}/cavi-ai/".insteadOf "${GITHUB_SERVER_URL}/cavi-ai/"
           GIT_CONFIG_GLOBAL="$RUNNER_TEMP/gitconfig" git submodule update --init vendor/mlx-agent
 
       - name: Set up uv
