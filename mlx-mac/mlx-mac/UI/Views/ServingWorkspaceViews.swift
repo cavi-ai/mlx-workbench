@@ -268,6 +268,61 @@ private struct ServingModelRow: View {
     }
 }
 
+struct ServingModelChangeButton: View {
+    let slot: EndpointSlot
+    let models: [LibraryModel]
+    let slots: [EndpointSlot]
+    let disabled: Bool
+    let choose: (LibraryModel) -> Void
+    @State private var showsPicker = false
+    @State private var query = ""
+
+    var body: some View {
+        Button("Change model…") {
+            query = ""
+            showsPicker = true
+        }
+        .disabled(disabled)
+        .accessibilityIdentifier("serving-change-model")
+        .popover(isPresented: $showsPicker, arrowEdge: .bottom) {
+            let matches = ServingRolesPresentation.replacements(for: slot, models: models, slots: slots, query: query)
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+                Text("Change model").font(WorkbenchTypography.cardTitle)
+                TextField("Search ready models", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("serving-replacement-search")
+                if matches.isEmpty {
+                    Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                         ? "No compatible replacement models are ready in Library."
+                         : "No models match your search.")
+                        .font(WorkbenchTypography.secondary)
+                        .foregroundStyle(WorkbenchColor.muted)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                            ForEach(matches, id: \.item.path) { model in
+                                Button {
+                                    showsPicker = false
+                                    choose(model)
+                                } label: {
+                                    Text(model.displayName)
+                                        .lineLimit(2)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .buttonStyle(.borderless)
+                                .help(model.displayName)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 220)
+                }
+            }
+            .padding(WorkbenchSpacing.md)
+            .frame(width: 340, alignment: .leading)
+        }
+    }
+}
+
 struct ServingModelList: View {
     let appHost: AppHost
     let roleRows: [ServingRolesPresentation.RoleRow]

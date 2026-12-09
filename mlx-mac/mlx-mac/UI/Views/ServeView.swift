@@ -525,6 +525,12 @@ struct ServeView: View {
         let server = ServingWorkspacePresentation.server(row)
         return HStack(spacing: WorkbenchSpacing.sm) {
             if case .endpoint(let slot, _, _) = row {
+                if !slot.isTrainedAdapter && slot.removalStopPending != true {
+                    ServingModelChangeButton(slot: slot, models: models, slots: endpoint.fleet.slots,
+                                             disabled: endpoint.isChanging || endpoint.pendingStops[slot.id] != nil) { model in
+                        changeModel(of: slot, to: model)
+                    }
+                }
                 HStack(spacing: WorkbenchSpacing.xxs) {
                     TextField("Port", text: $connectionPort).labelsHidden().textFieldStyle(.roundedBorder)
                         .multilineTextAlignment(.trailing).monospacedDigit().frame(width: 64)
@@ -1879,8 +1885,14 @@ struct ServeView: View {
             Text(pending.remove ? "Remove server?" : pending.slot == nil ? "Add this endpoint?" : pending.swapTo != nil ? "Change this endpoint's model?" : "Start this endpoint?")
                 .font(WorkbenchTypography.cardTitle)
             Text(pending.model?.displayName ?? pending.slot?.modelPath ?? "Model").textSelection(.enabled)
-            Text(verbatim: pending.remove ? "Remove the saved server on port \(pending.port). Workbench tries to stop the endpoint if it is running. Model files stay in Library."
-                 : "Other apps can connect to http://127.0.0.1:\(pending.port)/v1.")
+            if let slot = pending.slot, pending.swapTo != nil {
+                Text(slot.enabled
+                     ? "Workbench will restart the endpoint on port \(pending.port) with this model."
+                     : "Save this model for the next time the endpoint starts on port \(pending.port).")
+            } else {
+                Text(verbatim: pending.remove ? "Remove the saved server on port \(pending.port). Workbench tries to stop the endpoint if it is running. Model files stay in Library."
+                     : "Other apps can connect to http://127.0.0.1:\(pending.port)/v1.")
+            }
             if !pending.remove && pending.slot == nil {
                 Text(verbatim: "\(pending.role.map { "Role: \($0.title). " } ?? "")\(pending.loadOnRequest ? (pending.keepLoaded ? "Loads on request and stays loaded." : "Loads on request and releases weights after each request.") : "Always loaded.")")
                     .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
@@ -2211,7 +2223,7 @@ struct EndpointChanges {
     /// Reviews moving an endpoint to another model on the same port.
     func reviewSwap(slot: EndpointSlot, to model: LibraryModel) -> EndpointChangeReview {
         EndpointChangeReview(model: model, slot: slot, port: slot.port, role: slot.role, loadOnRequest: slot.usesJIT,
-            keepLoaded: false, requireKey: false, memoryWarning: memoryWarning(for: model.item.path),
+            keepLoaded: false, requireKey: false, memoryWarning: slot.enabled ? memoryWarning(for: model.item.path) : nil,
             unverified: !appHost.isModelVerified(model.item.path), remove: false, swapTo: model)
     }
 
@@ -2251,18 +2263,25 @@ struct EndpointChanges {
                 return endpoint.lastError.map(Confirmation.refused) ?? .completed
             }
             if let target = review.swapTo {
-                if let refusal = stopRefusal(slot) { return .refused(refusal) }
+                if slot.enabled, let refusal = stopRefusal(slot) { return .refused(refusal) }
+                guard endpoint.pendingStops[slot.id] == nil else {
+                    return .refused("Retry the pending server stop before changing its model.")
+                }
                 guard ServedModelsSelection.canConfirm(model: target, models: models),
-                      ServedModelsSelection.candidates(models: models, slots: endpoint.fleet.slots.filter { $0.id != slot.id }, query: "")
+                      ServingRolesPresentation.replacements(for: slot, models: models, slots: endpoint.fleet.slots, query: "")
                           .contains(where: { $0.item.path == target.item.path }) else {
                     return .refused("The model changed; review it again.")
                 }
-                guard review.memoryWarning == memoryWarning(for: target.item.path) else { return .refused("Memory conditions changed; review the endpoint again.") }
+                guard !slot.enabled || review.memoryWarning == memoryWarning(for: target.item.path) else { return .refused("Memory conditions changed; review the endpoint again.") }
                 guard review.unverified == !appHost.isModelVerified(target.item.path) else { return .refused("Verification changed; review the endpoint again.") }
-                if !overrideMemory, let hold = memoryHold(for: target.item.path) { return .memoryHold(hold) }
+                if slot.enabled, !overrideMemory, let hold = memoryHold(for: target.item.path) { return .memoryHold(hold) }
                 await endpoint.swapSlot(id: slot.id, to: target.item.path, allowUnverified: review.unverified)
-                if let error = endpoint.lastError, endpoint.fleet.slots.first(where: { $0.id == slot.id })?.modelPath != target.item.path {
-                    return .refused(error)
+                guard endpoint.fleet.slots.first(where: { $0.id == slot.id })?.modelPath == target.item.path else {
+                    return .refused(endpoint.lastError ?? "The endpoint model could not be saved.")
+                }
+                if !slot.enabled { return .completed }
+                if endpoint.pendingStops[slot.id] != nil {
+                    return .refused(endpoint.lastError ?? "Retry stopping the previous server.")
                 }
                 return startResult(slotID: slot.id)
             }

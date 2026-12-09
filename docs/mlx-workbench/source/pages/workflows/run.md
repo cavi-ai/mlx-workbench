@@ -24,6 +24,12 @@ They reuse the existing music API, worker and memory policy.
 2. **Save as endpoint** keeps a stable loopback port. Review the port, authentication, residency and inference settings, then confirm. **Start now** offers a temporary server with a runtime preview before confirmation.
 3. Select an endpoint to work in one scrolling form. A bar pinned above the form keeps the endpoint in view while you scroll: its state and model, the base URL with a copy button, the port with **Change…**, a lock that turns Workbench key protection on or off, and **Start server…** or **Stop server**. The sections are **Status** (model, role, state, model ID), **Load** (runtime, system headroom, load on request, residency, memory check and reserve, execution wait, Splash preset, with **Review memory policy…**, **Model router…** and the login item in one row), **Inference** and **Experimental** (chat roles only), **Server** (API key, Tailscale share, app setup) and **Tasks** (typed roles only). Hover a control for a plain-English explanation and its valid range. **Preview settings** and **Discard changes** are available only while an inference setting differs from what the endpoint serves with.
 
+To replace the model on a saved endpoint, select it in **Serving** and choose
+**Change model…** in the pinned bar. Search the ready models that fit the
+endpoint's role, choose one and confirm. The port stays the same. A running
+endpoint restarts with the selected model. A stopped endpoint uses it the next
+time you start it. Trained adapter endpoints stay pinned to their base model.
+
 To remove a saved Workbench server, use the trash button in its **Status** card or right-click its endpoint row and choose **Remove server…**. Review the model and port, then confirm. Workbench removes the saved address and tries to stop the endpoint if it is running. If stopping fails, use **Retry stopping servers**. The model files remain in Library.
 
 When a discovered endpoint already serves the selected model, **Open existing endpoint** takes you to its settings. The endpoint keeps its existing configuration. If the engine refuses a start because the model already has an endpoint, the message names that endpoint's address, runtime, state and whether it requires an API key.
