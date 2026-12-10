@@ -1,6 +1,6 @@
 import Foundation
 
-struct ServingHostSnapshot {
+struct ServingHostSnapshot: Equatable {
     var inventories: [HostInventory] = []
     var errors: [String: String] = [:]
     var processIDs: [UUID: Int] = [:]
@@ -85,8 +85,7 @@ final class ServingInventoryCoordinator: ObservableObject {
         async let engine = refreshEngine(fresh: fresh)
         if refreshHosts { _ = await refreshHostConnections() }
         else {
-            lastHosts = await fetchHosts(false)
-            publish()
+            applyHostSnapshot(await fetchHosts(false))
         }
         _ = await engine
     }
@@ -160,10 +159,13 @@ final class ServingInventoryCoordinator: ObservableObject {
             if let newer = self.engineTask { return await newer.value }
         }
         let fetchEngine = fresh ? fetchFreshEngine ?? self.fetchEngine : self.fetchEngine
-        isRefreshing = true
+        if !isRefreshing { isRefreshing = true }
         let task = Task<Result<ServingEngineSnapshot, Error>?, Never> { [weak self] in
             guard let self else { return nil }
-            defer { engineTask = nil; isRefreshing = hostTask != nil }
+            defer {
+                engineTask = nil
+                if hostTask == nil { isRefreshing = false }
+            }
             let outcome: Result<ServingEngineSnapshot, Error>
             do {
                 let result = try await fetchEngine()
@@ -171,7 +173,9 @@ final class ServingInventoryCoordinator: ObservableObject {
                 lastEngine = result
                 lastEngineCapturedAt = now()
                 engineError = nil
-                supportsEngineDiscovery = result.supportsDiscovery
+                if supportsEngineDiscovery != result.supportsDiscovery {
+                    supportsEngineDiscovery = result.supportsDiscovery
+                }
                 outcome = .success(result)
             } catch {
                 guard !Task.isCancelled else { return nil }
@@ -188,19 +192,28 @@ final class ServingInventoryCoordinator: ObservableObject {
 
     private func refreshHostConnections() async -> ServingHostSnapshot? {
         if let hostTask { return await hostTask.value }
-        isRefreshing = true
+        if !isRefreshing { isRefreshing = true }
         let task = Task<ServingHostSnapshot?, Never> { [weak self] in
             guard let self else { return nil }
-            defer { hostTask = nil; isRefreshing = engineTask != nil }
+            defer {
+                hostTask = nil
+                if engineTask == nil { isRefreshing = false }
+            }
             let result = await fetchHosts(true)
             guard !Task.isCancelled else { return nil }
-            lastHosts = result
-            publish()
-            await refreshProcessMemory()
+            if applyHostSnapshot(result) { await refreshProcessMemory() }
             return Task.isCancelled ? nil : result
         }
         hostTask = task
         return await task.value
+    }
+
+    @discardableResult
+    private func applyHostSnapshot(_ result: ServingHostSnapshot) -> Bool {
+        guard result != lastHosts else { return false }
+        lastHosts = result
+        publish()
+        return true
     }
 
     private func publish() {
