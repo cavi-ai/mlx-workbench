@@ -6,6 +6,7 @@ final class AgentWorker: Sendable {
     static let shared = AgentWorker()
 
     struct Reply: Sendable {
+        let exitCode: Int
         let stdout: Data
         let stderr: Data
     }
@@ -148,36 +149,56 @@ final class AgentWorker: Sendable {
         state.withLock { $0.lastStartupStderr }
     }
 
+    private static func fileStamp(_ url: URL) -> String {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return "missing" }
+        return "\(info.st_ino):\(info.st_size):\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec)"
+    }
+
+    private static func engineRevisionStamp(agentRoot: URL) -> String {
+        let root = agentRoot.standardizedFileURL
+        let cliScript = root.appendingPathComponent("scripts/mlx-agent")
+        let cliPy = root.appendingPathComponent("src/mlx_agent/cli.py")
+        let gitHead = root.appendingPathComponent(".git/HEAD")
+        var parts = [fileStamp(cliScript), fileStamp(cliPy)]
+        if let head = try? String(contentsOf: gitHead, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+           !head.isEmpty {
+            parts.append(head)
+        }
+        return parts.joined(separator: "|")
+    }
+
     func run(python: URL, agentRoot: URL, argv: [String], environment: [String: String],
              deadline: TimeInterval, cancellation: CLIInvocationCancellation?, registry: CLIProcessRegistry) throws -> Reply? {
         guard let script else { return nil }
-        let key = python.path + "\n" + agentRoot.standardizedFileURL.path
+        let cooldownKey = python.path + "\n" + agentRoot.standardizedFileURL.path
+        let workerKey = cooldownKey + "\n" + Self.engineRevisionStamp(agentRoot: agentRoot)
         try acquire(deadline: deadline, cancellation: cancellation)
         defer { invocation.signal() }
         let currentTime = now()
         let coolingDown = state.withLock { state -> Bool in
-            guard let retryAfter = state.unavailableUntil[key] else { return false }
+            guard let retryAfter = state.unavailableUntil[cooldownKey] else { return false }
             return currentTime < retryAfter
         }
         guard !coolingDown else { return nil }
-        if state.withLock({ $0.running?.key }) != key { stopRunning() }
+        if state.withLock({ $0.running?.key }) != workerKey { stopRunning() }
         if state.withLock({ $0.running == nil }) {
-            switch try Self.start(script: script, python: python, agentRoot: agentRoot, key: key,
+            switch try Self.start(script: script, python: python, agentRoot: agentRoot, key: workerKey,
                                   environment: environment, deadline: deadline, cancellation: cancellation, registry: registry) {
             case .started(let started):
                 state.withLock { state in
                     state.running = started
-                    state.unavailableUntil.removeValue(forKey: key)
-                    state.failureCounts.removeValue(forKey: key)
+                    state.unavailableUntil.removeValue(forKey: cooldownKey)
+                    state.failureCounts.removeValue(forKey: cooldownKey)
                 }
             case .failed(let startupStderr):
                 let retryTime = now()
                 state.withLock { state in
-                    let failures = (state.failureCounts[key] ?? 0) + 1
-                    state.failureCounts[key] = failures
+                    let failures = (state.failureCounts[cooldownKey] ?? 0) + 1
+                    state.failureCounts[cooldownKey] = failures
                     let exponent = min(failures - 1, 10)
                     let delay = min(maxCooldown, initialCooldown * pow(2.0, Double(exponent)))
-                    state.unavailableUntil[key] = retryTime + delay
+                    state.unavailableUntil[cooldownKey] = retryTime + delay
                     if !startupStderr.isEmpty {
                         state.lastStartupStderr = startupStderr
                     }
@@ -195,13 +216,29 @@ final class AgentWorker: Sendable {
                   let line = try Self.readLine(current.output, buffer: &current.buffer,
                       deadline: min(deadline, ProcessInfo.processInfo.systemUptime + Self.replyTimeout), cancellation: cancellation),
                   let reply = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                  let exitCode = reply["exit"] as? Int,
                   let stdout = reply["stdout"] as? String, let stderr = reply["stderr"] as? String else {
                 stopRunning()
                 return nil
             }
             try Self.check(deadline: deadline, cancellation: cancellation)
+            let stdoutData = Data(stdout.utf8)
+            if exitCode != 0 {
+                let envelope = CLIProcess.extractEnvelope(from: stdoutData)
+                let hasErrorEnvelope = (envelope?["status"] as? String) == "error" && (envelope?["error"] as? [String: Any]) != nil
+                if !hasErrorEnvelope {
+                    stopRunning()
+                    throw CLIProcess.nonZeroExitError(
+                        exitReason: .exit,
+                        exitStatus: Int32(exitCode),
+                        stdoutData: stdoutData,
+                        stderrText: stderr,
+                        parsedEnvelope: envelope
+                    )
+                }
+            }
             state.withLock { $0.running = current }
-            return Reply(stdout: Data(stdout.utf8), stderr: Data(stderr.utf8))
+            return Reply(exitCode: exitCode, stdout: stdoutData, stderr: Data(stderr.utf8))
         } catch {
             stopRunning()
             throw error
@@ -248,6 +285,10 @@ final class AgentWorker: Sendable {
                               environment: [String: String], deadline: TimeInterval,
                               cancellation: CLIInvocationCancellation?, registry: CLIProcessRegistry) throws -> StartOutcome {
         try check(deadline: deadline, cancellation: cancellation)
+        var scriptInfo = stat()
+        guard lstat(script.path, &scriptInfo) == 0, (scriptInfo.st_mode & S_IFMT) == S_IFREG else {
+            return .failed(stderr: "Agent worker script is missing or not a regular file.")
+        }
         let process = Process()
         process.executableURL = python
         process.arguments = [script.path, agentRoot.path]

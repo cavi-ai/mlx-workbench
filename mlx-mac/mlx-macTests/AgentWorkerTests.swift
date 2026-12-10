@@ -275,4 +275,88 @@ final class AgentWorkerTests: XCTestCase {
         XCTAssertEqual(second["calls"] as? Int, 2)
         XCTAssertEqual(first["pid"] as? Int, second["pid"] as? Int)
     }
+
+    func testWorkerExceptionSurfacesTracebackInErrorDiagnostics() throws {
+        try Data("""
+        def helper_crash():
+            raise RuntimeError("boom api_key=sk-worker-secret")
+        def main(argv):
+            helper_crash()
+        """.utf8).write(to: root.appendingPathComponent("src/mlx_agent/cli.py"))
+
+        let cli = CLIProcess(worker: worker)
+        XCTAssertThrowsError(try cli.run(agentPath: root.path, argv: ["serve", "status"], timeout: 5)) { error in
+            guard case let BridgeError.remote(code, message, _) = error else {
+                return XCTFail("Expected BridgeError.remote, got \(error)")
+            }
+            XCTAssertEqual(code, "skill_output_unreadable")
+            XCTAssertTrue(message.contains("Traceback (most recent call last)"), "Expected traceback, got: \(message)")
+            XCTAssertTrue(message.contains("helper_crash"), "Expected frame name, got: \(message)")
+            XCTAssertTrue(message.contains("RuntimeError:"), "Expected exception type, got: \(message)")
+            XCTAssertFalse(message.contains("sk-worker-secret"))
+            XCTAssertFalse(message.contains("The agent did not return JSON."))
+        }
+    }
+
+    func testWorkerRecyclesProcessWhenCliPyChanges() throws {
+        let cli = CLIProcess(worker: worker)
+        let first = try cli.run(agentPath: root.path, argv: ["serve", "status"])
+        let firstPID = try XCTUnwrap(worker.processIdentifier)
+        XCTAssertEqual(first["calls"] as? Int, 1)
+
+        try Data("""
+        import json, os
+        calls = 0
+        def main(argv):
+            global calls
+            calls += 1
+            print(json.dumps({"status": "ok", "data": {"pid": os.getpid(), "calls": calls, "generation": "v2"}}))
+            return 0
+        """.utf8).write(to: root.appendingPathComponent("src/mlx_agent/cli.py"))
+
+        let second = try cli.run(agentPath: root.path, argv: ["serve", "status"])
+        let secondPID = try XCTUnwrap(worker.processIdentifier)
+        XCTAssertEqual(second["generation"] as? String, "v2")
+        XCTAssertEqual(second["calls"] as? Int, 1)
+        XCTAssertNotEqual(secondPID, firstPID)
+        XCTAssertNotEqual(second["pid"] as? Int, Int(firstPID))
+    }
+
+    func testWorkerNonZeroExitAfterStartupJSONFailsWithStderr() throws {
+        try Data("""
+        import json, sys
+        def main(argv):
+            print(json.dumps({"status": "ok", "data": {"partial": True}}), flush=True)
+            sys.stderr.write("worker crashed after startup\\n")
+            return 2
+        """.utf8).write(to: root.appendingPathComponent("src/mlx_agent/cli.py"))
+
+        let cli = CLIProcess(worker: worker)
+        XCTAssertThrowsError(try cli.run(agentPath: root.path, argv: ["serve", "status"], timeout: 5)) { error in
+            guard case let BridgeError.remote(code, message, _) = error else {
+                return XCTFail("Expected BridgeError.remote, got \(error)")
+            }
+            XCTAssertEqual(code, "skill_failed")
+            XCTAssertTrue(message.contains("worker crashed after startup"), "Expected stderr in message, got: \(message)")
+        }
+    }
+
+    func testWorkerPreservesStructuredErrorEnvelopeOnNonZeroExit() throws {
+        try Data("""
+        import json
+        def main(argv):
+            print(json.dumps({"status": "error", "error": {"code": "custom_worker_error", "message": "Denied", "remediation": "Fix it"}}))
+            return 2
+        """.utf8).write(to: root.appendingPathComponent("src/mlx_agent/cli.py"))
+
+        let cli = CLIProcess(worker: worker)
+        XCTAssertThrowsError(try cli.run(agentPath: root.path, argv: ["serve", "status"], timeout: 5)) { error in
+            guard case let BridgeError.remote(code, message, remediation) = error else {
+                return XCTFail("Expected BridgeError.remote, got \(error)")
+            }
+            XCTAssertEqual(code, "custom_worker_error")
+            XCTAssertEqual(message, "Denied")
+            XCTAssertEqual(remediation, "Fix it")
+        }
+    }
 }

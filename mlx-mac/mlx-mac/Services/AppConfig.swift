@@ -105,8 +105,12 @@ struct Config: Codable, Equatable {
         return Path.home().appendingPathComponent(".local/share/mlx-workbench/quarantine").path
     }
 
-    static func discoverAgentPath() -> String {
-        if let override = ProcessInfo.processInfo.environment["MLX_AGENT_HOME"] {
+    static func discoverAgentPath(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        sourceRoot: URL? = WorkbenchPython.buildSourceRoot(),
+        bundledAgentPath: () -> String? = { try? BundledRuntime.included()?.existingAgentPath() }
+    ) -> String {
+        if let override = environment["MLX_AGENT_HOME"] {
             let root = Path.expandedURL(override)
             let script = root.appendingPathComponent("scripts/mlx-agent")
             if FileManager.default.fileExists(atPath: script.path) {
@@ -114,21 +118,26 @@ struct Config: Codable, Equatable {
             }
         }
 
-        guard let here = WorkbenchPython.buildSourceRoot() else { return "" }
-        let vendor = here.appendingPathComponent("vendor/mlx-agent")
-        let script = vendor.appendingPathComponent("scripts/mlx-agent")
-        if FileManager.default.fileExists(atPath: script.path) {
-            return vendor.path
+        if let here = sourceRoot {
+            let vendor = here.appendingPathComponent("vendor/mlx-agent")
+            let script = vendor.appendingPathComponent("scripts/mlx-agent")
+            if FileManager.default.fileExists(atPath: script.path) {
+                return vendor.path
+            }
+
+            for candidate in [
+                here.deletingLastPathComponent().appendingPathComponent("mlx-agent"),
+                here.appendingPathComponent("mlx-agent"),
+            ] {
+                let script = candidate.appendingPathComponent("scripts/mlx-agent")
+                if FileManager.default.fileExists(atPath: script.path) {
+                    return candidate.path
+                }
+            }
         }
 
-        for candidate in [
-            here.deletingLastPathComponent().appendingPathComponent("mlx-agent"),
-            here.appendingPathComponent("mlx-agent"),
-        ] {
-            let script = candidate.appendingPathComponent("scripts/mlx-agent")
-            if FileManager.default.fileExists(atPath: script.path) {
-                return candidate.path
-            }
+        if let bundled = bundledAgentPath(), !bundled.isEmpty {
+            return bundled
         }
 
         return ""
@@ -194,7 +203,8 @@ struct ConfigModule {
             let dict = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
             return coerce(dict)
         } catch {
-            return Config.defaults()
+            let discovered = Config.discoverGgufRoots()
+            return Config.defaults(ggufRoots: discovered.isEmpty ? nil : discovered)
         }
     }
 

@@ -462,6 +462,235 @@ final class UseWorkspaceTests: XCTestCase {
         XCTAssertEqual(review.port, 8766)
     }
 
+    // MARK: - UseChatClient repo, symlinked receipts, and eager local servers
+
+    func testUseChatClientSupportsRepoAndSymlinkedReceiptPaths() {
+        let repoServer = ServerInfo(
+            repo: "mlx-community/Qwen2.5-7B-Instruct",
+            path: nil,
+            runtime: "mlx_lm",
+            port: 8085,
+            pid: 77,
+            state: "running",
+            startedAt: "2026-11-10T12:00:00Z",
+            receipt: "/var/tmp/use-receipts/.mlx-agent-receipts/serve/8085.json",
+            receiptsDirectory: "/private/var/tmp/use-receipts",
+            processStartedAt: "Tue Nov 10 07:00:00 2026"
+        )
+        XCTAssertTrue(UseChatClient.supports(repoServer))
+        XCTAssertTrue(UseChatClient.matches(repoServer, modelPath: "mlx-community/Qwen2.5-7B-Instruct"))
+        XCTAssertTrue(UseChatClient.matches(
+            repoServer,
+            modelPath: "/Users/tester/.cache/huggingface/hub/models--mlx-community--Qwen2.5-7B-Instruct/snapshots/abc123"
+        ))
+        XCTAssertFalse(UseChatClient.matches(repoServer, modelPath: "/Models/unrelated"))
+
+        let missingTarget = ServerInfo(
+            repo: nil,
+            path: nil,
+            runtime: "mlx_lm",
+            port: 8085,
+            pid: 77,
+            state: "running",
+            startedAt: "2026-11-10T12:00:00Z",
+            receipt: "/state/.mlx-agent-receipts/serve/8085.json",
+            receiptsDirectory: "/state",
+            processStartedAt: "Tue Nov 10 07:00:00 2026"
+        )
+        XCTAssertFalse(UseChatClient.supports(missingTarget))
+        XCTAssertFalse(UseChatClient.matches(missingTarget, modelPath: "/Models/chat"))
+
+        let wrongPortReceipt = ServerInfo(
+            repo: nil,
+            path: "/Models/chat",
+            runtime: "mlx_lm",
+            port: 8085,
+            pid: 77,
+            state: "running",
+            startedAt: "2026-11-10T12:00:00Z",
+            receipt: "/state/.mlx-agent-receipts/serve/8086.json",
+            receiptsDirectory: "/state",
+            processStartedAt: "Tue Nov 10 07:00:00 2026"
+        )
+        XCTAssertFalse(UseChatClient.supports(wrongPortReceipt))
+
+        let symlinkedLocalServer = ServerInfo(
+            repo: nil,
+            path: "/var/tmp/use-local-model",
+            runtime: "mlx_lm",
+            port: 8085,
+            pid: 77,
+            state: "running",
+            startedAt: "2026-11-10T12:00:00Z",
+            receipt: "/state/.mlx-agent-receipts/serve/8085.json",
+            receiptsDirectory: "/state",
+            processStartedAt: "Tue Nov 10 07:00:00 2026"
+        )
+        XCTAssertTrue(UseChatClient.matches(symlinkedLocalServer, modelPath: "/private/var/tmp/use-local-model"))
+    }
+
+    func testLiveClientPreparesAndStreamsEagerLocalServerWithUnrelatedHFCacheModels() async throws {
+        let port = 18081
+        let server = ServerInfo(
+            repo: nil,
+            path: "/Models/local-qwen",
+            runtime: "mlx_lm",
+            port: port,
+            pid: 101,
+            state: "running",
+            startedAt: "2026-11-10T12:00:00Z",
+            receipt: "/state/.mlx-agent-receipts/serve/\(port).json",
+            jit: false,
+            receiptsDirectory: "/state",
+            processStartedAt: "Tue Nov 10 07:00:00 2026"
+        )
+        let api = Self.serveStatusAPI(returning: server)
+        let recordedModel = Box<String?>(nil)
+        UseChatLiveHTTPStub.register(port: port) { request in
+            if request.url?.path == "/v1/models" {
+                let json = #"{"data":[{"id":"mlx-community/some-other-hf-cache-model"}]}"#
+                return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(json.utf8))
+            }
+            let body = try UseChatLiveHTTPStub.jsonBody(from: request)
+            recordedModel.value = body["model"] as? String
+            let sse = #"data: {"choices":[{"delta":{"content":"Hi"}}]}"# + "\n\n"
+                + #"data: {"choices":[{"delta":{"content":" there"},"finish_reason":"stop"}]}"# + "\n\ndata: [DONE]\n\n"
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, Data(sse.utf8))
+        }
+        defer { UseChatLiveHTTPStub.unregister(port: port) }
+
+        let client = Self.liveClient(api: api)
+        let token = try await client.prepare(server)
+        XCTAssertNil(token)
+
+        let updates = Updates()
+        let sample = try await client.stream(
+            server,
+            [["role": .string("user"), "content": .string("Hello")]],
+            UseRequestDefaults(),
+            token
+        ) { text, _ in await updates.append(text) }
+
+        XCTAssertEqual(recordedModel.value, "/Models/local-qwen")
+        XCTAssertEqual(sample.text, "Hi there")
+        XCTAssertEqual(sample.finishReason, "stop")
+    }
+
+    func testLiveClientPreparesAndStreamsRepoServerWithoutLocalPath() async throws {
+        let port = 18082
+        let server = ServerInfo(
+            repo: "mlx-community/Qwen2.5-7B-Instruct",
+            path: nil,
+            runtime: "mlx_lm",
+            port: port,
+            pid: 102,
+            state: "running",
+            startedAt: "2026-11-10T12:00:00Z",
+            receipt: "/state/.mlx-agent-receipts/serve/\(port).json",
+            jit: false,
+            receiptsDirectory: "/state",
+            processStartedAt: "Tue Nov 10 07:00:00 2026"
+        )
+        let api = Self.serveStatusAPI(returning: server)
+        let recordedModel = Box<String?>(nil)
+        UseChatLiveHTTPStub.register(port: port) { request in
+            if request.url?.path == "/v1/models" {
+                let json = #"{"data":[{"id":"mlx-community/Qwen2.5-7B-Instruct"}]}"#
+                return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(json.utf8))
+            }
+            let body = try UseChatLiveHTTPStub.jsonBody(from: request)
+            recordedModel.value = body["model"] as? String
+            let sse = #"data: {"choices":[{"delta":{"content":"Repo ok"},"finish_reason":"stop"}]}"# + "\n\ndata: [DONE]\n\n"
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, Data(sse.utf8))
+        }
+        defer { UseChatLiveHTTPStub.unregister(port: port) }
+
+        let client = Self.liveClient(api: api)
+        let token = try await client.prepare(server)
+        XCTAssertNil(token)
+
+        let sample = try await client.stream(
+            server,
+            [["role": .string("user"), "content": .string("Ping")]],
+            UseRequestDefaults(),
+            token
+        ) { _, _ in }
+
+        XCTAssertEqual(recordedModel.value, "mlx-community/Qwen2.5-7B-Instruct")
+        XCTAssertEqual(sample.text, "Repo ok")
+    }
+
+    func testLiveClientPrepareStillRequiresIdentityMatchForRepoAndJITServers() async throws {
+        let port = 18083
+        let jitServer = ServerInfo(
+            repo: nil,
+            path: "/Models/jit-model",
+            runtime: "mlx_lm",
+            port: port,
+            pid: 103,
+            state: "running",
+            startedAt: "2026-11-10T12:00:00Z",
+            receipt: "/state/.mlx-agent-receipts/serve/\(port).json",
+            jit: true,
+            receiptsDirectory: "/state",
+            processStartedAt: "Tue Nov 10 07:00:00 2026"
+        )
+        let api = Self.serveStatusAPI(returning: jitServer)
+        UseChatLiveHTTPStub.register(port: port) { request in
+            let json = #"{"data":[{"id":"mlx-community/different-model"}]}"#
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(json.utf8))
+        }
+        defer { UseChatLiveHTTPStub.unregister(port: port) }
+
+        let client = Self.liveClient(api: api)
+        do {
+            _ = try await client.prepare(jitServer)
+            XCTFail("Expected JIT server missing its model identity from /v1/models to throw UseSessionError.changed")
+        } catch UseSessionError.changed {}
+    }
+
+    private static func liveClient(api: WorkbenchAPI) -> UseChatClient {
+        let makeSession: @Sendable () -> URLSession = {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [UseChatLiveHTTPStub.self]
+            return URLSession(configuration: configuration)
+        }
+        return UseChatClient.live(
+            api: api,
+            httpClient: HostHTTPClient(session: makeSession()),
+            sessionFactory: makeSession
+        )
+    }
+
+    private static func serveStatusAPI(returning server: ServerInfo) -> WorkbenchAPI {
+        WorkbenchAPI(cli: CLIProcess(), agentPath: "/fixture", command: { _, _, _, _ in
+            var row: [String: Any] = [:]
+            if let repo = server.repo { row["repo"] = repo }
+            if let path = server.path { row["path"] = path }
+            if let runtime = server.runtime { row["runtime"] = runtime }
+            if let port = server.port { row["port"] = port }
+            if let pid = server.pid { row["pid"] = pid }
+            if let state = server.state { row["state"] = state }
+            if let startedAt = server.startedAt { row["started_at"] = startedAt }
+            if let receipt = server.receipt { row["receipt"] = receipt }
+            if let jit = server.jit { row["jit"] = jit }
+            if let receiptsDirectory = server.receiptsDirectory { row["receipts_dir"] = receiptsDirectory }
+            if let processStartedAt = server.processStartedAt { row["process_started_at"] = processStartedAt }
+            if let apiKeySHA256 = server.apiKeySHA256 { row["api_key_sha256"] = apiKeySHA256 }
+            return ["servers": [row]]
+        })
+    }
+
+    private final class Box<T>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: T
+        init(_ value: T) { storage = value }
+        var value: T {
+            get { lock.lock(); defer { lock.unlock() }; return storage }
+            set { lock.lock(); defer { lock.unlock() }; storage = newValue }
+        }
+    }
+
 }
 
 private final class UseChatHTTPFixture: URLProtocol {
@@ -496,5 +725,55 @@ private final class UseChatHTTPFixture: URLProtocol {
             client?.urlProtocolDidFinishLoading(self)
         } catch { client?.urlProtocol(self, didFailWithError: error) }
     }
+    override func stopLoading() {}
+}
+
+private final class UseChatLiveHTTPStub: URLProtocol {
+    typealias Handler = @Sendable (URLRequest) throws -> (HTTPURLResponse, Data)
+    private static let lock = NSLock()
+    private static var handlers: [Int: Handler] = [:]
+
+    static func register(port: Int, handler: @escaping Handler) {
+        lock.lock(); defer { lock.unlock() }
+        handlers[port] = handler
+    }
+
+    static func unregister(port: Int) {
+        lock.lock(); defer { lock.unlock() }
+        handlers.removeValue(forKey: port)
+    }
+
+    static func jsonBody(from request: URLRequest) throws -> [String: Any] {
+        var bytes = request.httpBody
+        if bytes == nil, let stream = request.httpBodyStream {
+            stream.open(); defer { stream.close() }
+            var body = Data(); var buffer = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                if count <= 0 { break }
+                body.append(contentsOf: buffer.prefix(count))
+            }
+            bytes = body
+        }
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(bytes)) as? [String: Any])
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        do {
+            let port = request.url?.port ?? 0
+            let handler: Handler? = Self.lock.withLock { Self.handlers[port] }
+            let resolved = try XCTUnwrap(handler, "No stub handler registered for port \(port)")
+            let (response, data) = try resolved(request)
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
     override func stopLoading() {}
 }
