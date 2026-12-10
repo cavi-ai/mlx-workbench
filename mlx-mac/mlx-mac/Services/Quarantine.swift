@@ -928,17 +928,39 @@ enum Quarantine {
 
     /// Recent quarantine records, newest first.
     static func ledger(quarantineDir: String, limit: Int = 200, fileManager: FileManager = .default) -> [QuarantineRecord] {
-        let ledgerURL = URL(fileURLWithPath: resolve(quarantineDir)).appendingPathComponent(ledgerName)
-        guard !quarantineDir.isEmpty, limit > 0,
-              (try? fileManager.destinationOfSymbolicLink(atPath: NSString(string: quarantineDir).expandingTildeInPath)) == nil,
-              (try? fileManager.destinationOfSymbolicLink(atPath: ledgerURL.path)) == nil,
-              let size = try? fileManager.attributesOfItem(atPath: ledgerURL.path)[.size] as? Int64, size <= maxLedgerBytes,
-              let data = try? Data(contentsOf: ledgerURL),
-              let text = String(data: data, encoding: .utf8) else { return [] }
-        let decoder = JSONDecoder()
-        return text.split(separator: "\n").suffix(limit).compactMap { line in
-            try? decoder.decode(QuarantineRecord.self, from: Data(line.utf8))
-        }.reversed()
+        guard !quarantineDir.isEmpty, limit > 0 else { return [] }
+        let expandedDir = NSString(string: quarantineDir).expandingTildeInPath
+        guard (try? fileManager.destinationOfSymbolicLink(atPath: expandedDir)) == nil else { return [] }
+        let ledgerURL = URL(fileURLWithPath: resolve(expandedDir)).appendingPathComponent(ledgerName)
+        let ledgerPath = ledgerURL.path
+        guard (try? fileManager.destinationOfSymbolicLink(atPath: ledgerPath)) == nil else {
+            ledgerLock.withLock { _ = ledgerCache.removeValue(forKey: ledgerPath) }
+            return []
+        }
+        return ledgerLock.withLock {
+            guard let stamp = LedgerStamp(path: ledgerPath), stamp.size <= Int64(maxLedgerBytes) else {
+                ledgerCache.removeValue(forKey: ledgerPath)
+                return []
+            }
+            if let cached = ledgerCache[ledgerPath], cached.stamp == stamp {
+                return cached.records.count <= limit ? cached.records : Array(cached.records.prefix(limit))
+            }
+            guard let data = try? Data(contentsOf: ledgerURL),
+                  let text = String(data: data, encoding: .utf8) else {
+                ledgerCache.removeValue(forKey: ledgerPath)
+                return []
+            }
+            ledgerDiskReadCount &+= 1
+            let decoder = JSONDecoder()
+            let records: [QuarantineRecord] = text.split(separator: "\n").compactMap { line in
+                try? decoder.decode(QuarantineRecord.self, from: Data(line.utf8))
+            }.reversed()
+            if ledgerCache.count >= maximumCachedLedgers {
+                ledgerCache.removeAll(keepingCapacity: true)
+            }
+            ledgerCache[ledgerPath] = (stamp: stamp, records: records)
+            return records.count <= limit ? records : Array(records.prefix(limit))
+        }
     }
 
     /// Files offered for Trash must still belong to this quarantine and its ledger.
@@ -1021,6 +1043,7 @@ enum Quarantine {
             try refuseRootDrift(quarantineDir, expected: quarantineRoot, fileManager: fileManager)
             try JSONStore<QuarantineRecord>.refuseSymlink(ledgerURL, fileManager: fileManager)
             try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: ledgerURL, options: .atomic)
+            ledgerCache.removeValue(forKey: ledgerURL.path)
             return QuarantineTrashResult(bytes: current.bytes, ledgerWarning: nil)
         } catch {
             return QuarantineTrashResult(bytes: current.bytes, ledgerWarning: "Moved to Trash, but could not update quarantine history: \(error.localizedDescription)")
@@ -1089,12 +1112,42 @@ enum Quarantine {
 
     private static let isoFormatter: ISO8601DateFormatter = ISO8601DateFormatter()
 
+    private struct LedgerStamp: Equatable {
+        let device: Int32
+        let inode: UInt64
+        let size: Int64
+        let modified: timespec
+
+        init?(path: String) {
+            var status = stat()
+            guard lstat(path, &status) == 0,
+                  (status.st_mode & S_IFMT) == S_IFREG else { return nil }
+            device = status.st_dev
+            inode = status.st_ino
+            size = status.st_size
+            modified = status.st_mtimespec
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.device == rhs.device && lhs.inode == rhs.inode && lhs.size == rhs.size
+                && lhs.modified.tv_sec == rhs.modified.tv_sec && lhs.modified.tv_nsec == rhs.modified.tv_nsec
+        }
+    }
+
     private static let ledgerLock = NSLock()
+    private static let maximumCachedLedgers = 64
+    private static var ledgerCache: [String: (stamp: LedgerStamp, records: [QuarantineRecord])] = [:]
+    private static var ledgerDiskReadCount = 0
+
+    static func currentLedgerDiskReadCount() -> Int {
+        ledgerLock.withLock { ledgerDiskReadCount }
+    }
 
     private static func appendLedger(_ record: QuarantineRecord, quarantineDir: String, fileManager: FileManager) throws {
         ledgerLock.lock()
         defer { ledgerLock.unlock() }
         let ledgerURL = URL(fileURLWithPath: quarantineDir).appendingPathComponent(ledgerName)
+        ledgerCache.removeValue(forKey: ledgerURL.path)
         try refuseLinks(in: quarantineDir, fileManager: fileManager)
         try JSONStore<QuarantineRecord>.refuseSymlink(ledgerURL, fileManager: fileManager)
         var data = Data()
@@ -1116,6 +1169,7 @@ enum Quarantine {
         let handle = try FileHandle(forWritingTo: ledgerURL)
         defer { try? handle.close() }
         try handle.synchronize()
+        ledgerCache.removeValue(forKey: ledgerURL.path)
     }
 }
 

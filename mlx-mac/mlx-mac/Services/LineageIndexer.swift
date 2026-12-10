@@ -8,6 +8,9 @@ import Foundation
 // with signature-based staleness dimming.
 
 enum LineageIndexer {
+    private static let isoFormatterLock = NSLock()
+    private static let isoFormatter = ISO8601DateFormatter()
+
     static func assemble(
         modelPath: String,
         item: ModelItem?,
@@ -18,6 +21,22 @@ enum LineageIndexer {
         transactions: [WiringTransaction],
         quarantineRecords: [QuarantineRecord]
     ) -> ModelLineage {
+        var resolvedCache: [String: String] = [:]
+        func canonical(_ path: String) -> String {
+            if let cached = resolvedCache[path] { return cached }
+            let resolved: String
+            if path.hasPrefix("/") || path.hasPrefix("~") {
+                resolved = HFRepoID.serveIdentity(for: path)
+            } else {
+                resolved = URL(fileURLWithPath: NSString(string: path).expandingTildeInPath)
+                    .standardizedFileURL
+                    .resolvingSymlinksInPath()
+                    .path
+            }
+            resolvedCache[path] = resolved
+            return resolved
+        }
+
         let target = canonical(modelPath)
         let currentSignature = item?.signature
         var events: [LineageEvent] = []
@@ -25,9 +44,9 @@ enum LineageIndexer {
         if let item {
             events.append(sourceEvent(item))
         }
-        events.append(contentsOf: conversionEvents(workflows: workflows, target: target))
-        events.append(contentsOf: verificationEvents(reports: reports, target: target, currentSignature: currentSignature))
-        events.append(contentsOf: benchmarkEvents(runs: runs, target: target, currentSignature: currentSignature))
+        events.append(contentsOf: conversionEvents(workflows: workflows, target: target, canonical: canonical))
+        events.append(contentsOf: verificationEvents(reports: reports, target: target, currentSignature: currentSignature, canonical: canonical))
+        events.append(contentsOf: benchmarkEvents(runs: runs, target: target, currentSignature: currentSignature, canonical: canonical))
         if let used = lastUsedByPath[target] ?? lastUsedByPath[modelPath] {
             events.append(LineageEvent(
                 kind: .served,
@@ -37,7 +56,7 @@ enum LineageIndexer {
             ))
         }
         events.append(contentsOf: wiringEvents(transactions: transactions, target: target))
-        events.append(contentsOf: quarantineEvents(records: quarantineRecords, target: target))
+        events.append(contentsOf: quarantineEvents(records: quarantineRecords, target: target, canonical: canonical))
 
         return ModelLineage(
             modelPath: target,
@@ -63,12 +82,17 @@ enum LineageIndexer {
         )
     }
 
-    private static func conversionEvents(workflows: [ConversionWorkflow], target: String) -> [LineageEvent] {
+    private static func conversionEvents(
+        workflows: [ConversionWorkflow],
+        target: String,
+        canonical: (String) -> String
+    ) -> [LineageEvent] {
         workflows.compactMap { workflow in
-            let paths = [workflow.completedModelPath, workflow.outputPath].compactMap { $0 }.map(canonical)
-            guard paths.contains(target), !workflow.sourcePath.isEmpty else { return nil }
+            guard !workflow.sourcePath.isEmpty else { return nil }
             let terminalStates: Set<ConversionWorkflowState> = [.completed, .verified, .verificationFailed]
             guard terminalStates.contains(workflow.state) else { return nil }
+            let paths = [workflow.completedModelPath, workflow.outputPath].compactMap { $0 }
+            guard paths.contains(where: { canonical($0) == target }) else { return nil }
             var detail: [String: String] = ["source": workflow.sourcePath]
             if let receipt = workflow.jobReceipt { detail["receipt"] = receipt }
             return LineageEvent(
@@ -83,7 +107,8 @@ enum LineageIndexer {
     private static func verificationEvents(
         reports: [VerificationReport],
         target: String,
-        currentSignature: String?
+        currentSignature: String?,
+        canonical: (String) -> String
     ) -> [LineageEvent] {
         reports.compactMap { report in
             guard canonical(report.modelPath) == target else { return nil }
@@ -111,7 +136,8 @@ enum LineageIndexer {
     private static func benchmarkEvents(
         runs: [ComparisonRun],
         target: String,
-        currentSignature: String?
+        currentSignature: String?,
+        canonical: (String) -> String
     ) -> [LineageEvent] {
         runs.compactMap { run in
             guard run.state == .completed,
@@ -156,22 +182,20 @@ enum LineageIndexer {
             }
     }
 
-    private static func quarantineEvents(records: [QuarantineRecord], target: String) -> [LineageEvent] {
+    private static func quarantineEvents(
+        records: [QuarantineRecord],
+        target: String,
+        canonical: (String) -> String
+    ) -> [LineageEvent] {
         records.compactMap { record in
             guard canonical(record.from) == target else { return nil }
+            let date = isoFormatterLock.withLock { isoFormatter.date(from: record.movedAt) } ?? .distantPast
             return LineageEvent(
                 kind: .quarantined,
-                at: ISO8601DateFormatter().date(from: record.movedAt) ?? .distantPast,
+                at: date,
                 summary: "Moved to quarantine.",
                 detail: ["destination": record.to, "bytes": String(record.bytes)]
             )
         }
-    }
-
-    private static func canonical(_ path: String) -> String {
-        URL(fileURLWithPath: NSString(string: path).expandingTildeInPath)
-            .standardizedFileURL
-            .resolvingSymlinksInPath()
-            .path
     }
 }

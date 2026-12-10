@@ -8,6 +8,103 @@ import UniformTypeIdentifiers
 // a prompt-by-lane output grid; diffs stay behind a disclosure. Past runs are
 // browsable history.
 
+private final class QuantViewCache {
+    struct ReadyKey: Equatable {
+        let generatedAt: Date?
+        let modelCount: Int
+        let totalBytes: Int64
+        let mode: ComparisonMode
+    }
+
+    struct FilteredKey: Equatable {
+        let readyKey: ReadyKey
+        let family: String?
+        let size: ComparePresentation.SizeFilter
+        let query: String
+    }
+
+    struct SlotGroupsKey: Equatable {
+        let filteredKey: FilteredKey
+        let takenPaths: Set<String>
+        let repeatedPaths: Set<String>
+        let grouping: ComparePresentation.Grouping
+    }
+
+    private var cachedReady: (key: ReadyKey, models: [LibraryModel])?
+    private var cachedFamilies: (key: ReadyKey, labels: [String])?
+    private var cachedFiltered: (key: FilteredKey, models: [LibraryModel])?
+    private var cachedSlotGroups: [Int: (key: SlotGroupsKey, groups: [ComparePresentation.OptionGroup])] = [:]
+
+    func readyModels(snapshot: LibrarySnapshot?, mode: ComparisonMode) -> (key: ReadyKey, models: [LibraryModel]) {
+        let key = ReadyKey(
+            generatedAt: snapshot?.generatedAt,
+            modelCount: snapshot?.models.count ?? 0,
+            totalBytes: snapshot?.totalBytes ?? 0,
+            mode: mode
+        )
+        if let cachedReady, cachedReady.key == key {
+            return (key, cachedReady.models)
+        }
+        let models = ComparisonViewLogic.candidates(from: snapshot?.models ?? [], mode: mode)
+        cachedReady = (key: key, models: models)
+        return (key, models)
+    }
+
+    func familyLabels(for readyModels: [LibraryModel], key: ReadyKey) -> [String] {
+        if let cachedFamilies, cachedFamilies.key == key {
+            return cachedFamilies.labels
+        }
+        let labels = Array(Set(readyModels.map { ComparePresentation.familyLabel($0) })).sorted()
+        cachedFamilies = (key: key, labels: labels)
+        return labels
+    }
+
+    func filteredModels(
+        readyModels: [LibraryModel],
+        readyKey: ReadyKey,
+        family: String?,
+        size: ComparePresentation.SizeFilter,
+        query: String
+    ) -> (key: FilteredKey, models: [LibraryModel]) {
+        let key = FilteredKey(readyKey: readyKey, family: family, size: size, query: query)
+        if let cachedFiltered, cachedFiltered.key == key {
+            return (key, cachedFiltered.models)
+        }
+        let models = ComparePresentation.filtered(readyModels, family: family, size: size, query: query)
+        cachedFiltered = (key: key, models: models)
+        return (key, models)
+    }
+
+    func slotGroups(
+        forSlot index: Int,
+        slots: [String?],
+        filtered: [LibraryModel],
+        filteredKey: FilteredKey,
+        repeatedPaths: Set<String>,
+        grouping: ComparePresentation.Grouping
+    ) -> [ComparePresentation.OptionGroup] {
+        let taken = Set(slots.enumerated().compactMap { $0.offset == index ? nil : $0.element })
+        let key = SlotGroupsKey(
+            filteredKey: filteredKey,
+            takenPaths: taken,
+            repeatedPaths: repeatedPaths,
+            grouping: grouping
+        )
+        if let existing = cachedSlotGroups[index], existing.key == key {
+            return existing.groups
+        }
+        let options = ComparePresentation.options(
+            forSlot: index,
+            slots: slots,
+            candidates: filtered,
+            repeatedPaths: repeatedPaths
+        )
+        let groups = ComparePresentation.groups(options, by: grouping)
+        cachedSlotGroups[index] = (key: key, groups: groups)
+        return groups
+    }
+}
+
 struct QuantView: View {
     let appHost: AppHost
     @ObservedObject private var comparison: ComparisonCoordinator
@@ -58,6 +155,9 @@ struct QuantView: View {
     @State private var importError: String?
     @State private var workflowChartMetric: WorkflowCharts.Metric = .runtime
     @State private var inspectedWorkflowModelPath: String?
+    @State private var showInsights = false
+    @State private var settingsSearchMemory: MemorySnapshot?
+    @State private var viewCache = QuantViewCache()
 
     private func reviewWorkflowModel(_ task: AgentTaskGuidance, path: String) async throws -> ModelGuidanceReview {
         var evidence = ComparisonInsights.agentEvidence(models: appHost.librarySnapshot?.models ?? [], runs: [],
@@ -117,27 +217,29 @@ struct QuantView: View {
                     if let importMessage { Text(importMessage).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.success) }
                     ErrorBanner(text: importError)
                     if shownRun != nil { setupBar }
-                    DisclosureGroup("Model fit and workflow evidence") {
-                        VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-                            Text(selectionReason)
-                                .font(WorkbenchTypography.secondary)
-                                .foregroundStyle(WorkbenchColor.muted)
-                            Button("Reset suggested models") { initializedSuggestions = false; manuallySelectedModels = false; applySuggestions() }
-                                .disabled(comparison.activeRunID != nil || readyModels.isEmpty)
-                            ComparisonInsightsView(appHost: appHost, comparison: comparison, workflow: appHost.workflowEvidence,
-                                models: ComparePresentation.variantPaths(variantSlots).compactMap { path in
-                                    readyModels.first { $0.item.path == path }
-                                },
-                                promptSetID: selectedPromptSet?.id ?? "", promptEntries: selectedPromptSet?.prompts ?? [],
-                                mode: mode, onReclaim: { onRouteSelection(.reclaim) },
-                                onWire: { path in
-                                    let endpoint = appHost.endpoint.config
-                                    let port = endpoint.enabled && HFRepoID.matches(endpoint.modelPath, path) ? endpoint.port : nil
-                                    appHost.handoffs.send(ClientWiringRequest(modelPath: path, preferredPort: port), as: .wireClient)
-                                    onRouteSelection(.clientSetup)
-                                }, onImport: importReport, isReadingReport: isReadingReport || isChoosingReport)
+                    DisclosureGroup("Model fit and workflow evidence", isExpanded: $showInsights) {
+                        if showInsights {
+                            VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+                                Text(selectionReason)
+                                    .font(WorkbenchTypography.secondary)
+                                    .foregroundStyle(WorkbenchColor.muted)
+                                Button("Reset suggested models") { initializedSuggestions = false; manuallySelectedModels = false; applySuggestions() }
+                                    .disabled(comparison.activeRunID != nil || readyModels.isEmpty)
+                                ComparisonInsightsView(appHost: appHost, comparison: comparison, workflow: appHost.workflowEvidence,
+                                    models: ComparePresentation.variantPaths(variantSlots).compactMap { path in
+                                        readyModels.first { $0.item.path == path }
+                                    },
+                                    promptSetID: selectedPromptSet?.id ?? "", promptEntries: selectedPromptSet?.prompts ?? [],
+                                    mode: mode, onReclaim: { onRouteSelection(.reclaim) },
+                                    onWire: { path in
+                                        let endpoint = appHost.endpoint.config
+                                        let port = endpoint.enabled && HFRepoID.matches(endpoint.modelPath, path) ? endpoint.port : nil
+                                        appHost.handoffs.send(ClientWiringRequest(modelPath: path, preferredPort: port), as: .wireClient)
+                                        onRouteSelection(.clientSetup)
+                                    }, onImport: importReport, isReadingReport: isReadingReport || isChoosingReport)
+                            }
+                            .padding(.top, WorkbenchSpacing.sm)
                         }
-                        .padding(.top, WorkbenchSpacing.sm)
                     }
                     .font(WorkbenchTypography.secondary)
                     .foregroundStyle(WorkbenchColor.muted)
@@ -163,7 +265,8 @@ struct QuantView: View {
                     return "The selected model or comparison is no longer available."
                 }
                 do {
-                    guard let memory = MemorySnapshot.probe(), setup.headroomGB <= Double(memory.totalBytes) / 1e9 else {
+                    guard let memory = settingsSearchMemory ?? appHost.resources.memory,
+                          setup.headroomGB <= Double(memory.totalBytes) / 1e9 else {
                         return "Choose a headroom target within this Mac's total RAM; memory reporting must be available."
                     }
                     let lanes = try setup.lanes(modelPath: current.item.path, signature: current.item.signature)
@@ -177,6 +280,10 @@ struct QuantView: View {
                     return nil
                 } catch { return AppHost.render(error) }
             }
+        }
+        .task(id: showingSettingsSearch) {
+            guard showingSettingsSearch else { return }
+            settingsSearchMemory = await WorkbenchIO.perform { MemorySnapshot.probe() }
         }
         .sheet(isPresented: Binding(get: { importPreview != nil }, set: { if !$0 { importPreview = nil } })) {
             if let importPreview {
@@ -435,12 +542,27 @@ struct QuantView: View {
 
     // MARK: - Measured comparison setup
 
+    private var readyModelsEntry: (key: QuantViewCache.ReadyKey, models: [LibraryModel]) {
+        viewCache.readyModels(snapshot: appHost.librarySnapshot, mode: mode)
+    }
+
     private var readyModels: [LibraryModel] {
-        ComparisonViewLogic.candidates(from: appHost.librarySnapshot?.models ?? [], mode: mode)
+        readyModelsEntry.models
+    }
+
+    private var filteredModelsEntry: (key: QuantViewCache.FilteredKey, models: [LibraryModel]) {
+        let ready = readyModelsEntry
+        return viewCache.filteredModels(
+            readyModels: ready.models,
+            readyKey: ready.key,
+            family: familyFilter,
+            size: sizeFilter,
+            query: modelSearch
+        )
     }
 
     private var filteredModels: [LibraryModel] {
-        ComparePresentation.filtered(readyModels, family: familyFilter, size: sizeFilter, query: modelSearch)
+        filteredModelsEntry.models
     }
 
     private var modePromptSets: [PromptSet] {
@@ -634,7 +756,8 @@ struct QuantView: View {
             .accessibilityLabel("Find a comparison model")
         Picker("Family", selection: $familyFilter) {
             Text("All families").tag(String?.none)
-            ForEach(Array(Set(readyModels.map { ComparePresentation.familyLabel($0) })).sorted(), id: \.self) { family in
+            let ready = readyModelsEntry
+            ForEach(viewCache.familyLabels(for: ready.models, key: ready.key), id: \.self) { family in
                 Text(family).tag(Optional(family))
             }
         }.frame(maxWidth: 230).help("Families are grouped by model name; they are not architecture classifications.")
@@ -681,7 +804,15 @@ struct QuantView: View {
                             Button(modelOptionLabel(selected)) { slotBinding(index).wrappedValue = selected.item.path }
                         }
                     }
-                    ForEach(ComparePresentation.groups(ComparePresentation.options(forSlot: index, slots: variantSlots, candidates: filteredModels, repeatedPaths: repeatablePaths), by: modelGrouping)) { group in
+                    let filtered = filteredModelsEntry
+                    ForEach(viewCache.slotGroups(
+                        forSlot: index,
+                        slots: variantSlots,
+                        filtered: filtered.models,
+                        filteredKey: filtered.key,
+                        repeatedPaths: repeatablePaths,
+                        grouping: modelGrouping
+                    )) { group in
                         Section(group.title) {
                             ForEach(group.models, id: \.item.path) { model in
                                 Button {

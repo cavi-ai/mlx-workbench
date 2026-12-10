@@ -169,31 +169,36 @@ enum LibraryPresentation {
     }
 
     static func orderedGroups(_ groups: [ModelGroup]) -> [ModelGroup] {
-        groups.sorted { lhs, rhs in
-            let lhsName = lhs.primaryDisplayName.localizedLowercase
-            let rhsName = rhs.primaryDisplayName.localizedLowercase
-            if lhsName != rhsName {
-                return lhsName < rhsName
-            }
-            if lhs.normalizedModelKey != rhs.normalizedModelKey {
-                return lhs.normalizedModelKey < rhs.normalizedModelKey
-            }
-            return firstPath(in: lhs) < firstPath(in: rhs)
+        let keyed = groups.map { group in
+            (
+                group: group,
+                name: group.primaryDisplayName.localizedLowercase,
+                key: group.normalizedModelKey,
+                firstPath: group.variants.lazy.map(\.item.path).min() ?? ""
+            )
         }
+        return keyed.sorted { lhs, rhs in
+            if lhs.name != rhs.name {
+                return lhs.name < rhs.name
+            }
+            if lhs.key != rhs.key {
+                return lhs.key < rhs.key
+            }
+            return lhs.firstPath < rhs.firstPath
+        }.map(\.group)
     }
 
     static func orderedVariants(in group: ModelGroup) -> [LibraryModel] {
-        group.variants.sorted { lhs, rhs in
-            let lhsName = lhs.displayName.localizedLowercase
-            let rhsName = rhs.displayName.localizedLowercase
-            if lhsName != rhsName {
-                return lhsName < rhsName
+        let keyed = group.variants.map { (model: $0, name: $0.displayName.localizedLowercase) }
+        return keyed.sorted { lhs, rhs in
+            if lhs.name != rhs.name {
+                return lhs.name < rhs.name
             }
-            if lhs.item.path != rhs.item.path {
-                return lhs.item.path < rhs.item.path
+            if lhs.model.item.path != rhs.model.item.path {
+                return lhs.model.item.path < rhs.model.item.path
             }
-            return lhs.item.bytes > rhs.item.bytes
-        }
+            return lhs.model.item.bytes > rhs.model.item.bytes
+        }.map(\.model)
     }
 
     static func quantizationOptions(in snapshot: LibrarySnapshot) -> [String] {
@@ -294,10 +299,6 @@ enum LibraryPresentation {
     private static func normalizedQuantization(for model: LibraryModel) -> String? {
         let trimmed = model.item.quantization?.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed?.isEmpty == true ? nil : trimmed
-    }
-
-    private static func firstPath(in group: ModelGroup) -> String {
-        group.variants.map(\.item.path).sorted().first ?? ""
     }
 }
 
@@ -570,6 +571,78 @@ private struct LibrarySourcePicker: View {
     }
 }
 
+private final class LibraryViewCache {
+    struct ProjectionKey: Equatable {
+        let generatedAt: Date?
+        let modelCount: Int
+        let totalBytes: Int64
+        let search: String
+        let readiness: ModelReadiness?
+        let quantization: String?
+        let sidebarFilter: LibrarySidebarFilter
+        let groupMode: LibraryGroupMode
+        let sortOrder: [KeyPathComparator<LibraryRow>]
+        let contextTokens: Int
+    }
+
+    struct SnapshotKey: Equatable {
+        let generatedAt: Date?
+        let modelCount: Int
+        let totalBytes: Int64
+        let reclaimableBytes: Int64
+
+        init(_ snapshot: LibrarySnapshot) {
+            self.generatedAt = snapshot.generatedAt
+            self.modelCount = snapshot.models.count
+            self.totalBytes = snapshot.totalBytes
+            self.reclaimableBytes = snapshot.reclaimableBytes
+        }
+    }
+
+    private var cachedProjection: (key: ProjectionKey, projection: LibraryBrowseProjection)?
+    private var cachedSummary: (key: SnapshotKey, summary: LibrarySummary)?
+    private var cachedQuantizations: (key: SnapshotKey, options: [String])?
+
+    func projection(for key: ProjectionKey, snapshot: LibrarySnapshot?) -> LibraryBrowseProjection {
+        if let cachedProjection, cachedProjection.key == key {
+            return cachedProjection.projection
+        }
+        let built = LibraryBrowseProjection(
+            snapshot: snapshot,
+            search: key.search,
+            readiness: key.readiness,
+            quantization: key.quantization,
+            sidebarFilter: key.sidebarFilter,
+            groupMode: key.groupMode,
+            sortOrder: key.sortOrder,
+            contextTokens: key.contextTokens
+        )
+        cachedProjection = (key: key, projection: built)
+        return built
+    }
+
+    func summary(for snapshot: LibrarySnapshot) -> LibrarySummary {
+        let key = SnapshotKey(snapshot)
+        if let cachedSummary, cachedSummary.key == key {
+            return cachedSummary.summary
+        }
+        let familyCount = Set(snapshot.models.map(ComparePresentation.familyLabel)).count
+        let built = LibraryPresentation.summary(for: snapshot, familyCount: familyCount)
+        cachedSummary = (key: key, summary: built)
+        return built
+    }
+
+    func quantizationOptions(for snapshot: LibrarySnapshot) -> [String] {
+        let key = SnapshotKey(snapshot)
+        if let cachedQuantizations, cachedQuantizations.key == key {
+            return cachedQuantizations.options
+        }
+        let built = LibraryPresentation.quantizationOptions(in: snapshot)
+        cachedQuantizations = (key: key, options: built)
+        return built
+    }
+}
+
 struct LibraryView: View {
     let appHost: AppHost
     @ObservedObject private var reclaim: ReclaimCoordinator
@@ -592,6 +665,8 @@ struct LibraryView: View {
     /// The fit context the rows sort by. Follows the monitor's context
     /// picker only; memory readings never reach the Library body.
     @State private var contextTokens = FitAdvisor.defaultContextTokens
+    @State private var servingModelPaths: Set<String>
+    @State private var viewCache = LibraryViewCache()
     @AppStorage("library.groupMode") private var groupModeRaw = LibraryGroupMode.family.rawValue
     @AppStorage("library.viewAsTable") private var viewAsTable = false
     @AppStorage("library.showDetails") private var showDetails = true
@@ -606,7 +681,18 @@ struct LibraryView: View {
         self.revealRequest = revealRequest
         self.sourceSelection = sourceSelection
         _reclaim = ObservedObject(wrappedValue: appHost.reclaim)
+        _servingModelPaths = State(initialValue: Self.servingPaths(in: appHost.servingInventory.snapshot))
         self.onRouteSelection = onRouteSelection
+    }
+
+    private static func servingPaths(in snapshot: ServingInventorySnapshot) -> Set<String> {
+        Set(ServingInventoryPresentation.localServices(snapshot).compactMap { service in
+            service.modelPath.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+        })
+    }
+
+    private func isServing(_ row: LibraryRow) -> Bool {
+        !servingModelPaths.isEmpty && !row.servingLookupPaths.isDisjoint(with: servingModelPaths)
     }
 
     private var snapshot: LibrarySnapshot? {
@@ -624,7 +710,7 @@ struct LibraryView: View {
 
     private var quantizationOptions: [String] {
         guard let snapshot else { return [] }
-        return LibraryPresentation.quantizationOptions(in: snapshot)
+        return viewCache.quantizationOptions(for: snapshot)
     }
 
     private var usesInspectorColumn: Bool { LibraryInspectorPresentation.usesColumn(in: viewport) }
@@ -637,8 +723,10 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        let projection = LibraryBrowseProjection(
-            snapshot: snapshot,
+        let projectionKey = LibraryViewCache.ProjectionKey(
+            generatedAt: snapshot?.generatedAt,
+            modelCount: snapshot?.models.count ?? 0,
+            totalBytes: snapshot?.totalBytes ?? 0,
             search: searchIsLink ? "" : search,
             readiness: readinessFilter,
             quantization: quantizationFilter,
@@ -647,6 +735,7 @@ struct LibraryView: View {
             sortOrder: sortOrder,
             contextTokens: contextTokens
         )
+        let projection = viewCache.projection(for: projectionKey, snapshot: snapshot)
         let selectedModel = projection.contextModel(for: selection)
 
         HStack(spacing: 0) {
@@ -757,6 +846,7 @@ struct LibraryView: View {
                 if !isActive, !usesInspectorColumn { showInspector = false }
             }
             .onReceive(appHost.resources.$contextTokens.removeDuplicates()) { contextTokens = $0 }
+            .onReceive(appHost.servingInventory.$snapshot.map(Self.servingPaths(in:)).removeDuplicates()) { servingModelPaths = $0 }
             .toolbar { libraryToolbar }
             .onAppear {
                 showInspector = usesInspectorColumn && showDetails
@@ -831,7 +921,7 @@ struct LibraryView: View {
                     }
                 }
                 Divider()
-                footer(LibraryPresentation.summary(for: snapshot, familyCount: Set(snapshot.models.map(ComparePresentation.familyLabel)).count))
+                footer(viewCache.summary(for: snapshot))
             }
         } else if loadState == .scanning {
             ProgressView("Scanning local library…")
@@ -925,7 +1015,7 @@ struct LibraryView: View {
                     Spacer(minLength: WorkbenchSpacing.xs)
                     if row.isLeaf {
                         LibraryTypeCell(row: row)
-                        LibraryReadinessCell(row: row, verification: appHost.verification, inventory: appHost.servingInventory)
+                        LibraryReadinessCell(row: row, verification: appHost.verification, isServing: isServing(row))
                     }
                 }
                 .tag(row.id)
@@ -995,7 +1085,7 @@ struct LibraryView: View {
             .disabledCustomizationBehavior(.visibility)
 
             TableColumn("State", value: \.readinessSortKey) { row in
-                LibraryReadinessCell(row: row, verification: appHost.verification, inventory: appHost.servingInventory)
+                LibraryReadinessCell(row: row, verification: appHost.verification, isServing: isServing(row))
             }
             .width(min: WorkbenchSize.Library.statusMinimum, ideal: WorkbenchSize.Library.statusIdeal, max: WorkbenchSize.Library.statusMaximum)
             .customizationID("status")

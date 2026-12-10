@@ -27,22 +27,37 @@ class AppHost {
     private(set) var scanError: String?
     var librarySnapshot: LibrarySnapshot? {
         didSet {
+            librarySnapshotVersion &+= 1
             HFRepoID.forgetResolvedPaths()
             occupancyLibrary = (librarySnapshot?.models.map(\.item.path) ?? []).map {
                 ModelOccupancy.LibraryPath(path: $0, key: HFRepoID.Identity($0))
             }
         }
     }
+    @ObservationIgnored private var librarySnapshotVersion: UInt64 = 0
     private var occupancyLibrary: [ModelOccupancy.LibraryPath] = []
     /// The effective roots `librarySnapshot` was scanned from; nil until a scan succeeds.
     var scannedRoots: ScanRoots?
-    var catalog: CatalogState
+    var catalog: CatalogState {
+        didSet { catalogVersion &+= 1 }
+    }
+    @ObservationIgnored private var catalogVersion: UInt64 = 0
     var isRefreshingCatalog = false
     var selectedModelPath: String?
     /// Cross-tab requests, applied by their destination route while it is active.
     var handoffs = RouteHandoffs()
-    var benchmarkResults: [RecommendationBenchmarkResult] = []
-    var recommendationPreferences: RecommendationPreferences = .defaults
+    var benchmarkResults: [RecommendationBenchmarkResult] = [] {
+        didSet { benchmarkResultsVersion &+= 1 }
+    }
+    @ObservationIgnored private var benchmarkResultsVersion: UInt64 = 0
+    var recommendationPreferences: RecommendationPreferences = .defaults {
+        didSet { recommendationPreferencesVersion &+= 1 }
+    }
+    @ObservationIgnored private var recommendationPreferencesVersion: UInt64 = 0
+    @ObservationIgnored private var recommendationsCache: (key: RecommendationsCacheKey, byUseCase: [UseCase: [Recommendation]])?
+    @ObservationIgnored private(set) var recommendationComputationsByUseCase: [UseCase: Int] = [:]
+    @ObservationIgnored private(set) var recommendationComputationCount = 0
+    @ObservationIgnored private var occupancyCache: (key: OccupancyCacheKey, value: ModelOccupancy)?
     var hardwareProfile: HardwareProfile
     var lastError: String?
     var modelWorkflow: ModelWorkflowCoordinator
@@ -1148,28 +1163,80 @@ class AppHost {
         return error.localizedDescription
     }
 
-    var recommendations: [UseCase: [Recommendation]] {
-        guard case .ready = agentHealth, runtimeReport.ok else { return [:] }
-        guard let snapshot = librarySnapshot else { return [:] }
-        return Dictionary(
-            uniqueKeysWithValues: UseCase.allCases.map { useCase in
-                (
-                    useCase,
-                    RecommendationEngine.recommend(
-                        useCase: useCase,
-                        snapshot: snapshot,
-                        catalog: catalog,
-                        benchmarkResults: benchmarkResults,
-                        preferences: recommendationPreferences,
-                        currentEnvironment: watch.currentFingerprintDescription
-                    )
-                )
-            }
+    private struct RecommendationsCacheKey: Equatable {
+        let snapshotVersion: UInt64
+        let snapshotGeneratedAt: Date?
+        let snapshotModelCount: Int
+        let catalogVersion: UInt64
+        let benchmarkVersion: UInt64
+        let benchmarkCount: Int
+        let preferencesVersion: UInt64
+        let environmentFingerprint: String?
+        let agentReady: Bool
+        let runtimeOK: Bool
+    }
+
+    private func currentRecommendationsKey(snapshot: LibrarySnapshot) -> RecommendationsCacheKey? {
+        guard case .ready = agentHealth, runtimeReport.ok else { return nil }
+        return RecommendationsCacheKey(
+            snapshotVersion: librarySnapshotVersion,
+            snapshotGeneratedAt: snapshot.generatedAt,
+            snapshotModelCount: snapshot.models.count,
+            catalogVersion: catalogVersion,
+            benchmarkVersion: benchmarkResultsVersion,
+            benchmarkCount: benchmarkResults.count,
+            preferencesVersion: recommendationPreferencesVersion,
+            environmentFingerprint: watch.currentFingerprintDescription,
+            agentReady: true,
+            runtimeOK: true
         )
     }
 
+    var recommendations: [UseCase: [Recommendation]] {
+        guard let snapshot = librarySnapshot, let key = currentRecommendationsKey(snapshot: snapshot) else {
+            return [:]
+        }
+        var byUseCase = recommendationsCache?.key == key ? recommendationsCache!.byUseCase : [:]
+        if byUseCase.count < UseCase.allCases.count {
+            let environment = key.environmentFingerprint
+            for useCase in UseCase.allCases where byUseCase[useCase] == nil {
+                recommendationComputationCount &+= 1
+                recommendationComputationsByUseCase[useCase, default: 0] &+= 1
+                byUseCase[useCase] = RecommendationEngine.recommend(
+                    useCase: useCase,
+                    snapshot: snapshot,
+                    catalog: catalog,
+                    benchmarkResults: benchmarkResults,
+                    preferences: recommendationPreferences,
+                    currentEnvironment: environment
+                )
+            }
+            recommendationsCache = (key: key, byUseCase: byUseCase)
+        }
+        return byUseCase
+    }
+
     func recommendations(for useCase: UseCase) -> [Recommendation] {
-        recommendations[useCase] ?? []
+        guard let snapshot = librarySnapshot, let key = currentRecommendationsKey(snapshot: snapshot) else {
+            return []
+        }
+        var byUseCase = recommendationsCache?.key == key ? recommendationsCache!.byUseCase : [:]
+        if let cached = byUseCase[useCase] {
+            return cached
+        }
+        recommendationComputationCount &+= 1
+        recommendationComputationsByUseCase[useCase, default: 0] &+= 1
+        let computed = RecommendationEngine.recommend(
+            useCase: useCase,
+            snapshot: snapshot,
+            catalog: catalog,
+            benchmarkResults: benchmarkResults,
+            preferences: recommendationPreferences,
+            currentEnvironment: key.environmentFingerprint
+        )
+        byUseCase[useCase] = computed
+        recommendationsCache = (key: key, byUseCase: byUseCase)
+        return computed
     }
 
     func model(for recommendation: Recommendation) -> LibraryModel? {
@@ -1270,35 +1337,90 @@ class AppHost {
         return await endpoint.unloadServer(server)
     }
 
+    private struct OccupancyCacheKey: Equatable {
+        let librarySnapshotVersion: UInt64
+        let runningServers: [String]
+        let endpointSlots: [String]
+        let preferredModels: [UseCase: String]
+        let retentionPaths: Set<String>
+        let verificationPath: String?
+        let servingProfilePath: String?
+        let modelUpdatePaths: [String]
+        let inferenceTaskPaths: Set<String>
+        let servedTaskPaths: Set<String>
+        let workSessionPaths: [String]
+        let promptTestIdentity: String?
+        let hostedComparisonPaths: [String]
+        let comparisonVariants: [String]
+        let conversionPaths: [String]
+    }
+
     /// Every model active work holds: running and endpoint servers, preferences,
     /// verification, comparisons, Library tasks and the active conversion.
     var occupancy: ModelOccupancy {
+        let runningServers = modelWorkflow.servers.filter { $0.state?.lowercased() == "running" }
+            .flatMap { [$0.repo, $0.path].compactMap { $0 } }
+            + servingInventory.snapshot.services.filter { $0.isLocal && ($0.server?.state == "running" || $0.residency == .loaded || $0.stale) }
+            .flatMap { [$0.modelID] + [$0.modelPath].compactMap { $0 } }
+        let endpointSlots = endpoint.fleet.slots.filter(\.enabled).map(\.modelPath)
+        let preferredModels = recommendationPreferences.preferredModelIDs
+        let retentionPaths = modelPurposes.protectedPaths
+        let verificationPath = verification.activeModelPath
+        let servingProfilePath = servingProfiles.activeID.flatMap { id in
+            servingProfiles.profiles.first(where: { $0.id == id })?.modelPath
+        }
+        let modelUpdatePaths = modelUpdates.protectedPaths
+        let inferenceTaskPaths = inferenceTasks.activeModelPaths
+        let servedTaskPaths = servedTasks.activeModelPaths
+        let workSessionPaths = [useWorkspace.activeServer?.path, useWorkspace.activeServer?.modelIdentity].compactMap { $0 }
+        let promptTestIdentity = endpointTest.activeServer?.modelIdentity
+        let hostedComparisonPaths = hostedComparison.activeRunID.flatMap { id in
+            hostedComparison.records.first(where: { $0.id == id })?.targets.compactMap(\.localPath)
+        } ?? []
+        let comparisonVariants = comparison.activeRunID.flatMap { id in
+            comparison.runs.first(where: { $0.id == id })?.variants
+        } ?? []
+        let conversionPaths = (modelWorkflow.workflow.state == .queued || modelWorkflow.workflow.state == .running)
+            ? [modelWorkflow.workflow.outputPath, modelWorkflow.workflow.sourcePath]
+            : []
+
+        let key = OccupancyCacheKey(
+            librarySnapshotVersion: librarySnapshotVersion,
+            runningServers: runningServers,
+            endpointSlots: endpointSlots,
+            preferredModels: preferredModels,
+            retentionPaths: retentionPaths,
+            verificationPath: verificationPath,
+            servingProfilePath: servingProfilePath,
+            modelUpdatePaths: modelUpdatePaths,
+            inferenceTaskPaths: inferenceTaskPaths,
+            servedTaskPaths: servedTaskPaths,
+            workSessionPaths: workSessionPaths,
+            promptTestIdentity: promptTestIdentity,
+            hostedComparisonPaths: hostedComparisonPaths,
+            comparisonVariants: comparisonVariants,
+            conversionPaths: conversionPaths
+        )
+        if let cached = occupancyCache, cached.key == key {
+            return cached.value
+        }
+
         var occupancy = ModelOccupancy(library: occupancyLibrary)
-        occupancy.add(modelWorkflow.servers.filter { $0.state?.lowercased() == "running" }
-            .flatMap { [$0.repo, $0.path].compactMap { $0 } }, for: .runningServer)
-        occupancy.add(servingInventory.snapshot.services.filter { $0.isLocal && ($0.server?.state == "running" || $0.residency == .loaded || $0.stale) }
-            .flatMap { [$0.modelID] + [$0.modelPath].compactMap { $0 } }, for: .runningServer)
-        occupancy.add(endpoint.fleet.slots.filter(\.enabled).map(\.modelPath), for: .endpoint)
-        occupancy.add(recommendationPreferences.preferredModelIDs.values, for: .preference)
-        occupancy.add(modelPurposes.protectedPaths, for: .retention)
-        occupancy.add([verification.activeModelPath].compactMap { $0 }, for: .verification)
-        if let id = servingProfiles.activeID, let profile = servingProfiles.profiles.first(where: { $0.id == id }) {
-            occupancy.add([profile.modelPath], for: .verification)
-        }
-        occupancy.add(modelUpdates.protectedPaths, for: .modelUpdate)
-        occupancy.add(inferenceTasks.activeModelPaths, for: .inferenceTask)
-        occupancy.add(servedTasks.activeModelPaths, for: .servedTask)
-        occupancy.add([useWorkspace.activeServer?.path, useWorkspace.activeServer?.modelIdentity].compactMap { $0 }, for: .workSession)
-        occupancy.add([endpointTest.activeServer?.modelIdentity].compactMap { $0 }, for: .promptTest)
-        if let id = hostedComparison.activeRunID, let record = hostedComparison.records.first(where: { $0.id == id }) {
-            occupancy.add(record.targets.compactMap(\.localPath), for: .hostedComparison)
-        }
-        if let id = comparison.activeRunID, let run = comparison.runs.first(where: { $0.id == id }) {
-            occupancy.add(run.variants, for: .comparison)
-        }
-        if modelWorkflow.workflow.state == .queued || modelWorkflow.workflow.state == .running {
-            occupancy.add([modelWorkflow.workflow.outputPath, modelWorkflow.workflow.sourcePath], for: .conversion)
-        }
+        occupancy.add(runningServers, for: .runningServer)
+        occupancy.add(endpointSlots, for: .endpoint)
+        occupancy.add(preferredModels.values, for: .preference)
+        occupancy.add(retentionPaths, for: .retention)
+        occupancy.add([verificationPath].compactMap { $0 }, for: .verification)
+        occupancy.add([servingProfilePath].compactMap { $0 }, for: .verification)
+        occupancy.add(modelUpdatePaths, for: .modelUpdate)
+        occupancy.add(inferenceTaskPaths, for: .inferenceTask)
+        occupancy.add(servedTaskPaths, for: .servedTask)
+        occupancy.add(workSessionPaths, for: .workSession)
+        occupancy.add([promptTestIdentity].compactMap { $0 }, for: .promptTest)
+        occupancy.add(hostedComparisonPaths, for: .hostedComparison)
+        occupancy.add(comparisonVariants, for: .comparison)
+        occupancy.add(conversionPaths, for: .conversion)
+        occupancyCache = (key: key, value: occupancy)
         return occupancy
     }
 
@@ -1397,20 +1519,65 @@ class AppHost {
     /// Provenance timeline for one model, assembled read-only from the
     /// stores the app already keeps (premium spec 07).
     func lineage(for path: String) -> ModelLineage {
-        let canonicalPath = Quarantine.resolve(path)
-        let item = librarySnapshot?.models.first(where: {
-            Quarantine.resolve($0.item.path) == canonicalPath
-                || $0.outputPaths.contains(where: { Quarantine.resolve($0) == canonicalPath })
-        })?.item
-        return LineageIndexer.assemble(
-            modelPath: path,
-            item: item,
+        Self.assembleLineage(
+            path: path,
+            models: librarySnapshot?.models ?? [],
             workflows: modelWorkflow.history,
             reports: verification.reports,
             runs: comparison.runs,
             lastUsedByPath: usage.lastUsedByPath,
             transactions: wiring.transactions,
-            quarantineRecords: Quarantine.ledger(quarantineDir: config.quarantineDir)
+            quarantineDir: config.quarantineDir
+        )
+    }
+
+    /// Reads the quarantine ledger and assembles model lineage off the main actor.
+    func lineageAsync(for path: String) async -> ModelLineage {
+        let models = librarySnapshot?.models ?? []
+        let workflows = modelWorkflow.history
+        let reports = verification.reports
+        let runs = comparison.runs
+        let lastUsedByPath = usage.lastUsedByPath
+        let transactions = wiring.transactions
+        let quarantineDir = config.quarantineDir
+        return await WorkbenchIO.perform {
+            Self.assembleLineage(
+                path: path,
+                models: models,
+                workflows: workflows,
+                reports: reports,
+                runs: runs,
+                lastUsedByPath: lastUsedByPath,
+                transactions: transactions,
+                quarantineDir: quarantineDir
+            )
+        }
+    }
+
+    private nonisolated static func assembleLineage(
+        path: String,
+        models: [LibraryModel],
+        workflows: [ConversionWorkflow],
+        reports: [VerificationReport],
+        runs: [ComparisonRun],
+        lastUsedByPath: [String: Date],
+        transactions: [WiringTransaction],
+        quarantineDir: String
+    ) -> ModelLineage {
+        let canonicalPath = HFRepoID.serveIdentity(for: path)
+        let item = models.first(where: {
+            HFRepoID.serveIdentity(for: $0.item.path) == canonicalPath
+                || $0.outputPaths.contains(where: { HFRepoID.serveIdentity(for: $0) == canonicalPath })
+        })?.item
+        return LineageIndexer.assemble(
+            modelPath: path,
+            item: item,
+            workflows: workflows,
+            reports: reports,
+            runs: runs,
+            lastUsedByPath: lastUsedByPath,
+            transactions: transactions,
+            quarantineRecords: Quarantine.ledger(quarantineDir: quarantineDir)
         )
     }
 }
