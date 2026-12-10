@@ -100,7 +100,7 @@ target. The inspector also holds:
 - **Generate music**, for ready music models: caption, optional lyrics, duration, steps and seed, with playback of completed audio.
 - **Transcribe audio** and **Speak text**, for ready speech models: transcription from a selected local audio file, or text-to-speech with optional voice, speed and language settings.
 
-Models needing conversion offer **Prepare to run** as the main action. **Verify
+Models needing conversion offer **Convert to MLX** as the main action. **Verify
 now** runs the canary suite for a ready model; when a run cannot reach a
 verdict, the **Verification** section says why. For a text LLM it
 also lists **Agent tools**: the protocols the model is agent-ready for and each
@@ -118,7 +118,7 @@ restart on **Confirm and save**; **Clear defaults** removes them. See
 **Run on** selects a **One-off run** or a running typed model server. Both use
 these task forms. Choosing a destination retains the draft and starts no work.
 A server run uses that endpoint's existing model worker and memory policy;
-it never launches a separate one-off worker. **Run a task…** in Run opens the
+it never launches a separate one-off worker. **Run a task…** in Serving opens the
 same form with that server selected.
 
 Server jobs show their engine-owned job folder. Verified history stays bound
@@ -314,7 +314,7 @@ reuse telemetry. Exporting a request does not copy model weights or input media.
 
 Right-click a model to open its available actions. **Use** opens a work session, and **Serve…** opens the serving setup for a ready model. **Manage serving** opens its linked service in Serving when the target is unambiguous. For a single eligible service, **Unload model…** opens the existing review before releasing its weights. Models that need conversion or runtime repair offer those actions instead.
 
-**Move to Trash…** reviews the model and its path before moving it to macOS Trash. Confirmation rechecks its identity, folders and serving ownership. If removal is unavailable, open **Serving Doctor** or expand **Details** to inspect the reason. Recheck connections, resolve any remaining issues, then retry removal yourself. Trash keeps the disk space until you empty it. For quarantine with restore, use [Reclaim](reclaim.md).
+**Move to Trash…** reviews the model and its path before moving it to macOS Trash. Confirmation rechecks its identity, folders and serving ownership. If removal is unavailable, open **Serving Doctor** or expand **Details** to inspect the reason. Recheck connections, resolve any remaining issues, then retry removal yourself. Trash keeps the disk space until you empty it. For quarantine with restore, use [Disk space](reclaim.md).
 
 ### Task types
 

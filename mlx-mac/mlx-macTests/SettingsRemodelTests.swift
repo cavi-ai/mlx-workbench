@@ -634,7 +634,7 @@ final class SettingsRouteTests: XCTestCase {
         let source = SettingsFixtures.model("/models/source.gguf")
         let needsConversion = LibraryModel(item: source.item, readiness: .needsConversion)
         let action = derive(workflow: workflow(state: .idle), snapshot: SettingsFixtures.snapshot([needsConversion]), convertRuntimeReady: false)
-        XCTAssertEqual(action.title, "Repair the Prepare runtime")
+        XCTAssertEqual(action.title, "Repair the Convert runtime")
         XCTAssertEqual(action.route, AppRoute.health.rawValue)
         XCTAssertEqual(action.buttonTitle, "Open Health")
     }
@@ -645,7 +645,7 @@ final class SettingsRouteTests: XCTestCase {
             workflow: workflow(state: .completed, completedModelPath: model.item.path),
             snapshot: SettingsFixtures.snapshot([model]), serveRuntimeReady: false
         )
-        XCTAssertEqual(action.title, "Repair the Run runtime")
+        XCTAssertEqual(action.title, "Repair the Serving runtime")
         XCTAssertEqual(action.route, AppRoute.health.rawValue)
         XCTAssertEqual(action.buttonTitle, "Open Health")
     }

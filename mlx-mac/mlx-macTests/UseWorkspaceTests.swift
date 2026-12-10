@@ -836,6 +836,73 @@ final class UseWorkspaceTests: XCTestCase {
         }
     }
 
+    func testWideUseWorkspaceKeepsHistoryVisibleEvenInChatMode() {
+        let compact = UseWorkspaceLayout.columns(forWidth: WorkbenchSize.Use.historyBreakpoint - 1, mode: .chat)
+        XCTAssertFalse(compact.showHistory)
+        XCTAssertFalse(compact.showContext)
+        XCTAssertTrue(compact.showHistoryButton)
+
+        let mediumWide = UseWorkspaceLayout.columns(forWidth: WorkbenchSize.Use.historyBreakpoint, mode: .chat)
+        XCTAssertTrue(mediumWide.showHistory)
+        XCTAssertFalse(mediumWide.showContext)
+        XCTAssertFalse(mediumWide.showHistoryButton)
+
+        let roomyWide = UseWorkspaceLayout.columns(forWidth: WorkbenchSize.Use.historyBreakpoint + 280, mode: .chat)
+        XCTAssertTrue(roomyWide.showHistory)
+        XCTAssertTrue(roomyWide.showContext)
+        XCTAssertFalse(roomyWide.showHistoryButton)
+
+        let roomyTasks = UseWorkspaceLayout.columns(forWidth: WorkbenchSize.Use.historyBreakpoint + 280, mode: .tasks)
+        XCTAssertTrue(roomyTasks.showHistory)
+        XCTAssertFalse(roomyTasks.showContext)
+        XCTAssertFalse(roomyTasks.showHistoryButton)
+    }
+
+    @MainActor
+    func testInlineDirectReviewStartsWithoutSheetOnlyWhenSavedVerifiedAndFit() async throws {
+        let (app, model) = try await roleHost()
+        if case .ready = UseChatServerSetup.inlineDirectReview(model: model, appHost: app) {
+            return XCTFail("An unserved model requiring role choice must open the confirmation sheet")
+        }
+
+        let store = VerificationStore(fileURL: WorkbenchStatePaths.hostedTestRoot.appendingPathComponent("use-inline-verify-\(UUID().uuidString).json"))
+        try store.upsert(VerificationReport(
+            id: UUID(),
+            modelPath: ServingWorld.selectedModel,
+            modelSignature: "weights-Dune",
+            workflowRecordID: nil,
+            suiteVersion: CanarySuite.version,
+            canaries: [],
+            tokensPerSecond: nil,
+            timeToFirstTokenSeconds: nil,
+            metricsEstimated: false,
+            startedAt: Date(),
+            finishedAt: Date(),
+            outcome: .passed
+        ))
+        let probe = ServeProbe(
+            lifecycle: ServeLifecycle(preview: { _, _ in "hash" }, start: { _, _, _ in }, stop: { _ in }),
+            prober: OpenAIEndpointProber(),
+            readyPollIntervalNanoseconds: 1_000_000,
+            pickPort: { 9999 }
+        )
+        let verification = VerificationCoordinator(probe: probe, store: store)
+        await verification.waitForHistory()
+
+        let slot = EndpointSlot(enabled: false, port: 8768, modelPath: ServingWorld.selectedModel, role: .coding)
+        let verifiedHost = try await ServingWorld.host(populated: false, verification: verification, initialSlots: [slot])
+        let savedModel = try XCTUnwrap(verifiedHost.librarySnapshot?.models.first { $0.item.path == ServingWorld.selectedModel })
+        if case .ready = UseChatServerSetup.inlineDirectReview(model: savedModel, appHost: verifiedHost) {
+            return XCTFail("Without a live memory reading, Start & Chat must open the review sheet")
+        }
+        await verifiedHost.resources.refreshMemory()
+        guard case .ready(let review) = UseChatServerSetup.inlineDirectReview(model: savedModel, appHost: verifiedHost) else {
+            return XCTFail("A single verified stopped slot fitting in memory should be ready for one-click Start & Chat")
+        }
+        XCTAssertEqual(review.port, 8768)
+        XCTAssertEqual(review.slot?.id, slot.id)
+    }
+
 }
 
 private final class UseChatHTTPFixture: URLProtocol {

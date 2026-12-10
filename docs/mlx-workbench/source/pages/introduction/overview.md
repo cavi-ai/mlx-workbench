@@ -21,7 +21,7 @@ screen's title.
 | Keep a model serving for your coding tools | [Serving and Monitor](../workflows/run.md), then [Clients](../workflows/clients.md) |
 | Decide between quantizations or models | [Compare](../workflows/compare.md) |
 | Classify content or generate music with one model | [Library tasks](../workflows/library.md#local-inference-tasks) |
-| Free disk space safely | [Reclaim](../workflows/reclaim.md) |
+| Free disk space safely | [Disk space](../workflows/reclaim.md) |
 | Fine-tune on your own text | [Training and studies](../workflows/training.md) |
 | Change paths, defaults or the engine | [Configuration](../reference/configuration.md) |
 

@@ -1223,6 +1223,42 @@ final class EndpointSupervisorTests: XCTestCase {
         XCTAssertFalse(malformed.matchesAcceleration(.init(promptLookup: true)))
     }
 
+    func testRunningEndpointSupportsSaveAndRestartForInferenceAndAuthentication() async throws {
+        let world = FakeServeWorld()
+        var lifecycle = world.lifecycle
+        lifecycle.stopObservedIfIdle = { server in world.kill(port: server.port ?? -1) }
+        let supervisor = EndpointSupervisor(
+            lifecycle: lifecycle,
+            statusProvider: { try world.status() },
+            store: JSONStore<EndpointConfig>(fileURL: storeURL)
+        )
+        supervisor.inferenceLifecycle = { _ in lifecycle }
+        await supervisor.enable(modelPath: "/Models/a", port: 8766)
+        let id = try XCTUnwrap(supervisor.fleet.slots.first?.id)
+
+        let options = LocalInferenceOptions(m5Prefill: true, promptLookup: true)
+        let preview = try await supervisor.previewSlotInferenceRestart(id: id, options: options)
+        XCTAssertTrue(preview.restartsRunningEndpoint)
+
+        supervisor.mayStopSlot = { _ in false }
+        let blocked = await supervisor.confirmSlotInferenceRestart(preview)
+        XCTAssertFalse(blocked)
+        XCTAssertNil(supervisor.fleet.slots.first?.acceleration)
+
+        supervisor.mayStopSlot = { _ in true }
+        let saved = await supervisor.confirmSlotInferenceRestart(preview)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(supervisor.fleet.slots.first?.acceleration, options)
+        XCTAssertTrue(try world.status().contains(where: { $0.port == 8766 && $0.state == "running" }))
+
+        let slot = try XCTUnwrap(supervisor.fleet.slots.first)
+        let authPreview = try await supervisor.previewAuthentication(slot: slot, required: false, allowRunning: true)
+        XCTAssertTrue(authPreview.restartsRunningEndpoint)
+        let authSaved = await supervisor.confirmAuthentication(authPreview)
+        XCTAssertTrue(authSaved)
+        XCTAssertTrue(try world.status().contains(where: { $0.port == 8766 && $0.state == "running" }))
+    }
+
     func testRetriedModelSwapRecordsTheSelectedModelAsUsed() async throws {
         let world = FakeServeWorld()
         let operations = world.lifecycle

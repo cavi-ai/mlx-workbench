@@ -16,7 +16,7 @@ struct HomeNextAction: Equatable {
         case .scan: return "Open Library"
         case .activity: return "Open Activity"
         case .prepare: return "Convert"
-        case .run: return "Run"
+        case .run: return "Serving"
         case .openModel: return "Open Library"
         case .library: return route == AppRoute.reclaim.rawValue ? "Open Disk space" : "Open Library"
         }
@@ -29,7 +29,7 @@ struct HomeNextAction: Equatable {
         if workflow.state == .failed { return .init(kind: .activity, title: "Resolve conversion failure", reason: workflow.errorMessage ?? workflow.message ?? "The current conversion needs attention in Activity.", route: AppRoute.activity.rawValue) }
         if let selectedModelPath, !selectedModelPath.isEmpty {
             guard agentReady else {
-                return .init(kind: .configure, title: "Configure mlx-agent", reason: "The local agent is unavailable; Settings contains the path needed for scan, prepare, and run.", route: AppRoute.settings.rawValue)
+                return .init(kind: .configure, title: "Configure mlx-agent", reason: "The local agent is unavailable; Settings contains the path needed for scan, convert, and serving.", route: AppRoute.settings.rawValue)
             }
             if let error = lastError?.trimmingCharacters(in: .whitespacesAndNewlines), !error.isEmpty {
                 return .init(kind: .scan, title: "Resolve the library scan", reason: error, route: AppRoute.library.rawValue)
@@ -64,24 +64,24 @@ struct HomeNextAction: Equatable {
                 } else {
                     reason = "The model is complete, but the agent or serving runtime is unavailable. Health shows which link is broken."
                 }
-                return .init(kind: .configure, title: "Repair the Run runtime", reason: reason, route: AppRoute.health.rawValue)
+                return .init(kind: .configure, title: "Repair the Serving runtime", reason: reason, route: AppRoute.health.rawValue)
             }
-            return .init(kind: .run(path), title: "Run completed model", reason: "Conversion completed and the selected MLX output is ready for a serve preview.", route: AppRoute.run.rawValue)
+            return .init(kind: .run(path), title: "Serve completed model", reason: "Conversion completed and the selected MLX output is ready for a serve preview.", route: AppRoute.run.rawValue)
         }
         guard rootsConfigured else { return .init(kind: .configure, title: "Configure model roots", reason: "No GGUF or MLX roots are configured, so the library has nowhere to scan.", route: AppRoute.settings.rawValue) }
-        guard agentReady else { return .init(kind: .configure, title: "Configure mlx-agent", reason: "The local agent is unavailable; Settings contains the path needed for scan, prepare, and run.", route: AppRoute.settings.rawValue) }
+        guard agentReady else { return .init(kind: .configure, title: "Configure mlx-agent", reason: "The local agent is unavailable; Settings contains the path needed for scan, convert, and serving.", route: AppRoute.settings.rawValue) }
         if let error = lastError?.trimmingCharacters(in: .whitespacesAndNewlines), !error.isEmpty { return .init(kind: .scan, title: "Resolve the library scan", reason: error, route: AppRoute.library.rawValue) }
         guard let snapshot else { return .init(kind: .scan, title: isScanning ? "View library scan" : "Scan the model library", reason: isScanning ? "The first authoritative library scan is in progress." : "No successful library snapshot exists yet.", route: AppRoute.library.rawValue) }
         if let source = snapshot.models.first(where: { $0.readiness == .needsConversion }) {
-            guard convertRuntimeReady else { return .init(kind: .configure, title: "Repair the Prepare runtime", reason: "A GGUF source needs conversion, but the conversion runtime is unavailable. Health shows which link is broken.", route: AppRoute.health.rawValue) }
-            return .init(kind: .prepare(source.item.path), title: "Prepare a GGUF model", reason: "The latest Library snapshot contains a GGUF source that needs MLX conversion.", route: AppRoute.prepare.rawValue)
+            guard convertRuntimeReady else { return .init(kind: .configure, title: "Repair the Convert runtime", reason: "A GGUF source needs conversion, but the conversion runtime is unavailable. Health shows which link is broken.", route: AppRoute.health.rawValue) }
+            return .init(kind: .prepare(source.item.path), title: "Convert a GGUF model", reason: "The latest Library snapshot contains a GGUF source that needs MLX conversion.", route: AppRoute.prepare.rawValue)
         }
-        if reclaimableBytes >= ReclaimAdvisor.badgeThresholdBytes, let free = diskFreeFraction, free < 0.15 { let amount = ByteCountFormatter.string(fromByteCount: reclaimableBytes, countStyle: .file); return .init(kind: .library, title: "Reclaim " + amount + " of disk", reason: "Reclaim opportunities exceed the threshold and the disk is under 15% free. Reclaim ranks evidence; quarantine moves, never deletes.", route: AppRoute.reclaim.rawValue) }
+        if reclaimableBytes >= ReclaimAdvisor.badgeThresholdBytes, let free = diskFreeFraction, free < 0.15 { let amount = ByteCountFormatter.string(fromByteCount: reclaimableBytes, countStyle: .file); return .init(kind: .library, title: "Reclaim " + amount + " of disk", reason: "Reclaimable storage exceeds the threshold and the disk is under 15% free. Disk space ranks evidence; quarantine moves, never deletes.", route: AppRoute.reclaim.rawValue) }
         let reason: String
         if snapshot.models.isEmpty { reason = "The latest scan found no local models." }
         else if snapshot.models.contains(where: { $0.readiness == .ready }) {
             reason = "The latest scan found ready models. Choose one in Library to see its available actions."
-        } else { reason = "The latest scan found models, but none are currently ready to run or prepare." }
+        } else { reason = "The latest scan found models, but none are currently ready to serve or convert." }
         return .init(kind: .library, title: "Review the model library", reason: reason, route: AppRoute.library.rawValue)
     }
     private static func selectedAction(for model: LibraryModel, convertRuntimeReady: Bool, serveRuntimeReady: Bool) -> HomeNextAction {
@@ -90,9 +90,9 @@ struct HomeNextAction: Equatable {
         switch model.readiness {
         case .needsConversion:
             guard convertRuntimeReady else {
-                return .init(kind: .configure, title: "Repair the Prepare runtime", reason: "\(name) needs conversion, but the conversion runtime is unavailable. Review its setup in Health.", route: AppRoute.health.rawValue)
+                return .init(kind: .configure, title: "Repair the Convert runtime", reason: "\(name) needs conversion, but the conversion runtime is unavailable. Review its setup in Health.", route: AppRoute.health.rawValue)
             }
-            return .init(kind: .prepare(path), title: "Prepare selected model", reason: "\(name) needs MLX conversion. Review its conversion plan in Convert.", route: AppRoute.prepare.rawValue)
+            return .init(kind: .prepare(path), title: "Convert selected model", reason: "\(name) needs MLX conversion. Review its conversion plan in Convert.", route: AppRoute.prepare.rawValue)
         case .ready:
             if model.item.backend?.installed == false {
                 return .init(kind: .openModel(path), title: "Repair the selected model's runtime", reason: "\(name) needs its declared backend. Open the model in Library to review runtime repair.", route: AppRoute.library.rawValue)
@@ -105,9 +105,9 @@ struct HomeNextAction: Equatable {
             }
             let canPreviewRuntime = model.item.backend?.installed ?? (model.item.servingRuntime == "strata" || serveRuntimeReady)
             guard canPreviewRuntime else {
-                return .init(kind: .configure, title: "Repair the Run runtime", reason: "\(name) needs the serving runtime. Review its setup in Health before previewing Run.", route: AppRoute.health.rawValue)
+                return .init(kind: .configure, title: "Repair the Serving runtime", reason: "\(name) needs the serving runtime. Review its setup in Health before previewing Serving.", route: AppRoute.health.rawValue)
             }
-            return .init(kind: .run(path), title: "Run selected model", reason: "\(name) is ready for a serve preview. Review the runtime, memory fit and port in Run.", route: AppRoute.run.rawValue)
+            return .init(kind: .run(path), title: "Serve selected model", reason: "\(name) is ready for a serve preview. Review the runtime, memory fit and port in Serving.", route: AppRoute.run.rawValue)
         case .needsRuntime:
             return .init(kind: .openModel(path), title: "Repair the selected model's runtime", reason: "\(name) is marked \(model.readiness.title). Open the model in Library to review runtime repair.", route: AppRoute.library.rawValue)
         case .companion:

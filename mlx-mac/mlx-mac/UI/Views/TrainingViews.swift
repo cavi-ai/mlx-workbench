@@ -135,7 +135,7 @@ struct TrainingJobRowView: View {
                     if row.canCompare {
                         Button("Compare with base") { actions.compare(row) }.buttonStyle(.bordered).controlSize(.small)
                         if let serve = actions.serve {
-                            Button("Use in Run") { serve(row) }.buttonStyle(.bordered).controlSize(.small)
+                            Button("Use in Serving") { serve(row) }.buttonStyle(.bordered).controlSize(.small)
                                 .disabled(actions.isServingBusy).help("Review serving this adapter with its pinned base model.")
                         }
                     }

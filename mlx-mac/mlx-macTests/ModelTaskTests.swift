@@ -99,7 +99,7 @@ final class ModelTaskTests: XCTestCase {
         XCTAssertFalse(actions("Qwen3.8-27B-FastMTP.gguf", status: "pending", draft: ModelDraft(port: nil, target: "Qwen3.8-27B", blockSize: nil)).canPrepare)
         let unsupported = actions("checkpoint", status: "unsupported")
         XCTAssertTrue(unsupported.canPrepare)
-        XCTAssertEqual(unsupported.prepareTitle, "Prepare to run")
+        XCTAssertEqual(unsupported.prepareTitle, "Convert to MLX")
         let convertedSource = actions("ready-source.gguf", status: "ready")
         XCTAssertTrue(convertedSource.canPrepare)
         XCTAssertEqual(convertedSource.prepareTitle, "Convert to MLX…")

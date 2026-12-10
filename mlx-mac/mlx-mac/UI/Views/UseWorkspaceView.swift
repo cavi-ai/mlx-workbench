@@ -22,6 +22,8 @@ struct UseWorkspaceView: View {
     @State private var chatServerRoleModel: LibraryModel?
     @State private var chatServerBusy = false
     @State private var chatServerHold: String?
+    @State private var startingChatInline = false
+    @State private var inlineStartError: String?
     @State private var libraryIndexCache = UseLibraryIndexCache()
     private var controlsPresented: Bool { showHistory || showSettings || filePanelPresented || showChatServer }
 
@@ -55,16 +57,18 @@ struct UseWorkspaceView: View {
     var body: some View {
         let index = libraryIndex
         GeometryReader { geometry in
-            let wide = geometry.size.width >= WorkbenchSize.Use.historyBreakpoint
-            let showContext = wide && coordinator.selected?.mode == .chat
+            let layout = UseWorkspaceLayout.columns(
+                forWidth: geometry.size.width,
+                mode: coordinator.selected?.mode
+            )
             HStack(spacing: 0) {
-                if wide && !showContext {
+                if layout.showHistory {
                     history(index)
                         .frame(width: WorkbenchSize.Use.historyWidth)
                     Divider()
                 }
                 VStack(spacing: 0) {
-                    header(showHistoryButton: !wide || showContext, showContext: showContext, index: index)
+                    header(showHistoryButton: layout.showHistoryButton, showContext: layout.showContext, index: index)
                     Divider()
                     if let session = coordinator.selected {
                         if session.mode == .chat { chat(session, index: index) }
@@ -72,7 +76,7 @@ struct UseWorkspaceView: View {
                     } else { emptyState }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if showContext, let session = coordinator.selected {
+                if layout.showContext, let session = coordinator.selected {
                     Divider()
                     modelContext(session, index: index)
                         .frame(width: min(300, geometry.size.width * 0.25))
@@ -367,35 +371,79 @@ struct UseWorkspaceView: View {
         .frame(width: 460)
         .accessibilityIdentifier("use-start-server")
     }
+    private func startAndChat(_ model: LibraryModel, sessionID: UUID) async {
+        guard !startingChatInline, !chatServerBusy else { return }
+        inlineStartError = nil
+        switch UseChatServerSetup.inlineDirectReview(model: model, appHost: appHost) {
+        case .ready(let review):
+            startingChatInline = true
+            defer { startingChatInline = false }
+            let outcome = await confirmAndBindChatServer(review, sessionID: sessionID, overrideMemory: false)
+            switch outcome {
+            case .completed:
+                inlineStartError = nil
+            case .memoryHold(let summary):
+                chatServerSessionID = sessionID
+                chatServerReview = review
+                chatServerRoleModel = nil
+                chatServerError = nil
+                chatServerHold = summary
+                showChatServer = true
+            case .refused(let message):
+                inlineStartError = message
+            }
+        case .requiresSheet:
+            openChatServer(model, sessionID: sessionID)
+        }
+    }
+
+    private enum InlineStartOutcome: Equatable {
+        case completed
+        case memoryHold(String)
+        case refused(String)
+    }
+
+    private func confirmAndBindChatServer(_ review: EndpointChangeReview, sessionID: UUID, overrideMemory: Bool) async -> InlineStartOutcome {
+        let result = await EndpointChanges(appHost: appHost).confirm(review, overrideMemory: overrideMemory)
+        if result == .completed { await workflow.refreshServers() }
+        switch result {
+        case .memoryHold(let summary):
+            return .memoryHold(summary)
+        case .refused(let message):
+            return .refused(message)
+        case .completed:
+            guard let session = coordinator.selected, session.id == sessionID else { return .completed }
+            let candidates = workflow.servers.filter { UseChatClient.matches($0, modelPath: session.modelPath) && UseChatClient.supports($0) }
+            guard workflow.serversError == nil, candidates.contains(where: {
+                $0.port == review.port && $0.matchesUnadaptedModel(review.swapTo?.item.path ?? review.slot?.modelPath ?? session.modelPath)
+                    && $0.apiKeySHA256 == review.slot?.apiKeySHA256 && ($0.jit == true) == review.loadOnRequest
+            }) else {
+                return .refused(workflow.serversError ?? "Serving did not report a running Chat connection for this endpoint. Check its status in Serving.")
+            }
+            if candidates.count == 1, let server = candidates.first {
+                do { try await coordinator.setEndpoint(server, forSessionID: sessionID) }
+                catch { return .refused(AppHost.render(error)) }
+            }
+            return .completed
+        }
+    }
+
     private func confirmChatServer(_ review: EndpointChangeReview, sessionID: UUID, overrideMemory: Bool) async {
         guard !chatServerBusy, showChatServer, let session = coordinator.selected, session.id == sessionID else { return }
         chatServerBusy = true
         defer { chatServerBusy = false }
         chatServerError = nil
         chatServerHold = nil
-        let result = await EndpointChanges(appHost: appHost).confirm(review, overrideMemory: overrideMemory)
-        if result == .completed { await workflow.refreshServers() }
+        let outcome = await confirmAndBindChatServer(review, sessionID: sessionID, overrideMemory: overrideMemory)
         guard showChatServer, coordinator.selected?.id == sessionID else { return }
-        switch result {
+        switch outcome {
         case .memoryHold(let summary):
             chatServerHold = summary
         case .refused(let message):
             chatServerError = message
             updateChatServerReview(modelPath: session.modelPath)
         case .completed:
-            let candidates = workflow.servers.filter { UseChatClient.matches($0, modelPath: session.modelPath) && UseChatClient.supports($0) }
-            guard workflow.serversError == nil, candidates.contains(where: {
-                $0.port == review.port && $0.matchesUnadaptedModel(review.swapTo?.item.path ?? review.slot?.modelPath ?? session.modelPath)
-                    && $0.apiKeySHA256 == review.slot?.apiKeySHA256 && ($0.jit == true) == review.loadOnRequest
-            }) else {
-                chatServerError = workflow.serversError ?? "Serving did not report a running Chat connection for this endpoint. Check its status in Serving."
-                updateChatServerReview(modelPath: session.modelPath)
-                return
-            }
-            if candidates.count == 1, let server = candidates.first {
-                do { try await coordinator.setEndpoint(server, forSessionID: sessionID) }
-                catch { chatServerError = AppHost.render(error); return }
-            }
+            inlineStartError = nil
             showChatServer = false
         }
     }
@@ -478,7 +526,10 @@ struct UseWorkspaceView: View {
                 isDisabled: coordinator.isSending || coordinator.isChanging,
                 isSending: coordinator.isSending
             ) { coordinator.updateDraft($0) }
-            if let reason = sendBlockReason(session, index: index) {
+            if let inlineStartError {
+                InlineMessage(kind: .error, text: inlineStartError)
+                    .accessibilityIdentifier("use-start-error")
+            } else if let reason = sendBlockReason(session, index: index) {
                 Text(reason).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                     .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("use-send-reason")
             }
@@ -500,7 +551,26 @@ struct UseWorkspaceView: View {
             if !hasModel {
                 Button("Find model in Library") { onRouteSelection(.library) }
             } else if session.endpoint == nil {
-                manageServer(session, index: index)
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    if let model = index.model(for: session.modelPath) {
+                        Button {
+                            Task { await startAndChat(model, sessionID: session.id) }
+                        } label: {
+                            if startingChatInline {
+                                HStack(spacing: WorkbenchSpacing.xxs) {
+                                    ProgressView().controlSize(.small)
+                                    Text("Starting server…")
+                                }
+                            } else {
+                                Text("Start & Chat")
+                            }
+                        }
+                        .buttonStyle(.workbenchPrimary)
+                        .disabled(coordinator.isSending || chatServerBusy || startingChatInline || appHost.endpoint.isChanging)
+                        .accessibilityIdentifier("use-start-and-chat")
+                    }
+                    manageServer(session, index: index)
+                }
             } else if UseChatClient.supportsImages(session.endpoint) {
                 Button { chooseImage() } label: { Label("Image", systemImage: "photo.badge.plus") }
                     .disabled(!coordinator.canChange || session.draftImages.count >= 4)
@@ -717,6 +787,24 @@ enum UseChatServerSetup {
         return .chooseRole(model)
     }
 
+    /// Returns an immediate inline start review only when there is a single unblocked saved endpoint
+    /// without verification or memory warnings; role choices, conflicts, and warnings stay in `chatServerSheet`.
+    enum InlineDirectReview {
+        case ready(EndpointChangeReview)
+        case requiresSheet
+    }
+
+    @MainActor
+    static func inlineDirectReview(model: LibraryModel, appHost: AppHost) -> InlineDirectReview {
+        guard case .review(let review) = review(model: model, appHost: appHost),
+              !review.unverified,
+              review.memoryWarning == nil,
+              review.swapTo == nil else {
+            return .requiresSheet
+        }
+        return .ready(review)
+    }
+
     struct RoleChoice: Identifiable {
         let role: ServingRole
         let port: Int
@@ -756,5 +844,20 @@ enum UseChatServerSetup {
         }
         return changes.reviewAdd(model: model, portText: "", suggestedPort: port, role: role,
                                  loadOnRequest: true, keepLoaded: false, requireKey: false)
+    }
+}
+
+/// Column visibility policy for `UseWorkspaceView`.
+enum UseWorkspaceLayout {
+    struct Columns: Equatable {
+        let showHistory: Bool
+        let showContext: Bool
+        let showHistoryButton: Bool
+    }
+
+    static func columns(forWidth width: CGFloat, mode: UseMode?) -> Columns {
+        let wide = width >= WorkbenchSize.Use.historyBreakpoint
+        let showContext = width >= WorkbenchSize.Use.historyBreakpoint + 280 && mode == .chat
+        return Columns(showHistory: wide, showContext: showContext, showHistoryButton: !wide)
     }
 }

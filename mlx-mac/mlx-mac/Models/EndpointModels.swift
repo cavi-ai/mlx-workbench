@@ -113,6 +113,7 @@ struct EndpointInferencePreview {
     let options: LocalInferenceOptions
     let hash: String
     var overrides: Set<ServingSettingKey>? = nil
+    var restartsRunningEndpoint: Bool = false
 }
 
 struct EndpointAuthenticationReview: Identifiable {
@@ -120,6 +121,7 @@ struct EndpointAuthenticationReview: Identifiable {
     let slot: EndpointSlot
     let keySHA256: String?
     let previewHash: String
+    var restartsRunningEndpoint: Bool = false
 }
 
 /// A reviewed trained-adapter endpoint: the plan hash was computed with the digest the endpoint will save.

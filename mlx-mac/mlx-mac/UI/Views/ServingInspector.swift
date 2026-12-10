@@ -250,6 +250,7 @@ struct ServingInspector<Content: View>: View {
     var onManageProfile: ((ServingProfile) -> Void)? = nil
     @ViewBuilder let content: (Section) -> Content
 
+    @Environment(\.workbenchViewport) private var viewport
     @State private var options: LocalInferenceOptions
     @State private var preview: EndpointInferencePreview?
     @State private var defaultsPreview: ModelDefaultsChangePreview?
@@ -268,15 +269,17 @@ struct ServingInspector<Content: View>: View {
     }
 
     var body: some View {
+        let twoColumn = viewport.width >= 1160
         VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
             sectionStack([.status])
-            ViewThatFits(in: .horizontal) {
+            if twoColumn {
                 HStack(alignment: .top, spacing: WorkbenchSpacing.lg) {
                     sectionStack([.load, .inference])
-                        .frame(minWidth: 460, maxWidth: .infinity, alignment: .topLeading)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
                     sectionStack([.access, .tasks])
-                        .frame(minWidth: 390, maxWidth: .infinity, alignment: .topLeading)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
+            } else {
                 sectionStack([.load, .inference, .access, .tasks])
             }
             if sections.contains(.acceleration) || slot != nil {
@@ -291,7 +294,10 @@ struct ServingInspector<Content: View>: View {
                 }
                 .accessibilityIdentifier("serving-advanced-settings")
             }
-            if let slot, sections.contains(.inference), !slot.enabled || error != nil {
+            if let slot, sections.contains(.inference),
+               !slot.enabled || error != nil || preview != nil
+                   || ServingInspectorPresentation.hasUnsavedEdits(options, effective: endpoint.effectiveSlot(slot))
+                   || options.validationError != nil {
                 inferenceReview(slot)
             }
         }
@@ -348,11 +354,14 @@ struct ServingInspector<Content: View>: View {
                     Button("Reset") {
                         busy = true; error = nil
                         Task {
-                            do { preview = try await endpoint.previewResettingOverrides(id: slot.id, keys: [key]) }
-                            catch { self.error = AppHost.render(error) }
+                            do {
+                                preview = slot.enabled
+                                    ? try await endpoint.previewResettingOverridesRestart(id: slot.id, keys: [key])
+                                    : try await endpoint.previewResettingOverrides(id: slot.id, keys: [key])
+                            } catch { self.error = AppHost.render(error) }
                             busy = false
                         }
-                    }.buttonStyle(.borderless).disabled(slot.enabled || busy)
+                    }.buttonStyle(.borderless).disabled(busy)
                 }
             }
         }
@@ -364,10 +373,13 @@ struct ServingInspector<Content: View>: View {
             HStack {
                 Text("Reset reviewed: launch plan \(preview.hash)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
                 Spacer()
-                Button("Confirm and save") {
+                Button(preview.restartsRunningEndpoint ? "Save & restart" : "Confirm and save") {
                     busy = true
                     Task {
-                        if await endpoint.confirmSlotInference(preview) { self.preview = nil } else { error = endpoint.lastError; self.preview = nil }
+                        let saved = preview.restartsRunningEndpoint
+                            ? await endpoint.confirmSlotInferenceRestart(preview)
+                            : await endpoint.confirmSlotInference(preview)
+                        if saved { self.preview = nil } else { error = endpoint.lastError; self.preview = nil }
                         busy = false
                     }
                 }.buttonStyle(.workbenchPrimary).disabled(busy || endpoint.isChanging)
@@ -377,10 +389,9 @@ struct ServingInspector<Content: View>: View {
 
     private func inferenceRows(_ slot: EndpointSlot) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-            if slot.enabled { InlineMessage(kind: .info, text: "Stop this endpoint to change its inference settings.") }
+            if slot.enabled { InlineMessage(kind: .info, text: "Changes require restarting this endpoint.") }
             ServingInferenceRows(options: $options, context: context, allowRequestDefaults: slot.usesJIT,
                                  accessory: { marker($0.settingKey) })
-                .disabled(slot.enabled)
             resetConfirm
             if let defaultsPreview {
                 ModelDefaultsConfirmation(endpoint: endpoint, preview: defaultsPreview, confirmTitle: "Confirm model default") { failure in
@@ -408,11 +419,11 @@ struct ServingInspector<Content: View>: View {
                     sharedPrefixCache
                     marker(.sharedPrefixCacheMiB)
                 }
-            }.disabled(slot.enabled)
+            }
             if let profile = slot.servingProfile {
                 LabeledContent("Strata profile", value: "\(profile.name) · \(profile.options.decodingTitle)")
                 if let onManageProfile {
-                    Button("Manage profile in Run") { onManageProfile(profile) }.disabled(slot.enabled)
+                    Button("Manage profile in Serving") { onManageProfile(profile) }
                 }
             }
         }.disabled(busy)
@@ -428,10 +439,10 @@ struct ServingInspector<Content: View>: View {
                     Text("Launch preview: \(preview.hash)").font(WorkbenchTypography.metadata)
                         .foregroundStyle(WorkbenchColor.muted).textSelection(.enabled)
                 }
-                if !slot.enabled {
-                    actions(slot)
-                        .help("After saving, start the endpoint. Reinstall an existing login item to capture the changed settings.")
-                }
+                actions(slot)
+                    .help(slot.enabled
+                        ? "Preview the launch configuration, then Save & restart to apply changes."
+                        : "After saving, start the endpoint. Reinstall an existing login item to capture the changed settings.")
             }
             .disabled(busy)
         }
@@ -462,7 +473,7 @@ struct ServingInspector<Content: View>: View {
         let edited = ServingInspectorPresentation.hasUnsavedEdits(options, effective: endpoint.effectiveSlot(slot))
         return HStack {
             if options.requested {
-                Button("Reset") { options = .init() }.buttonStyle(.borderless).disabled(slot.enabled)
+                Button("Reset") { options = .init() }.buttonStyle(.borderless)
                     .accessibilityIdentifier("serve-inference-reset")
             }
             Button("Discard changes") { options = endpoint.effectiveSlot(slot).inferenceOptions; preview = nil; error = nil }
@@ -470,14 +481,17 @@ struct ServingInspector<Content: View>: View {
                 .accessibilityIdentifier("serve-inference-discard")
             Spacer()
             if let preview {
-                Button("Confirm and save") {
+                Button(preview.restartsRunningEndpoint ? "Save & restart" : "Confirm and save") {
                     busy = true
                     Task {
-                        if await endpoint.confirmSlotInference(preview) { self.preview = nil }
+                        let saved = preview.restartsRunningEndpoint
+                            ? await endpoint.confirmSlotInferenceRestart(preview)
+                            : await endpoint.confirmSlotInference(preview)
+                        if saved { self.preview = nil }
                         else { error = endpoint.lastError; self.preview = nil }
                         busy = false
                     }
-                }.buttonStyle(.workbenchPrimary).disabled(slot.enabled || busy || endpoint.isChanging || options.validationError != nil)
+                }.buttonStyle(.workbenchPrimary).disabled(busy || endpoint.isChanging || options.validationError != nil)
             } else {
                 Button("Preview settings") {
                     busy = true; error = nil
@@ -486,11 +500,13 @@ struct ServingInspector<Content: View>: View {
                             guard endpoint.fleet.slots.contains(slot) else {
                                 throw WorkflowEvidenceError.invalid("Endpoint settings changed. Select the endpoint again.")
                             }
-                            preview = try await endpoint.previewSlotInference(id: slot.id, options: options)
+                            preview = slot.enabled
+                                ? try await endpoint.previewSlotInferenceRestart(id: slot.id, options: options)
+                                : try await endpoint.previewSlotInference(id: slot.id, options: options)
                         } catch { self.error = AppHost.render(error) }
                         busy = false
                     }
-                }.buttonStyle(.workbenchPrimary).disabled(!edited || slot.enabled || busy || endpoint.isChanging || options.validationError != nil)
+                }.buttonStyle(.workbenchPrimary).disabled(!edited || busy || endpoint.isChanging || options.validationError != nil)
                     .accessibilityIdentifier("serve-inference-preview")
             }
         }
