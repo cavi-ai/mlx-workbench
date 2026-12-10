@@ -1643,9 +1643,19 @@ class AppHost {
         if isCheckingRuntime { refreshRuntimeReport() }
         applyFeatureToggles(startWatch: false)
         startConversionMonitoring()
-        let startup = Task {
-            await comparison.waitForHistory()
-            await endpoint.startMonitoring(on: liveClock)
+        let startup = Task { [weak self] in
+            guard let self else { return }
+            await self.comparison.waitForHistory()
+            await self.endpoint.startMonitoring(on: self.liveClock)
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            if self.config.watchEnabled {
+                self.watch.startMonitoring()
+            }
+            self.inferenceTasks.beginActiveTaskRecovery()
+            await self.useWorkspace.load()
+            await self.servedTasks.refreshHistories()
+            await self.refreshDiscoveredRoots()
         }
         resources.startMonitoring()
         liveClock.addConsumer { [servingInventory, liveClock] in
@@ -1658,17 +1668,6 @@ class AppHost {
         }
         liveClock.start()
         requestRescan()
-        Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(350))
-            guard let self, !Task.isCancelled else { return }
-            if self.config.watchEnabled {
-                self.watch.startMonitoring()
-            }
-            self.inferenceTasks.beginActiveTaskRecovery()
-            Task { await self.useWorkspace.load() }
-            Task { await self.servedTasks.refreshHistories() }
-            Task { await self.refreshDiscoveredRoots() }
-        }
         return startup
     }
 

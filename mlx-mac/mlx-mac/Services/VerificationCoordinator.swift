@@ -145,7 +145,8 @@ final class VerificationCoordinator: ObservableObject {
 
     /// Why the latest verification of this model could not produce a verdict, if it could not.
     func runError(for path: String) -> String? {
-        lastErrorModelPath == canonical(path) ? lastError : nil
+        guard let lastErrorModelPath else { return nil }
+        return lastErrorModelPath == canonical(path) ? lastError : nil
     }
 
     func latestReport(for path: String) -> VerificationReport? {
