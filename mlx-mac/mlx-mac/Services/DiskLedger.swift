@@ -94,15 +94,83 @@ enum DiskLedger {
     /// Smallest model `notUsed` suggests removing.
     static let suggestionFloorBytes: Int64 = 1_000_000_000
 
+    struct HolderIndex {
+        let itemsByPath: [String: StoredModel]
+        let orderByPath: [String: Int]
+        let holdersByFileID: [String: Set<String>]
+        let repositoryByPath: [String: String]
+        let pathsByRepository: [String: [String]]
+
+        init(items: [StoredModel]) {
+            var itemsByPath: [String: StoredModel] = [:]
+            itemsByPath.reserveCapacity(items.count)
+            var orderByPath: [String: Int] = [:]
+            orderByPath.reserveCapacity(items.count)
+            var holdersByFileID: [String: Set<String>] = [:]
+            var repositoryByPath: [String: String] = [:]
+            var pathsByRepository: [String: [String]] = [:]
+
+            for (position, item) in items.enumerated() {
+                if itemsByPath[item.path] == nil {
+                    itemsByPath[item.path] = item
+                    orderByPath[item.path] = position
+                }
+                for file in item.files {
+                    holdersByFileID[file.id, default: []].insert(item.path)
+                }
+                if let repository = DiskLedger.cacheRepository(item) {
+                    repositoryByPath[item.path] = repository
+                    pathsByRepository[repository, default: []].append(item.path)
+                }
+            }
+
+            self.itemsByPath = itemsByPath
+            self.orderByPath = orderByPath
+            self.holdersByFileID = holdersByFileID
+            self.repositoryByPath = repositoryByPath
+            self.pathsByRepository = pathsByRepository
+        }
+
+        func expanded(_ paths: Set<String>) -> Set<String> {
+            guard !paths.isEmpty, !pathsByRepository.isEmpty else { return paths }
+            var result = paths
+            for path in paths {
+                if let repository = repositoryByPath[path], let siblings = pathsByRepository[repository] {
+                    result.formUnion(siblings)
+                }
+            }
+            return result
+        }
+
+        func freedBytes(removing paths: Set<String>) -> Int64 {
+            let removed = expanded(paths)
+            guard !removed.isEmpty else { return 0 }
+            let orderedRemoved = removed.sorted { (orderByPath[$0] ?? Int.max) < (orderByPath[$1] ?? Int.max) }
+            var counted = Set<String>()
+            var total: Int64 = 0
+            for path in orderedRemoved {
+                guard let item = itemsByPath[path] else { continue }
+                for file in DiskLedger.removedFiles(of: item) where counted.insert(file.id).inserted {
+                    if let holders = holdersByFileID[file.id], holders.isSubset(of: removed) {
+                        total += file.bytes
+                    }
+                }
+            }
+            return total
+        }
+    }
+
     static func models(
         storage: ScanStorage,
         families: [ModelFamily],
         duplicates: [DuplicateGroup] = [],
         lastUsedByPath: [String: Date] = [:],
         protectedPaths: Set<String> = [],
-        keep overrides: [String: String] = [:]
+        keep overrides: [String: String] = [:],
+        holderIndex: HolderIndex? = nil
     ) -> [DiskModel] {
-        let itemsByPath = Dictionary(storage.items.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+        let index = holderIndex ?? HolderIndex(items: storage.items)
+        let itemsByPath = index.itemsByPath
         var verifiedAssets: [String: DuplicateGroup] = [:]
         for group in duplicates where group.kind == "exact" && group.verification == "full_sha256" {
             guard let identity = group.identity, identity.hasPrefix("asset:sha256:"),
@@ -116,7 +184,11 @@ enum DiskLedger {
                   }), Set(paths.compactMap { itemsByPath[$0]?.files.first?.id }).count == paths.count else { continue }
             for path in paths { verifiedAssets[path] = group }
         }
-        let identicalGroups = duplicates.filter { $0.kind == "exact" && $0.verification != "full_sha256" }.map { Set($0.sources) }
+        var identicalPaths = Set<String>()
+        for group in duplicates where group.kind == "exact" && group.verification != "full_sha256" {
+            let sources = Set(group.sources)
+            if sources.count > 1 { identicalPaths.formUnion(sources) }
+        }
         var familyOf: [String: String] = [:]
         for family in families { for path in family.members where familyOf[path] == nil { familyOf[path] = family.familyID } }
         var groups: [String: [StoredModel]] = [:]
@@ -135,7 +207,7 @@ enum DiskLedger {
                 DiskCopy(item: item, lastUsed: lastUsedByPath[item.path],
                          isProtected: isProtected(item.path, by: protectedPaths),
                          isIdentical: item.kind == "asset" ? verifiedAssets[item.path] != nil
-                             : identicalGroups.contains { $0.contains(item.path) && $0.count > 1 })
+                             : identicalPaths.contains(item.path))
             }
             let chosen = overrides[id].flatMap { paths.contains($0) ? $0 : nil }
             let verifiedKeep = members.first.flatMap { verifiedAssets[$0.path]?.keep }.flatMap { paths.contains($0) ? $0 : nil }
@@ -150,7 +222,7 @@ enum DiskLedger {
             return DiskModel(
                 id: id, name: displayName(members), copies: ordered, keep: kept?.0, keepReason: kept?.1,
                 bytes: uniqueBytes(members.flatMap(\.files)),
-                couldFree: freedBytes(removing: Set(extras), items: storage.items),
+                couldFree: index.freedBytes(removing: Set(extras)),
                 lastUsed: copies.compactMap(\.lastUsed).max(),
                 stores: Array(Set(members.map(\.store))).sorted()
             )
@@ -179,8 +251,10 @@ enum DiskLedger {
         duplicates: [DuplicateGroup],
         staleBefore: Date,
         modifiedByPath: [String: Date] = [:],
-        now: Date = Date()
+        now: Date = Date(),
+        holderIndex: HolderIndex? = nil
     ) -> [DiskSuggestion] {
+        let index = holderIndex ?? HolderIndex(items: items)
         let copies = Dictionary(models.flatMap { model in model.copies.map { ($0.id, (model, $0)) } },
                                 uniquingKeysWith: { first, _ in first })
         var claimed = Set<String>()
@@ -196,7 +270,7 @@ enum DiskLedger {
             let remove = Array(Set(isAsset ? group.sources : (group.redundant ?? group.sources)).subtracting([keep]))
                 .filter { copies[$0].map { (!isAsset || $0.0.id == model.id) && !$0.1.isProtected && $0.1.isEligible } ?? false }.sorted()
             claimed.formUnion(group.sources)
-            let bytes = freedBytes(removing: Set(remove), items: items)
+            let bytes = index.freedBytes(removing: Set(remove))
             guard !remove.isEmpty, bytes > 0 else { continue }
             found.append(DiskSuggestion(
                 kind: .identical, modelID: model.id, name: model.name,
@@ -209,7 +283,7 @@ enum DiskLedger {
             if model.keepReason == .chosen, let keep = model.keep,
                let kept = model.copies.first(where: { $0.id == keep }) {
                 let remove = open.filter { $0.id != keep && !$0.isProtected && $0.isEligible }
-                let bytes = freedBytes(removing: Set(remove.map(\.id)), items: items)
+                let bytes = index.freedBytes(removing: Set(remove.map(\.id)))
                 guard !remove.isEmpty, bytes > 0 else { continue }
                 found.append(DiskSuggestion(kind: .otherVersions, modelID: model.id, name: model.name,
                     detail: "You chose to keep \(versionLabel(kept.item, model: model)). Review the other versions before removal.",
@@ -276,17 +350,11 @@ enum DiskLedger {
     /// copy that stays is not freed; removing a Hugging Face snapshot takes
     /// its whole cache repository with it.
     static func freedBytes(removing paths: Set<String>, items: [StoredModel]) -> Int64 {
-        let removed = expanded(paths, items: items)
-        guard !removed.isEmpty else { return 0 }
-        var holders: [String: Set<String>] = [:]
-        for item in items { for file in item.files { holders[file.id, default: []].insert(item.path) } }
-        var counted = Set<String>(), total: Int64 = 0
-        for item in items where removed.contains(item.path) {
-            for file in removedFiles(of: item) where counted.insert(file.id).inserted {
-                if holders[file.id, default: []].isSubset(of: removed) { total += file.bytes }
-            }
-        }
-        return total
+        HolderIndex(items: items).freedBytes(removing: paths)
+    }
+
+    static func freedBytes(removing paths: Set<String>, index: HolderIndex) -> Int64 {
+        index.freedBytes(removing: paths)
     }
 
     /// Selected copies plus every snapshot that shares a selected snapshot's cache repository.

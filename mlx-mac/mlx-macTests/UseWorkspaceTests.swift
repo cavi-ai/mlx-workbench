@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import XCTest
 @testable import mlx_workbench
@@ -233,6 +234,20 @@ final class UseWorkspaceTests: XCTestCase {
         func append(_ value: String) { values.append(value) }
     }
 
+    private actor StreamGate {
+        private var isOpen = false
+        private var continuation: CheckedContinuation<Void, Never>?
+        func wait() async {
+            if isOpen { return }
+            await withCheckedContinuation { continuation = $0 }
+        }
+        func release() {
+            isOpen = true
+            continuation?.resume()
+            continuation = nil
+        }
+    }
+
     @MainActor
     func testFullHistoryRefusesAnotherTurnWithoutPoisoningSavedWork() async throws {
         let fixture = Fixture(); defer { fixture.remove() }
@@ -352,6 +367,136 @@ final class UseWorkspaceTests: XCTestCase {
         try await coordinator.setEndpoint(Self.server(), forSessionID: original)
         let connected = try await fixture.store.record(id: original)
         XCTAssertEqual(connected?.endpoint?.port, Self.server().port)
+    }
+
+    @MainActor
+    func testDraftTypingIsolatesCoordinatorInvalidationsAndPersistsOnFlush() async throws {
+        let fixture = Fixture(); defer { fixture.remove() }
+        let recorder = Recorder(store: fixture.store)
+        let coordinator = fixture.coordinator(recorder)
+        try await coordinator.create(modelPath: "/Models/chat", modelName: "Local chat", mode: .chat, endpoint: Self.server())
+
+        var coordinatorChanges = 0
+        var composerChanges = 0
+        var cancellables: Set<AnyCancellable> = []
+        coordinator.objectWillChange.sink { coordinatorChanges += 1 }.store(in: &cancellables)
+        coordinator.composer.objectWillChange.sink { composerChanges += 1 }.store(in: &cancellables)
+
+        coordinator.updateDraft("H")
+        XCTAssertEqual(coordinatorChanges, 1, "Empty-to-non-empty transition updates canSend once")
+        XCTAssertEqual(composerChanges, 1)
+
+        for text in ["He", "Hel", "Hell", "Hello"] {
+            coordinator.updateDraft(text)
+        }
+        XCTAssertEqual(coordinatorChanges, 1, "Typing subsequent characters must not invalidate UseWorkspaceCoordinator")
+        XCTAssertEqual(composerChanges, 5)
+        XCTAssertEqual(coordinator.composer.text, "Hello")
+        XCTAssertEqual(coordinator.selected?.draft, "Hello")
+
+        try await coordinator.flushDraft()
+        let reopened = fixture.coordinator(recorder)
+        await reopened.load()
+        XCTAssertEqual(reopened.selected?.draft, "Hello")
+        XCTAssertEqual(reopened.composer.text, "Hello")
+    }
+
+    @MainActor
+    func testStreamingThrottlesUIUpdatesDebouncesSavesAndFlushesOnCompletionAndQuit() async throws {
+        let fixture = Fixture(); defer { fixture.remove() }
+        let midStreamReached = expectation(description: "mid-stream chunks emitted")
+        let releaseStream = StreamGate()
+        let streamClient = UseChatClient(
+            prepare: { _ in "fixture-key" },
+            assertCurrent: { _ in },
+            stream: { _, _, _, _, update in
+                for index in 1...25 {
+                    try await update("chunk-\(index)", "reason-\(index)")
+                }
+                midStreamReached.fulfill()
+                await releaseStream.wait()
+                return ProbeSample(
+                    text: "final answer",
+                    completionTokens: 25,
+                    timeToFirstTokenSeconds: 0.01,
+                    durationSeconds: 0.1,
+                    metricsEstimated: false,
+                    finishReason: "stop"
+                )
+            }
+        )
+        let coordinator = UseWorkspaceCoordinator(
+            store: fixture.store,
+            images: fixture.images,
+            client: streamClient,
+            streamUIThrottleInterval: 0.05,
+            streamSaveInterval: 5.0
+        )
+        try await coordinator.create(modelPath: "/Models/chat", modelName: "Local chat", mode: .chat, endpoint: Self.server())
+        coordinator.updateDraft("Stream test")
+
+        var coordinatorChanges = 0
+        var streamChanges = 0
+        var cancellables: Set<AnyCancellable> = []
+        coordinator.objectWillChange.sink { coordinatorChanges += 1 }.store(in: &cancellables)
+        coordinator.stream.objectWillChange.sink { streamChanges += 1 }.store(in: &cancellables)
+
+        let sendTask = try XCTUnwrap(coordinator.send())
+        await fulfillment(of: [midStreamReached], timeout: 5)
+        let coordinatorChangesMidStream = coordinatorChanges
+        // Wait long enough for the 50ms trailing UI throttle flush to deliver chunk-25.
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(coordinator.stream.answer, "chunk-25")
+        XCTAssertEqual(coordinator.stream.reasoning, "reason-25")
+        XCTAssertLessThan(streamChanges, 25, "Rapid streamed tokens must be throttled rather than publishing every chunk")
+        XCTAssertEqual(coordinatorChanges, coordinatorChangesMidStream, "Throttle flush must only invalidate StreamState, not UseWorkspaceCoordinator")
+
+        // Verify the 5s save debounce did not write intermediate chunks to disk yet.
+        let sessionID = try XCTUnwrap(coordinator.selected?.id)
+        let onDiskMidStream = try await fixture.store.record(id: sessionID)
+        XCTAssertEqual(onDiskMidStream?.turns.last?.answer, "")
+
+        await releaseStream.release()
+        await sendTask.value
+        XCTAssertEqual(coordinator.selected?.turns.last?.state, .complete)
+        XCTAssertEqual(coordinator.selected?.turns.last?.answer, "final answer")
+        let persisted = try await fixture.store.record(id: sessionID)
+        XCTAssertEqual(persisted?.turns.last?.answer, "final answer")
+
+        // Verify prepareForQuit flushes buffered stream output immediately.
+        let quitStreamStarted = expectation(description: "quit stream emitted partial")
+        let quitGate = StreamGate()
+        let quitClient = UseChatClient(
+            prepare: { _ in "fixture-key" },
+            assertCurrent: { _ in },
+            stream: { _, _, _, _, update in
+                try await update("partial streamed", "")
+                quitStreamStarted.fulfill()
+                await quitGate.wait()
+                return ProbeSample(text: "partial streamed", completionTokens: 2, timeToFirstTokenSeconds: 0.01, durationSeconds: 0.1, metricsEstimated: false, finishReason: "stop")
+            }
+        )
+        let quitCoordinator = UseWorkspaceCoordinator(
+            store: fixture.store,
+            images: fixture.images,
+            client: quitClient,
+            streamUIThrottleInterval: 0.033,
+            streamSaveInterval: 5.0
+        )
+        await quitCoordinator.load()
+        quitCoordinator.updateDraft("Interrupted by quit")
+        let quitTask = try XCTUnwrap(quitCoordinator.send())
+        await fulfillment(of: [quitStreamStarted], timeout: 5)
+        let saved = await quitCoordinator.prepareForQuit()
+        await quitGate.release()
+        await quitTask.value
+        XCTAssertTrue(saved)
+
+        let reopenedStore = UseSessionStore(url: fixture.url)
+        let restored = try await reopenedStore.record(id: sessionID)
+        XCTAssertEqual(restored?.turns.last?.state, .interrupted)
+        XCTAssertEqual(restored?.turns.last?.answer, "partial streamed")
+        XCTAssertFalse(restored?.wasSending ?? true)
     }
 
     static func readyChatModel(path: String, storedName: String, displayName: String) -> LibraryModel {

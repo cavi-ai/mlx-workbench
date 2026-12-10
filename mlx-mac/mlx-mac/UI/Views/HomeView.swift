@@ -232,6 +232,7 @@ struct HomeView: View {
     private let onRouteSelection: (AppRoute) -> Void
     @Environment(\.openWindow) private var openWindow
     @State private var contentWidth = WorkbenchSize.assumedContentWidth
+    @State private var diskFreeFraction: Double?
 
     init(appHost: AppHost, onRouteSelection: @escaping (AppRoute) -> Void = { _ in }) {
         self.appHost = appHost
@@ -271,7 +272,7 @@ struct HomeView: View {
             convertRuntimeReady: appHost.runtimeReport.convert.ok,
             serveRuntimeReady: appHost.runtimeReport.serve.ok,
             reclaimableBytes: appHost.reclaim.totalReclaimableBytes,
-            diskFreeFraction: DiskProbe.freeFraction(),
+            diskFreeFraction: diskFreeFraction,
             selectedModelPath: appHost.selectedModelPath
         )
     }
@@ -312,7 +313,13 @@ struct HomeView: View {
             }
             .preference(key: OverviewContentWidthKey.self, value: width)
         }
-        .onPreferenceChange(OverviewContentWidthKey.self) { contentWidth = $0 }
+        .onPreferenceChange(OverviewContentWidthKey.self) {
+            if contentWidth != $0 { contentWidth = $0 }
+        }
+        .task {
+            let fraction = await Task.detached(priority: .utility) { DiskProbe.freeFraction() }.value
+            if !Task.isCancelled { diskFreeFraction = fraction }
+        }
         .onAppear { appHost.analyzeReclaim() }
         .sheet(isPresented: $modelUpdates.isPresented) {
             ModelUpdateReviewSheet(coordinator: modelUpdates) { repo in
