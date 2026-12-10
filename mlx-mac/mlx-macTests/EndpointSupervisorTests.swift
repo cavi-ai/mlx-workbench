@@ -1226,6 +1226,8 @@ final class EndpointSupervisorTests: XCTestCase {
     func testRunningEndpointSupportsSaveAndRestartForInferenceAndAuthentication() async throws {
         let world = FakeServeWorld()
         var lifecycle = world.lifecycle
+        lifecycle.preview = { _, port in "hash-for-\(port)" }
+        if lifecycle.jitPreview != nil { lifecycle.jitPreview = { _, port, _ in "hash-for-\(port)" } }
         lifecycle.stopObservedIfIdle = { server in world.kill(port: server.port ?? -1) }
         let supervisor = EndpointSupervisor(
             lifecycle: lifecycle,
@@ -1270,11 +1272,12 @@ final class EndpointSupervisorTests: XCTestCase {
 
         supervisor.mayStopSlot = { _ in true }
         let hashBeforePortChange = supervisor.fleet.slots.first?.accelerationPreviewHash
+        XCTAssertEqual(hashBeforePortChange, "hash-for-8766")
         let portChanged = await supervisor.changeSlotPortRestart(id: id, to: 8798)
         XCTAssertTrue(portChanged)
         XCTAssertEqual(supervisor.fleet.slots.first?.port, 8798)
         XCTAssertNil(supervisor.fleet.slots.first?.profilePreviewHash)
-        XCTAssertNotEqual(supervisor.fleet.slots.first?.accelerationPreviewHash, hashBeforePortChange)
+        XCTAssertEqual(supervisor.fleet.slots.first?.accelerationPreviewHash, "hash-for-8798")
         XCTAssertFalse(try world.status().contains(where: { $0.port == 8766 && $0.state == "running" }))
         XCTAssertTrue(try world.status().contains(where: { $0.port == 8798 && $0.state == "running" }))
     }
