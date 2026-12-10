@@ -426,6 +426,8 @@ final class EndpointSupervisor: ObservableObject {
         if candidate.modelPath != modelPath {
             candidate.servingProfile = nil; candidate.splashPresetName = nil; candidate.profilePreviewHash = nil
             candidate.acceleration = nil; candidate.accelerationPreviewHash = nil
+        } else if candidate.port != port {
+            candidate.profilePreviewHash = nil; candidate.accelerationPreviewHash = nil
         }
         candidate.modelPath = modelPath; candidate.port = port; candidate.role = role
         let selectionChanged = candidate.enabled && (old.modelPath != modelPath || old.port != port)
@@ -435,6 +437,61 @@ final class EndpointSupervisor: ObservableObject {
             guard await stopServing(old) else { syncShim(); return }
         }
         await reconcile(userRequestedSlotID: selectionChanged ? id : nil)
+    }
+
+    /// Stops any live idle server matching an enabled endpoint (via occupancy and idle checks), verifies the destination port
+    /// is unused, saves the new port while clearing port-dependent preview hashes, and reconciles the endpoint back up.
+    func changeSlotPortRestart(id: UUID, to port: Int) async -> Bool {
+        guard beginUserOperation() else { return false }
+        defer { activeUserOperations -= 1 }
+        do {
+            guard let old = fleet.slots.first(where: { $0.id == id }) else {
+                throw WorkflowEvidenceError.invalid("Endpoint no longer exists.")
+            }
+            guard old.splashPresetName == nil else {
+                throw WorkflowEvidenceError.invalid("Review the Splash preset again before changing this endpoint port.")
+            }
+            guard old.port != port else { return true }
+            var candidate = old
+            candidate.port = port
+            candidate.profilePreviewHash = nil
+            candidate.accelerationPreviewHash = nil
+            guard validate(candidate, isNew: false) else {
+                throw WorkflowEvidenceError.invalid(lastError ?? "Endpoint port is invalid.")
+            }
+            let liveBefore = try await statusProvider()
+            guard !liveBefore.contains(where: { $0.port == port && $0.state?.lowercased() == "running" }) else {
+                throw WorkflowEvidenceError.invalid("Port \(port) is already running another server. Stop it or choose another port.")
+            }
+            let wasRunning = liveBefore.contains { $0.port == old.port && $0.state?.lowercased() == "running" }
+            do {
+                if wasRunning {
+                    try await stopIdleRunning([old], purpose: "changing endpoint port")
+                } else if let mayStopSlot, !mayStopSlot(old) {
+                    throw WorkflowEvidenceError.invalid("Finish the operation using :\(old.port) before changing endpoint port.")
+                }
+                guard commit(replacing: candidate) else {
+                    throw WorkflowEvidenceError.invalid(lastError ?? "Endpoint settings could not be saved.")
+                }
+            } catch {
+                if wasRunning { await restartSavedSlots([old]) }
+                throw error
+            }
+            if candidate.enabled {
+                pendingUserServeBySlot.removeValue(forKey: candidate.id)
+                slotAttemptTimestamps[candidate.id] = []
+                await reconcile(userRequestedSlotID: candidate.id)
+                let liveAfter = (try? await statusProvider()) ?? []
+                guard liveAfter.contains(where: { $0.port == candidate.port && $0.state?.lowercased() == "running" }) else {
+                    throw WorkflowEvidenceError.invalid("Endpoint port updated, but :\(candidate.port) did not restart.")
+                }
+            }
+            lastError = nil
+            return true
+        } catch {
+            lastError = AppHost.render(error)
+            return false
+        }
     }
 
     @discardableResult

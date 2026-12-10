@@ -926,14 +926,20 @@ struct ServeView: View {
                         guard endpoint.fleet.slots.contains(review.slot),
                               endpoint.pendingStops[review.slot.id] == nil,
                               !review.slot.enabled || changes.mayStop(review.slot),
-                              !endpoint.fleet.slots.contains(where: { $0.id != review.slot.id && $0.port == review.port }) else {
-                            actionError = "Endpoint or port changed. Review the port again."; portReview = nil; return
+                              !endpoint.fleet.slots.contains(where: { $0.id != review.slot.id && $0.port == review.port }),
+                              !runningServers.contains(where: { $0.port == review.port }) else {
+                            actionError = "Endpoint or port changed, or target port is in use. Review the port again."; portReview = nil; return
                         }
-                        if !review.slot.enabled,
-                           runningServers.contains(where: { $0.port == review.slot.port || $0.port == review.port }) {
-                            actionError = "A server is still running on this port. Stop it or review again."; portReview = nil; return
+                        if review.slot.enabled {
+                            if !(await endpoint.changeSlotPortRestart(id: review.slot.id, to: review.port)) {
+                                actionError = endpoint.lastError
+                            }
+                        } else {
+                            if runningServers.contains(where: { $0.port == review.slot.port }) {
+                                actionError = "A server is still running on this port. Stop it or review again."; portReview = nil; return
+                            }
+                            await endpoint.updateSlot(id: review.slot.id, modelPath: review.slot.modelPath, port: review.port, role: review.slot.role)
                         }
-                        await endpoint.updateSlot(id: review.slot.id, modelPath: review.slot.modelPath, port: review.port, role: review.slot.role)
                         synchronizeConnectionPort(); portReview = nil
                     }
                 }.buttonStyle(.workbenchPrimary).disabled(endpoint.isChanging)

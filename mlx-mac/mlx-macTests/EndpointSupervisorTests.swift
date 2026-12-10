@@ -1257,6 +1257,25 @@ final class EndpointSupervisorTests: XCTestCase {
         let authSaved = await supervisor.confirmAuthentication(authPreview)
         XCTAssertTrue(authSaved)
         XCTAssertTrue(try world.status().contains(where: { $0.port == 8766 && $0.state == "running" }))
+
+        world.preload(repo: "/Models/external", port: 8799)
+        let occupiedRejected = await supervisor.changeSlotPortRestart(id: id, to: 8799)
+        XCTAssertFalse(occupiedRejected)
+        XCTAssertEqual(supervisor.fleet.slots.first?.port, 8766)
+
+        supervisor.mayStopSlot = { _ in false }
+        let busyRejected = await supervisor.changeSlotPortRestart(id: id, to: 8798)
+        XCTAssertFalse(busyRejected)
+        XCTAssertEqual(supervisor.fleet.slots.first?.port, 8766)
+
+        supervisor.mayStopSlot = { _ in true }
+        let portChanged = await supervisor.changeSlotPortRestart(id: id, to: 8798)
+        XCTAssertTrue(portChanged)
+        XCTAssertEqual(supervisor.fleet.slots.first?.port, 8798)
+        XCTAssertNil(supervisor.fleet.slots.first?.profilePreviewHash)
+        XCTAssertNil(supervisor.fleet.slots.first?.accelerationPreviewHash)
+        XCTAssertFalse(try world.status().contains(where: { $0.port == 8766 && $0.state == "running" }))
+        XCTAssertTrue(try world.status().contains(where: { $0.port == 8798 && $0.state == "running" }))
     }
 
     func testRetriedModelSwapRecordsTheSelectedModelAsUsed() async throws {
