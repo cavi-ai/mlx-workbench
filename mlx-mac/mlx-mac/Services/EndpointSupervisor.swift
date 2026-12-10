@@ -312,7 +312,7 @@ final class EndpointSupervisor: ObservableObject {
             }
             let effective = effectiveSlot(candidate)
             guard validate(candidate, isNew: true), validate(effective, isNew: true) else { return nil }
-            if inference.requested || profile != nil || splashPreset != nil {
+            if role != nil || inference.requested || profile != nil || splashPreset != nil {
                 let before = fleet
                 let hash = try await accelerationPreviewHash(effective, pendingKey: try planKey(effective, pending: draft?.created))
                 guard !hash.isEmpty, fleet == before else { throw WorkflowEvidenceError.invalid("Endpoint configuration changed. Review the new endpoint again.") }
