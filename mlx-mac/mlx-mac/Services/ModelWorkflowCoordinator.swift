@@ -1086,9 +1086,24 @@ final class ModelWorkflowCoordinator: ObservableObject {
 
     private func safeOutputOverride(_ output: String?) -> String? {
         guard let output else { return nil }
-        let candidate = URL(fileURLWithPath: NSString(string: output).expandingTildeInPath).standardizedFileURL
-        let sourceDirectory = URL(fileURLWithPath: workflow.sourcePath).standardizedFileURL.deletingLastPathComponent()
-        guard candidate.deletingLastPathComponent() == sourceDirectory else { return nil }
+        let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.unicodeScalars.contains(where: { $0.value < 32 }) else { return nil }
+        let expanded = NSString(string: trimmed).expandingTildeInPath
+        guard expanded.hasPrefix("/") else { return nil }
+        let candidate = URL(fileURLWithPath: expanded).standardizedFileURL
+        let name = candidate.lastPathComponent
+        guard candidate.pathComponents.count > 2, !name.isEmpty, name != ".", name != ".." else { return nil }
+        let parent = candidate.deletingLastPathComponent()
+        if !workflow.sourcePath.hasPrefix("hf://") {
+            let sourceDirectory = URL(fileURLWithPath: workflow.sourcePath).standardizedFileURL.deletingLastPathComponent()
+            if parent == sourceDirectory { return candidate.path }
+        }
+        if !workflow.outputPath.isEmpty {
+            let defaultDirectory = URL(fileURLWithPath: workflow.outputPath).standardizedFileURL.deletingLastPathComponent()
+            if parent == defaultDirectory { return candidate.path }
+        }
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: parent.path, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }
         return candidate.path
     }
 

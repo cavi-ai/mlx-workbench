@@ -381,7 +381,7 @@ extension ServeLifecycle {
                 return response.string("preview_hash") ?? ""
             },
             jitStart: { modelPath, port, hash, policy in
-                _ = try await api.serveStart(repo: modelPath, runtime: runtime, port: port, previewHash: hash, jit: true, memoryPolicy: policy, strataOptions: strataOptions,
+                _ = try await api.serveStart(repo: modelPath, runtime: runtime, port: port, previewHash: hash, jit: true, memoryPolicy: policy, timeout: WorkbenchAPI.serveStartTimeout(runtime: runtime), strataOptions: strataOptions,
                     thinkingOff: thinkingOff || acceleration.thinkingOff, maximumTokens: acceleration.maximumTokens, m5Prefill: acceleration.m5Prefill, promptLookup: acceleration.promptLookup, visionCache: acceleration.visionCache, apiKeySHA256: apiKeySHA256, requestDefaults: acceleration, profileName: profileName)
             },
             unload: { port, pid in
