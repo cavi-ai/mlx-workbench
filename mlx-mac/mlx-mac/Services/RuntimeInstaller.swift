@@ -249,10 +249,12 @@ final class RuntimeInstaller: ObservableObject {
         defer { if !group.isAlive { registry.unregister(group) } }
         Thread.detachNewThread {
             let buffer = LineBuffer(onLine: onLine)
-            while true {
-                let data = pipe.fileHandleForReading.availableData
-                guard !data.isEmpty else { break }
-                buffer.append(data)
+            do {
+                while let data = try pipe.fileHandleForReading.read(upToCount: 64 * 1024), !data.isEmpty {
+                    buffer.append(data)
+                }
+            } catch {
+                // Pipe closed or unreadable during shutdown; drain finishes cleanly.
             }
             buffer.finish()
             drained.signal()
