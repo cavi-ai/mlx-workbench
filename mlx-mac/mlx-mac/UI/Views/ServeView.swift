@@ -269,10 +269,7 @@ struct ServeView: View {
             mode: mode,
             servingProfile: modelWorkflow.servingProfile,
             portText: portText,
-            onTask: {
-                await loadSplashPresets()
-                await refreshAgentMemoryBudget()
-            },
+            onTask: { await loadSplashPresets() },
             onRouteTask: {
                 async let discovery: Void = refreshDiscovery()
                 async let budget: Void = refreshAgentMemoryBudget()

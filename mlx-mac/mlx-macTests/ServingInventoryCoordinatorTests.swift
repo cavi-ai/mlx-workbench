@@ -11,9 +11,12 @@ final class ServingInventoryCoordinatorTests: XCTestCase {
         let gate = InventoryTestGate()
         let entered = expectation(description: "host refresh waiting")
         let engine = server()
+        let host = hostInventory()
         let coordinator = ServingInventoryCoordinator(managedReceipts: managedReceipts, now: { instant },
             fetchEngine: { ServingEngineSnapshot(servers: [engine]) }, fetchHosts: { _ in
-                entered.fulfill(); await gate.wait(); return ServingHostSnapshot()
+                entered.fulfill()
+                await gate.wait()
+                return ServingHostSnapshot(inventories: [host])
             }, readMemory: { _ in [:] })
         let published = expectation(description: "engine published")
         let observation = coordinator.$snapshot.dropFirst().filter { !$0.services.isEmpty }.first().sink { _ in published.fulfill() }
@@ -23,7 +26,8 @@ final class ServingInventoryCoordinatorTests: XCTestCase {
         instant = Date(timeIntervalSince1970: 200)
         gate.open()
         await refresh.value
-        XCTAssertEqual(coordinator.snapshot.services.first?.capturedAt, Date(timeIntervalSince1970: 100))
+        XCTAssertEqual(coordinator.snapshot.services.first { $0.server != nil }?.capturedAt, Date(timeIntervalSince1970: 100))
+        XCTAssertEqual(coordinator.snapshot.services.first { $0.host != nil }?.capturedAt, host.capturedAt)
         XCTAssertEqual(coordinator.snapshot.capturedAt, instant)
     }
 
@@ -133,6 +137,9 @@ final class ServingInventoryCoordinatorTests: XCTestCase {
         XCTAssertTrue(paths.contains("/models/model"))
         XCTAssertEqual(hosts.offline, [saved.id])
         XCTAssertNil(hosts.errors[saved.id])
+        let firstCachedRead = await hosts.servingSnapshot(refreshLocal: false)
+        let secondCachedRead = await hosts.servingSnapshot(refreshLocal: false)
+        XCTAssertEqual(firstCachedRead, secondCachedRead)
     }
 
     func testEngineGatewayModelListErrorDoesNotBlockRemoval() throws {
@@ -548,7 +555,11 @@ final class ServingInventoryCoordinatorTests: XCTestCase {
             fetchHosts: { _ in ServingHostSnapshot(inventories: [inventory], processIDs: [inventory.host.id: 99]) },
             readMemory: { pids in requestedPIDs = pids.sorted(); return [10: 100, 110: 200, 99: 300] })
         await coordinator.refresh()
+        var publications = 0
+        let subscription = coordinator.$snapshot.dropFirst().sink { _ in publications += 1 }
+        defer { subscription.cancel() }
         await coordinator.refresh()
+        XCTAssertEqual(publications, 1)
         XCTAssertEqual(requestedPIDs, [10, 99, 110])
         XCTAssertEqual(coordinator.processMemory, [10: 100, 110: 200, 99: 300])
         XCTAssertEqual(coordinator.processMemoryCapturedAt, capturedAt)

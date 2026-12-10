@@ -8,6 +8,8 @@ final class ModelHostsCoordinator: ObservableObject {
     private var discovering = false
     private var discoveryError: String?
     private var protectedDiscoveries: Set<UUID> = []
+    private let startedAt = Date()
+    private var failedReadTimes: [UUID: Date] = [:]
     var knownHosts: [ModelHost] { hosts + discoveredHosts.filter { discovered in !hosts.contains { $0.id == discovered.id } } }
     @Published private(set) var inventories: [UUID: HostInventory] = [:]
     @Published private(set) var refreshing: Set<UUID> = []
@@ -91,6 +93,7 @@ final class ModelHostsCoordinator: ObservableObject {
                     errors[host.id] = nil
                     protectedDiscoveries.remove(host.id)
                     offline.remove(host.id)
+                    failedReadTimes[host.id] = nil
                     generations[host.id] = nil
                     refreshing.remove(host.id)
                 }
@@ -115,13 +118,14 @@ final class ModelHostsCoordinator: ObservableObject {
         for (id, message) in errors { sourceErrors["host:" + id.uuidString] = message }
         var observed = Array(inventories.values)
         for host in knownHosts where offline.contains(host.id) {
-            observed.append(HostInventory(host: host, models: [], capturedAt: Date()))
+            observed.append(HostInventory(host: host, models: [], capturedAt: failedReadTimes[host.id] ?? startedAt))
         }
         for host in knownHosts where inventories[host.id] == nil && !offline.contains(host.id) {
-            observed.append(HostInventory(host: host, models: [], capturedAt: Date()))
+            observed.append(HostInventory(host: host, models: [], capturedAt: failedReadTimes[host.id] ?? startedAt))
             sourceErrors["host:" + host.id.uuidString] = errors[host.id] ?? "Model inventory has not been read. Refresh this source."
         }
-        return ServingHostSnapshot(inventories: observed, errors: sourceErrors, processIDs: discoveredProcessIDs,
+        return ServingHostSnapshot(inventories: observed.sorted { $0.host.id.uuidString < $1.host.id.uuidString },
+                                   errors: sourceErrors, processIDs: discoveredProcessIDs,
             protectedDiscoveries: Set(protectedDiscoveries.map { "host:" + $0.uuidString }))
     }
 
@@ -160,6 +164,7 @@ final class ModelHostsCoordinator: ObservableObject {
             hosts[index] = host
         } else { hosts.append(host) }
         protectedDiscoveries.remove(host.id)
+        failedReadTimes[host.id] = nil
         generations[host.id] = UUID(); refreshing.remove(host.id); errors[host.id] = nil; offline.remove(host.id)
         cancelResourcePreview()
     }
@@ -172,6 +177,7 @@ final class ModelHostsCoordinator: ObservableObject {
         }
         hosts.removeAll { $0.id == id }; inventories[id] = nil; generations[id] = UUID()
         refreshing.remove(id); errors[id] = nil; offline.remove(id)
+        failedReadTimes[id] = nil
         cancelResourcePreview()
         do { try writeToken(nil, id) }
         catch { throw HostedIntegrationError.invalid("The host was removed, but its Keychain credential could not be removed.") }
@@ -275,11 +281,13 @@ final class ModelHostsCoordinator: ObservableObject {
                 }
             }
             inventories[id] = result
+            failedReadTimes[id] = nil
             protectedDiscoveries.remove(id)
             offline.remove(id)
             return true
         } catch {
             guard generations[id] == generation, knownHosts.contains(host) else { return false }
+            failedReadTimes[id] = Date()
             protectedDiscoveries.remove(id)
             if model == nil, case HostHTTPError.notListening = error {
                 inventories[id] = nil
