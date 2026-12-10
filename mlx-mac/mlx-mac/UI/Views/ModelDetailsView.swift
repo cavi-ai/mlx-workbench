@@ -434,6 +434,38 @@ struct ModelDetailsView: View {
     let prominentTitle: Bool
     let onRouteSelection: (AppRoute) -> Void
 
+    @State private var showTaskPanel = false
+    @State private var showServingDefaults = false
+    @State private var showModelDetails = false
+    @State private var showVerification = false
+    @State private var showMeasuredPerformance = false
+    @State private var showLineage = false
+    @State private var showRawEvidence = false
+    @State private var loadedLineage: ModelLineage?
+    @State private var loadedLineagePath: String?
+
+    private struct LineageTaskID: Equatable {
+        let path: String
+        let expanded: Bool
+        let workflowCount: Int
+        let reportCount: Int
+        let runCount: Int
+        let transactionCount: Int
+        let quarantineDir: String
+    }
+
+    private var lineageTaskID: LineageTaskID {
+        LineageTaskID(
+            path: model.item.path,
+            expanded: showLineage,
+            workflowCount: appHost.modelWorkflow.history.count,
+            reportCount: verification.reports.count,
+            runCount: comparison.runs.count,
+            transactionCount: appHost.wiring.transactions.count,
+            quarantineDir: appHost.config.quarantineDir
+        )
+    }
+
     init(appHost: AppHost, model: LibraryModel, prominentTitle: Bool = false, onRouteSelection: @escaping (AppRoute) -> Void) {
         self.appHost = appHost
         _verification = ObservedObject(wrappedValue: appHost.verification)
@@ -449,6 +481,7 @@ struct ModelDetailsView: View {
     }
 
     var body: some View {
+        let profile = performanceProfile
         ScrollView {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
                 modelSummary
@@ -459,7 +492,7 @@ struct ModelDetailsView: View {
                     hardware: appHost.hardwareProfile,
                     model: model
                 )
-                measuredSection
+                measuredSection(profile: profile)
 
                 let inference = ModelInferencePresentation.options(for: model, chip: appHost.hardwareProfile.chip)
                 if !inference.isEmpty {
@@ -468,47 +501,69 @@ struct ModelDetailsView: View {
 
                 // A chat model's tasks are secondary to Chat; a task model's panel sits right under its main action.
                 if showsTaskPanel, UseMode.modes(for: model).first == .chat {
-                    DisclosureGroup("Run a task") {
-                        taskPanel.padding(.top, WorkbenchSpacing.sm)
+                    DisclosureGroup("Run a task", isExpanded: $showTaskPanel) {
+                        if showTaskPanel {
+                            taskPanel.padding(.top, WorkbenchSpacing.sm)
+                        }
                     }
                 }
 
                 if model.readiness == .ready {
-                    DisclosureGroup("Serving defaults") {
-                        ServingDefaultsEditor(endpoint: appHost.endpoint, model: model,
-                                              context: .resolve(model: model, chip: appHost.hardwareProfile.chip),
-                                              profiles: appHost.servingProfiles.profiles.filter { $0.modelPath == model.item.path && $0.hasPassedVerification })
-                            .padding(.top, WorkbenchSpacing.sm)
+                    DisclosureGroup("Serving defaults", isExpanded: $showServingDefaults) {
+                        if showServingDefaults {
+                            ServingDefaultsEditor(endpoint: appHost.endpoint, model: model,
+                                                  context: .resolve(model: model, chip: appHost.hardwareProfile.chip),
+                                                  profiles: appHost.servingProfiles.profiles.filter { $0.modelPath == model.item.path && $0.hasPassedVerification })
+                                .padding(.top, WorkbenchSpacing.sm)
+                        }
                     }
                 }
 
                 Divider()
-                DisclosureGroup("Model details") {
-                    DetailGrid(rows: ModelDetailsPresentation.displayRows(for: model, prepareDestination: prepareDestination))
-                        .padding(.top, WorkbenchSpacing.sm)
+                DisclosureGroup("Model details", isExpanded: $showModelDetails) {
+                    if showModelDetails {
+                        DetailGrid(rows: ModelDetailsPresentation.displayRows(for: model, prepareDestination: prepareDestination))
+                            .padding(.top, WorkbenchSpacing.sm)
+                    }
                 }
-                DisclosureGroup("Verification") {
-                    verificationSection.padding(.top, WorkbenchSpacing.sm)
+                DisclosureGroup("Verification", isExpanded: $showVerification) {
+                    if showVerification {
+                        verificationSection.padding(.top, WorkbenchSpacing.sm)
+                    }
                 }
-                DisclosureGroup("Measured performance") {
-                    performanceSection.padding(.top, WorkbenchSpacing.sm)
+                DisclosureGroup("Measured performance", isExpanded: $showMeasuredPerformance) {
+                    if showMeasuredPerformance {
+                        performanceSection(profile: profile).padding(.top, WorkbenchSpacing.sm)
+                    }
                 }
-                DisclosureGroup("Model lineage") {
-                    lineageSection.padding(.top, WorkbenchSpacing.sm)
+                DisclosureGroup("Model lineage", isExpanded: $showLineage) {
+                    if showLineage {
+                        lineageSection.padding(.top, WorkbenchSpacing.sm)
+                    }
                 }
 
                 Group {
-                    DisclosureGroup("Raw model evidence") {
-                        let evidence = LibraryPresentation.userFacingEvidence(model.evidence)
-                            + ["signature=\(ModelDetailsPresentation.known(model.item.signature))"]
-                        DetailGrid(rows: ModelDetailsPresentation.evidenceRows(evidence))
-                            .padding(.top, WorkbenchSpacing.sm)
+                    DisclosureGroup("Raw model evidence", isExpanded: $showRawEvidence) {
+                        if showRawEvidence {
+                            let evidence = LibraryPresentation.userFacingEvidence(model.evidence)
+                                + ["signature=\(ModelDetailsPresentation.known(model.item.signature))"]
+                            DetailGrid(rows: ModelDetailsPresentation.evidenceRows(evidence))
+                                .padding(.top, WorkbenchSpacing.sm)
+                        }
                     }
                 }
             }
             .padding(WorkbenchSpacing.lg)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .task(id: lineageTaskID) {
+            guard showLineage else { return }
+            let targetPath = model.item.path
+            let lineage = await appHost.lineageAsync(for: targetPath)
+            guard !Task.isCancelled, model.item.path == targetPath else { return }
+            loadedLineage = lineage
+            loadedLineagePath = targetPath
+        }
     }
 
     private var showsTaskPanel: Bool {
@@ -688,8 +743,8 @@ struct ModelDetailsView: View {
         appHost.verification.status(for: model.item.path, signature: model.item.signature)
     }
 
-    private var speedText: String {
-        if let average = performanceProfile?.averageTokensPerSecond { return String(format: "%.0f tok/s", average) }
+    private func speedText(profile: ModelPerformanceProfile?) -> String {
+        if let average = profile?.averageTokensPerSecond { return String(format: "%.0f tok/s", average) }
         switch verificationStatus {
         case .verified(let report), .failed(let report), .keptAnyway(let report):
             if let tps = report.tokensPerSecond { return String(format: "%.0f tok/s", tps) }
@@ -756,10 +811,10 @@ struct ModelDetailsView: View {
         .padding(.top, WorkbenchSpacing.xs)
     }
 
-    private var measuredSection: some View {
+    private func measuredSection(profile: ModelPerformanceProfile?) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
             InspectorCaption("Measured")
-            measuredRow("Speed", speedText)
+            measuredRow("Speed", speedText(profile: profile))
             HStack(spacing: WorkbenchSpacing.xs) {
                 Text("Verified")
                 Spacer(minLength: WorkbenchSpacing.xs)
@@ -883,8 +938,7 @@ struct ModelDetailsView: View {
     /// Aggregated measured evidence across all completed comparison runs for
     /// this exact model (path + signature). Numbers only — the charts and
     /// per-prompt detail live in Compare.
-    private var performanceSection: some View {
-        let profile = performanceProfile
+    private func performanceSection(profile: ModelPerformanceProfile?) -> some View {
         let classification = ClassificationResultRecord.records(
             modelPaths: [model.item.path] + model.outputPaths, signature: model.item.signature,
             localRuns: appHost.comparison.runs, hostedRecords: appHost.hostedComparison.records,
@@ -932,53 +986,62 @@ struct ModelDetailsView: View {
 
     // MARK: - Lineage
 
+    @ViewBuilder
     private var lineageSection: some View {
-        let lineage = appHost.lineage(for: model.item.path)
-        return VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-            HStack {
-                Button("Copy Markdown") {
-                    let pasteboard = NSPasteboard.general
-                    pasteboard.clearContents()
-                    pasteboard.setString(lineage.markdown, forType: .string)
-                }
-                .controlSize(.small)
-                Button("Export JSON…") { exportLineage(lineage) }
+        if let lineage = loadedLineage, loadedLineagePath == model.item.path {
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+                HStack {
+                    Button("Copy Markdown") {
+                        let pasteboard = NSPasteboard.general
+                        pasteboard.clearContents()
+                        pasteboard.setString(lineage.markdown, forType: .string)
+                    }
                     .controlSize(.small)
-            }
-            if lineage.events.isEmpty {
-                Text("No recorded history for this model yet.")
-                    .font(WorkbenchTypography.secondary)
-                    .foregroundStyle(WorkbenchColor.muted)
-            } else {
-                ForEach(lineage.events) { event in
-                    HStack(alignment: .top, spacing: WorkbenchSpacing.xs) {
-                        Image(systemName: event.kind.systemImage)
-                            .foregroundStyle(event.kind == .verificationFailed ? WorkbenchColor.failure : WorkbenchColor.accent)
-                            .frame(width: 18)
-                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                            HStack {
-                                Text(event.kind.title).font(WorkbenchTypography.emphasis)
-                                if event.stale {
-                                    Text("predates current bytes")
+                    Button("Export JSON…") { exportLineage(lineage) }
+                        .controlSize(.small)
+                }
+                if lineage.events.isEmpty {
+                    Text("No recorded history for this model yet.")
+                        .font(WorkbenchTypography.secondary)
+                        .foregroundStyle(WorkbenchColor.muted)
+                } else {
+                    ForEach(lineage.events) { event in
+                        HStack(alignment: .top, spacing: WorkbenchSpacing.xs) {
+                            Image(systemName: event.kind.systemImage)
+                                .foregroundStyle(event.kind == .verificationFailed ? WorkbenchColor.failure : WorkbenchColor.accent)
+                                .frame(width: 18)
+                            VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                                HStack {
+                                    Text(event.kind.title).font(WorkbenchTypography.emphasis)
+                                    if event.stale {
+                                        Text("predates current bytes")
+                                            .font(WorkbenchTypography.secondary)
+                                            .foregroundStyle(WorkbenchColor.warning)
+                                    }
+                                    Spacer()
+                                    Text(event.at, format: .dateTime.month(.abbreviated).day().hour().minute())
                                         .font(WorkbenchTypography.secondary)
-                                        .foregroundStyle(WorkbenchColor.warning)
+                                        .foregroundStyle(WorkbenchColor.muted)
                                 }
-                                Spacer()
-                                Text(event.at, format: .dateTime.month(.abbreviated).day().hour().minute())
+                                Text(event.summary)
                                     .font(WorkbenchTypography.secondary)
                                     .foregroundStyle(WorkbenchColor.muted)
-                            }
-                            Text(event.summary)
-                                .font(WorkbenchTypography.secondary)
-                                .foregroundStyle(WorkbenchColor.muted)
-                            if !event.detail.isEmpty {
-                                DetailGrid(rows: ModelDetailsPresentation.lineageRows(event.detail))
-                                    .padding(.top, WorkbenchSpacing.xxs)
+                                if !event.detail.isEmpty {
+                                    DetailGrid(rows: ModelDetailsPresentation.lineageRows(event.detail))
+                                        .padding(.top, WorkbenchSpacing.xxs)
+                                }
                             }
                         }
+                        .opacity(event.stale ? 0.6 : 1)
                     }
-                    .opacity(event.stale ? 0.6 : 1)
                 }
+            }
+        } else {
+            HStack(spacing: WorkbenchSpacing.xs) {
+                ProgressView().controlSize(.small)
+                Text("Loading model lineage…")
+                    .font(WorkbenchTypography.secondary)
+                    .foregroundStyle(WorkbenchColor.muted)
             }
         }
     }

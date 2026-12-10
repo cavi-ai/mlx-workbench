@@ -483,6 +483,43 @@ final class LibraryViewTests: XCTestCase {
         )
     }
 
+    func testOrderedGroupsBreaksNameAndKeyTiesUsingMinimumVariantPath() {
+        let modelAHigh = makeLibraryModel(path: "/models/z-second.gguf", name: "Same", modelKey: "same-key", quantization: "Q4_K_M", status: "ready")
+        let modelALow = makeLibraryModel(path: "/models/b-first.gguf", name: "Same", modelKey: "same-key", quantization: "Q8_0", status: "ready")
+        let modelB = makeLibraryModel(path: "/models/a-earliest.gguf", name: "Same", modelKey: "same-key", quantization: "Q4_K_M", status: "ready")
+
+        let groupA = ModelGroup(variants: [modelAHigh, modelALow], normalizedModelKey: "same-key", primaryDisplayName: "Same")
+        let groupB = ModelGroup(variants: [modelB], normalizedModelKey: "same-key", primaryDisplayName: "Same")
+
+        let ordered = LibraryPresentation.orderedGroups([groupA, groupB])
+        XCTAssertEqual(ordered.map { $0.variants.map(\.item.path) }, [
+            ["/models/a-earliest.gguf"],
+            ["/models/z-second.gguf", "/models/b-first.gguf"],
+        ])
+
+        let snapshot = LibrarySnapshot(
+            models: [modelAHigh, modelALow, modelB],
+            groups: [groupA, groupB],
+            hardware: HardwareProfile(chip: "M4", model: "Mac16,1", memoryBytes: 32_000_000_000, macOSVersion: "14.0"),
+            generatedAt: Date(timeIntervalSince1970: 1_726_500_000)
+        )
+        let projection = LibraryBrowseProjection(
+            snapshot: snapshot,
+            search: "",
+            readiness: nil,
+            quantization: nil,
+            sidebarFilter: .all,
+            groupMode: .family,
+            sortOrder: [],
+            contextTokens: FitAdvisor.defaultContextTokens
+        )
+        XCTAssertEqual(projection.visiblePaths, [
+            "/models/a-earliest.gguf",
+            "/models/b-first.gguf",
+            "/models/z-second.gguf",
+        ])
+    }
+
     func testPreparePresentationShowsSourceAndSameDirectoryDestination() {
         let presentation = PrepareWorkflowPresentation(workflow: makeWorkflow(
             sourcePath: "/models/atlas.gguf",
