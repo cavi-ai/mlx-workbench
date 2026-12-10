@@ -159,6 +159,20 @@ final class LiveStateClockTests: XCTestCase {
         }
     }
 
+    func testServersReturnHealthyServersWhenAnUnrelatedDiscoverySourceErrors() async throws {
+        let healthy = ServerInfo(
+            repo: nil, path: "/Models/qwen", runtime: "mlx_lm",
+            port: 8766, pid: 42, state: "running", startedAt: "2026-12-10T12:00:00Z",
+            receipt: "/state/.mlx-agent-receipts/serve/8766.json",
+            receiptsDirectory: "/state", processStartedAt: "Thu Dec 10 12:00:00 2026"
+        )
+        let clock = LiveStateClock(
+            fetch: { ServingEngineSnapshot(servers: [healthy], errors: ["engine:/missing/root": "unreadable"]) },
+            sleep: { _ in throw CancellationError() }, isVisible: { true })
+        let servers = try await clock.servers()
+        XCTAssertEqual(servers.map(\.port), [8766])
+    }
+
     private final class VisibilityBox: @unchecked Sendable { var value = false }
 
     /// Yields until `condition` holds; fails with `message` after `timeout` seconds instead of hanging.

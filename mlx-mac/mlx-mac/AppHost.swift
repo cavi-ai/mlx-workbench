@@ -183,13 +183,29 @@ class AppHost {
         self.resources = SystemResourceMonitor(
             statusProvider: { try await clock.snapshot().servers },
             memoryInterval: { clock.interval == LiveStateClock.visibleInterval ? .seconds(5) : LiveStateClock.hiddenInterval })
-        let profiles = ServingProfileCoordinator(store: JSONStore(fileURL: JSONStore<ServingProfile>.defaultFileURL("serving-profiles.json")),
-            probe: { options in ServeProbe(lifecycle: .live(api: api, runtime: "strata", strataOptions: options),
-                prober: OpenAIEndpointProber(requestTimeout: 900), readyTimeout: 900) })
+        let profiles = ServingProfileCoordinator(
+            store: JSONStore(fileURL: JSONStore<ServingProfile>.defaultFileURL("serving-profiles.json")),
+            probe: { options in
+                ServeProbe(lifecycle: .live(api: api, runtime: "strata", strataOptions: options),
+                    prober: OpenAIEndpointProber(requestTimeout: 900), readyTimeout: 900)
+            },
+            runtimeProbe: { profile in
+                ServeProbe(
+                    lifecycle: .live(api: api, runtime: profile.effectiveRuntime, strataOptions: profile.isStrata ? profile.options : nil),
+                    prober: OpenAIEndpointProber(requestTimeout: 900),
+                    readyTimeout: 900
+                )
+            }
+        )
         self.servingProfiles = profiles
         profiles.memoryPreview = { profile in
-            try await api.servePreview(repo: profile.modelPath, runtime: "strata", port: nil,
-                strataOptions: profile.options, timeout: 30)
+            try await api.servePreview(
+                repo: profile.modelPath,
+                runtime: profile.effectiveRuntime,
+                port: nil,
+                strataOptions: profile.isStrata ? profile.options : nil,
+                timeout: 30
+            )
         }
         self.modelWorkflow = ModelWorkflowCoordinator(
             api: modelWorkflowAPI ?? .live(api: api, resolveProfile: { try profiles.resolve($0) }),
@@ -889,7 +905,11 @@ class AppHost {
             let runtimeChanged = saved.mlxAgentPath != config.mlxAgentPath
             config = saved
             agentHealth = Self.checkAgentHealth(path: saved.mlxAgentPath, cli: cli)
-            if runtimeChanged { refreshRuntimeReport() }
+            if runtimeChanged {
+                let updatedAgentPath = saved.mlxAgentPath
+                Task { [api] in await api.setAgentPath(updatedAgentPath) }
+                refreshRuntimeReport()
+            }
             lastError = nil
             applyFeatureToggles()
             return saved
@@ -988,6 +1008,7 @@ class AppHost {
     /// Recreate the API when the agent path changes, so subcommands run from
     /// the newly selected checkout.
     func setAgentPath(_ path: String) async -> Config {
+        let previousAgentPath = config.mlxAgentPath
         var updated = config
         updated.mlxAgentPath = Self.normalizeAgentPath(path)
         do {
@@ -995,6 +1016,7 @@ class AppHost {
             config = saved
             await api.setAgentPath(saved.mlxAgentPath)
             agentHealth = Self.checkAgentHealth(path: saved.mlxAgentPath, cli: cli)
+            if saved.mlxAgentPath != previousAgentPath { refreshRuntimeReport() }
             lastError = nil
             return saved
         } catch {
@@ -1316,7 +1338,7 @@ class AppHost {
         startConversionMonitoring()
         let startup = Task {
             await comparison.waitForHistory()
-            if comparison.hasLoadedHistory { await endpoint.startMonitoring(on: liveClock) }
+            await endpoint.startMonitoring(on: liveClock)
         }
         inferenceTasks.beginActiveTaskRecovery()
         Task { await useWorkspace.load() }

@@ -1247,6 +1247,71 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
         )
     }
 
+    func testPreviewRepoHonorsExplicitOutputOverride() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("workflow-repo-out-\(UUID().uuidString)", isDirectory: true)
+        let defaultDir = tempRoot.appendingPathComponent("default-out", isDirectory: true)
+        let customDir = tempRoot.appendingPathComponent("custom-out", isDirectory: true)
+        try FileManager.default.createDirectory(at: defaultDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: customDir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let customTarget = customDir.appendingPathComponent("Chosen-MLX-4bit").path
+        let capturedOutputs = WorkflowEventLog()
+        var workflowAPI = ModelWorkflowAPI(
+            convertPreview: { _, _, _ in ["preview_hash": "preview-1"] },
+            convertStart: { _, _, _, _ in ["receipt": "receipt-1"] },
+            convertStatus: { [] },
+            servePreview: { _, _, _ in ["preview_hash": "serve-hash"] },
+            serveStart: { _, _, _, _ in ["receipt": "serve-receipt"] },
+            serveStatus: { [] },
+            serveStop: { _ in [:] }
+        )
+        workflowAPI.convertRepoPreview = { request in
+            await capturedOutputs.record(request.output ?? "")
+            return ["preview_hash": "hash-repo-out"]
+        }
+        let coordinator = await MainActor.run {
+            ModelWorkflowCoordinator(api: workflowAPI, persistence: .live(store: makeStore()))
+        }
+        let intakeJSON = """
+        {
+          "schema": "1",
+          "source": {"input": "org/repo", "repo": "org/repo", "revision": "main", "file": null, "subfolder": null, "url": "https://huggingface.co/org/repo"},
+          "verdict": "convertible",
+          "reasons": [],
+          "backend": "mlx_lm",
+          "backend_installed": true,
+          "model_type": "qwen2",
+          "components": [],
+          "task": null,
+          "custom_code": false,
+          "gated": false,
+          "library_name": null,
+          "pipeline_tag": null,
+          "transformers_version": null,
+          "bytes": 1024,
+          "download_bytes": 1024,
+          "estimated_output_bytes": null,
+          "q_bits": [4, 8],
+          "recipe": null,
+          "files": {"safetensors": 1, "gguf": [], "python": []},
+          "warnings": []
+        }
+        """
+        let resolution = try JSONDecoder().decode(IntakeResolution.self, from: Data(intakeJSON.utf8))
+        await MainActor.run {
+            coordinator.inspect(intake: resolution, outputDirectory: defaultDir.path, qBits: 4, snapshot: nil)
+        }
+        await coordinator.preview(qBits: 4, out: customTarget)
+        let recorded = await capturedOutputs.values
+        XCTAssertEqual(recorded, [customTarget])
+        await MainActor.run {
+            XCTAssertEqual(coordinator.workflow.outputPath, customTarget)
+            XCTAssertEqual(coordinator.workflow.state, .readyToConfirm)
+        }
+    }
+
     private enum TestError: LocalizedError {
         case replacementFailed
         case offline

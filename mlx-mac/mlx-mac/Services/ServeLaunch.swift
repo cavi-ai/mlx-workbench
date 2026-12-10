@@ -9,7 +9,7 @@ struct ServeLaunch: Equatable, Sendable {
     var includesMemoryPolicy: Bool
 
     /// Saved endpoint and login item. `otherwise` is `"auto"` for a login item.
-    static func saved(splashPresetName: String?, hasServingProfile: Bool, jit: Bool, accelerationRequested: Bool, thinkingOff: Bool, sharedPrefixCacheMiB: Int? = nil, hasAPIKey: Bool = false, systemPrompt: String = "", otherwise: String = "auto") throws -> ServeLaunch {
+    static func saved(splashPresetName: String?, hasServingProfile: Bool, jit: Bool, accelerationRequested: Bool, thinkingOff: Bool, sharedPrefixCacheMiB: Int? = nil, hasAPIKey: Bool = false, systemPrompt: String = "", servingProfileRuntime: String? = nil, otherwise: String = "auto") throws -> ServeLaunch {
         let prefixRequested = sharedPrefixCacheMiB != nil
         if let name = splashPresetName {
             guard splashPresetIsLegal(jit: jit, hasServingProfile: hasServingProfile, accelerationRequested: accelerationRequested, sharedPrefixCacheRequested: prefixRequested) else {
@@ -21,7 +21,8 @@ struct ServeLaunch: Equatable, Sendable {
             guard profileAllows(accelerationRequested: accelerationRequested, thinkingOff: thinkingOff, sharedPrefixCacheRequested: prefixRequested) else {
                 throw WorkflowEvidenceError.invalid("Local acceleration and shared prefix cache cannot be combined with a serving profile.")
             }
-            return ServeLaunch(runtime: "strata", splashPresetName: nil, includesMemoryPolicy: jit)
+            let runtime = servingProfileRuntime == "splash" ? "splash" : "strata"
+            return ServeLaunch(runtime: runtime, splashPresetName: nil, includesMemoryPolicy: jit)
         }
         if let mib = sharedPrefixCacheMiB {
             let validRuntime = otherwise == "auto" || otherwise == "mlx_lm"
