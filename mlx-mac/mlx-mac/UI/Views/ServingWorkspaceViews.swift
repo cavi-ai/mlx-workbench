@@ -1,11 +1,87 @@
 import SwiftUI
 
+struct ServingDoctorSheet: View {
+    struct Finding: Identifiable {
+        let id: String
+        let title: String
+        let detail: String
+        var openEndpoint: (() -> Void)?
+    }
+
+    let issues: [Finding]
+    let detectedServers: [Finding]
+    let isRefreshing: Bool
+    let recheck: () -> Void
+    let openSources: () -> Void
+    let openHealth: () -> Void
+    let done: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+            HStack {
+                Text("Serving Doctor").font(WorkbenchTypography.cardTitle)
+                Spacer()
+                Button("Done", action: done).keyboardShortcut(.cancelAction)
+            }
+            ViewThatFits(in: .vertical) {
+                report
+                ScrollView { report }
+            }
+            .frame(maxHeight: 300, alignment: .topLeading)
+            Divider()
+            HStack {
+                if !detectedServers.isEmpty || !issues.isEmpty {
+                    Button("Model Sources", action: openSources)
+                }
+                if !issues.isEmpty {
+                    Button("Health", action: openHealth)
+                }
+                Spacer()
+                if isRefreshing { ProgressView().controlSize(.small).accessibilityLabel("Checking connections") }
+                Button("Recheck connections", action: recheck).disabled(isRefreshing)
+            }
+        }
+        .padding(WorkbenchSpacing.lg)
+        .frame(width: 480)
+    }
+
+    private var report: some View {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+            if issues.isEmpty {
+                Label("No connection failures reported", systemImage: "checkmark.circle")
+                    .font(WorkbenchTypography.label)
+            } else {
+                ForEach(issues) { finding in findingRow(finding) }
+            }
+            if !detectedServers.isEmpty {
+                Divider()
+                Label("Detected servers that require a key", systemImage: "lock")
+                    .font(WorkbenchTypography.label)
+                ForEach(detectedServers) { finding in findingRow(finding) }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func findingRow(_ finding: Finding) -> some View {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+            Text(finding.title).font(WorkbenchTypography.emphasis)
+            Text(finding.detail).font(WorkbenchTypography.secondary)
+                .foregroundStyle(WorkbenchColor.muted).textSelection(.enabled)
+            if let open = finding.openEndpoint {
+                Button("Open endpoint", action: open)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 enum ServingWorkspacePresentation {
-    /// The count is how many sources missed the latest refresh. The sheet lists each one.
+    /// The count covers sources with a reported connection issue.
     static func sourceIssueTitle(_ count: Int) -> String {
         count == 1
-            ? "1 source did not answer the latest refresh."
-            : "\(count) sources did not answer the latest refresh."
+            ? "1 source needs attention."
+            : "\(count) sources need attention."
     }
     enum Section: String, CaseIterable {
         case live = "Live endpoints", saved = "Saved configurations", available = "Available from other apps"

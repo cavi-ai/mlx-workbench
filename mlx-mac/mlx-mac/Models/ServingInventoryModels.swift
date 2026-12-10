@@ -107,6 +107,7 @@ struct ServingEngineSnapshot {
 struct ServingInventorySnapshot: Equatable {
     var services: [ServingServiceObservation]
     var sourceErrors: [String: String] = [:]
+    var protectedDiscoveries: [String: String] = [:]
     var capturedAt: Date?
 
     static let empty = ServingInventorySnapshot(services: [])

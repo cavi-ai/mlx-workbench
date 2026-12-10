@@ -7,6 +7,7 @@ final class ModelHostsCoordinator: ObservableObject {
     private(set) var discoveredProcessIDs: [UUID: Int] = [:]
     private var discovering = false
     private var discoveryError: String?
+    private var protectedDiscoveries: Set<UUID> = []
     var knownHosts: [ModelHost] { hosts + discoveredHosts.filter { discovered in !hosts.contains { $0.id == discovered.id } } }
     @Published private(set) var inventories: [UUID: HostInventory] = [:]
     @Published private(set) var refreshing: Set<UUID> = []
@@ -88,6 +89,7 @@ final class ModelHostsCoordinator: ObservableObject {
                 for host in discoveredHosts where !current.contains(host.id) {
                     inventories[host.id] = nil
                     errors[host.id] = nil
+                    protectedDiscoveries.remove(host.id)
                     offline.remove(host.id)
                     generations[host.id] = nil
                     refreshing.remove(host.id)
@@ -103,6 +105,7 @@ final class ModelHostsCoordinator: ObservableObject {
                 }
             } catch {
                 discoveryError = "Local server listeners could not be read. The last observations are shown."
+                protectedDiscoveries.removeAll()
                 for host in discoveredHosts { errors[host.id] = "Local server discovery is unavailable. The last inventory is shown." }
             }
         }
@@ -118,7 +121,8 @@ final class ModelHostsCoordinator: ObservableObject {
             observed.append(HostInventory(host: host, models: [], capturedAt: Date()))
             sourceErrors["host:" + host.id.uuidString] = errors[host.id] ?? "Model inventory has not been read. Refresh this source."
         }
-        return ServingHostSnapshot(inventories: observed, errors: sourceErrors, processIDs: discoveredProcessIDs)
+        return ServingHostSnapshot(inventories: observed, errors: sourceErrors, processIDs: discoveredProcessIDs,
+            protectedDiscoveries: Set(protectedDiscoveries.map { "host:" + $0.uuidString }))
     }
 
     /// Checks the unsaved connection through the same read-only adapter as Refresh.
@@ -155,6 +159,7 @@ final class ModelHostsCoordinator: ObservableObject {
             if hosts[index] != host { inventories[host.id] = nil }
             hosts[index] = host
         } else { hosts.append(host) }
+        protectedDiscoveries.remove(host.id)
         generations[host.id] = UUID(); refreshing.remove(host.id); errors[host.id] = nil; offline.remove(host.id)
         cancelResourcePreview()
     }
@@ -270,16 +275,23 @@ final class ModelHostsCoordinator: ObservableObject {
                 }
             }
             inventories[id] = result
+            protectedDiscoveries.remove(id)
             offline.remove(id)
             return true
         } catch {
             guard generations[id] == generation, knownHosts.contains(host) else { return false }
+            protectedDiscoveries.remove(id)
             if model == nil, case HostHTTPError.notListening = error {
                 inventories[id] = nil
                 offline.insert(id)
                 return false
             }
             offline.remove(id)
+            if model == nil, case HostHTTPError.httpStatus(401) = error, !hosts.contains(host) {
+                protectedDiscoveries.insert(id)
+                errors[id] = "Workbench needs this server’s API key to check which models it serves."
+                return false
+            }
             let retained = inventories[id] == nil ? "No inventory is available yet." : "Previous inventory retained."
             let action = model == nil ? "Refresh" : "Model details read"
             var guidance = ModelHostConnectionCheck.guidance(for: error)
