@@ -30,3 +30,9 @@ default.profraw
 .specs/
 .tmp/
 .openclaw/
+.worktrees/
+worktrees/
+.remember/
+.superpowers/
+.ruff_cache/
+CLAUDE.md
