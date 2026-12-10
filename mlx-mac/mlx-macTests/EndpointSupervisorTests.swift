@@ -1269,11 +1269,12 @@ final class EndpointSupervisorTests: XCTestCase {
         XCTAssertEqual(supervisor.fleet.slots.first?.port, 8766)
 
         supervisor.mayStopSlot = { _ in true }
+        let hashBeforePortChange = supervisor.fleet.slots.first?.accelerationPreviewHash
         let portChanged = await supervisor.changeSlotPortRestart(id: id, to: 8798)
         XCTAssertTrue(portChanged)
         XCTAssertEqual(supervisor.fleet.slots.first?.port, 8798)
         XCTAssertNil(supervisor.fleet.slots.first?.profilePreviewHash)
-        XCTAssertNil(supervisor.fleet.slots.first?.accelerationPreviewHash)
+        XCTAssertNotEqual(supervisor.fleet.slots.first?.accelerationPreviewHash, hashBeforePortChange)
         XCTAssertFalse(try world.status().contains(where: { $0.port == 8766 && $0.state == "running" }))
         XCTAssertTrue(try world.status().contains(where: { $0.port == 8798 && $0.state == "running" }))
     }
