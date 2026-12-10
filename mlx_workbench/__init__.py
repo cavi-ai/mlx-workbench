@@ -1,3 +1,3 @@
 """mlx-workbench: a local UI over the mlx-agent CLI."""
 
-__version__ = "0.14.0"
+__version__ = "0.15.0"
