@@ -95,6 +95,7 @@ struct ServeView: View {
     @State private var viewportWidth = WorkbenchSize.assumedContentWidth + WorkbenchSpacing.pageInset * 2
     @State private var loginItemMessage: String?
     @State private var loginItemMessageIsError = false
+    @State private var roleSplashPresetName = ""
 
     enum ServeMode: String, CaseIterable, Identifiable {
         case startNow = "Start now"
@@ -1834,6 +1835,7 @@ struct ServeView: View {
 
     /// Reviews a new endpoint for a role on that role's canonical port.
     private func chooseModel(for role: ServingRole, _ model: LibraryModel) {
+        roleSplashPresetName = ""
         switch changes.reviewAdd(model: model, portText: "", suggestedPort: endpoint.fleet.port(for: role), role: role,
                                  loadOnRequest: true, keepLoaded: false, requireKey: false) {
         case .noModel, .chooseRole: return
@@ -1863,7 +1865,24 @@ struct ServeView: View {
     }
 
     private func confirmation(_ pending: EndpointChangeReview) -> some View {
-        VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+        let canChooseRolePreset = pending.slot == nil && pending.role != nil && pending.loadOnRequest
+            && pending.splashPreset == nil && !splashPresets.isEmpty
+            && ServingInferenceContext.supportsSavedSplashPreset(model: pending.model, profile: pending.profile)
+        var reviewed = pending
+        if canChooseRolePreset {
+            reviewed.splashPreset = splashPresets.first { $0.name == roleSplashPresetName }
+        }
+        let loadingDescription: String
+        if reviewed.splashPreset != nil {
+            loadingDescription = "Loads on request with the preset’s memory settings."
+        } else if pending.loadOnRequest {
+            loadingDescription = pending.keepLoaded
+                ? "Loads on request and stays loaded."
+                : "Loads on request and releases weights after each request."
+        } else {
+            loadingDescription = "Always loaded."
+        }
+        return VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             Text(pending.remove ? "Remove server?" : pending.slot == nil ? "Add this endpoint?" : pending.swapTo != nil ? "Change this endpoint's model?" : "Start this endpoint?")
                 .font(WorkbenchTypography.cardTitle)
             Text(pending.model?.displayName ?? pending.slot?.modelPath ?? "Model").textSelection(.enabled)
@@ -1876,7 +1895,7 @@ struct ServeView: View {
                      : "Other apps can connect to http://127.0.0.1:\(pending.port)/v1.")
             }
             if !pending.remove && pending.slot == nil {
-                Text(verbatim: "\(pending.role.map { "Role: \($0.title). " } ?? "")\(pending.loadOnRequest ? (pending.keepLoaded ? "Loads on request and stays loaded." : "Loads on request and releases weights after each request.") : "Always loaded.")")
+                Text(verbatim: "\(pending.role.map { "Role: \($0.title). " } ?? "")\(loadingDescription)")
                     .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
                 if pending.requireKey {
                     Text("Only clients with a new API key can use inference. The endpoint stays on loopback; the key is saved in Keychain.")
@@ -1889,7 +1908,18 @@ struct ServeView: View {
             if !pending.remove, pending.slot == nil {
                 Text(pending.inference.summary).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                 if let profile = pending.profile { Text("Profile: \(profile.name) · \(profile.options.decodingTitle)").font(WorkbenchTypography.secondary) }
-                if let preset = pending.splashPreset { Text("Splash preset: \(preset.name) · \(preset.summary)").font(WorkbenchTypography.secondary) }
+                if canChooseRolePreset {
+                    Picker("Serving runtime", selection: $roleSplashPresetName) {
+                        Text("Automatic").tag("")
+                        ForEach(splashPresets) { preset in
+                            Text("Splash · \(preset.name)").tag(preset.name)
+                        }
+                    }
+                    .accessibilityIdentifier("serving-role-runtime")
+                }
+                if let preset = reviewed.splashPreset {
+                    Text(preset.summary).font(WorkbenchTypography.secondary)
+                }
             }
             if pending.unverified { InlineMessage(kind: .warning, text: "This model has not passed verification. Confirm only if you intend to serve it unverified.") }
             if let warning = pending.memoryWarning { InlineMessage(kind: .warning, text: warning) }
@@ -1902,7 +1932,7 @@ struct ServeView: View {
                         .accessibilityIdentifier("serving-confirm-remove-server")
                 } else {
                     Button(pending.swapTo != nil ? (pending.unverified ? "Change to unverified model" : "Change model") : pending.slot != nil ? "Start endpoint" : pending.unverified ? "Add unverified endpoint" : "Add endpoint") {
-                        Task { await apply(pending) }
+                        Task { await apply(reviewed) }
                     }.buttonStyle(.workbenchPrimary).disabled(endpoint.isChanging)
                 }
             }
