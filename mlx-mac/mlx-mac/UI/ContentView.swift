@@ -79,7 +79,6 @@ struct ContentView: View {
                 }
         }
         .frame(minWidth: WorkbenchSize.windowMinimumWidth, minHeight: WorkbenchSize.windowMinimumHeight)
-        .environment(\.workbenchViewport, viewport)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewport = $0 }
         .onChange(of: selectedRouteID) { _, _ in
             visitedRoutes.insert(selectedRoute)
@@ -112,17 +111,12 @@ struct ContentView: View {
 
     @ViewBuilder
     private var visitedDestinations: some View {
-        // Retained pages must not impose their intrinsic minimum on the split view.
         GeometryReader { geometry in
-            ZStack {
+            ZStack(alignment: .topLeading) {
                 ForEach(Self.mountedRoutes(for: visitedRoutes), id: \.self) { route in
-                    let isActive = route == selectedRoute
-                    routeDestination(route)
-                        .environment(\.isRouteActive, isActive)
-                        .opacity(isActive ? 1 : 0)
-                        .allowsHitTesting(isActive)
-                        .accessibilityHidden(!isActive)
-                        .zIndex(isActive ? 1 : 0)
+                    DestinationViewport(isActive: route == selectedRoute, size: geometry.size, windowSize: viewport) {
+                        routeDestination(route)
+                    }
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
@@ -266,6 +260,36 @@ struct ContentView: View {
                 navigate(to: route)
             }
         }
+    }
+}
+
+/// Keep drafts and selection mounted at their last visible size. Only the
+/// selected page receives changing window dimensions during a resize.
+struct DestinationViewport<Content: View>: View {
+    let isActive: Bool
+    let size: CGSize
+    let windowSize: CGSize
+    @ViewBuilder let content: () -> Content
+
+    @State private var lastSize: CGSize?
+    @State private var lastWindowSize: CGSize?
+
+    var body: some View {
+        let proposedSize = isActive ? size : lastSize ?? size
+        content()
+            .environment(\.isRouteActive, isActive)
+            .environment(\.workbenchViewport, isActive ? windowSize : lastWindowSize ?? windowSize)
+            .frame(width: proposedSize.width, height: proposedSize.height, alignment: .topLeading)
+            .opacity(isActive ? 1 : 0)
+            .allowsHitTesting(isActive)
+            .accessibilityHidden(!isActive)
+            .zIndex(isActive ? 1 : 0)
+            .onChange(of: isActive, initial: true) { _, active in
+                if !active {
+                    lastSize = size
+                    lastWindowSize = windowSize
+                }
+            }
     }
 }
 
