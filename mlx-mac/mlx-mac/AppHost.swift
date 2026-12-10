@@ -124,6 +124,7 @@ class AppHost {
     private var runtimeCheckGeneration = UUID()
     private var runtimeCheckTask: Task<Void, Never>?
     private let runtimeCheckQueue = DispatchQueue(label: "runtime-checks", qos: .utility)
+    @ObservationIgnored private var catalogLoadTask: Task<Void, Never>?
 
     init(
         configModule: ConfigModule = ConfigModule(),
@@ -167,10 +168,10 @@ class AppHost {
         inferenceTasks: InferenceTaskCoordinator? = nil,
         endpointTest: EndpointTestCoordinator? = nil,
         frontDoor: FrontDoorCoordinator? = nil,
-        runtimeProbe: @escaping @Sendable () -> RuntimeReport = { RuntimeChecker.report() }
+        runtimeProbe: (@Sendable () -> RuntimeReport)? = nil
     ) {
         self.configModule = configModule
-        self.runtimeProbe = runtimeProbe
+        self.runtimeProbe = runtimeProbe ?? { Self.coalescedRuntimeReport() }
         self.cli = cli
         self.managedModels = managedModels ?? ManagedModelInstallStore()
         self.catalogStore = catalogStore
@@ -255,6 +256,7 @@ class AppHost {
         self.modelHosts = hosts
         self.servingInventory = servingInventory ?? ServingInventoryCoordinator(
             managedReceipts: WorkbenchStatePaths.applicationSupport().path,
+            initialHostRefreshDelay: .seconds(20),
             fetchEngine: { try await clock.snapshot() },
             fetchHosts: { await hosts.servingSnapshot(refreshLocal: $0) },
             fetchFreshEngine: { try await clock.fresh() })
@@ -356,15 +358,30 @@ class AppHost {
         let initialNow = now()
         self.now = now
         self.libraryBuildOperation = libraryBuildOperation
-        self.catalog = Self.catalogState(
-            from: catalogStore.load(),
-            client: catalogClient,
-            now: initialNow,
-            ttl: catalogTTL
-        )
         self.scanOperation = scanOperation ?? { ggufRoots, mlxRoots, signatures, limit, compareAssets, exclusions in
             try await api.scan(ggufRoots: ggufRoots, mlxRoots: mlxRoots, signatures: signatures,
                                limit: limit, compareAssets: compareAssets, assetExcludeRoots: exclusions)
+        }
+        if FileManager.default.fileExists(atPath: catalogStore.cacheURL().path) {
+            self.catalog = catalogClient.isConfigured ? .missing : .unavailable(message: catalogClient.unavailableMessage)
+            let initialCatalogVersion = catalogVersion
+            catalogLoadTask = Task { [weak self] in
+                let result = await WorkbenchIO.perform { catalogStore.load() }
+                guard let self, self.catalogVersion == initialCatalogVersion else { return }
+                self.catalog = Self.catalogState(
+                    from: result,
+                    client: catalogClient,
+                    now: now(),
+                    ttl: catalogTTL
+                )
+            }
+        } else {
+            self.catalog = Self.catalogState(
+                from: .missing,
+                client: catalogClient,
+                now: initialNow,
+                ttl: catalogTTL
+            )
         }
         hosts.resourceUseBlocked = { [weak self] in
             guard let self else { return true }
@@ -958,13 +975,14 @@ class AppHost {
         runtimeCheckTask?.cancel()
         let generation = UUID()
         runtimeCheckGeneration = generation
-        WatchCoordinator.invalidateEnvironmentProbe()
         if let checkedReport {
+            WatchCoordinator.invalidateEnvironmentProbe()
             runtimeReport = checkedReport
             isCheckingRuntime = false
             runtimeCheckTask = nil
             return nil
         }
+        WatchCoordinator.invalidateEnvironmentProbe(prewarm: false)
         isCheckingRuntime = true
         runtimeReport = .checking
         let probe = runtimeProbe
@@ -980,9 +998,170 @@ class AppHost {
             runtimeReport = checked
             isCheckingRuntime = false
             runtimeCheckTask = nil
+            if !WatchCoordinator.hasProbedEnvironmentVersion {
+                WatchCoordinator.prewarmEnvironmentProbe()
+            }
         }
         runtimeCheckTask = task
         return task
+    }
+
+    private static let runtimeConvertModules = ["torch", "transformers", "gguf", "accelerate"]
+    private static let runtimeConvertExecutables = ["mlx_lm.convert"]
+    private static let runtimeServeExecutables = ["mlx_lm.server"]
+    private static let runtimeInstallHint = "make install"
+
+    private struct CoalescedRuntimeSnapshot: Decodable {
+        let modules: [String: Bool]
+        let executables: [String: Bool]
+        let mlxLMVersion: String?
+
+        enum CodingKeys: String, CodingKey {
+            case modules, executables
+            case mlxLMVersion = "mlx_lm_version"
+        }
+    }
+
+    /// Parses the combined RuntimeChecker + mlx-lm version JSON payload into a RuntimeReport and optional version string.
+    nonisolated static func parseCoalescedRuntimeProbe(_ data: Data, python: URL?) -> (report: RuntimeReport, mlxLMVersion: String?)? {
+        guard let snapshot = try? JSONDecoder().decode(CoalescedRuntimeSnapshot.self, from: data),
+              Set(snapshot.modules.keys) == Set(runtimeConvertModules),
+              Set(snapshot.executables.keys) == Set(runtimeConvertExecutables + runtimeServeExecutables) else {
+            return nil
+        }
+        let report = buildRuntimeReport(modules: snapshot.modules, executables: snapshot.executables, failure: nil, python: python)
+        let trimmed = snapshot.mlxLMVersion?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let version = (trimmed?.isEmpty == false) ? trimmed : nil
+        return (report, version)
+    }
+
+    /// Runs one Python probe for both RuntimeChecker capabilities and the WatchCoordinator mlx-lm version.
+    private nonisolated static func coalescedRuntimeReport(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        timeout: TimeInterval = RuntimeChecker.defaultTimeout
+    ) -> RuntimeReport {
+        guard let python = WorkbenchPython.preferredExecutable() else {
+            WatchCoordinator.seedEnvironmentProbe(nil)
+            return RuntimeChecker.report()
+        }
+        var probeEnv = environment
+        probeEnv["PATH"] = python.deletingLastPathComponent().path + ":" +
+            (probeEnv["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+        let script = """
+        import importlib.metadata as md, importlib.util, json, shutil, sys
+        def present(name):
+            try: return importlib.util.find_spec(name) is not None
+            except Exception: return False
+        modules, tools = map(json.loads, sys.argv[1:])
+        try:
+            mlx_lm_version = md.version('mlx-lm')
+        except Exception:
+            mlx_lm_version = None
+        print(json.dumps({
+            'modules': {n: present(n) for n in modules},
+            'executables': {n: bool(shutil.which(n)) or present(n) for n in tools},
+            'mlx_lm_version': mlx_lm_version,
+        }))
+        """
+        var failure: String?
+        do {
+            let inputs = try [runtimeConvertModules, runtimeConvertExecutables + runtimeServeExecutables].map {
+                String(decoding: try JSONEncoder().encode($0), as: UTF8.self)
+            }
+            let output = try BoundedProcessCapture.run(
+                executable: python,
+                arguments: ["-c", script] + inputs,
+                environment: probeEnv,
+                timeout: timeout,
+                outputLimit: 16 * 1024
+            )
+            guard output.status == 0 else {
+                let detail = sanitizedRuntimeDiagnostic(output.stderr)
+                failure = detail.isEmpty
+                    ? "The selected Python could not complete runtime checks (exit \(output.status)). Review its path and installed packages."
+                    : "The selected Python could not complete runtime checks (exit \(output.status)): \(detail)"
+                return buildRuntimeReport(modules: [:], executables: [:], failure: failure, python: python)
+            }
+            if let parsed = parseCoalescedRuntimeProbe(Data(output.stdout.utf8), python: python) {
+                WatchCoordinator.seedEnvironmentProbe(parsed.mlxLMVersion)
+                return parsed.report
+            }
+            let detail = sanitizedRuntimeDiagnostic(output.stderr)
+            failure = detail.isEmpty
+                ? "The selected Python could not complete runtime checks. Review its path and installed packages."
+                : "The selected Python could not complete runtime checks: \(detail)"
+        } catch BoundedProcessCapture.Failure.timedOut, RuntimeInstaller.InstallError.timedOut {
+            failure = "Runtime check timed out. Check the selected Python interpreter before retrying."
+        } catch BoundedProcessCapture.Failure.outputTooLarge, RuntimeInstaller.InstallError.outputTooLarge {
+            failure = "Runtime check returned too much output. Check the selected Python interpreter before retrying."
+        } catch {
+            let detail = sanitizedRuntimeDiagnostic(error.localizedDescription)
+            failure = detail.isEmpty
+                ? "The selected Python could not complete runtime checks. Review its path and installed packages."
+                : "The selected Python could not complete runtime checks: \(detail)"
+        }
+        return buildRuntimeReport(modules: [:], executables: [:], failure: failure, python: python)
+    }
+
+    private nonisolated static func sanitizedRuntimeDiagnostic(_ raw: String) -> String {
+        let limit = 300
+        let collapsed = raw
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " | ")
+        guard !collapsed.isEmpty else { return "" }
+        if collapsed.count <= limit { return collapsed }
+        return "…" + String(collapsed.suffix(limit - 1))
+    }
+
+    private nonisolated static func buildRuntimeReport(
+        modules foundModules: [String: Bool],
+        executables foundExecutables: [String: Bool],
+        failure: String?,
+        python: URL?
+    ) -> RuntimeReport {
+        let modules = Dictionary(uniqueKeysWithValues: runtimeConvertModules.map { ($0, foundModules[$0] == true) })
+        let convertExecs = Dictionary(uniqueKeysWithValues: runtimeConvertExecutables.map { ($0, foundExecutables[$0] == true) })
+        let missingModules = runtimeConvertModules.filter { modules[$0] != true }
+        let missingConvertExecs = runtimeConvertExecutables.filter { convertExecs[$0] != true }
+        let convertOK = missingModules.isEmpty && missingConvertExecs.isEmpty
+        var convertParts: [String] = []
+        if !missingModules.isEmpty { convertParts.append("missing modules: \(missingModules.joined(separator: ", "))") }
+        if !missingConvertExecs.isEmpty { convertParts.append("missing on PATH: \(missingConvertExecs.joined(separator: ", "))") }
+        let convertMessage = convertOK
+            ? "Convert dependencies ready."
+            : failure ?? "\(convertParts.joined(separator: "; ")). On this Mac run `\(runtimeInstallHint)`."
+        let convert = ConvertStatus(
+            ok: convertOK,
+            modules: modules,
+            executables: convertExecs,
+            missingModules: missingModules,
+            missingExecutables: missingConvertExecs,
+            install: runtimeInstallHint,
+            message: convertMessage
+        )
+
+        let serveExecs = Dictionary(uniqueKeysWithValues: runtimeServeExecutables.map { ($0, foundExecutables[$0] == true) })
+        let missingServeExecs = runtimeServeExecutables.filter { serveExecs[$0] != true }
+        let serveOK = missingServeExecs.isEmpty
+        let serveMessage = serveOK
+            ? "Serve runtime ready."
+            : failure ?? "missing on PATH: \(missingServeExecs.joined(separator: ", ")). On this Mac run `\(runtimeInstallHint)`."
+        let serve = ServeStatus(
+            ok: serveOK,
+            executables: serveExecs,
+            missingExecutables: missingServeExecs,
+            install: runtimeInstallHint,
+            message: serveMessage
+        )
+        return RuntimeReport(
+            convert: convert,
+            serve: serve,
+            install: runtimeInstallHint,
+            ok: convert.ok && serve.ok,
+            python: python?.path
+        )
     }
 
     var catalogRefreshUnavailableReason: String? {
@@ -994,6 +1173,8 @@ class AppHost {
         guard !isRefreshingCatalog else { return }
         isRefreshingCatalog = true
         defer { isRefreshingCatalog = false }
+        await catalogLoadTask?.value
+        catalogLoadTask = nil
 
         do {
             let snapshot = try await catalogClient.refresh()
@@ -1427,17 +1608,21 @@ class AppHost {
     /// Apply the premium feature toggles from the current config: attach or
     /// detach the quality gate, start or stop watch monitoring. Idempotent;
     /// called at app launch and after every config save.
-    func applyFeatureToggles() {
-        // Prewarm the environment fingerprint probe off the main thread;
-        // the render path (recommendations) must never spawn a process.
-        WatchCoordinator.prewarmEnvironmentProbe()
+    func applyFeatureToggles(startWatch: Bool = true) {
+        // Prewarm the environment fingerprint probe off the main thread when
+        // no coalesced runtime check is already in flight.
+        if !isCheckingRuntime {
+            WatchCoordinator.prewarmEnvironmentProbe()
+        }
         if config.verificationEnabled {
             verification.attach(to: modelWorkflow)
         } else {
             verification.detach(from: modelWorkflow)
         }
         if config.watchEnabled {
-            watch.startMonitoring()
+            if startWatch {
+                watch.startMonitoring()
+            }
         } else {
             watch.stopMonitoring()
         }
@@ -1456,15 +1641,12 @@ class AppHost {
         guard !liveServicesStarted else { return nil }
         liveServicesStarted = true
         if isCheckingRuntime { refreshRuntimeReport() }
-        applyFeatureToggles()
+        applyFeatureToggles(startWatch: false)
         startConversionMonitoring()
         let startup = Task {
             await comparison.waitForHistory()
             await endpoint.startMonitoring(on: liveClock)
         }
-        inferenceTasks.beginActiveTaskRecovery()
-        Task { await useWorkspace.load() }
-        Task { await servedTasks.refreshHistories() }
         resources.startMonitoring()
         liveClock.addConsumer { [servingInventory, liveClock] in
             await servingInventory.refreshForTick(elapsed: liveClock.interval)
@@ -1475,8 +1657,18 @@ class AppHost {
             Task { @MainActor in liveClock.visibilityChanged(); resources.wake() }
         }
         liveClock.start()
-        Task { await self.refreshDiscoveredRoots() }
         requestRescan()
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard let self, !Task.isCancelled else { return }
+            if self.config.watchEnabled {
+                self.watch.startMonitoring()
+            }
+            self.inferenceTasks.beginActiveTaskRecovery()
+            Task { await self.useWorkspace.load() }
+            Task { await self.servedTasks.refreshHistories() }
+            Task { await self.refreshDiscoveredRoots() }
+        }
         return startup
     }
 

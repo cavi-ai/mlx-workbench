@@ -65,6 +65,7 @@ final class ServingInventoryCoordinator: ObservableObject {
     private var readingMemory = false
 
     init(managedReceipts: String, now: @escaping () -> Date = Date.init,
+         initialHostRefreshDelay: Duration = .zero,
          fetchEngine: @escaping () async throws -> ServingEngineSnapshot,
          fetchHosts: @escaping (Bool) async -> ServingHostSnapshot = { _ in ServingHostSnapshot() },
          fetchFreshEngine: (() async throws -> ServingEngineSnapshot)? = nil,
@@ -74,6 +75,7 @@ final class ServingInventoryCoordinator: ObservableObject {
          }) {
         self.managedReceipts = managedReceipts
         self.now = now
+        self.untilHostRefresh = initialHostRefreshDelay
         self.fetchEngine = fetchEngine
         self.fetchHosts = fetchHosts
         self.fetchFreshEngine = fetchFreshEngine
@@ -350,11 +352,11 @@ final class ServingInventoryCoordinator: ObservableObject {
 
     private var untilHostRefresh = Duration.zero
 
-    /// One clock tick: engine inventory every tick, host connections every 30 s (60 s when idle).
+    /// One clock tick: engine inventory every tick, host connections every 30 s (180 s when idle).
     func refreshForTick(elapsed: Duration) async {
         let refreshHosts = untilHostRefresh <= .zero
         await refresh(refreshHosts: refreshHosts, fresh: false, backgroundTick: true)
-        let hostInterval = Duration.seconds(discoveryIsIdle ? 60 : 30)
+        let hostInterval = Duration.seconds(discoveryIsIdle ? 180 : 30)
         untilHostRefresh = (refreshHosts ? hostInterval : min(untilHostRefresh, hostInterval)) - elapsed
     }
 

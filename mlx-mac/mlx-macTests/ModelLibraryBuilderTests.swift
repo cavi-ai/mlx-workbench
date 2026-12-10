@@ -419,6 +419,105 @@ final class ModelLibraryBuilderTests: XCTestCase {
             .contains("mlx-audio backend"))
     }
 
+    func testOutputsReuseScannedStorageBytesAndCacheSignaturesAcrossUnchangedRescans() throws {
+        ModelLibraryBuilder.clearSignatureCache()
+        defer { ModelLibraryBuilder.clearSignatureCache() }
+
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mlx-workbench-cache-\(UUID().uuidString)", isDirectory: true)
+        let outputDir = root.appendingPathComponent("Qwen3-4B-4bit", isDirectory: true)
+        try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data(#"{"model_type":"qwen3"}"#.utf8).write(to: outputDir.appendingPathComponent("config.json"))
+        try Data(repeating: 7, count: 512).write(to: outputDir.appendingPathComponent("model.safetensors"))
+
+        func makeScan(storageBytes: Int64?) -> ScanResult {
+            let storage = storageBytes.map { bytes in
+                ScanStorage(
+                    diskBytes: bytes,
+                    roots: [],
+                    stores: [],
+                    items: [
+                        StoredModel(
+                            path: outputDir.path,
+                            kind: "folder",
+                            format: "mlx",
+                            name: outputDir.lastPathComponent,
+                            modelKey: "mlx-community/Qwen3-4B-4bit",
+                            root: root.path,
+                            store: "folder",
+                            bytes: bytes,
+                            files: []
+                        )
+                    ]
+                )
+            }
+            return ScanResult(
+                roots: nil,
+                models: [],
+                outputs: [
+                    MLXOutput(
+                        path: outputDir.path,
+                        name: outputDir.lastPathComponent,
+                        modelKey: "mlx-community/Qwen3-4B-4bit",
+                        quantization: QuantInfo(bits: 4, groupSize: 64, modelType: "qwen3"),
+                        provenance: nil
+                    )
+                ],
+                pending: [],
+                duplicates: [],
+                totals: ScanTotals(gguf: 0, pending: 0, converted: 1, unreadable: 0, bytes: 0, reclaimableBytes: 0),
+                storage: storage
+            )
+        }
+
+        var footprintCalls = 0
+        var signatureCalls = 0
+        let buildSnapshot: (ScanResult) -> LibrarySnapshot = { scan in
+            ModelLibraryBuilder.build(
+                scan: scan,
+                hardware: self.fixtureHardware,
+                now: self.fixtureDate,
+                footprint: { path in
+                    footprintCalls += 1
+                    return ModelLibraryBuilder.directoryFootprint(at: path)
+                },
+                computeSignature: { path in
+                    signatureCalls += 1
+                    return try ManagedModelInstallStore.signature(path: path)
+                }
+            )
+        }
+
+        let first = buildSnapshot(makeScan(storageBytes: 4_096))
+        let second = buildSnapshot(makeScan(storageBytes: 4_096))
+        XCTAssertEqual(footprintCalls, 0, "Non-zero scan storage bytes should skip recursive directoryFootprint walks")
+        XCTAssertEqual(signatureCalls, 1, "Unchanged output directories should reuse cached SHA-256 signature")
+        XCTAssertEqual(first.models.first?.item.bytes, 4_096)
+        XCTAssertNotNil(first.models.first?.item.modifiedAt)
+        XCTAssertEqual(first.models.first?.item.signature, second.models.first?.item.signature)
+        XCTAssertNotNil(first.models.first?.item.signature)
+
+        let bytesChanged = buildSnapshot(makeScan(storageBytes: 8_192))
+        XCTAssertEqual(footprintCalls, 0)
+        XCTAssertEqual(signatureCalls, 2, "Changing output bytes must invalidate the signature cache")
+        XCTAssertEqual(bytesChanged.models.first?.item.bytes, 8_192)
+
+        try Data(repeating: 9, count: 64).write(to: outputDir.appendingPathComponent("tokenizer.json"))
+        let dirChanged = buildSnapshot(makeScan(storageBytes: 8_192))
+        XCTAssertEqual(footprintCalls, 0)
+        XCTAssertEqual(signatureCalls, 3, "Changing directory contents/mtime must invalidate the signature cache")
+        XCTAssertNotEqual(dirChanged.models.first?.item.signature, first.models.first?.item.signature)
+
+        let noStorage = buildSnapshot(makeScan(storageBytes: nil))
+        XCTAssertEqual(footprintCalls, 1, "Nil scan storage must fall back to directoryFootprint")
+        XCTAssertGreaterThan(noStorage.models.first?.item.bytes ?? 0, 0)
+
+        let zeroStorage = buildSnapshot(makeScan(storageBytes: 0))
+        XCTAssertEqual(footprintCalls, 2, "Zero scan storage bytes must fall back to directoryFootprint")
+        XCTAssertEqual(zeroStorage.models.first?.item.bytes, noStorage.models.first?.item.bytes)
+    }
+
     func testStatusColumnShowsTheVerdictForReadyModelsAndReadinessOtherwise() {
         let verified = LibraryRowStatus.resolve(readiness: .ready, verification: .verified(report(outcome: .passed)))
         let failed = LibraryRowStatus.resolve(readiness: .ready, verification: .failed(report(outcome: .failed(canaryIDs: ["code-fib"]))))
