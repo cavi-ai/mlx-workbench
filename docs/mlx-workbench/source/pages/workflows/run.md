@@ -224,6 +224,7 @@ Saved endpoints in **Served models** keep chosen models serving on stable ports.
 Starting one endpoint checks that endpoint immediately. The background supervisor handles repairs for the rest of the fleet.
 
 - **Choose model…** on a role row uses that role's canonical port; **Add custom endpoint…** suggests the next free port. Up to sixteen endpoints.
+- The role review offers saved Splash presets for compatible models. Choose one to serve the model with Splash. Workbench checks that the launch can be planned before saving a new role assignment.
 - Endpoints require a verified model unless you explicitly override for an unverified one.
 - Each endpoint row shows status, restarts, a fit chip, **Stop** or **Start…**, and an overflow menu with the remaining controls.
 - **Load** displays a live **Fleet co-residency budget** bar combining per-modality estimates (LLM, Vision, Audio, Video, Image, Embedding), load-on-request dormant state, Splash memory caps and any configured shared agent memory limit. When one or more models lack size data, the bar surfaces the partial known total alongside the unknown slot count without fabricating sizes.
