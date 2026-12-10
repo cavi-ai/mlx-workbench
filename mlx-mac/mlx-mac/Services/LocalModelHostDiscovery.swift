@@ -12,12 +12,23 @@ enum LocalModelHostDiscovery {
     private static let maximumHosts = 16
 
     static func discover() async throws -> [LocalModelHost] {
-        async let listeners = BoundedProcessCapture.runAsync(executable: URL(fileURLWithPath: "/usr/sbin/lsof"),
-            arguments: ["-nP", "-a", "-u", String(getuid()), "-iTCP", "-sTCP:LISTEN", "-Fpcnt"], timeout: 3)
-        async let processes = BoundedProcessCapture.runAsync(executable: URL(fileURLWithPath: "/bin/ps"),
-            arguments: ["-ww", "-axo", "pid=,command="], timeout: 3)
-        let (ports, commands) = try await (listeners, processes)
-        guard commands.status == 0, ports.status == 0 || (ports.status == 1 && ports.stdout.isEmpty) else {
+        let ports = try await BoundedProcessCapture.runAsync(
+            executable: URL(fileURLWithPath: "/usr/sbin/lsof"),
+            arguments: ["-nP", "-a", "-u", String(getuid()), "-iTCP", "-sTCP:LISTEN", "-Fpcnt"],
+            timeout: 3
+        )
+        guard ports.status == 0 || (ports.status == 1 && ports.stdout.isEmpty) else {
+            throw WorkflowEvidenceError.invalid("Local server listeners could not be read. Refresh to try again.")
+        }
+        guard hasLoopbackListeners(in: ports.stdout) else {
+            return []
+        }
+        let commands = try await BoundedProcessCapture.runAsync(
+            executable: URL(fileURLWithPath: "/bin/ps"),
+            arguments: ["-ww", "-axo", "pid=,command="],
+            timeout: 3
+        )
+        guard commands.status == 0 else {
             throw WorkflowEvidenceError.invalid("Local server listeners could not be read. Refresh to try again.")
         }
         let hosts = candidates(listeners: ports.stdout, processes: commands.stdout, limit: maximumHosts + 1)
@@ -25,6 +36,22 @@ enum LocalModelHostDiscovery {
             throw WorkflowEvidenceError.invalid("Too many local servers to verify serving ownership.")
         }
         return hosts
+    }
+
+    static func hasLoopbackListeners(in listeners: String) -> Bool {
+        var pid: Int?
+        for line in listeners.split(separator: "\n") {
+            if line.first == "p" { pid = Int(line.dropFirst()); continue }
+            if line.first == "t" { continue }
+            guard line.first == "n", pid != nil,
+                  let portText = line.split(separator: ":").last,
+                  let port = Int(portText), (1...65535).contains(port) else { continue }
+            let address = String(line.dropFirst()).dropLast(portText.count + 1)
+            if ["127.0.0.1", "[::1]", "::1", "*", "0.0.0.0"].contains(String(address)) {
+                return true
+            }
+        }
+        return false
     }
 
     static func candidates(listeners: String, processes: String, limit: Int = maximumHosts) -> [LocalModelHost] {
