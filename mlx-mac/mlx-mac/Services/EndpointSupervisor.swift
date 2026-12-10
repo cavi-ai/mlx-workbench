@@ -824,6 +824,28 @@ final class EndpointSupervisor: ObservableObject {
         return EndpointInferencePreview(slot: slot, options: options, hash: hash, overrides: candidate.overrides)
     }
 
+    /// Previews inference settings on an enabled endpoint whose running server will be restarted on confirmation.
+    func previewSlotInferenceRestart(id: UUID, options: LocalInferenceOptions) async throws -> EndpointInferencePreview {
+        guard beginUserOperation() else { throw WorkflowEvidenceError.invalid("Wait for the endpoint operation to finish.") }
+        defer { activeUserOperations -= 1 }
+        guard let slot = fleet.slots.first(where: { $0.id == id }) else {
+            throw WorkflowEvidenceError.invalid("Endpoint no longer exists.")
+        }
+        var candidate = slot
+        candidate.acceleration = options.requested ? options : nil
+        if let current = slot.overrides {
+            candidate.overrides = current.union(ServingSettings.changedKeys(from: effectiveSlot(slot).inferenceOptions, to: options))
+        }
+        let hash = try await accelerationPreviewHash(effectiveSlot(candidate))
+        guard !hash.isEmpty, fleet.slots.contains(slot) else {
+            throw WorkflowEvidenceError.invalid("Endpoint settings changed. Preview inference settings again.")
+        }
+        return EndpointInferencePreview(
+            slot: slot, options: options, hash: hash, overrides: candidate.overrides,
+            restartsRunningEndpoint: slot.enabled
+        )
+    }
+
     // MARK: - Model defaults
 
     /// Looks up a model's saved defaults; nil without a store.
@@ -1051,6 +1073,77 @@ final class EndpointSupervisor: ObservableObject {
             throw WorkflowEvidenceError.invalid("Endpoint settings changed. Preview again.")
         }
         return EndpointInferencePreview(slot: slot, options: resolved.inferenceOptions, hash: hash, overrides: candidate.overrides)
+    }
+
+    /// Previews resetting override keys to model defaults on an enabled endpoint that will restart on confirmation.
+    func previewResettingOverridesRestart(id: UUID, keys: Set<ServingSettingKey>) async throws -> EndpointInferencePreview {
+        guard beginUserOperation() else { throw WorkflowEvidenceError.invalid("Wait for the endpoint operation to finish.") }
+        defer { activeUserOperations -= 1 }
+        guard let slot = fleet.slots.first(where: { $0.id == id }), let current = slot.overrides else {
+            throw WorkflowEvidenceError.invalid("Endpoint no longer exists.")
+        }
+        var candidate = slot
+        candidate.overrides = current.subtracting(keys)
+        let resolved = effectiveSlot(candidate)
+        candidate.acceleration = resolved.acceleration
+        let hash = try await accelerationPreviewHash(resolved)
+        guard !hash.isEmpty, fleet.slots.contains(slot) else {
+            throw WorkflowEvidenceError.invalid("Endpoint settings changed. Preview again.")
+        }
+        return EndpointInferencePreview(
+            slot: slot, options: resolved.inferenceOptions, hash: hash, overrides: candidate.overrides,
+            restartsRunningEndpoint: slot.enabled
+        )
+    }
+
+    /// Stops any live idle server matching `preview.slot` (via occupancy and idle checks), saves the updated inference settings,
+    /// and reconciles the endpoint back up when `preview.slot.enabled`.
+    func confirmSlotInferenceRestart(_ preview: EndpointInferencePreview) async -> Bool {
+        guard beginUserOperation() else { return false }
+        defer { activeUserOperations -= 1 }
+        do {
+            guard fleet.slots.contains(preview.slot) else {
+                throw WorkflowEvidenceError.invalid("Endpoint settings changed. Preview inference settings again.")
+            }
+            var candidate = preview.slot
+            candidate.acceleration = preview.options.requested ? preview.options : nil
+            candidate.overrides = preview.overrides
+            candidate.accelerationPreviewHash = nil
+            let hash = try await accelerationPreviewHash(effectiveSlot(candidate))
+            guard hash == preview.hash, fleet.slots.contains(preview.slot) else {
+                throw WorkflowEvidenceError.invalid("Launch plan changed. Preview inference settings again.")
+            }
+            if candidate.splashPresetName != nil { candidate.profilePreviewHash = hash }
+            let liveBefore = try await statusProvider()
+            let wasRunning = liveBefore.contains { $0.port == preview.slot.port && $0.state?.lowercased() == "running" }
+            do {
+                if wasRunning {
+                    try await stopIdleRunning([preview.slot], purpose: "changing inference settings")
+                } else if let mayStopSlot, !mayStopSlot(preview.slot) {
+                    throw WorkflowEvidenceError.invalid("Finish the operation using :\(preview.slot.port) before changing inference settings.")
+                }
+                guard commit(replacing: candidate) else {
+                    throw WorkflowEvidenceError.invalid(lastError ?? "Endpoint settings could not be saved.")
+                }
+            } catch {
+                if wasRunning { await restartSavedSlots([preview.slot]) }
+                throw error
+            }
+            if candidate.enabled {
+                pendingUserServeBySlot.removeValue(forKey: candidate.id)
+                slotAttemptTimestamps[candidate.id] = []
+                await reconcile(userRequestedSlotID: candidate.id)
+                let liveAfter = (try? await statusProvider()) ?? []
+                guard liveAfter.contains(where: { $0.port == candidate.port && $0.state?.lowercased() == "running" }) else {
+                    throw WorkflowEvidenceError.invalid("Inference settings saved, but :\(candidate.port) did not restart.")
+                }
+            }
+            lastError = nil
+            return true
+        } catch {
+            lastError = AppHost.render(error)
+            return false
+        }
     }
 
     func confirmSlotInference(_ preview: EndpointInferencePreview) async -> Bool {
@@ -1420,10 +1513,12 @@ final class EndpointSupervisor: ObservableObject {
     }
 
     /// Protecting an endpoint uses the Workbench key digest; no per-endpoint key is created.
-    func previewAuthentication(slot: EndpointSlot, required: Bool) async throws -> EndpointAuthenticationReview {
+    func previewAuthentication(slot: EndpointSlot, required: Bool, allowRunning: Bool = false) async throws -> EndpointAuthenticationReview {
         guard beginUserOperation() else { throw WorkflowEvidenceError.invalid("Wait for the endpoint operation to finish.") }
         defer { activeUserOperations -= 1 }
-        try await requireStoppedForAuthentication(slot)
+        if !allowRunning {
+            try await requireStoppedForAuthentication(slot)
+        }
         var digest: String?
         if required {
             guard let door = fleet.frontDoor else { throw WorkflowEvidenceError.invalid("Create the Workbench key first.") }
@@ -1432,7 +1527,10 @@ final class EndpointSupervisor: ObservableObject {
         let candidate = authenticationCandidate(slot, digest: digest)
         let hash = try await authenticationPreviewHash(candidate)
         guard fleet.slots.contains(slot), !hash.isEmpty else { throw WorkflowEvidenceError.invalid("Endpoint settings changed. Review authentication again.") }
-        return EndpointAuthenticationReview(slot: slot, keySHA256: candidate.apiKeySHA256, previewHash: hash)
+        return EndpointAuthenticationReview(
+            slot: slot, keySHA256: candidate.apiKeySHA256, previewHash: hash,
+            restartsRunningEndpoint: allowRunning && slot.enabled
+        )
     }
 
     /// The candidate carrying its reviewed plan hash, or nil (with `lastError`) when it does not validate.
@@ -1448,18 +1546,45 @@ final class EndpointSupervisor: ObservableObject {
         guard beginUserOperation() else { return false }
         defer { activeUserOperations -= 1 }
         do {
-            try await requireStoppedForAuthentication(review.slot)
+            if !review.restartsRunningEndpoint {
+                try await requireStoppedForAuthentication(review.slot)
+            }
             let candidate = authenticationCandidate(review.slot, digest: review.keySHA256)
             let hash = try await authenticationPreviewHash(candidate)
             guard hash == review.previewHash, fleet.slots.contains(review.slot) else {
                 throw WorkflowEvidenceError.invalid("Launch plan changed. Review authentication again.")
             }
-            try await requireStoppedForAuthentication(review.slot)
+            if !review.restartsRunningEndpoint {
+                try await requireStoppedForAuthentication(review.slot)
+            }
             if let shared = review.keySHA256, fleet.frontDoor?.apiKeySHA256 != shared {
                 throw WorkflowEvidenceError.invalid("The Workbench API key changed. Review authentication again.")
             }
-            guard let stamped = stampedCandidate(candidate, hash: hash),
-                  try commit(adding: stamped, key: nil) else { return false }
+            guard let stamped = stampedCandidate(candidate, hash: hash) else { return false }
+            if review.restartsRunningEndpoint {
+                let liveBefore = try await statusProvider()
+                let wasRunning = liveBefore.contains { $0.port == review.slot.port && $0.state?.lowercased() == "running" }
+                do {
+                    if wasRunning {
+                        try await stopIdleRunning([review.slot], purpose: "updating authentication")
+                    } else if let mayStopSlot, !mayStopSlot(review.slot) {
+                        throw WorkflowEvidenceError.invalid("Finish the operation using :\(review.slot.port) before updating authentication.")
+                    }
+                    guard try commit(adding: stamped, key: nil) else { return false }
+                } catch {
+                    if wasRunning { await restartSavedSlots([review.slot]) }
+                    throw error
+                }
+                pendingUserServeBySlot.removeValue(forKey: stamped.id)
+                slotAttemptTimestamps[stamped.id] = []
+                await reconcile(userRequestedSlotID: stamped.id)
+                let liveAfter = (try? await statusProvider()) ?? []
+                guard liveAfter.contains(where: { $0.port == stamped.port && $0.state?.lowercased() == "running" }) else {
+                    throw WorkflowEvidenceError.invalid("Authentication was saved, but :\(stamped.port) did not restart.")
+                }
+            } else {
+                guard try commit(adding: stamped, key: nil) else { return false }
+            }
             if let old = review.slot.apiKeySHA256, !keyInUse(old) {
                 do { try removeAPIKey(old) }
                 catch {

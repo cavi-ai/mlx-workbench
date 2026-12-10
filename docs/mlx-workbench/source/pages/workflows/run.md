@@ -141,7 +141,7 @@ list. **Configured context** records the launch setting.
 Model-only Run and endpoint setup do not reuse a server reported with an adapter
 as its base model. Unknown adapter metadata also prevents adoption. A conflicting
 endpoint names the adapter when its path is available. Model-only handoffs to
-Clients match servers without adapters. Selecting an endpoint in Run or Clients
+Clients match servers without adapters. Selecting an endpoint in Serving or Clients
 keeps its adapter identity attached to the confirmation checks.
 
 ## Try a prompt
@@ -177,7 +177,7 @@ explicit retry.
 
 ## Serve a trained adapter
 
-In Training, choose **Use in Run** on a completed job. This stages the receipt
+In Training, choose **Use in Serving** on a completed job. This stages the receipt
 without starting a server or changing your selected Library model. **Preview
 adapter serve** rechecks the receipt, pinned base snapshot and adapter files.
 Choose **Load on request** to start the gateway before loading the adapter.

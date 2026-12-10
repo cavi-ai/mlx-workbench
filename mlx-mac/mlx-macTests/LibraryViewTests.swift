@@ -269,13 +269,13 @@ final class LibraryViewTests: XCTestCase {
         XCTAssertFalse(readyRows.contains { $0.label == "Source" })
         XCTAssertEqual(readyRows.first { $0.label == "Outputs" }?.value, "/mlx/Assistant")
         XCTAssertFalse(readyRows.contains { $0.label == "Duplicate status" })
-        XCTAssertFalse(readyRows.contains { $0.label == "Prepare destination" })
+        XCTAssertFalse(readyRows.contains { $0.label == "Convert destination" })
         XCTAssertTrue(readyRows.first { $0.label == "Readiness" }?.value.hasPrefix("Ready — ") == true)
         XCTAssertFalse(readyRows.contains { $0.label == "Signature" })
 
         let source = makeLibraryModel(path: "/models/source.gguf", name: "Source", modelKey: "source", quantization: "Q4_K_M", status: "needs_conversion")
         let sourceRows = ModelDetailsPresentation.identityRows(for: source, prepareDestination: "/models/source-mlx")
-        XCTAssertEqual(sourceRows.first { $0.label == "Prepare destination" }?.value, "/models/source-mlx")
+        XCTAssertEqual(sourceRows.first { $0.label == "Convert destination" }?.value, "/models/source-mlx")
         XCTAssertFalse(sourceRows.contains { $0.label == "Outputs" })
 
         let duplicate = makeLibraryModel(path: "/models/dup.gguf", name: "Dup", modelKey: "dup", quantization: nil, status: "duplicate")

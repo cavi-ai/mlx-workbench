@@ -498,7 +498,7 @@ struct SettingsView: View {
             SettingsSeparator()
             SettingsToggleRow(title: "Sign converted outputs", isOn: $signatures, stacked: layout.stacksRows)
         } footer: {
-            Text("Defaults applied to new Prepare previews.")
+            Text("Defaults applied to new Convert previews.")
         }
     }
 
@@ -522,7 +522,7 @@ struct SettingsView: View {
             }
             SettingsSeparator()
             SettingsRow(
-                label: "Stale after", hint: "Reclaim advisor flags models unused this long.",
+                label: "Stale after", hint: "Disk space advisor flags models unused this long.",
                 message: staleDaysError, stacked: layout.stacksRows
             ) {
                 unitField("Stale after days", prompt: "60", text: $staleDaysText, unit: "days", field: .staleDays)

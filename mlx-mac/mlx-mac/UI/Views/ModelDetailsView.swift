@@ -21,7 +21,7 @@ struct ModelActions {
     }
 
     /// The prepare action's label: unconverted weights convert, everything else is prepared.
-    var prepareTitle: String { model.item.path.lowercased().hasSuffix(".gguf") || model.readiness == .needsConversion ? "Convert to MLX…" : "Prepare to run" }
+    var prepareTitle: String { model.item.path.lowercased().hasSuffix(".gguf") || model.readiness == .needsConversion ? "Convert to MLX…" : "Convert to MLX" }
 
     /// What makes a companion usable: converting its base model when that GGUF is on disk, else getting the base.
     var companionBase: CompanionBase? {
@@ -247,7 +247,7 @@ enum ModelDetailsPresentation {
             rows.append(DetailRow("Duplicate status", "Duplicate variant reported by the latest library scan. Review the raw model evidence before preparing it.", prose: true))
         }
         if model.readiness == .needsConversion, let prepareDestination {
-            rows.append(DetailRow("Prepare destination", prepareDestination))
+            rows.append(DetailRow("Convert destination", prepareDestination))
         }
         return rows
     }
@@ -290,7 +290,7 @@ enum ModelDetailsPresentation {
         case .duplicate:
             return "This local variant is redundant with another copy in the same family group."
         case .quarantined:
-            return "This model is quarantined and should not be used for Prepare or Run."
+            return "This model is quarantined and should not be used for Convert or Serving."
         }
     }
 
@@ -331,7 +331,7 @@ enum ModelDetailsPresentation {
     }
 
     /// Labels whose values are identifiers and stay monospaced.
-    private static let identifierLabels: Set<String> = ["Path", "Source", "Outputs", "Prepare destination"]
+    private static let identifierLabels: Set<String> = ["Path", "Source", "Outputs", "Convert destination"]
 
     private static let headerFactLabels: Set<String> = ["Type", "Quantization", "Size"]
 

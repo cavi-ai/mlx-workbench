@@ -49,7 +49,7 @@ struct ComparisonProfileVerificationSheet: View {
             } else { TextField("Profile name", text: $name).textFieldStyle(.roundedBorder).disabled(profileID != nil || working) }
             if working { ProgressView("Verifying profile…") }
             if let profile {
-                Text(hasPassed ? "Canaries passed. Open Run to review and confirm serving." : "Verification has not passed for this action. Retry uses this same profile.")
+                Text(hasPassed ? "Canaries passed. Open Serving to review and confirm serving." : "Verification has not passed for this action. Retry uses this same profile.")
                     .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                 if let proof = profile.verification, existingProfile == nil || hasPassed || !proof.passed {
                     ForEach(proof.canaries, id: \.id) { canary in
@@ -63,7 +63,7 @@ struct ComparisonProfileVerificationSheet: View {
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction).disabled(working)
                 Spacer()
                 if let profile, hasPassed {
-                    Button("Open Run") {
+                    Button("Open Serving") {
                         error = onOpenRun(profile)
                         if error == nil { dismiss() }
                     }.keyboardShortcut(.defaultAction)
