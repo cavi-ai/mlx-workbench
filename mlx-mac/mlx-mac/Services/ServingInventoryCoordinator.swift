@@ -4,6 +4,7 @@ struct ServingHostSnapshot {
     var inventories: [HostInventory] = []
     var errors: [String: String] = [:]
     var processIDs: [UUID: Int] = [:]
+    var protectedDiscoveries: Set<String> = []
 }
 
 enum ServingActionKind: String {
@@ -114,9 +115,9 @@ final class ServingInventoryCoordinator: ObservableObject {
         if let engine { issues.merge(engine.errors) { _, newer in newer } }
         if !issues.isEmpty {
             let details = issues.keys.sorted().map { key in
-                sourceName(key, hosts: hosts.inventories) + ": " + (issues[key] ?? "Unavailable")
+                sourceName(key, hosts: hosts.inventories) + " — " + (issues[key] ?? "Unavailable")
             }.joined(separator: "\n")
-            throw ReclaimError.servingOwnershipUnavailable("Model removal is paused because serving ownership could not be checked. Resolve these issues in Serving, then retry:\n" + details)
+            throw ReclaimError.servingOwnershipUnavailable(details)
         }
         guard let engine, engine.supportsDiscovery, engine.servers.allSatisfy({ !$0.modelIdentity.isEmpty }) else {
             throw ReclaimError.servingOwnershipUnavailable("Serving engine ownership could not be checked. Update the engine or refresh Serving, then retry model removal.")
@@ -146,6 +147,7 @@ final class ServingInventoryCoordinator: ObservableObject {
         if key == "host-settings" { return "Saved model sources" }
         if key == "engine" || key == "engine-ownership" { return "Serving engine" }
         if let host = hosts.first(where: { "host:" + $0.host.id.uuidString == key })?.host {
+            if let port = (try? host.validatedURL())?.port, host.name.hasSuffix(" · :\(port)") { return host.name }
             return host.name + " (" + host.baseURL + ")"
         }
         return key
@@ -207,7 +209,12 @@ final class ServingInventoryCoordinator: ObservableObject {
             capturedAt: lastEngineCapturedAt ?? now(), hostProcessIDs: lastHosts.processIDs)
         next.capturedAt = now()
         let rawErrors = lastHosts.errors.merging(lastEngine?.errors ?? [:]) { _, newer in newer }
-        next.sourceErrors = Self.hostIssues(lastHosts, engine: engineError == nil ? lastEngine?.servers ?? [] : [])
+        // A key requirement on an unsaved listener is expected during discovery.
+        // Its unread inventory still matters to the separate model-removal check.
+        let hostIssues = Self.hostIssues(lastHosts, engine: engineError == nil ? lastEngine?.servers ?? [] : [])
+        next.protectedDiscoveries = hostIssues.filter { lastHosts.protectedDiscoveries.contains($0.key) }
+        next.sourceErrors = hostIssues
+            .filter { !lastHosts.protectedDiscoveries.contains($0.key) }
             .merging(lastEngine?.errors ?? [:]) { _, newer in newer }
         if let engineError { next.sourceErrors["engine"] = engineError }
         else if let engine = lastEngine, !engine.supportsDiscovery || engine.servers.contains(where: { $0.modelIdentity.isEmpty }) {

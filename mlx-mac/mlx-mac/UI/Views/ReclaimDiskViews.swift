@@ -54,7 +54,7 @@ struct ReclaimDiskPanel: View {
     @ObservedObject var reclaim: ReclaimCoordinator
     @ObservedObject var usage: UsageTracker
     let onOpenQuarantine: () -> Void
-    let onOpenServing: () -> Void
+    let onOpenServingDoctor: () -> Void
 
     @State private var filter: DiskFilter = .all
     @State private var sortOrder = DiskRow.defaultSortOrder
@@ -65,6 +65,11 @@ struct ReclaimDiskPanel: View {
     @State private var allSuggestions = false
     @State private var compareTask: Task<Void, Never>?
     @State private var comparisonCancelled = false
+
+    private var removalNeedsServingCheck: Bool {
+        if case .serving = reclaim.copyError { return true }
+        return false
+    }
 
     var body: some View {
         ScrollView {
@@ -106,12 +111,7 @@ struct ReclaimDiskPanel: View {
             if let refusal = ownership.refusal { ErrorBanner(text: refusal) }
             switch reclaim.copyError {
             case .serving(let error):
-                ErrorBanner(text: "Model removal is paused until serving ownership can be checked.")
-                DisclosureGroup("Serving issue details") {
-                    Text(error).font(WorkbenchTypography.secondary).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }.font(WorkbenchTypography.secondary)
-                Button("Open Serving", action: onOpenServing).controlSize(.small)
+                ServingRemovalNotice(detail: error, openDoctor: onOpenServingDoctor)
             case .other(let error):
                 ErrorBanner(text: error)
             case nil:
@@ -185,16 +185,10 @@ struct ReclaimDiskPanel: View {
     // MARK: Suggestions
 
     private func suggestionList(_ suggestions: [DiskSuggestion], items: [StoredModel], staleDays: Int) -> some View {
-        let actionable = suggestions.filter { !$0.remove.isEmpty }
-        let total = DiskLedger.freedBytes(removing: Set(actionable.flatMap(\.remove)), items: items)
         let visible = allSuggestions ? suggestions : Array(suggestions.prefix(WorkbenchSize.Reclaim.suggestionPreview))
-        return WorkbenchSurface(.tinted) {
+        return WorkbenchSurface {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-                CardHeader("Suggested removals", systemImage: "sparkles") {
-                    if total > 0 {
-                        Text("Up to \(ReclaimFormat.byteCount(total))").font(WorkbenchTypography.tabular)
-                    }
-                }
+                Text("Cleanup opportunities").font(WorkbenchTypography.cardTitle)
                 if suggestions.isEmpty {
                     Text("No identical copies or reviewed variant choices found.")
                         .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
@@ -207,7 +201,7 @@ struct ReclaimDiskPanel: View {
                     Button(allSuggestions ? "Show fewer" : "Show all \(suggestions.count)") { allSuggestions.toggle() }
                         .buttonStyle(.borderless).font(WorkbenchTypography.secondary)
                 }
-                Text("Review capabilities, quality and measured speed before selecting versions. Removed models go to quarantine and can be put back.")
+                Text("You can restore removed models from Quarantine.")
                     .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
             }
         }
@@ -223,14 +217,16 @@ struct ReclaimDiskPanel: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: WorkbenchSpacing.sm)
-            Text((suggestion.remove.isEmpty ? "at least " : "") + ReclaimFormat.byteCount(suggestion.bytes))
+            Text((suggestion.remove.isEmpty ? "At least " : "") + ReclaimFormat.byteCount(suggestion.bytes))
                 .font(WorkbenchTypography.secondaryTabular)
             if suggestion.remove.isEmpty {
-                Button("Choose…") { focus(suggestion.modelID) }
+                Button("Review versions…") { focus(suggestion.modelID) }
                     .controlSize(.small)
                     .help("Show the versions so you can mark the one to keep")
             } else {
-                Button("Remove…") { Task { await reclaim.previewCopies(Set(suggestion.remove), items: items, duplicates: appHost.scanResult?.duplicates ?? [], keep: keep) } }
+                Button(removalNeedsServingCheck ? "Retry removal…" : "Remove…") {
+                    Task { await reclaim.previewCopies(Set(suggestion.remove), items: items, duplicates: appHost.scanResult?.duplicates ?? [], keep: keep) }
+                }
                     .controlSize(.small)
                     .disabled(reclaim.isApplying)
                     .help("List what moves to quarantine, then remove it")
@@ -392,7 +388,9 @@ struct ReclaimDiskPanel: View {
                     .font(WorkbenchTypography.tabular)
                 Button("Clear") { selected = [] }.controlSize(.small)
             }
-            Button("Remove selected…") { Task { await reclaim.previewCopies(selection, items: items, duplicates: appHost.scanResult?.duplicates ?? [], keep: keep) } }
+            Button(removalNeedsServingCheck ? "Retry removal…" : "Remove selected…") {
+                Task { await reclaim.previewCopies(selection, items: items, duplicates: appHost.scanResult?.duplicates ?? [], keep: keep) }
+            }
                 .buttonStyle(.workbenchPrimary)
                 .disabled(selection.isEmpty || reclaim.isApplying)
         }
@@ -410,6 +408,33 @@ struct ReclaimDiskPanel: View {
     }
 }
 
+struct ServingRemovalNotice: View {
+    let detail: String
+    let openDoctor: () -> Void
+
+    var body: some View {
+        WorkbenchSurface {
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                Label("Model removal paused", systemImage: "exclamationmark.circle")
+                    .font(WorkbenchTypography.emphasis).foregroundStyle(WorkbenchColor.warning)
+                ViewThatFits(in: .vertical) {
+                    message
+                    ScrollView { message }
+                }
+                .frame(maxHeight: 140, alignment: .topLeading)
+                Button("Open Serving Doctor", action: openDoctor).controlSize(.small)
+            }
+        }
+    }
+
+    private var message: some View {
+        Text(detail)
+            .font(WorkbenchTypography.secondary).textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 // MARK: - This Mac
 
 /// Processor load, memory, swap and free disk, then each loaded model with the memory and MLX cache it holds.
@@ -422,6 +447,7 @@ struct ReclaimSystemSection: View {
 
     var body: some View {
         let loaded = ReclaimSystemPresentation.loaded(inventory.snapshot)
+        let incomplete = !inventory.snapshot.sourceErrors.isEmpty || !inventory.snapshot.protectedDiscoveries.isEmpty
         WorkbenchSurface {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
                 CardHeader("This Mac", systemImage: "gauge.with.dots.needle.50percent") {
@@ -450,13 +476,11 @@ struct ReclaimSystemSection: View {
                     }
                 }
                 Divider()
-                Text(loaded.isEmpty ? (inventory.snapshot.sourceErrors.isEmpty ? "No models loaded" : "Loaded model status incomplete") : "Loaded models").font(WorkbenchTypography.label)
+                Text(loaded.isEmpty ? (incomplete ? "Loaded model status unavailable" : "No models loaded")
+                     : (incomplete ? "Known loaded models" : "Loaded models")).font(WorkbenchTypography.label)
                 ForEach(loaded) { service in
                     loadedRow(service)
                 }
-                Text("MLX cache is memory a model's worker keeps for reuse after a request. Releasing it returns that memory to the system without unloading the model.")
-                    .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .task(id: ReclaimLoadTaskKey(path: volumePath, active: isRouteActive)) {
@@ -485,8 +509,10 @@ struct ReclaimSystemSection: View {
     private func loadedRow(_ service: ServingServiceObservation) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: WorkbenchSpacing.sm) {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                Text(service.name).font(WorkbenchTypography.emphasis).lineLimit(1).truncationMode(.middle).help(service.modelPath ?? service.modelID)
-                Text(service.providerName + " · " + ReclaimSystemPresentation.memoryText(service, processMemory: inventory.processMemory))
+                Text(MenuBarPresentation.rowName(.service(service)))
+                    .font(WorkbenchTypography.emphasis).lineLimit(1).truncationMode(.middle).help(service.modelPath ?? service.modelID)
+                Text(MenuBarPresentation.rowStatus(.service(service), states: [:]) + " · "
+                     + ReclaimSystemPresentation.memoryText(service, processMemory: inventory.processMemory))
                     .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             }
             Spacer(minLength: WorkbenchSpacing.sm)
@@ -496,6 +522,7 @@ struct ReclaimSystemSection: View {
             if service.canReleaseCache {
                 Button("Release cache…") { Task { await inventory.prepare(.releaseCache, service: service) } }
                     .controlSize(.small)
+                    .help("Return cached memory to the system while the model stays loaded.")
                     .disabled(inventory.isChanging || !inventory.mayChange(service))
             }
         }

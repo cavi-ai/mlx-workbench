@@ -17,6 +17,7 @@ struct MenuBarView: View {
     @ObservedObject private var tailnet: TailnetSharingCoordinator
     @ObservedObject private var frontDoor: FrontDoorCoordinator
     @AppStorage(AppRoute.selectionStorageKey) private var selectedRouteID = AppRoute.library.rawValue
+    @State private var showsOtherServers = true
 
     init(appHost: AppHost) {
         self.appHost = appHost
@@ -69,12 +70,9 @@ struct MenuBarView: View {
             if let error = endpoint.lastError {
                 Text(error).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.warning)
             }
-            if !inventory.snapshot.sourceErrors.isEmpty {
-                Button("\(inventory.snapshot.sourceErrors.count) sources unavailable · Open Serving Doctor") { openManager(showDoctor: true) }
-            }
             if !sections.others.isEmpty {
                 Divider()
-                DisclosureGroup(MenuBarPresentation.otherServersTitle(count: sections.others.count)) {
+                DisclosureGroup(MenuBarPresentation.otherServersTitle(count: sections.others.count), isExpanded: $showsOtherServers) {
                     if sections.others.count > 5 {
                         ScrollView { modelActions(rows: sections.others, models: models) }.frame(height: 178)
                     } else {
@@ -85,9 +83,18 @@ struct MenuBarView: View {
             }
             Divider()
             HStack {
-                Button("Open Serving") { openManager() }
-                Button("Serving Doctor") { openManager(showDoctor: true) }
-                Button("Live Monitor") { selectedRouteID = AppRoute.monitor.rawValue; openApp() }
+                Button("Serving") { openManager() }.fixedSize()
+                Button { openManager(showDoctor: true) } label: {
+                    if inventory.snapshot.sourceErrors.isEmpty {
+                        Text("Serving Doctor")
+                    } else {
+                        Label("Serving Doctor", systemImage: "exclamationmark.triangle")
+                    }
+                }
+                .fixedSize()
+                .help(inventory.snapshot.sourceErrors.isEmpty ? "Check local server connections."
+                    : ServingWorkspacePresentation.sourceIssueTitle(inventory.snapshot.sourceErrors.count))
+                Button("Monitor") { selectedRouteID = AppRoute.monitor.rawValue; openApp() }.fixedSize()
                 Spacer()
                 Button { Task { await workflow.refreshServers(); await inventory.refresh(refreshHosts: true, fresh: true) } } label: {
                     Image(systemName: "arrow.clockwise")
@@ -118,8 +125,13 @@ struct MenuBarView: View {
                         if case .endpoint(let slot, _, _) = row {
                             Circle().fill(menuStateColor(slot)).frame(width: 8, height: 8).accessibilityHidden(true)
                         }
-                        Text(MenuBarPresentation.rowTitle(row, models: models)).font(WorkbenchTypography.secondary)
-                            .lineLimit(1).truncationMode(.tail)
+                        let title = MenuBarPresentation.rowName(row, models: models)
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                            Text(title).font(WorkbenchTypography.secondary).lineLimit(2)
+                            Text(MenuBarPresentation.rowStatus(row, states: endpoint.slotStates))
+                                .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                        }
+                        .help(title)
                         Spacer(minLength: WorkbenchSpacing.xs)
                         Menu {
                             switch row {
@@ -199,12 +211,16 @@ struct MenuBarView: View {
     private func workbenchAPIRow() -> some View {
         let row = ServingRolesPresentation.workbenchAPIRow(settings: endpoint.fleet.frontDoor, isRunning: frontDoor.isRunning, slots: endpoint.fleet.slots)
         if row.isConfigured {
-            HStack {
-                Label(row.title, systemImage: "point.3.connected.trianglepath.dotted").font(WorkbenchTypography.emphasis)
-                Text(row.address).font(WorkbenchTypography.secondary).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: WorkbenchSpacing.xs)
+            HStack(alignment: .top, spacing: WorkbenchSpacing.sm) {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                    Label(row.title, systemImage: "point.3.connected.trianglepath.dotted").font(WorkbenchTypography.emphasis)
+                    Text(row.address).font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                }
+                Spacer()
                 Text(row.stateText).font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-                Button(row.copyAddressTitle) { ServedModelsSelection.copy(row.address) }
+                Button { ServedModelsSelection.copy(row.address) } label: { Image(systemName: "doc.on.doc") }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(row.copyAddressTitle).help(row.copyAddressTitle)
             }
             .accessibilityIdentifier("serving-menu-workbench-api")
         }
@@ -231,12 +247,15 @@ struct MenuBarView: View {
             let service = ServingInventoryPresentation.service(for: slot, in: inventory.snapshot)
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
                 Button { openManager(rowID: "endpoint-\(slot.id.uuidString)") } label: {
-                    HStack {
-                        Label(item.title, systemImage: item.role.symbolName).font(WorkbenchTypography.emphasis)
-                        Text(MenuBarPresentation.modelName(slot.modelPath, models: models)).lineLimit(1)
-                        Text(item.portText).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
-                        Spacer()
-                        Text(roleAvailability(slot)).font(WorkbenchTypography.secondary)
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                        HStack {
+                            Label(item.title, systemImage: item.role.symbolName).font(WorkbenchTypography.emphasis)
+                            Text(item.portText).font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                            Spacer()
+                            Text(roleAvailability(slot)).font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                        }
+                        Text(MenuBarPresentation.modelName(slot.modelPath, models: models))
+                            .font(WorkbenchTypography.secondary).lineLimit(2)
                     }
                 }.buttonStyle(.plain)
                 HStack {
@@ -269,10 +288,12 @@ struct MenuBarView: View {
     }
 
     private func roleAvailability(_ slot: EndpointSlot) -> String {
-        guard let state = endpoint.slotStates[slot.id], case .running = state else { return "Unavailable" }
+        guard case .running = endpoint.slotStates[slot.id] else {
+            return MenuBarPresentation.availability(slot, state: endpoint.slotStates[slot.id], residency: nil)
+        }
         switch ServingInventoryPresentation.service(for: slot, in: inventory.snapshot)?.residency {
         case .loaded: return "Loaded"
-        case .unloaded: return "Unloaded"
+        case .unloaded: return "Ready on request"
         case .loading: return "Loading"
         default: return MenuBarPresentation.availability(slot, state: endpoint.slotStates[slot.id], residency: endpoint.slotResidencies[slot.id])
         }
@@ -334,14 +355,35 @@ enum MenuBarPresentation {
         return path.isEmpty ? "No model" : NSString(string: path).lastPathComponent
     }
 
-    /// The menu title for one served row: endpoints and servers read "name · :port", other services "name · provider · status".
-    static func rowTitle(_ row: ServingRow, models: [LibraryModel] = []) -> String {
+    static func rowName(_ row: ServingRow, models: [LibraryModel] = []) -> String {
+        if let server = ServingWorkspacePresentation.server(row) {
+            let repo = server.repo.flatMap { $0.hasPrefix("/") || $0.hasPrefix("~") ? nil : readableName($0) }
+            let path = server.path ?? server.modelIdentity
+            if let name = repo ?? HFRepoID.forPath(path) ?? readableName(modelName(path, models: models)), name != "No model" {
+                return name + (server.adapterSummary.map { " · " + $0 } ?? "")
+            }
+            return "Model name unavailable"
+        }
+        return readableName(ServingWorkspacePresentation.name(row, models: models)) ?? "Model name unavailable"
+    }
+
+    private static func readableName(_ value: String) -> String? {
+        let bytes = value.utf8
+        let isDigest = [40, 64].contains(bytes.count) && bytes.allSatisfy {
+            (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
+        }
+        return value.isEmpty || isDigest ? nil : value
+    }
+
+    static func rowStatus(_ row: ServingRow, states: [UUID: EndpointState]) -> String {
+        let status = ServingWorkspacePresentation.status(row, states: states)
         switch row {
-        case .endpoint(let slot, _, _): "\(modelName(slot.modelPath, models: models)) · :\(slot.port)"
+        case .endpoint(let slot, _, _): return ":\(slot.port) · " + status
         case .server(let server, _):
-            (HFRepoID.forPath(server.modelIdentity) ?? modelName(server.modelIdentity))
-                + (server.adapterSummary.map { " · " + $0 } ?? "") + (server.port.map { " · :\($0)" } ?? "")
-        case .service(let service): service.name + " · " + service.providerName + " · " + service.statusText
+            return [server.port.map { ":\($0)" }, status].compactMap { $0 }.joined(separator: " · ")
+        case .service(let service):
+            let port = service.baseURL.flatMap { URLComponents(string: $0)?.port }.map { ":\($0)" }
+            return [service.providerName, port, status].compactMap { $0 }.joined(separator: " · ")
         }
     }
 
@@ -361,7 +403,7 @@ enum MenuBarPresentation {
         return Sections(roles: roles, others: others)
     }
 
-    static func otherServersTitle(count: Int) -> String { "Other servers (\(count))" }
+    static func otherServersTitle(count: Int) -> String { "Other local servers (\(count))" }
 
     static func availability(_ slot: EndpointSlot, state: EndpointState?, residency: String?) -> String {
         guard slot.enabled else { return "Stopped" }
@@ -385,7 +427,7 @@ enum MenuBarPresentation {
 
     static func fleetSummary(slots: [EndpointSlot], states: [UUID: EndpointState]) -> String {
         let enabled = slots.filter { $0.enabled && !$0.modelPath.isEmpty }
-        guard !enabled.isEmpty else { return "No always-on endpoints" }
+        guard !enabled.isEmpty else { return "No Workbench endpoints enabled" }
         let running = enabled.filter { slot in
             if case .running = states[slot.id] { return true }
             return false

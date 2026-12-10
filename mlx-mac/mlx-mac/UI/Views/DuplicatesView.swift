@@ -80,7 +80,10 @@ struct DuplicatesView: View {
             switch tab {
             case .models:
                 ReclaimDiskPanel(appHost: appHost, reclaim: reclaim, usage: usage,
-                                 onOpenQuarantine: { tab = .cleanup }, onOpenServing: { onRouteSelection(.run) })
+                                 onOpenQuarantine: { tab = .cleanup }, onOpenServingDoctor: {
+                                     appHost.handoffs.send(ServingFocusRequest(showDoctor: true), as: .openServing)
+                                     onRouteSelection(.run)
+                                 })
             case .cleanup:
                 cleanup
             }
