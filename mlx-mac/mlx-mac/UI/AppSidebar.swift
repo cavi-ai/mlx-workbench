@@ -144,22 +144,21 @@ struct AppSidebar: View {
         )
     }
 
-    private func count(_ filter: LibrarySidebarFilter) -> Int {
-        models.reduce(0) { $0 + (filter.contains($1) ? 1 : 0) }
-    }
-
     var body: some View {
+        let counts = LibrarySidebarCounts(models: models)
         List(selection: selection) {
             Section {
                 routeRows(AppRoute.routes(in: .home))
             }
             Section(AppRoute.Group.models.rawValue) {
-                filterRow(.all, title: "All models", symbol: AppRoute.library.symbolName)
+                filterRow(.all, title: "All models", symbol: AppRoute.library.symbolName, total: counts.all)
                     .accessibilityLabel(AppRoute.library.label)
-                ForEach(ModelCategory.allCases.filter { count(.category($0)) > 0 }) { category in
-                    filterRow(.category(category), title: category.title, symbol: category.symbolName)
+                ForEach(ModelCategory.allCases.filter { (counts.categories[$0] ?? 0) > 0 }) { category in
+                    filterRow(.category(category), title: category.title, symbol: category.symbolName,
+                              total: counts.categories[category, default: 0])
                 }
-                filterRow(.needsConversion, title: "To convert", symbol: "arrow.triangle.2.circlepath")
+                filterRow(.needsConversion, title: "To convert", symbol: "arrow.triangle.2.circlepath",
+                          total: counts.needsConversion)
                 routeRows(AppRoute.routes(in: .models).filter { $0 != .library })
             }
             Section(AppRoute.Group.serving.rawValue) {
@@ -197,8 +196,7 @@ struct AppSidebar: View {
         }
     }
 
-    private func filterRow(_ filter: LibrarySidebarFilter, title: String, symbol: String) -> some View {
-        let total = count(filter)
+    private func filterRow(_ filter: LibrarySidebarFilter, title: String, symbol: String, total: Int) -> some View {
         return Button {
             selection.wrappedValue = .models(filter)
         } label: {
@@ -239,6 +237,23 @@ struct AppSidebar: View {
             .truncationMode(.tail)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
+    }
+}
+
+private struct LibrarySidebarCounts {
+    var all = 0
+    var needsConversion = 0
+    var categories: [ModelCategory: Int] = [:]
+
+    init(models: [LibraryModel]) {
+        all = models.count
+        for model in models {
+            if model.readiness == .needsConversion {
+                needsConversion += 1
+            }
+            let category = ModelCategory.of(model.item.task?.type ?? .other)
+            categories[category, default: 0] += 1
+        }
     }
 }
 

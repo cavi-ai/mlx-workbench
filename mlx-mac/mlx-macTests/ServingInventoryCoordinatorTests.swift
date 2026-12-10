@@ -587,6 +587,58 @@ final class ServingInventoryCoordinatorTests: XCTestCase {
         XCTAssertNil(coordinator.actionReview)
         XCTAssertFalse(coordinator.isChanging)
     }
+
+    func testIdleBackgroundTicksWithUnchangedStateEmitZeroRedundantPublications() async {
+        var instant = Date(timeIntervalSince1970: 100)
+        let observed = server(pid: 10)
+        let inventory = hostInventory()
+        var memoryReading = [10: UInt64(100), 110: 200, 99: 300]
+        let coordinator = ServingInventoryCoordinator(
+            managedReceipts: managedReceipts,
+            now: { instant },
+            fetchEngine: { ServingEngineSnapshot(servers: [observed]) },
+            fetchHosts: { _ in ServingHostSnapshot(inventories: [inventory], processIDs: [inventory.host.id: 99]) },
+            readMemory: { _ in memoryReading }
+        )
+
+        await coordinator.refreshForTick(elapsed: .seconds(10))
+
+        var objectChanges = 0
+        var snapshotPublications = 0
+        var memoryPublications = 0
+        var memoryTimestampPublications = 0
+        var refreshingPublications = 0
+
+        let subscriptions = [
+            coordinator.objectWillChange.sink { _ in objectChanges += 1 },
+            coordinator.$snapshot.dropFirst().sink { _ in snapshotPublications += 1 },
+            coordinator.$processMemory.dropFirst().sink { _ in memoryPublications += 1 },
+            coordinator.$processMemoryCapturedAt.dropFirst().sink { _ in memoryTimestampPublications += 1 },
+            coordinator.$isRefreshing.dropFirst().sink { _ in refreshingPublications += 1 }
+        ]
+        defer { subscriptions.forEach { $0.cancel() } }
+
+        for step in 1...4 {
+            instant = Date(timeIntervalSince1970: 100 + Double(step * 10))
+            await coordinator.refreshForTick(elapsed: .seconds(10))
+        }
+
+        XCTAssertEqual(objectChanges, 0)
+        XCTAssertEqual(snapshotPublications, 0)
+        XCTAssertEqual(memoryPublications, 0)
+        XCTAssertEqual(memoryTimestampPublications, 0)
+        XCTAssertEqual(refreshingPublications, 0)
+
+        memoryReading[10] = 150
+        instant = Date(timeIntervalSince1970: 150)
+        await coordinator.refreshForTick(elapsed: .seconds(10))
+
+        XCTAssertEqual(snapshotPublications, 0)
+        XCTAssertEqual(memoryPublications, 1)
+        XCTAssertEqual(memoryTimestampPublications, 1)
+        XCTAssertEqual(coordinator.processMemory[10], 150)
+        XCTAssertEqual(coordinator.processMemoryCapturedAt, instant)
+    }
 }
 
 @MainActor

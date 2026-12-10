@@ -22,6 +22,7 @@ struct UseWorkspaceView: View {
     @State private var chatServerRoleModel: LibraryModel?
     @State private var chatServerBusy = false
     @State private var chatServerHold: String?
+    @State private var libraryIndexCache = UseLibraryIndexCache()
     private var controlsPresented: Bool { showHistory || showSettings || filePanelPresented || showChatServer }
 
     init(appHost: AppHost, onRouteSelection: @escaping (AppRoute) -> Void) {
@@ -30,7 +31,7 @@ struct UseWorkspaceView: View {
         _workflow = ObservedObject(wrappedValue: appHost.modelWorkflow)
         _servedTasks = ObservedObject(wrappedValue: appHost.servedTasks)
     }
-    private var libraryIndex: UseLibraryIndex { UseLibraryIndex(appHost.librarySnapshot?.models ?? []) }
+    private var libraryIndex: UseLibraryIndex { libraryIndexCache.index(for: appHost.librarySnapshot) }
     private func sendBlockReason(_ session: UseSession, index: UseLibraryIndex) -> String? {
         guard session.mode == .chat else { return nil }
         if let serversError = workflow.serversError { return serversError }
@@ -426,8 +427,23 @@ struct UseWorkspaceView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: WorkbenchSpacing.xl) {
                     ForEach(session.turns) { turn in
-                        UseTurnView(turn: turn, modelName: modelName, isLast: session.turns.last?.id == turn.id,
-                                    canRetry: coordinator.canChange) { coordinator.retryLastTurn() }
+                        let isLast = session.turns.last?.id == turn.id
+                        if turn.state == .sending {
+                            UseStreamingTurnRow(
+                                baseTurn: turn,
+                                stream: coordinator.stream,
+                                modelName: modelName,
+                                isLast: isLast,
+                                canRetry: coordinator.canChange
+                            ) { coordinator.retryLastTurn() }
+                        } else {
+                            UseTurnView(
+                                turn: turn,
+                                modelName: modelName,
+                                isLast: isLast,
+                                canRetry: coordinator.canChange
+                            ) { coordinator.retryLastTurn() }
+                        }
                     }
                     Color.clear.frame(height: WorkbenchSpacing.hairline).id("use-tail")
                 }
@@ -456,23 +472,12 @@ struct UseWorkspaceView: View {
                     }
                 }.disabled(!coordinator.canChange)
             }
-            TextEditor(text: Binding(get: { session.draft }, set: { coordinator.updateDraft($0) }))
-                .font(WorkbenchTypography.body)
-                .scrollContentBackground(.hidden)
-                .frame(height: WorkbenchSize.Use.composerMinimum)
-                .focused($messageFocused)
-                .overlay(alignment: .topLeading) {
-                    if session.draft.isEmpty && !coordinator.isSending {
-                        Text("Write a message…")
-                            .font(WorkbenchTypography.body)
-                            .foregroundStyle(WorkbenchColor.muted)
-                            .padding(.horizontal, WorkbenchSpacing.xxs)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-                }
-                .accessibilityLabel("Message").accessibilityIdentifier("use-message")
-                .disabled(coordinator.isSending || coordinator.isChanging)
+            UseComposerEditorView(
+                composer: coordinator.composer,
+                messageFocused: $messageFocused,
+                isDisabled: coordinator.isSending || coordinator.isChanging,
+                isSending: coordinator.isSending
+            ) { coordinator.updateDraft($0) }
             if let reason = sendBlockReason(session, index: index) {
                 Text(reason).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                     .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("use-send-reason")
@@ -617,6 +622,82 @@ struct UseLibraryIndex {
 
     func displayName(for session: UseSession) -> String {
         model(for: session.modelPath)?.displayName ?? session.modelName
+    }
+}
+
+@MainActor
+private final class UseLibraryIndexCache {
+    private struct SnapshotKey: Equatable {
+        let generatedAt: Date?
+        let modelPaths: [String]
+    }
+
+    private var hasCached = false
+    private var lastKey: SnapshotKey?
+    private var cachedIndex = UseLibraryIndex([])
+
+    func index(for snapshot: LibrarySnapshot?) -> UseLibraryIndex {
+        let key = snapshot.map { SnapshotKey(generatedAt: $0.generatedAt, modelPaths: $0.models.map(\.item.path)) }
+        if hasCached, lastKey == key {
+            return cachedIndex
+        }
+        let built = UseLibraryIndex(snapshot?.models ?? [])
+        hasCached = true
+        lastKey = key
+        cachedIndex = built
+        return built
+    }
+}
+
+private struct UseComposerEditorView: View {
+    @ObservedObject var composer: UseWorkspaceCoordinator.ComposerState
+    var messageFocused: FocusState<Bool>.Binding
+    let isDisabled: Bool
+    let isSending: Bool
+    let onUpdate: (String) -> Void
+
+    var body: some View {
+        TextEditor(text: Binding(get: { composer.text }, set: onUpdate))
+            .font(WorkbenchTypography.body)
+            .scrollContentBackground(.hidden)
+            .frame(height: WorkbenchSize.Use.composerMinimum)
+            .focused(messageFocused)
+            .overlay(alignment: .topLeading) {
+                if composer.text.isEmpty && !isSending {
+                    Text("Write a message…")
+                        .font(WorkbenchTypography.body)
+                        .foregroundStyle(WorkbenchColor.muted)
+                        .padding(.horizontal, WorkbenchSpacing.xxs)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .accessibilityLabel("Message").accessibilityIdentifier("use-message")
+            .disabled(isDisabled)
+    }
+}
+
+private struct UseStreamingTurnRow: View {
+    let baseTurn: UseTurn
+    @ObservedObject var stream: UseWorkspaceCoordinator.StreamState
+    let modelName: String
+    let isLast: Bool
+    let canRetry: Bool
+    let onRetry: () -> Void
+
+    var body: some View {
+        var turn = baseTurn
+        if stream.turnID == baseTurn.id {
+            turn.answer = stream.answer
+            turn.reasoning = stream.reasoning
+        }
+        return UseTurnView(
+            turn: turn,
+            modelName: modelName,
+            isLast: isLast,
+            canRetry: canRetry,
+            onRetry: onRetry
+        )
     }
 }
 

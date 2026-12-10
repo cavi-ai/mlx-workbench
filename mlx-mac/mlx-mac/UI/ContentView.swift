@@ -4,34 +4,15 @@ import SwiftUI
 
 struct ContentView: View {
     private let appHost: AppHost
-    @ObservedObject private var endpoint: EndpointSupervisor
-    @ObservedObject private var servingInventory: ServingInventoryCoordinator
-    @ObservedObject private var modelWorkflow: ModelWorkflowCoordinator
-    @ObservedObject private var setup: SetupCoordinator
-    @ObservedObject private var comparison: ComparisonCoordinator
-    @ObservedObject private var verification: VerificationCoordinator
-    @ObservedObject private var trainedAdapters: TrainedAdapterServingCoordinator
-    @ObservedObject private var reclaim: ReclaimCoordinator
-    @ObservedObject private var watch: WatchCoordinator
     /// Persisted across launches; a missing or unknown value resolves to Library.
     @AppStorage(AppRoute.selectionStorageKey) private var selectedRouteID = AppRoute.library.rawValue
-    /// The workflow outcome last seen on Prepare or Activity; a failure stays in the toolbar until then.
-    @AppStorage(Self.acknowledgedOutcomeStorageKey) private var acknowledgedOutcome = ""
     @State private var visitedRoutes: Set<AppRoute> = []
     @State private var servingEndpointName: String?
     @State private var viewport = CGSize(width: WorkbenchSize.windowDefaultWidth, height: WorkbenchSize.windowDefaultHeight)
+    @State private var hasMeasuredViewport = false
 
     init(appHost: AppHost) {
         self.appHost = appHost
-        _endpoint = ObservedObject(wrappedValue: appHost.endpoint)
-        _servingInventory = ObservedObject(wrappedValue: appHost.servingInventory)
-        _modelWorkflow = ObservedObject(wrappedValue: appHost.modelWorkflow)
-        _setup = ObservedObject(wrappedValue: appHost.setup)
-        _comparison = ObservedObject(wrappedValue: appHost.comparison)
-        _verification = ObservedObject(wrappedValue: appHost.verification)
-        _trainedAdapters = ObservedObject(wrappedValue: appHost.trainedAdapters)
-        _reclaim = ObservedObject(wrappedValue: appHost.reclaim)
-        _watch = ObservedObject(wrappedValue: appHost.watch)
     }
 
     private var selectedRoute: AppRoute {
@@ -47,23 +28,18 @@ struct ContentView: View {
 
     var body: some View {
         NavigationSplitView {
-            AppSidebar(selectedRoute: selectedRouteBinding, badges: sidebarBadges,
-                       models: appHost.librarySnapshot?.models ?? [])
-                // An opaque sidebar instead of the vibrant list material, so the desktop never shows through.
-                .scrollContentBackground(.hidden)
-                .background(WorkbenchColor.sidebar)
-                .navigationSplitViewColumnWidth(min: WorkbenchSize.sidebarMinimum, ideal: WorkbenchSize.sidebarIdeal, max: WorkbenchSize.sidebarMaximum)
+            SidebarContainerView(appHost: appHost, selectedRoute: selectedRouteBinding)
         } detail: {
-            visitedDestinations
-                .sheet(isPresented: inventoryReviewBinding, onDismiss: {
-                    servingInventory.cancelReview()
-                    Task { await servingInventory.refresh() }
-                }) {
-                    ServingInventoryReviewSheet(inventory: servingInventory, hosts: appHost.modelHosts)
-                }
+            activeDestination
+                .modifier(InventoryReviewSheetModifier(servingInventory: appHost.servingInventory, hosts: appHost.modelHosts))
                 .workbenchScrollEdge()
                 .navigationTitle(selectedRoute.label)
-                .navigationSubtitle(subtitle)
+                .modifier(RouteSubtitleModifier(
+                    modelWorkflow: appHost.modelWorkflow,
+                    trainedAdapters: appHost.trainedAdapters,
+                    selectedRoute: selectedRoute,
+                    servingEndpointName: servingEndpointName
+                ))
                 .toolbar {
 #if compiler(>=6.2)
                     if #available(macOS 26.0, *) {
@@ -79,22 +55,32 @@ struct ContentView: View {
                 }
         }
         .frame(minWidth: WorkbenchSize.windowMinimumWidth, minHeight: WorkbenchSize.windowMinimumHeight)
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { viewport = $0 }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { updateViewport(to: $0) }
         .onChange(of: selectedRouteID) { _, _ in
             visitedRoutes.insert(selectedRoute)
-            acknowledgeOutcomeOnItsPage()
-        }
-        .onChange(of: Self.outcomeKey(modelWorkflow.workflow)) { _, _ in
-            acknowledgeOutcomeOnItsPage()
         }
         .onAppear {
             visitedRoutes.insert(selectedRoute)
-            acknowledgeOutcomeOnItsPage()
         }
-        .sheet(isPresented: $setup.isPresented) {
-            SetupAssistantView(appHost: appHost, coordinator: setup)
-                .interactiveDismissDisabled(false)
+        .modifier(WorkflowOutcomeAcknowledger(modelWorkflow: appHost.modelWorkflow, selectedRoute: selectedRoute))
+        .modifier(SetupSheetModifier(appHost: appHost, setup: appHost.setup))
+    }
+
+    private func updateViewport(to newSize: CGSize) {
+        if !hasMeasuredViewport {
+            hasMeasuredViewport = true
+            viewport = newSize
+            return
         }
+        guard Self.shouldUpdateViewport(from: viewport, to: newSize) else { return }
+        viewport = newSize
+    }
+
+    static func shouldUpdateViewport(from current: CGSize, to next: CGSize, step: CGFloat = 16) -> Bool {
+        if (current.width < 920) != (next.width < 920) { return true }
+        if (current.width < WorkbenchSize.Library.inspectorWindowMinimum)
+            != (next.width < WorkbenchSize.Library.inspectorWindowMinimum) { return true }
+        return abs(next.width - current.width) >= step || abs(next.height - current.height) >= step
     }
 
     /// ⌘1…⌘9 open the first nine sidebar pages in order; ⌘0 opens Settings.
@@ -110,18 +96,23 @@ struct ContentView: View {
     }
 
     @ViewBuilder
-    private var visitedDestinations: some View {
-        GeometryReader { geometry in
-            ZStack(alignment: .topLeading) {
-                ForEach(Self.mountedRoutes(for: visitedRoutes), id: \.self) { route in
-                    DestinationViewport(isActive: route == selectedRoute, size: geometry.size, windowSize: viewport) {
-                        routeDestination(route)
-                    }
+    private var activeDestination: some View {
+        ZStack(alignment: .topLeading) {
+            if visitedRoutes.contains(.terminal) {
+                DestinationViewport(isActive: selectedRoute == .terminal, windowSize: viewport) {
+                    TerminalWorkspaceView(appHost: appHost, onRouteSelection: navigate)
                 }
             }
-            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+            if selectedRoute != .terminal {
+                routeDestination(selectedRoute)
+                    .id(selectedRoute)
+                    .environment(\.isRouteActive, true)
+                    .environment(\.workbenchViewport, viewport)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .zIndex(1)
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     @ViewBuilder
@@ -171,28 +162,7 @@ struct ContentView: View {
         if appHost.liveServicesStarted { Task { await appHost.liveClock.activate() } }
     }
 
-    private var inventoryReviewBinding: Binding<Bool> {
-        Binding(get: { servingInventory.actionReview?.surface == .window }, set: { if !$0 { servingInventory.cancelReview() } })
-    }
-
-    private var sidebarBadges: [AppRoute: String] {
-        var badges: [AppRoute: String] = [:]
-        if let reclaimBadge = appHost.reclaim.badgeText {
-            badges[AppRoute.BadgeDestination.reclaim.route] = reclaimBadge
-        }
-        let alertCount = appHost.watch.activeAlerts.count
-        if alertCount > 0 {
-            badges[AppRoute.BadgeDestination.alerts.route] = "\(alertCount)"
-        }
-        return badges
-    }
-
     // MARK: - Window chrome
-
-    private var subtitle: String {
-        let servingName = trainedAdapters.selectedJob.map { $0.repo + " · trained adapter" } ?? servingEndpointName
-        return Self.subtitle(route: selectedRoute, workflow: modelWorkflow.workflow, servingName: servingName)
-    }
 
     static func subtitle(route: AppRoute, workflow: ConversionWorkflow, servingName: String?) -> String {
         switch route {
@@ -216,49 +186,216 @@ struct ContentView: View {
         return state.isInFlight || (!acknowledged && (state == .failed || state == .verificationFailed))
     }
 
-    private func acknowledgeOutcomeOnItsPage() {
-        guard selectedRoute == .prepare || selectedRoute == .activity else { return }
-        acknowledgedOutcome = Self.outcomeKey(modelWorkflow.workflow)
-    }
-
     /// Serving and Activity stay accessible from every workspace.
     @ToolbarContentBuilder
     private var contextToolbar: some ToolbarContent {
         ToolbarItem(placement: .automatic) {
-            SystemResourceHeader(resources: appHost.resources, endpoint: endpoint, hosts: appHost.modelHosts,
-                                 servingInventory: appHost.servingInventory,
-                                 servers: modelWorkflow.servers,
-                                 libraryModels: appHost.librarySnapshot?.models ?? [],
-                                 historyLoaded: comparison.hasLoadedHistory,
-                                 onManageServing: { rowID in
-                appHost.handoffs.send(ServingFocusRequest(rowID: rowID), as: .openServing)
-                navigate(to: .run)
-            },
-                                 onRefreshServers: { await appHost.modelWorkflow.refreshServers() },
-                                 onOpenHost: { host in
-                appHost.handoffs.send(HostedModelsRequest(host: host), as: .openHostedModels)
-                navigate(to: .library)
-            }, occupancy: appHost.occupancy, onUnload: { server in
-                await appHost.unloadServing(server)
-            })
+            ToolbarResourceWrapper(appHost: appHost, onNavigate: navigate)
         }
         ToolbarItem(id: "workbench.activity", placement: .primaryAction) {
-            let workflow = modelWorkflow.workflow
-            let unacknowledged = (workflow.state == .failed || workflow.state == .verificationFailed)
-                && Self.showsWorkflowBadge(route: selectedRoute, state: workflow.state,
-                                           acknowledged: acknowledgedOutcome == Self.outcomeKey(workflow))
-            ActivityToolbarItem(inference: appHost.inferenceTasks, endpointTest: appHost.endpointTest, status: ActivityToolbarStatus(
-                workflow: workflow, history: modelWorkflow.history,
-                statusUnavailable: appHost.conversionStatusError != nil,
-                unacknowledgedFailure: unacknowledged, verifying: verification.activeModelPath != nil,
-                comparing: comparison.activeRunID != nil, cleanupPending: comparison.cleanupPending,
-                retryingCleanup: comparison.cleanupPending && comparison.isCancelling, reading: modelWorkflow.isLoadingHistory,
-                saving: modelWorkflow.isSavingHistory), selected: selectedRoute == .activity,
-                compact: viewport.width < 920) { target, route in
-                if let target { appHost.handoffs.send(ActivityInferenceRequest(target: target), as: .revealInference) }
-                if route == .compare { appHost.compareHostedModels = false }
-                navigate(to: route)
+            ToolbarActivityWrapper(
+                appHost: appHost,
+                selectedRoute: selectedRoute,
+                compact: viewport.width < 920,
+                onNavigate: navigate
+            )
+        }
+    }
+}
+
+private struct SidebarContainerView: View {
+    let appHost: AppHost
+    @Binding var selectedRoute: AppRoute
+    @ObservedObject private var reclaim: ReclaimCoordinator
+    @ObservedObject private var watch: WatchCoordinator
+
+    init(appHost: AppHost, selectedRoute: Binding<AppRoute>) {
+        self.appHost = appHost
+        _selectedRoute = selectedRoute
+        _reclaim = ObservedObject(wrappedValue: appHost.reclaim)
+        _watch = ObservedObject(wrappedValue: appHost.watch)
+    }
+
+    private var sidebarBadges: [AppRoute: String] {
+        var badges: [AppRoute: String] = [:]
+        if let reclaimBadge = reclaim.badgeText {
+            badges[AppRoute.BadgeDestination.reclaim.route] = reclaimBadge
+        }
+        let alertCount = watch.activeAlerts.count
+        if alertCount > 0 {
+            badges[AppRoute.BadgeDestination.alerts.route] = "\(alertCount)"
+        }
+        return badges
+    }
+
+    var body: some View {
+        AppSidebar(selectedRoute: $selectedRoute, badges: sidebarBadges,
+                   models: appHost.librarySnapshot?.models ?? [])
+            // An opaque sidebar instead of the vibrant list material, so the desktop never shows through.
+            .scrollContentBackground(.hidden)
+            .background(WorkbenchColor.sidebar)
+            .navigationSplitViewColumnWidth(min: WorkbenchSize.sidebarMinimum, ideal: WorkbenchSize.sidebarIdeal, max: WorkbenchSize.sidebarMaximum)
+    }
+}
+
+private struct InventoryReviewSheetModifier: ViewModifier {
+    @ObservedObject var servingInventory: ServingInventoryCoordinator
+    let hosts: ModelHostsCoordinator
+
+    private var isPresented: Binding<Bool> {
+        Binding(
+            get: { servingInventory.actionReview?.surface == .window },
+            set: { if !$0 { servingInventory.cancelReview() } }
+        )
+    }
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: isPresented, onDismiss: {
+            servingInventory.cancelReview()
+            Task { await servingInventory.refresh() }
+        }) {
+            ServingInventoryReviewSheet(inventory: servingInventory, hosts: hosts)
+        }
+    }
+}
+
+private struct SetupSheetModifier: ViewModifier {
+    let appHost: AppHost
+    @ObservedObject var setup: SetupCoordinator
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: $setup.isPresented) {
+            SetupAssistantView(appHost: appHost, coordinator: setup)
+                .interactiveDismissDisabled(false)
+        }
+    }
+}
+
+private struct RouteSubtitleModifier: ViewModifier {
+    @ObservedObject var modelWorkflow: ModelWorkflowCoordinator
+    @ObservedObject var trainedAdapters: TrainedAdapterServingCoordinator
+    let selectedRoute: AppRoute
+    let servingEndpointName: String?
+
+    func body(content: Content) -> some View {
+        let servingName = trainedAdapters.selectedJob.map { $0.repo + " · trained adapter" } ?? servingEndpointName
+        content.navigationSubtitle(
+            ContentView.subtitle(route: selectedRoute, workflow: modelWorkflow.workflow, servingName: servingName)
+        )
+    }
+}
+
+private struct WorkflowOutcomeAcknowledger: ViewModifier {
+    @ObservedObject var modelWorkflow: ModelWorkflowCoordinator
+    let selectedRoute: AppRoute
+    @AppStorage(ContentView.acknowledgedOutcomeStorageKey) private var acknowledgedOutcome = ""
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: selectedRoute) { _, _ in acknowledgeOutcomeOnItsPage() }
+            .onChange(of: ContentView.outcomeKey(modelWorkflow.workflow)) { _, _ in acknowledgeOutcomeOnItsPage() }
+            .onAppear { acknowledgeOutcomeOnItsPage() }
+    }
+
+    private func acknowledgeOutcomeOnItsPage() {
+        guard selectedRoute == .prepare || selectedRoute == .activity else { return }
+        acknowledgedOutcome = ContentView.outcomeKey(modelWorkflow.workflow)
+    }
+}
+
+private struct ToolbarResourceWrapper: View {
+    let appHost: AppHost
+    @ObservedObject private var endpoint: EndpointSupervisor
+    @ObservedObject private var modelWorkflow: ModelWorkflowCoordinator
+    @ObservedObject private var comparison: ComparisonCoordinator
+    let onNavigate: (AppRoute) -> Void
+
+    init(appHost: AppHost, onNavigate: @escaping (AppRoute) -> Void) {
+        self.appHost = appHost
+        _endpoint = ObservedObject(wrappedValue: appHost.endpoint)
+        _modelWorkflow = ObservedObject(wrappedValue: appHost.modelWorkflow)
+        _comparison = ObservedObject(wrappedValue: appHost.comparison)
+        self.onNavigate = onNavigate
+    }
+
+    var body: some View {
+        SystemResourceHeader(
+            resources: appHost.resources,
+            endpoint: endpoint,
+            hosts: appHost.modelHosts,
+            servingInventory: appHost.servingInventory,
+            servers: modelWorkflow.servers,
+            libraryModels: appHost.librarySnapshot?.models ?? [],
+            historyLoaded: comparison.hasLoadedHistory,
+            onManageServing: { rowID in
+                appHost.handoffs.send(ServingFocusRequest(rowID: rowID), as: .openServing)
+                onNavigate(.run)
+            },
+            onRefreshServers: { await appHost.modelWorkflow.refreshServers() },
+            onOpenHost: { host in
+                appHost.handoffs.send(HostedModelsRequest(host: host), as: .openHostedModels)
+                onNavigate(.library)
+            },
+            occupancy: appHost.occupancy,
+            onUnload: { server in
+                await appHost.unloadServing(server)
             }
+        )
+    }
+}
+
+private struct ToolbarActivityWrapper: View {
+    let appHost: AppHost
+    @ObservedObject private var modelWorkflow: ModelWorkflowCoordinator
+    @ObservedObject private var verification: VerificationCoordinator
+    @ObservedObject private var comparison: ComparisonCoordinator
+    @ObservedObject private var inference: InferenceTaskCoordinator
+    @ObservedObject private var endpointTest: EndpointTestCoordinator
+    @AppStorage(ContentView.acknowledgedOutcomeStorageKey) private var acknowledgedOutcome = ""
+    let selectedRoute: AppRoute
+    let compact: Bool
+    let onNavigate: (AppRoute) -> Void
+
+    init(appHost: AppHost, selectedRoute: AppRoute, compact: Bool, onNavigate: @escaping (AppRoute) -> Void) {
+        self.appHost = appHost
+        _modelWorkflow = ObservedObject(wrappedValue: appHost.modelWorkflow)
+        _verification = ObservedObject(wrappedValue: appHost.verification)
+        _comparison = ObservedObject(wrappedValue: appHost.comparison)
+        _inference = ObservedObject(wrappedValue: appHost.inferenceTasks)
+        _endpointTest = ObservedObject(wrappedValue: appHost.endpointTest)
+        self.selectedRoute = selectedRoute
+        self.compact = compact
+        self.onNavigate = onNavigate
+    }
+
+    var body: some View {
+        let workflow = modelWorkflow.workflow
+        let unacknowledged = (workflow.state == .failed || workflow.state == .verificationFailed)
+            && ContentView.showsWorkflowBadge(
+                route: selectedRoute,
+                state: workflow.state,
+                acknowledged: acknowledgedOutcome == ContentView.outcomeKey(workflow)
+            )
+        let status = ActivityToolbarStatus(
+            workflow: workflow,
+            history: modelWorkflow.history,
+            statusUnavailable: appHost.conversionStatusError != nil,
+            unacknowledgedFailure: unacknowledged,
+            verifying: verification.activeModelPath != nil,
+            comparing: comparison.activeRunID != nil,
+            cleanupPending: comparison.cleanupPending,
+            retryingCleanup: comparison.cleanupPending && comparison.isCancelling,
+            reading: modelWorkflow.isLoadingHistory,
+            saving: modelWorkflow.isSavingHistory
+        )
+        let active = ActivityInferenceRows.current(tasks: inference.activity, activePrompt: endpointTest.activeActivity).first
+        ActivityToolbarButton(status: status, selected: selectedRoute == .activity, compact: compact, inference: active) {
+            if let target = active?.id {
+                appHost.handoffs.send(ActivityInferenceRequest(target: target), as: .revealInference)
+            }
+            let destination = active == nil ? status.destination : .activity
+            if destination == .compare { appHost.compareHostedModels = false }
+            onNavigate(destination)
         }
     }
 }
@@ -267,7 +404,7 @@ struct ContentView: View {
 /// selected page receives changing window dimensions during a resize.
 struct DestinationViewport<Content: View>: View {
     let isActive: Bool
-    let size: CGSize
+    var size: CGSize? = nil
     let windowSize: CGSize
     @ViewBuilder let content: () -> Content
 
@@ -275,21 +412,27 @@ struct DestinationViewport<Content: View>: View {
     @State private var lastWindowSize: CGSize?
 
     var body: some View {
-        let proposedSize = isActive ? size : lastSize ?? size
-        content()
+        let baseView = content()
             .environment(\.isRouteActive, isActive)
             .environment(\.workbenchViewport, isActive ? windowSize : lastWindowSize ?? windowSize)
-            .frame(width: proposedSize.width, height: proposedSize.height, alignment: .topLeading)
-            .opacity(isActive ? 1 : 0)
-            .allowsHitTesting(isActive)
-            .accessibilityHidden(!isActive)
-            .zIndex(isActive ? 1 : 0)
-            .onChange(of: isActive, initial: true) { _, active in
-                if !active {
-                    lastSize = size
-                    lastWindowSize = windowSize
-                }
+        Group {
+            if let size {
+                let proposedSize = isActive ? size : lastSize ?? size
+                baseView.frame(width: proposedSize.width, height: proposedSize.height, alignment: .topLeading)
+            } else {
+                baseView.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
+        }
+        .opacity(isActive ? 1 : 0)
+        .allowsHitTesting(isActive)
+        .accessibilityHidden(!isActive)
+        .zIndex(isActive ? 1 : 0)
+        .onChange(of: isActive, initial: true) { _, active in
+            if !active {
+                lastSize = size
+                lastWindowSize = windowSize
+            }
+        }
     }
 }
 
@@ -339,22 +482,6 @@ struct ActivityToolbarStatus: Equatable {
         case .idle, .working: "waveform"
         case .queued: "clock"
         case .attention: "exclamationmark"
-        }
-    }
-}
-
-private struct ActivityToolbarItem: View {
-    @ObservedObject var inference: InferenceTaskCoordinator
-    @ObservedObject var endpointTest: EndpointTestCoordinator
-    let status: ActivityToolbarStatus
-    let selected: Bool
-    let compact: Bool
-    let action: (ActivityInferenceID?, AppRoute) -> Void
-
-    var body: some View {
-        let active = ActivityInferenceRows.current(tasks: inference.activity, activePrompt: endpointTest.activeActivity).first
-        ActivityToolbarButton(status: status, selected: selected, compact: compact, inference: active) {
-            action(active?.id, active == nil ? status.destination : .activity)
         }
     }
 }
