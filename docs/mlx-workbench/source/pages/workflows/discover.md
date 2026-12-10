@@ -28,7 +28,7 @@ Memory fit is an estimate, not a runtime check. **Add from Hugging Face…** ope
 a separate review before downloading; use **Recommend for a task** to check
 installed candidates through local runtimes.
 
-The separate **Catalog metadata** section shows cached metadata. **Refresh Metadata** is disabled when no metadata provider is configured; the reason appears beside the section. Role-based discovery and cached entries remain available. This cache does not determine which models are installed; Library scans do.
+When cached metadata exists or a catalog provider is configured, a separate **Catalog metadata** section shows it; otherwise Discover omits that panel. Role-based discovery remains available. This cache does not determine which models are installed; Library scans do.
 
 ## Recommend for a task
 
