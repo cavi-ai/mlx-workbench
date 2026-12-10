@@ -224,3 +224,9 @@ Behavior detail for each area is in the operator guide; this lists owners.
 - Update this file when execution or integration ownership changes.
 - Do not invent cross-repo semantics for conversion or receipt behavior;
   state comes from observed implementation and tests.
+
+## Local models have one route
+
+- Using a local model is a step Franco authorizes by name. A served model is reached only through an endpoint in `local_models` of `~/.claude/harness/locations.json`, at its port and route, with the model it serves; the project's own model settings name the rest.
+- Starting another model server, gateway or worker, loading a different model, or pointing a config, worker or test at any other port or model is never the answer: a divergent server splits his memory and proves nothing about his setup.
+- Any doc, config, default or code path that names another serve path is removed on sight.
