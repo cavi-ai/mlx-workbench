@@ -217,7 +217,7 @@ enum DiskLedger {
             } else if open.count > 1, model.couldFree > 0 {
                 let labels = model.copies.map { "\(versionLabel($0.item, model: model)) \(ReclaimFormat.byteCount($0.item.bytes))" }
                 found.append(DiskSuggestion(kind: .chooseVersion, modelID: model.id, name: model.name,
-                    detail: "Review \(model.copies.count) versions: " + labels.joined(separator: ", ") + ". Compare their capabilities and quality before deciding.",
+                    detail: labels.joined(separator: " · "),
                     remove: [], bytes: model.couldFree))
             }
         }

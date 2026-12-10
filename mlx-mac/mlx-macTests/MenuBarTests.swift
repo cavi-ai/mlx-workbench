@@ -66,9 +66,9 @@ final class MenuBarTests: XCTestCase {
         ]
         XCTAssertEqual(MenuBarPresentation.fleetSummary(slots: [running, starting, off], states: states), "1 of 2 endpoints running")
         XCTAssertEqual(MenuBarPresentation.fleetSummary(slots: [running], states: states), "1 of 1 endpoint running")
-        XCTAssertEqual(MenuBarPresentation.fleetSummary(slots: [off], states: states), "No always-on endpoints")
-        XCTAssertEqual(MenuBarPresentation.fleetSummary(slots: [], states: [:]), "No always-on endpoints")
-        XCTAssertEqual(MenuBarPresentation.fleetSummary(slots: [slot("", port: 4)], states: [:]), "No always-on endpoints")
+        XCTAssertEqual(MenuBarPresentation.fleetSummary(slots: [off], states: states), "No Workbench endpoints enabled")
+        XCTAssertEqual(MenuBarPresentation.fleetSummary(slots: [], states: [:]), "No Workbench endpoints enabled")
+        XCTAssertEqual(MenuBarPresentation.fleetSummary(slots: [slot("", port: 4)], states: [:]), "No Workbench endpoints enabled")
     }
 
     func testIconsFollowTheSlotState() {
@@ -96,11 +96,20 @@ final class MenuBarTests: XCTestCase {
         let snapshot = ServingInventorySnapshot.make(engine: [owned, thirdParty], hosts: [], managedReceipts: managedReceipts,
                                                       capturedAt: Date(timeIntervalSince1970: 1_000))
         let rows = ServingRows.build(slots: [slot], servers: [owned, bare], snapshot: snapshot)
-        let titles = rows.map { MenuBarPresentation.rowTitle($0) }
-        XCTAssertEqual(titles.count, 3)
-        XCTAssertEqual(titles[0], "Qwen3-8B-4bit · :8766")
-        XCTAssertEqual(titles[1], "bare · :9001")
-        XCTAssertEqual(titles[2], "ollama-model · MLX Agent · Available · unloaded")
+        XCTAssertEqual(rows.map { MenuBarPresentation.rowName($0) }, ["Qwen3-8B-4bit", "bare", "ollama-model"])
+        XCTAssertEqual(MenuBarPresentation.rowStatus(rows[2], states: [:]), "MLX Agent · :11434 · Ready on request")
+    }
+
+    func testMenuBarUsesRepoNameOrPortWhenPathEndsInDigest() {
+        let digest = String(repeating: "a", count: 40)
+        let snapshot = engineServer("/cache/models--org--vision/snapshots/" + digest,
+                                    port: 8766, pid: 10, managed: false, residency: "loaded")
+        XCTAssertEqual(MenuBarPresentation.rowName(.server(snapshot, service: nil)), "org/vision")
+        let unresolved = engineServer("/models/" + String(repeating: "b", count: 64),
+                                      port: 8767, pid: 11, managed: false, residency: "unloaded")
+        let row = ServingRow.server(unresolved, service: nil)
+        XCTAssertEqual(MenuBarPresentation.rowName(row), "Model name unavailable")
+        XCTAssertEqual(MenuBarPresentation.rowStatus(row, states: [:]), ":8767 · Ready on request")
     }
 
     func testToolbarLabelNamesLoadedCountOnlyWhenWideAndRead() {

@@ -155,15 +155,44 @@ final class ServingInventoryCoordinatorTests: XCTestCase {
         }
     }
 
+    func testDetectedProtectedListenerDoesNotReportServingFailure() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = JSONStore<ModelHost>(fileURL: root.appendingPathComponent("hosts.json"))
+        let detected = ModelHost(name: "Detected server", provider: .openAICompatible, baseURL: "http://127.0.0.1:8900")
+        let saved = ModelHost(name: "Saved server", provider: .openAICompatible, baseURL: "http://127.0.0.1:8901")
+        try store.replaceAll([saved])
+        let hosts = ModelHostsCoordinator(store: store, discoverLocal: {
+            [LocalModelHost(host: detected, processID: 42)]
+        }, readToken: { _ in nil }, fetch: { _, _ in throw HostHTTPError.httpStatus(401) })
+        let engine = server()
+        let coordinator = ServingInventoryCoordinator(managedReceipts: managedReceipts,
+            fetchEngine: { ServingEngineSnapshot(servers: [engine]) },
+            fetchHosts: { await hosts.servingSnapshot(refreshLocal: $0) }, readMemory: { _ in [:] })
+
+        await coordinator.refresh(refreshHosts: true)
+
+        XCTAssertEqual(coordinator.snapshot.services.first { $0.server != nil }?.server, engine)
+        XCTAssertNil(coordinator.snapshot.sourceErrors["host:" + detected.id.uuidString])
+        XCTAssertTrue(coordinator.snapshot.protectedDiscoveries["host:" + detected.id.uuidString]?.contains("API key") == true)
+        XCTAssertTrue(coordinator.snapshot.sourceErrors["host:" + saved.id.uuidString]?.contains("Authentication was refused") == true)
+        XCTAssertTrue(hosts.knownHosts.contains(detected))
+
+        do {
+            _ = try await coordinator.pathsForRemoval()
+            XCTFail("An unverified listener must still block model removal")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Detected server"))
+        }
+    }
+
     func testRemovalNamesUnavailableSourcesAndFailsClosed() throws {
         let host = hostInventory()
         let key = "host:" + host.host.id.uuidString
         let hosts = ServingHostSnapshot(inventories: [host], errors: [key: "Connection failed"])
         XCTAssertThrowsError(try ServingInventoryCoordinator.pathsForRemoval(
             engine: ServingEngineSnapshot(servers: []), engineError: nil, hosts: hosts, managedReceipts: managedReceipts)) { error in
-            XCTAssertTrue(error.localizedDescription.contains("Local host"))
-            XCTAssertTrue(error.localizedDescription.contains("Connection failed"))
-            XCTAssertTrue(error.localizedDescription.contains("Serving"))
+            XCTAssertEqual(error.localizedDescription, "Local host (http://127.0.0.1:11434) — Connection failed")
         }
         XCTAssertThrowsError(try ServingInventoryCoordinator.pathsForRemoval(
             engine: ServingEngineSnapshot(servers: [], errors: ["engine:receipts": "Unreadable"]),

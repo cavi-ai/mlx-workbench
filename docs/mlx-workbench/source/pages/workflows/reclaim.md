@@ -6,7 +6,7 @@
 
 **This Mac** shows free memory, free space on the first scanned volume, processor load across its cores and swap in use, read again every ten seconds. Each loaded local model follows with the memory it holds: the MLX allocator's memory in use, cache and peak when its worker reports them, else the provider's figure, else its process memory. The MLX cache is memory a worker keeps for reuse after a request. **Release cache…** on an idle load-on-request task worker reviews the release, returns those buffers to the system and reads status afterwards; the model stays loaded. Runtimes without cache control do not offer it.
 
-**Suggested removals** names what to remove, why, and the exact space each frees, identical copies first and then the largest saving:
+**Cleanup opportunities** lists verified duplicate copies first and shows the potential savings for each model. Use **Review versions…** to choose what to keep when a model has several versions.
 
 | Suggestion | Evidence |
 |---|---|

@@ -934,43 +934,28 @@ struct ServeView: View {
     }
 
     private var sourceIssuesSheet: some View {
-        VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-            HStack {
-                Text("Serving Doctor").font(WorkbenchTypography.cardTitle)
-                Spacer()
-                Button("Recheck connections") { Task { await inventory.refresh(refreshHosts: true) } }.disabled(inventory.isRefreshing)
-                Button("Done") { showsSourceIssues = false }.keyboardShortcut(.cancelAction)
+        let endpoints = servingRows.compactMap { row -> ServingDoctorSheet.Finding? in
+            guard let reason = ServingWorkspacePresentation.attentionReason(row) else { return nil }
+            return .init(id: row.id, title: ServingWorkspacePresentation.name(row, models: models), detail: reason) {
+                workspaceSelection = row.id
+                showsServerSetup = false
+                showsSourceIssues = false
             }
-            Text("Recheck connections before retrying model removal. Running services and saved sources are listed separately in Serving and Model Sources.")
-                .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
-            ScrollView {
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-                    let attentionRows = servingRows.filter { ServingWorkspacePresentation.attentionReason($0) != nil }
-                    if inventory.snapshot.sourceErrors.isEmpty && attentionRows.isEmpty { Text("No connection issues reported.") }
-                    ForEach(attentionRows) { row in
-                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                            Text(ServingWorkspacePresentation.name(row, models: models)).font(WorkbenchTypography.label)
-                            if let reason = ServingWorkspacePresentation.attentionReason(row) {
-                                Text(reason).font(WorkbenchTypography.secondary).textSelection(.enabled)
-                            }
-                            Button("Open endpoint") {
-                                workspaceSelection = row.id; showsServerSetup = false; showsSourceIssues = false
-                            }
-                        }
-                    }
-                    ForEach(inventory.snapshot.sourceErrors.keys.sorted(), id: \.self) { source in
-                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                            Text(inventory.sourceName(source)).font(WorkbenchTypography.label).textSelection(.enabled)
-                            Text(inventory.snapshot.sourceErrors[source] ?? "Unavailable").font(WorkbenchTypography.secondary).textSelection(.enabled)
-                        }
-                    }
-                }
+        }
+        func findings(_ details: [String: String]) -> [ServingDoctorSheet.Finding] {
+            details.sorted { $0.key < $1.key }.map {
+                .init(id: $0.key, title: inventory.sourceName($0.key), detail: $0.value)
             }
-            HStack {
-                Button("Model Sources") { showsSourceIssues = false; onRouteSelection(.sources) }
-                Button("Health") { showsSourceIssues = false; onRouteSelection(.health) }
-            }
-        }.padding(WorkbenchSpacing.lg).frame(minWidth: WorkbenchSize.Run.memoryPopoverWidth, idealWidth: WorkbenchSize.windowDefaultWidth / 2, minHeight: WorkbenchSize.Serving.promptMaximum * 2)
+        }
+        return ServingDoctorSheet(
+            issues: endpoints + findings(inventory.snapshot.sourceErrors),
+            detectedServers: findings(inventory.snapshot.protectedDiscoveries),
+            isRefreshing: inventory.isRefreshing,
+            recheck: { Task { await inventory.refresh(refreshHosts: true) } },
+            openSources: { showsSourceIssues = false; onRouteSelection(.sources) },
+            openHealth: { showsSourceIssues = false; onRouteSelection(.health) },
+            done: { showsSourceIssues = false }
+        )
     }
 
     private var shownPath: String? {
