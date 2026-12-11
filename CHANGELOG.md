@@ -22,6 +22,7 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 ### Fixed
 
+- Removed unused `orjson` from the optional ACE-Step backend lock.
 - An incomplete discovery cannot restart an endpoint from an affected receipt location. Serving, Monitor and the menu bar share one observation.
 - Probe cleanup verifies process identity, including when a port has been reused.
 - Login startup uses inherited model defaults. Monitor distinguishes saved and reported settings.
