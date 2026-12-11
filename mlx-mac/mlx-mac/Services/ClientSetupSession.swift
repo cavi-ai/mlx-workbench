@@ -160,7 +160,15 @@ final class ClientSetupSession: ObservableObject {
     var selected: ServerInfo? { servers.first { $0.id == selectedID } }
     /// The front door is the chosen target for any Front Door-compatible client.
     var selectedFrontDoor: WireEndpoint? { client.supportsFrontDoor && selectedID == Self.frontDoorID ? frontDoor : nil }
-    var supported: Bool { selectedFrontDoor != nil || (selected.map { !client.requiresGateway || $0.jit == true } ?? false) }
+    var supported: Bool {
+        if selectedFrontDoor != nil {
+            if client.requiresGateway && !servers.isEmpty && !servers.contains(where: { $0.jit == true }) {
+                return false
+            }
+            return true
+        }
+        return selected.map { !client.requiresGateway || $0.jit == true } ?? false
+    }
     var plan: ClientEditPlan? { wiring.plans.first { $0.clientID == client.rawValue } }
     /// Where setup writes this client's config, at its real location.
     var configPath: String? { wiring.setupClients.first { $0.clientID == client.rawValue }?.configPath }

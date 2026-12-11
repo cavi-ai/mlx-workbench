@@ -545,7 +545,7 @@ struct HealthRuntimeScopeView: View {
     @ViewBuilder private var actions: some View {
         Button("Add from Hugging Face…", action: onAddModel).buttonStyle(.bordered).disabled(intake.isBusy)
             .help(intake.isBusy ? "An intake is in progress" : "Choose a model and review its required backend before installing")
-        Button("Open Run", action: onOpenRun).buttonStyle(.bordered)
+        Button("Open Serving", action: onOpenRun).buttonStyle(.bordered)
     }
 }
 

@@ -27,6 +27,8 @@ struct LibraryRow: Identifiable, Hashable {
     /// Estimated need in bytes at the table's context; `Int64.max` when no
     /// fit is estimated. Independent of any memory reading.
     let fitSortKey: Int64
+    /// Standardized candidate paths for matching against `ServingInventoryCoordinator`.
+    let servingLookupPaths: Set<String>
 
     var isFamily: Bool { children != nil }
     var isLeaf: Bool { model != nil }
@@ -64,7 +66,10 @@ struct LibraryRow: Identifiable, Hashable {
             children: nil,
             taskType: model.item.task?.type ?? .other,
             model: model,
-            fitSortKey: LibraryTablePresentation.fitSortKey(for: model, contextTokens: contextTokens)
+            fitSortKey: LibraryTablePresentation.fitSortKey(for: model, contextTokens: contextTokens),
+            servingLookupPaths: Set(([model.item.path] + model.sourcePaths + model.outputPaths).map {
+                URL(fileURLWithPath: $0).standardizedFileURL.path
+            })
         )
     }
 
@@ -85,7 +90,8 @@ struct LibraryRow: Identifiable, Hashable {
             children: children,
             taskType: types.count == 1 ? types.first! : .other,
             model: nil,
-            fitSortKey: children.map(\.fitSortKey).min() ?? Int64.max
+            fitSortKey: children.map(\.fitSortKey).min() ?? Int64.max,
+            servingLookupPaths: []
         )
     }
 }
@@ -211,7 +217,8 @@ extension LibraryRow {
             modifiedAt: children.compactMap(\.modifiedAt).max(),
             modelPath: nil, children: children,
             taskType: taskType, model: nil,
-            fitSortKey: Int64.max
+            fitSortKey: Int64.max,
+            servingLookupPaths: []
         )
     }
 }
@@ -560,13 +567,12 @@ struct LibraryRowStatus: Equatable {
 struct LibraryReadinessCell: View {
     let row: LibraryRow
     @ObservedObject var verification: VerificationCoordinator
-    @ObservedObject var inventory: ServingInventoryCoordinator
+    let isServing: Bool
     @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
         if let readiness = row.readiness, let model = row.model {
-            let serving = !ServingInventoryPresentation.linkedServices(for: model, in: inventory.snapshot).isEmpty
-            let status = serving
+            let status = isServing
                 ? LibraryRowStatus(title: "Serving", symbol: "play.circle.fill", tone: .success)
                 : LibraryRowStatus.resolve(
                     readiness: readiness,
@@ -615,13 +621,10 @@ struct LibrarySizeCell: View {
 
     var body: some View {
         if hasBar {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: WorkbenchSpacing.xs) {
-                    bar
-                    Spacer(minLength: 0)
-                    number
-                }
-                number.frame(maxWidth: .infinity, alignment: .trailing)
+            HStack(spacing: WorkbenchSpacing.xs) {
+                bar
+                Spacer(minLength: 0)
+                number
             }
         } else {
             number.frame(maxWidth: .infinity, alignment: .trailing)
@@ -712,11 +715,8 @@ struct LibraryFitContent: View {
             if gaugeOnly && hasGauge {
                 gauge
             } else if showsGauge && hasGauge {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: WorkbenchSpacing.xs) {
-                        gauge
-                        word
-                    }
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    gauge
                     word
                 }
             } else {
@@ -729,18 +729,23 @@ struct LibraryFitContent: View {
     }
 
     private var gauge: some View {
+        let trackColor = isProminent ? WorkbenchColor.onSelection.opacity(.stroke) : WorkbenchColor.well
         let fillColor = isProminent ? WorkbenchColor.onSelection : fit.tone.color
-        return Capsule()
-            .fill(isProminent ? WorkbenchColor.onSelection.opacity(.stroke) : WorkbenchColor.well)
-            .frame(minWidth: WorkbenchSize.Library.fitGaugeMinimum, maxWidth: WorkbenchSize.Library.fitGaugeMaximum)
-            .frame(height: WorkbenchSize.Library.fitGaugeHeight)
-            .overlay(alignment: .leading) {
-                GeometryReader { proxy in
-                    Capsule()
-                        .fill(fillColor)
-                        .frame(width: proxy.size.width * (fit.fill ?? 0))
-                }
+        let fill = min(1, max(0, fit.fill ?? 0))
+        return Canvas { context, size in
+            let radius = size.height / 2
+            let trackPath = SwiftUI.Path(roundedRect: CGRect(origin: .zero, size: size), cornerSize: CGSize(width: radius, height: radius))
+            context.fill(trackPath, with: .color(trackColor))
+            if fill > 0 {
+                context.clip(to: trackPath)
+                let fillWidth = size.width * fill
+                let fillPath = SwiftUI.Path(roundedRect: CGRect(x: 0, y: 0, width: fillWidth, height: size.height),
+                                            cornerSize: CGSize(width: radius, height: radius))
+                context.fill(fillPath, with: .color(fillColor))
             }
-            .workbenchAnimation(WorkbenchMotion.standard, value: fit.animationKey)
+        }
+        .frame(minWidth: WorkbenchSize.Library.fitGaugeMinimum, maxWidth: WorkbenchSize.Library.fitGaugeMaximum)
+        .frame(height: WorkbenchSize.Library.fitGaugeHeight)
+        .workbenchAnimation(WorkbenchMotion.standard, value: fit.animationKey)
     }
 }

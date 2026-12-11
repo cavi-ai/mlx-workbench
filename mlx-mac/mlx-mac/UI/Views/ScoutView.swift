@@ -118,7 +118,9 @@ struct ScoutView: View {
                         onStop: { session.stop() },
                         onClear: { session.clear() }
                     )
-                    catalogSection
+                    if appHost.catalog.snapshot != nil || appHost.catalogRefreshUnavailableReason == nil {
+                        catalogSection
+                    }
                 }
                 .frame(maxWidth: WorkbenchSize.Discover.contentMaxWidth, alignment: .leading)
                 .frame(maxWidth: .infinity)
@@ -145,7 +147,7 @@ struct ScoutView: View {
                 .font(WorkbenchTypography.secondary)
                 .foregroundStyle(WorkbenchColor.muted)
             if let reason = appHost.catalogRefreshUnavailableReason, !appHost.isRefreshingCatalog {
-                Text(reason + " You can still browse candidates above; this separate cache does not determine which models are installed.")
+                Text(reason)
                     .font(WorkbenchTypography.secondary)
                     .foregroundStyle(WorkbenchColor.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -178,10 +180,6 @@ struct ScoutView: View {
                 Text(message)
                     .font(WorkbenchTypography.secondary)
                     .foregroundStyle(WorkbenchColor.muted)
-            } else if case .missing = appHost.catalog {
-                Text("Catalog metadata has not been fetched yet. Refresh Metadata to fetch it.")
-                    .font(WorkbenchTypography.secondary)
-                    .foregroundStyle(WorkbenchColor.muted)
             }
             if let snapshot = appHost.catalog.snapshot, !snapshot.records.isEmpty {
                 catalogResults(snapshot)
@@ -193,12 +191,13 @@ struct ScoutView: View {
     private var catalogHeader: some View {
         Text("Catalog metadata").font(WorkbenchTypography.emphasis)
         Spacer()
-        Button(appHost.isRefreshingCatalog ? "Refreshing…" : "Refresh Metadata") {
-            Task { await appHost.refreshCatalog() }
+        if appHost.catalogRefreshUnavailableReason == nil {
+            Button(appHost.isRefreshingCatalog ? "Refreshing…" : "Refresh Metadata") {
+                Task { await appHost.refreshCatalog() }
+            }
+            .buttonStyle(.bordered)
+            .help("Fetch catalog metadata from the configured provider.")
         }
-        .buttonStyle(.bordered)
-        .disabled(appHost.catalogRefreshUnavailableReason != nil)
-        .help(appHost.catalogRefreshUnavailableReason ?? "Fetch catalog metadata from the configured provider.")
     }
 
     private var header: some View {

@@ -2,7 +2,7 @@
 
 **Use** keeps conversations and model tasks in the workbench. Select a ready
 model in Library and choose **Chat** (or **Use** for a task model), or choose **Use…** beside a running
-server in Run. **New** starts another work session with a ready model.
+server in Serving. **New** starts another work session with a ready model. Wide windows keep the session history list visible beside the conversation.
 
 ## Conversations
 
@@ -21,7 +21,7 @@ has a title and turns keeps that title.
 
 If no server is available, the conversation shows the model's name and says it
 is not running. **Send** stays unavailable and the draft is kept. Choose
-**Start server…** beside the draft to review a loopback server in the chat.
+**Start & Chat** beside the draft to start a verified saved endpoint directly (or choose **Start server…** to review or select a role).
 If the model has no endpoint, it asks which
 chat role to use, listing each role that accepts the model with its port. A free role reviews a new
 server on that port; a taken role names the model it replaces and reviews moving

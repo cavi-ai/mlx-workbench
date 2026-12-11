@@ -1371,6 +1371,42 @@ final class VerificationCoordinatorTests: XCTestCase {
         XCTAssertEqual(verification.status(for: "/Models/never-seen", signature: nil), .unverified)
     }
 
+    func testIndexedReportLookupResolvesSymlinkedPathsAndNewestReport() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mlx-workbench-verify-symlink-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let realDir = root.appendingPathComponent("real-model", isDirectory: true)
+        let linkDir = root.appendingPathComponent("link-model", isDirectory: false)
+        try FileManager.default.createDirectory(at: realDir, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: linkDir, withDestinationURL: realDir)
+
+        let older = VerificationReport(
+            id: UUID(), modelPath: realDir.path, modelSignature: "sig-old", workflowRecordID: nil,
+            suiteVersion: CanarySuite.version, canaries: [], tokensPerSecond: 12,
+            timeToFirstTokenSeconds: 0.4, metricsEstimated: false,
+            startedAt: Date(timeIntervalSinceReferenceDate: 100),
+            finishedAt: Date(timeIntervalSinceReferenceDate: 110),
+            outcome: .failed(canaryIDs: ["echo"])
+        )
+        let newer = VerificationReport(
+            id: UUID(), modelPath: realDir.path, modelSignature: "sig-new", workflowRecordID: nil,
+            suiteVersion: CanarySuite.version, canaries: [], tokensPerSecond: 38,
+            timeToFirstTokenSeconds: 0.1, metricsEstimated: false,
+            startedAt: Date(timeIntervalSinceReferenceDate: 200),
+            finishedAt: Date(timeIntervalSinceReferenceDate: 210),
+            outcome: .passed
+        )
+        let store = VerificationStore(fileURL: temporaryURL("indexed-reports.json"))
+        try store.upsert(older)
+        try store.upsert(newer)
+
+        let verification = await makeVerification(store: store, responder: passingResponder)
+        XCTAssertEqual(verification.latestReport(for: linkDir.path), newer)
+        XCTAssertEqual(verification.status(for: linkDir.path, signature: "sig-new"), .verified(newer))
+        XCTAssertEqual(verification.status(for: linkDir.path, signature: "sig-old"), .stale(newer))
+        XCTAssertEqual(verification.status(for: root.appendingPathComponent("other").path, signature: "sig-new"), .unverified)
+    }
+
     // MARK: - Helpers
 
     private nonisolated static func sample(_ text: String) -> ProbeSample {

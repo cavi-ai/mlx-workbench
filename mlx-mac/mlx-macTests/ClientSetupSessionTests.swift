@@ -268,6 +268,42 @@ final class ClientSetupSessionTests: XCTestCase {
         }
     }
 
+    func testClaudeAndCodexRequireJITWhenFrontDoorRoutesOnlyEagerServers() async throws {
+        let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        let door = WireEndpoint(baseURL: "http://127.0.0.1:8939/v1", modelName: "gemma-3",
+                                apiKeySHA256: digest, models: ["gemma-3"])
+        let eagerServer = ServerInfo(repo: "org/model", runtime: "mlx_lm", port: 8766, pid: 123, state: "running", jit: false)
+        for client in [ServingClient.claude, ServingClient.codex] {
+            let home = try temporaryHome(), wiring = coordinator(home)
+            let session = ClientSetupSession(
+                wiring: wiring,
+                client: client,
+                prefersFrontDoor: true,
+                servers: { [eagerServer] },
+                frontDoor: { door },
+                detect: { _ in true }
+            )
+            await session.load()
+            XCTAssertEqual(session.selectedFrontDoor, door, client.rawValue)
+            XCTAssertFalse(session.supported, "\(client.rawValue) must reject Front Door when only eager servers run")
+        }
+
+        let jitServer = ServerInfo(repo: "org/model", runtime: "mlx_lm", port: 8767, pid: 124, state: "running", jit: true)
+        for client in [ServingClient.claude, ServingClient.codex] {
+            let home = try temporaryHome(), wiring = coordinator(home)
+            let session = ClientSetupSession(
+                wiring: wiring,
+                client: client,
+                prefersFrontDoor: true,
+                servers: { [eagerServer, jitServer] },
+                frontDoor: { door },
+                detect: { _ in true }
+            )
+            await session.load()
+            XCTAssertTrue(session.supported, "\(client.rawValue) should allow Front Door when a JIT gateway runs")
+        }
+    }
+
     func testChooseClientCancelsPriorDetectionTask() async throws {
         let home = try temporaryHome(), wiring = coordinator(home)
         let firstStarted = expectation(description: "first detect started")

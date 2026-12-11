@@ -47,6 +47,7 @@ enum DoctorCheckState: Equatable {
 struct DoctorView: View {
     let appHost: AppHost
     @Environment(\.isRouteActive) private var isRouteActive
+    @Environment(\.scenePhase) private var scenePhase
     private let onRouteSelection: (AppRoute) -> Void
 
     @State private var checkState: DoctorCheckState = .notRun
@@ -229,8 +230,14 @@ struct DoctorView: View {
                         }
                     }
                     if let checkedAt = lastCheckedAt {
-                        TimelineView(.everyMinute) { context in
-                            Text(HealthDoctor.checkedText(checkedAt, now: context.date))
+                        if isRouteActive && scenePhase == .active {
+                            TimelineView(.everyMinute) { context in
+                                Text(HealthDoctor.checkedText(checkedAt, now: context.date))
+                                    .font(WorkbenchTypography.secondary)
+                                    .foregroundStyle(WorkbenchColor.muted)
+                            }
+                        } else {
+                            Text(HealthDoctor.checkedText(checkedAt, now: .now))
                                 .font(WorkbenchTypography.secondary)
                                 .foregroundStyle(WorkbenchColor.muted)
                         }

@@ -96,7 +96,7 @@ struct LaunchAgentManager: Sendable {
         let script = URL(fileURLWithPath: plan.agentPath)
             .appendingPathComponent("scripts/mlx-agent").path
         let expected = String(decoding: try JSONEncoder().encode(plan.slot), as: UTF8.self)
-        let python = pythonExecutable(agentPath: plan.agentPath)
+        let python = try pythonExecutable(agentPath: plan.agentPath)
         let logPath = home.appendingPathComponent("Library/Logs/mlx-workbench-endpoint-\(plan.slot.port).log").path
         let plist: [String: Any] = [
             "Label": Self.label(for: plan.slot.id),
@@ -252,7 +252,12 @@ struct LaunchAgentManager: Sendable {
         return output.stdout
     }
 
-    private func pythonExecutable(agentPath: String) -> String {
-        interpreter(agentPath)?.path ?? "/usr/bin/python3"
+    private func pythonExecutable(agentPath: String) throws -> String {
+        guard let resolved = interpreter(agentPath) else {
+            throw LaunchAgentError.invalidPlan(
+                "No Python interpreter was found for the login item. Install Python 3.11+ or configure the runtime in Settings."
+            )
+        }
+        return resolved.path
     }
 }

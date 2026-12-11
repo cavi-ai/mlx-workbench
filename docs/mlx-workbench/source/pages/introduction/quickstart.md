@@ -54,5 +54,5 @@ Open **Clients** → **Connect app…**, choose your app and running model, then
 ## Next
 
 - [Compare](../workflows/compare.md) the model against another quantization on your own prompts before settling on it.
-- [Reclaim](../workflows/reclaim.md) the source weights once the converted model is verified.
-- Quit through the app menu. Endpoints keep their own Stop and Unload controls in Run and the menu bar.
+- [Disk space](../workflows/reclaim.md) the source weights once the converted model is verified.
+- Quit through the app menu. Endpoints keep their own Stop and Unload controls in Serving and the menu bar.

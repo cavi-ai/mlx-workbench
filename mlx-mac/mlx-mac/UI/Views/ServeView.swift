@@ -36,7 +36,6 @@ struct ServeView: View {
     @ObservedObject private var trainedAdapters: TrainedAdapterServingCoordinator
     @ObservedObject private var endpointTest: EndpointTestCoordinator
     @ObservedObject private var servedTasks: ServedTaskSessions
-    @ObservedObject private var useWorkspace: UseWorkspaceCoordinator
     @ObservedObject private var inventory: ServingInventoryCoordinator
     @ObservedObject private var comparison: ComparisonCoordinator
     @ObservedObject private var tailnet: TailnetSharingCoordinator
@@ -108,7 +107,6 @@ struct ServeView: View {
          onRouteSelection: @escaping (AppRoute) -> Void = { _ in }) {
         self.appHost = appHost
         _servedTasks = ObservedObject(wrappedValue: appHost.servedTasks)
-        _useWorkspace = ObservedObject(wrappedValue: appHost.useWorkspace)
         _action = State(initialValue: initialReview)
         _fleetHold = StateObject(wrappedValue: fleetHold ?? FleetOverrideHold())
         _modelWorkflow = ObservedObject(wrappedValue: appHost.modelWorkflow)
@@ -257,19 +255,8 @@ struct ServeView: View {
         .sheet(item: $splashPresetSlot) { slot in
             SplashPresetApplySheet(slot: slot, endpoint: endpoint, api: appHost.api)
         }
-        .modifier(ServeViewLifecycleModifier(
+        .modifier(ServeViewLifecycleTaskModifier(
             isRouteActive: isRouteActive,
-            selectedSplashPresetName: selectedSplashPresetName,
-            newSlotLoadOnRequest: newSlotLoadOnRequest,
-            requireAPIKey: requireAPIKey,
-            selectedModelPath: selectedModel?.item.path,
-            servers: modelWorkflow.servers,
-            serversError: modelWorkflow.serversError,
-            inferenceOptions: inferenceOptions,
-            runtime: runtime,
-            mode: mode,
-            servingProfile: modelWorkflow.servingProfile,
-            portText: portText,
             onTask: { await loadSplashPresets() },
             onRouteTask: {
                 async let discovery: Void = refreshDiscovery()
@@ -278,6 +265,34 @@ struct ServeView: View {
                 await discovery
                 await budget
             },
+            onRouteActiveChanged: { active in
+                if active { focusShownModel(); focusRequestedServer(); applyRequestedRuntime(); reopenPrompt() }
+                else { closePrompt() }
+            },
+            onAppear: {
+                if endpointPortText.isEmpty {
+                    endpointPortText = String(suggestedPort)
+                }
+            },
+            onDisappear: closePrompt
+        ))
+        .modifier(ServeViewServerSyncModifier(
+            selectedModelPath: selectedModel?.item.path,
+            servers: modelWorkflow.servers,
+            serversError: modelWorkflow.serversError,
+            onSelectedModelChanged: { selectedSplashPresetName = "" },
+            onServersChanged: { servers in trainedAdapters.receiveServers(servers, error: modelWorkflow.serversError) },
+            onServersErrorChanged: { error in trainedAdapters.receiveServers(modelWorkflow.servers, error: error) }
+        ))
+        .modifier(ServeViewFormSyncModifier(
+            selectedSplashPresetName: selectedSplashPresetName,
+            newSlotLoadOnRequest: newSlotLoadOnRequest,
+            requireAPIKey: requireAPIKey,
+            inferenceOptions: inferenceOptions,
+            runtime: runtime,
+            mode: mode,
+            servingProfile: modelWorkflow.servingProfile,
+            portText: portText,
             onSplashPresetChanged: { name in
                 if !name.isEmpty { newSlotLoadOnRequest = true; inferenceOptions.sharedPrefixCacheMiB = nil }
                 inferenceOptions = inferenceContext.normalized(inferenceOptions)
@@ -294,14 +309,6 @@ struct ServeView: View {
             onRequireAPIKeyChanged: { required in
                 if !required { inferenceOptions.sharedPrefixCacheMiB = nil }
             },
-            onSelectedModelChanged: { selectedSplashPresetName = "" },
-            onServersChanged: { servers in trainedAdapters.receiveServers(servers, error: modelWorkflow.serversError) },
-            onServersErrorChanged: { error in trainedAdapters.receiveServers(modelWorkflow.servers, error: error) },
-            onRouteActiveChanged: { active in
-                if active { focusShownModel(); focusRequestedServer(); applyRequestedRuntime(); reopenPrompt() }
-                else { closePrompt() }
-            },
-            onDisappear: closePrompt,
             onInferenceOptionsChanged: { modelWorkflow.invalidateServePreview() },
             onRuntimeChanged: {
                 inferenceOptions = inferenceContext.normalized(inferenceOptions)
@@ -320,12 +327,7 @@ struct ServeView: View {
             onServingProfileChanged: {
                 inferenceOptions = inferenceContext.normalized(inferenceOptions)
             },
-            onPortChanged: { modelWorkflow.invalidateServePreview() },
-            onAppear: {
-                if endpointPortText.isEmpty {
-                    endpointPortText = String(suggestedPort)
-                }
-            }
+            onPortChanged: { modelWorkflow.invalidateServePreview() }
         ))
     }
 
@@ -381,7 +383,9 @@ struct ServeView: View {
                     HStack {
                         Text("Review this server, then return to your session.").font(WorkbenchTypography.secondary)
                         Spacer()
-                        Button("Return to Use") { Task { await returnToUse(request) } }.disabled(!useWorkspace.canChange)
+                        ServeReturnToUseButton(useWorkspace: appHost.useWorkspace) {
+                            await returnToUse(request)
+                        }
                     }
                 }
                 if trainedAdapters.selectedJob != nil {
@@ -534,7 +538,7 @@ struct ServeView: View {
                         .multilineTextAlignment(.trailing).monospacedDigit().frame(width: 64)
                         .accessibilityLabel("Port").accessibilityIdentifier("serving-endpoint-port")
                     Button("Change…") { reviewConnectionPort(slot) }
-                        .disabled(slot.enabled || endpoint.isChanging || server?.state == "running" || Int(connectionPort) == slot.port)
+                        .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil || Int(connectionPort) == slot.port || slot.splashPresetName != nil)
                 }
                 .help(ServingInspectorPresentation.caption(.port))
                 Toggle(isOn: Binding(get: { slot.apiKeySHA256 != nil }, set: { value in
@@ -543,7 +547,7 @@ struct ServeView: View {
                     Image(systemName: slot.apiKeySHA256 != nil ? "lock.fill" : "lock.open")
                 }
                 .toggleStyle(.button)
-                .disabled(slot.enabled || endpoint.isChanging)
+                .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
                 .accessibilityLabel("Protected by Workbench key")
                 .accessibilityIdentifier("serving-require-api-key")
                 .help((slot.apiKeySHA256 != nil ? "Protected: clients need the API key. " : "Open: any local client can connect. ")
@@ -721,7 +725,7 @@ struct ServeView: View {
                                     .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
                             } else if slot.apiKeySHA256 != nil {
                                 Button("Use Workbench key…") { prepareAuthentication(slot, required: true) }
-                                    .disabled(slot.enabled || endpoint.isChanging)
+                                    .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
                                     .accessibilityIdentifier("serving-use-front-door-key")
                             }
                         }
@@ -911,22 +915,34 @@ struct ServeView: View {
     private func portReviewSheet(_ review: ServingPortReview) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             Text("Change endpoint port?").font(WorkbenchTypography.cardTitle)
-            Text("Port \(review.slot.port) → \(review.port). Update connected apps to use the new address.")
+            Text(review.slot.enabled
+                ? "Port \(review.slot.port) → \(review.port). Changing ports restarts this endpoint. Update connected apps to use the new address."
+                : "Port \(review.slot.port) → \(review.port). Update connected apps to use the new address.")
             HStack {
                 Button("Cancel") { portReview = nil }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Save port") {
+                Button(review.slot.enabled ? "Save & restart" : "Save port") {
                     Task {
-                        guard endpoint.fleet.slots.contains(review.slot), !review.slot.enabled,
+                        guard endpoint.fleet.slots.contains(review.slot),
                               endpoint.pendingStops[review.slot.id] == nil,
-                              !runningServers.contains(where: { $0.port == review.slot.port || $0.port == review.port }),
-                              !endpoint.fleet.slots.contains(where: { $0.id != review.slot.id && $0.port == review.port }) else {
-                            actionError = "Endpoint or port changed. Review the port again."; portReview = nil; return
+                              !review.slot.enabled || changes.mayStop(review.slot),
+                              !endpoint.fleet.slots.contains(where: { $0.id != review.slot.id && $0.port == review.port }),
+                              !runningServers.contains(where: { $0.port == review.port }) else {
+                            actionError = "Endpoint or port changed, or target port is in use. Review the port again."; portReview = nil; return
                         }
-                        await endpoint.updateSlot(id: review.slot.id, modelPath: review.slot.modelPath, port: review.port, role: review.slot.role)
+                        if review.slot.enabled {
+                            if !(await endpoint.changeSlotPortRestart(id: review.slot.id, to: review.port)) {
+                                actionError = endpoint.lastError
+                            }
+                        } else {
+                            if runningServers.contains(where: { $0.port == review.slot.port }) {
+                                actionError = "A server is still running on this port. Stop it or review again."; portReview = nil; return
+                            }
+                            await endpoint.updateSlot(id: review.slot.id, modelPath: review.slot.modelPath, port: review.port, role: review.slot.role)
+                        }
                         synchronizeConnectionPort(); portReview = nil
                     }
-                }.buttonStyle(.workbenchPrimary)
+                }.buttonStyle(.workbenchPrimary).disabled(endpoint.isChanging)
             }
         }.padding(WorkbenchSpacing.lg).frame(width: WorkbenchSize.MediaReuse.reviewWidth)
     }
@@ -1527,16 +1543,17 @@ struct ServeView: View {
     }
 
     private func returnToUse(_ request: UseServerReviewRequest) async {
+        let workspace = appHost.useWorkspace
         do {
-            if useWorkspace.selected?.id != request.sessionID { try await useWorkspace.select(id: request.sessionID) }
+            if workspace.selected?.id != request.sessionID { try await workspace.select(id: request.sessionID) }
             let candidates = modelWorkflow.servers.filter { server in
                 guard UseChatClient.matches(server, modelPath: request.modelPath) else { return false }
-                return useWorkspace.selected?.mode == .tasks ? (try? ServedTaskOrigin(server: server)) != nil : UseChatClient.supports(server)
+                return workspace.selected?.mode == .tasks ? (try? ServedTaskOrigin(server: server)) != nil : UseChatClient.supports(server)
             }
-            if candidates.count == 1, let current = candidates.first { try await useWorkspace.setEndpoint(current) }
+            if candidates.count == 1, let current = candidates.first { try await workspace.setEndpoint(current) }
             appHost.handoffs.finish(request, as: .returnToUse)
             onRouteSelection(.use)
-        } catch { useWorkspace.showError(error); onRouteSelection(.use) }
+        } catch { workspace.showError(error); onRouteSelection(.use) }
     }
 
     private func revealModel(_ path: String) {
@@ -1623,7 +1640,8 @@ struct ServeView: View {
             }
             Button(slot.apiKeySHA256 == nil ? "Protect with Workbench key…" : "Disable authentication…") {
                 prepareAuthentication(slot, required: slot.apiKeySHA256 == nil)
-            }.disabled(slot.enabled).help("Stop this endpoint before changing authentication.")
+            }.disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                .help("Changes to authentication on a running endpoint trigger a restart.")
             if modelWorkflow.servers.contains(where: { $0.port == slot.port && $0.runtime == "tasks" }) {
                 Button("Copy jobs URL") { ServedModelsSelection.copy("http://127.0.0.1:\(slot.port)/v1/tasks") }
             }
@@ -1955,7 +1973,7 @@ struct ServeView: View {
     private func prepareAuthentication(_ slot: EndpointSlot, required: Bool) {
         if required, endpoint.fleet.frontDoor == nil { showsKeyWizard = true; return }
         Task {
-            do { authenticationReview = try await endpoint.previewAuthentication(slot: slot, required: required) }
+            do { authenticationReview = try await endpoint.previewAuthentication(slot: slot, required: required, allowRunning: true) }
             catch { actionError = AppHost.render(error) }
         }
     }
@@ -1998,12 +2016,14 @@ struct ServeView: View {
             Text("Endpoint: 127.0.0.1:\(review.slot.port)").textSelection(.enabled)
             Text(review.keySHA256 == nil ? "Any local client will be able to use this endpoint after you start it."
                  : "Clients holding the Workbench key can use this endpoint directly or through the Workbench API. Previous keys for this endpoint stop working.")
-            Text("The endpoint stays stopped. Model files stay in place.")
+            Text(review.restartsRunningEndpoint
+                 ? "Saving restarts this endpoint on 127.0.0.1:\(review.slot.port). Model files stay in place."
+                 : "The endpoint stays stopped. Model files stay in place.")
                 .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
             HStack {
                 Button("Cancel") { authenticationReview = nil }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Save authentication") {
+                Button(review.restartsRunningEndpoint ? "Save & restart" : "Save authentication") {
                     Task {
                         if await endpoint.confirmAuthentication(review) { authenticationReview = nil }
                         actionError = endpoint.lastError
@@ -2575,36 +2595,23 @@ private struct SplashPresetApplySheet: View {
     }
 }
 
-private struct ServeViewLifecycleModifier<Runtime: Equatable, Mode: Equatable>: ViewModifier {
-    let isRouteActive: Bool
-    let selectedSplashPresetName: String
-    let newSlotLoadOnRequest: Bool
-    let requireAPIKey: Bool
-    let selectedModelPath: String?
-    let servers: [ServerInfo]
-    let serversError: String?
-    let inferenceOptions: LocalInferenceOptions
-    let runtime: Runtime
-    let mode: Mode
-    let servingProfile: ServingProfile?
-    let portText: String
+private struct ServeReturnToUseButton: View {
+    @ObservedObject var useWorkspace: UseWorkspaceCoordinator
+    let action: () async -> Void
 
+    var body: some View {
+        Button("Return to Use") { Task { await action() } }
+            .disabled(!useWorkspace.canChange)
+    }
+}
+
+private struct ServeViewLifecycleTaskModifier: ViewModifier {
+    let isRouteActive: Bool
     let onTask: () async -> Void
     let onRouteTask: () async -> Void
-    let onSplashPresetChanged: (String) -> Void
-    let onLoadOnRequestChanged: (Bool) -> Void
-    let onRequireAPIKeyChanged: (Bool) -> Void
-    let onSelectedModelChanged: () -> Void
-    let onServersChanged: ([ServerInfo]) -> Void
-    let onServersErrorChanged: (String?) -> Void
     let onRouteActiveChanged: (Bool) -> Void
-    let onDisappear: () -> Void
-    let onInferenceOptionsChanged: () -> Void
-    let onRuntimeChanged: () -> Void
-    let onModeChanged: (Mode) -> Void
-    let onServingProfileChanged: () -> Void
-    let onPortChanged: () -> Void
     let onAppear: () -> Void
+    let onDisappear: () -> Void
 
     func body(content: Content) -> some View {
         content
@@ -2613,19 +2620,56 @@ private struct ServeViewLifecycleModifier<Runtime: Equatable, Mode: Equatable>: 
                 guard isRouteActive else { return }
                 await onRouteTask()
             }
-            .onChange(of: selectedSplashPresetName) { _, name in onSplashPresetChanged(name) }
-            .onChange(of: newSlotLoadOnRequest) { _, enabled in onLoadOnRequestChanged(enabled) }
-            .onChange(of: requireAPIKey) { _, required in onRequireAPIKeyChanged(required) }
+            .onChange(of: isRouteActive) { _, active in onRouteActiveChanged(active) }
+            .onAppear(perform: onAppear)
+            .onDisappear(perform: onDisappear)
+    }
+}
+
+private struct ServeViewServerSyncModifier: ViewModifier {
+    let selectedModelPath: String?
+    let servers: [ServerInfo]
+    let serversError: String?
+    let onSelectedModelChanged: () -> Void
+    let onServersChanged: ([ServerInfo]) -> Void
+    let onServersErrorChanged: (String?) -> Void
+
+    func body(content: Content) -> some View {
+        content
             .onChange(of: selectedModelPath) { _, _ in onSelectedModelChanged() }
             .onChange(of: servers) { _, value in onServersChanged(value) }
             .onChange(of: serversError) { _, value in onServersErrorChanged(value) }
-            .onChange(of: isRouteActive) { _, active in onRouteActiveChanged(active) }
-            .onDisappear(perform: onDisappear)
+    }
+}
+
+private struct ServeViewFormSyncModifier<Runtime: Equatable, Mode: Equatable>: ViewModifier {
+    let selectedSplashPresetName: String
+    let newSlotLoadOnRequest: Bool
+    let requireAPIKey: Bool
+    let inferenceOptions: LocalInferenceOptions
+    let runtime: Runtime
+    let mode: Mode
+    let servingProfile: ServingProfile?
+    let portText: String
+
+    let onSplashPresetChanged: (String) -> Void
+    let onLoadOnRequestChanged: (Bool) -> Void
+    let onRequireAPIKeyChanged: (Bool) -> Void
+    let onInferenceOptionsChanged: () -> Void
+    let onRuntimeChanged: () -> Void
+    let onModeChanged: (Mode) -> Void
+    let onServingProfileChanged: () -> Void
+    let onPortChanged: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: selectedSplashPresetName) { _, name in onSplashPresetChanged(name) }
+            .onChange(of: newSlotLoadOnRequest) { _, enabled in onLoadOnRequestChanged(enabled) }
+            .onChange(of: requireAPIKey) { _, required in onRequireAPIKeyChanged(required) }
             .onChange(of: inferenceOptions) { _, _ in onInferenceOptionsChanged() }
             .onChange(of: runtime) { _, _ in onRuntimeChanged() }
             .onChange(of: mode) { _, value in onModeChanged(value) }
             .onChange(of: servingProfile) { _, _ in onServingProfileChanged() }
             .onChange(of: portText) { _, _ in onPortChanged() }
-            .onAppear(perform: onAppear)
     }
 }

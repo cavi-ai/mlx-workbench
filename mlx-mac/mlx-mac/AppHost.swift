@@ -27,22 +27,37 @@ class AppHost {
     private(set) var scanError: String?
     var librarySnapshot: LibrarySnapshot? {
         didSet {
+            librarySnapshotVersion &+= 1
             HFRepoID.forgetResolvedPaths()
             occupancyLibrary = (librarySnapshot?.models.map(\.item.path) ?? []).map {
                 ModelOccupancy.LibraryPath(path: $0, key: HFRepoID.Identity($0))
             }
         }
     }
+    @ObservationIgnored private var librarySnapshotVersion: UInt64 = 0
     private var occupancyLibrary: [ModelOccupancy.LibraryPath] = []
     /// The effective roots `librarySnapshot` was scanned from; nil until a scan succeeds.
     var scannedRoots: ScanRoots?
-    var catalog: CatalogState
+    var catalog: CatalogState {
+        didSet { catalogVersion &+= 1 }
+    }
+    @ObservationIgnored private var catalogVersion: UInt64 = 0
     var isRefreshingCatalog = false
     var selectedModelPath: String?
     /// Cross-tab requests, applied by their destination route while it is active.
     var handoffs = RouteHandoffs()
-    var benchmarkResults: [RecommendationBenchmarkResult] = []
-    var recommendationPreferences: RecommendationPreferences = .defaults
+    var benchmarkResults: [RecommendationBenchmarkResult] = [] {
+        didSet { benchmarkResultsVersion &+= 1 }
+    }
+    @ObservationIgnored private var benchmarkResultsVersion: UInt64 = 0
+    var recommendationPreferences: RecommendationPreferences = .defaults {
+        didSet { recommendationPreferencesVersion &+= 1 }
+    }
+    @ObservationIgnored private var recommendationPreferencesVersion: UInt64 = 0
+    @ObservationIgnored private var recommendationsCache: (key: RecommendationsCacheKey, byUseCase: [UseCase: [Recommendation]])?
+    @ObservationIgnored private(set) var recommendationComputationsByUseCase: [UseCase: Int] = [:]
+    @ObservationIgnored private(set) var recommendationComputationCount = 0
+    @ObservationIgnored private var occupancyCache: (key: OccupancyCacheKey, value: ModelOccupancy)?
     var hardwareProfile: HardwareProfile
     var lastError: String?
     var modelWorkflow: ModelWorkflowCoordinator
@@ -109,6 +124,7 @@ class AppHost {
     private var runtimeCheckGeneration = UUID()
     private var runtimeCheckTask: Task<Void, Never>?
     private let runtimeCheckQueue = DispatchQueue(label: "runtime-checks", qos: .utility)
+    @ObservationIgnored private var catalogLoadTask: Task<Void, Never>?
 
     init(
         configModule: ConfigModule = ConfigModule(),
@@ -152,10 +168,10 @@ class AppHost {
         inferenceTasks: InferenceTaskCoordinator? = nil,
         endpointTest: EndpointTestCoordinator? = nil,
         frontDoor: FrontDoorCoordinator? = nil,
-        runtimeProbe: @escaping @Sendable () -> RuntimeReport = { RuntimeChecker.report() }
+        runtimeProbe: (@Sendable () -> RuntimeReport)? = nil
     ) {
         self.configModule = configModule
-        self.runtimeProbe = runtimeProbe
+        self.runtimeProbe = runtimeProbe ?? { Self.coalescedRuntimeReport() }
         self.cli = cli
         self.managedModels = managedModels ?? ManagedModelInstallStore()
         self.catalogStore = catalogStore
@@ -183,13 +199,29 @@ class AppHost {
         self.resources = SystemResourceMonitor(
             statusProvider: { try await clock.snapshot().servers },
             memoryInterval: { clock.interval == LiveStateClock.visibleInterval ? .seconds(5) : LiveStateClock.hiddenInterval })
-        let profiles = ServingProfileCoordinator(store: JSONStore(fileURL: JSONStore<ServingProfile>.defaultFileURL("serving-profiles.json")),
-            probe: { options in ServeProbe(lifecycle: .live(api: api, runtime: "strata", strataOptions: options),
-                prober: OpenAIEndpointProber(requestTimeout: 900), readyTimeout: 900) })
+        let profiles = ServingProfileCoordinator(
+            store: JSONStore(fileURL: JSONStore<ServingProfile>.defaultFileURL("serving-profiles.json")),
+            probe: { options in
+                ServeProbe(lifecycle: .live(api: api, runtime: "strata", strataOptions: options),
+                    prober: OpenAIEndpointProber(requestTimeout: 900), readyTimeout: 900)
+            },
+            runtimeProbe: { profile in
+                ServeProbe(
+                    lifecycle: .live(api: api, runtime: profile.effectiveRuntime, strataOptions: profile.isStrata ? profile.options : nil),
+                    prober: OpenAIEndpointProber(requestTimeout: 900),
+                    readyTimeout: 900
+                )
+            }
+        )
         self.servingProfiles = profiles
         profiles.memoryPreview = { profile in
-            try await api.servePreview(repo: profile.modelPath, runtime: "strata", port: nil,
-                strataOptions: profile.options, timeout: 30)
+            try await api.servePreview(
+                repo: profile.modelPath,
+                runtime: profile.effectiveRuntime,
+                port: nil,
+                strataOptions: profile.isStrata ? profile.options : nil,
+                timeout: 30
+            )
         }
         self.modelWorkflow = ModelWorkflowCoordinator(
             api: modelWorkflowAPI ?? .live(api: api, resolveProfile: { try profiles.resolve($0) }),
@@ -224,6 +256,7 @@ class AppHost {
         self.modelHosts = hosts
         self.servingInventory = servingInventory ?? ServingInventoryCoordinator(
             managedReceipts: WorkbenchStatePaths.applicationSupport().path,
+            initialHostRefreshDelay: .seconds(20),
             fetchEngine: { try await clock.snapshot() },
             fetchHosts: { await hosts.servingSnapshot(refreshLocal: $0) },
             fetchFreshEngine: { try await clock.fresh() })
@@ -325,15 +358,30 @@ class AppHost {
         let initialNow = now()
         self.now = now
         self.libraryBuildOperation = libraryBuildOperation
-        self.catalog = Self.catalogState(
-            from: catalogStore.load(),
-            client: catalogClient,
-            now: initialNow,
-            ttl: catalogTTL
-        )
         self.scanOperation = scanOperation ?? { ggufRoots, mlxRoots, signatures, limit, compareAssets, exclusions in
             try await api.scan(ggufRoots: ggufRoots, mlxRoots: mlxRoots, signatures: signatures,
                                limit: limit, compareAssets: compareAssets, assetExcludeRoots: exclusions)
+        }
+        if FileManager.default.fileExists(atPath: catalogStore.cacheURL().path) {
+            self.catalog = catalogClient.isConfigured ? .missing : .unavailable(message: catalogClient.unavailableMessage)
+            let initialCatalogVersion = catalogVersion
+            catalogLoadTask = Task { [weak self] in
+                let result = await WorkbenchIO.perform { catalogStore.load() }
+                guard let self, self.catalogVersion == initialCatalogVersion else { return }
+                self.catalog = Self.catalogState(
+                    from: result,
+                    client: catalogClient,
+                    now: now(),
+                    ttl: catalogTTL
+                )
+            }
+        } else {
+            self.catalog = Self.catalogState(
+                from: .missing,
+                client: catalogClient,
+                now: initialNow,
+                ttl: catalogTTL
+            )
         }
         hosts.resourceUseBlocked = { [weak self] in
             guard let self else { return true }
@@ -889,7 +937,11 @@ class AppHost {
             let runtimeChanged = saved.mlxAgentPath != config.mlxAgentPath
             config = saved
             agentHealth = Self.checkAgentHealth(path: saved.mlxAgentPath, cli: cli)
-            if runtimeChanged { refreshRuntimeReport() }
+            if runtimeChanged {
+                let updatedAgentPath = saved.mlxAgentPath
+                Task { [api] in await api.setAgentPath(updatedAgentPath) }
+                refreshRuntimeReport()
+            }
             lastError = nil
             applyFeatureToggles()
             return saved
@@ -923,13 +975,14 @@ class AppHost {
         runtimeCheckTask?.cancel()
         let generation = UUID()
         runtimeCheckGeneration = generation
-        WatchCoordinator.invalidateEnvironmentProbe()
         if let checkedReport {
+            WatchCoordinator.invalidateEnvironmentProbe()
             runtimeReport = checkedReport
             isCheckingRuntime = false
             runtimeCheckTask = nil
             return nil
         }
+        WatchCoordinator.invalidateEnvironmentProbe(prewarm: false)
         isCheckingRuntime = true
         runtimeReport = .checking
         let probe = runtimeProbe
@@ -945,9 +998,170 @@ class AppHost {
             runtimeReport = checked
             isCheckingRuntime = false
             runtimeCheckTask = nil
+            if !WatchCoordinator.hasProbedEnvironmentVersion {
+                WatchCoordinator.prewarmEnvironmentProbe()
+            }
         }
         runtimeCheckTask = task
         return task
+    }
+
+    private static let runtimeConvertModules = ["torch", "transformers", "gguf", "accelerate"]
+    private static let runtimeConvertExecutables = ["mlx_lm.convert"]
+    private static let runtimeServeExecutables = ["mlx_lm.server"]
+    private static let runtimeInstallHint = "make install"
+
+    private struct CoalescedRuntimeSnapshot: Decodable {
+        let modules: [String: Bool]
+        let executables: [String: Bool]
+        let mlxLMVersion: String?
+
+        enum CodingKeys: String, CodingKey {
+            case modules, executables
+            case mlxLMVersion = "mlx_lm_version"
+        }
+    }
+
+    /// Parses the combined RuntimeChecker + mlx-lm version JSON payload into a RuntimeReport and optional version string.
+    nonisolated static func parseCoalescedRuntimeProbe(_ data: Data, python: URL?) -> (report: RuntimeReport, mlxLMVersion: String?)? {
+        guard let snapshot = try? JSONDecoder().decode(CoalescedRuntimeSnapshot.self, from: data),
+              Set(snapshot.modules.keys) == Set(runtimeConvertModules),
+              Set(snapshot.executables.keys) == Set(runtimeConvertExecutables + runtimeServeExecutables) else {
+            return nil
+        }
+        let report = buildRuntimeReport(modules: snapshot.modules, executables: snapshot.executables, failure: nil, python: python)
+        let trimmed = snapshot.mlxLMVersion?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let version = (trimmed?.isEmpty == false) ? trimmed : nil
+        return (report, version)
+    }
+
+    /// Runs one Python probe for both RuntimeChecker capabilities and the WatchCoordinator mlx-lm version.
+    private nonisolated static func coalescedRuntimeReport(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        timeout: TimeInterval = RuntimeChecker.defaultTimeout
+    ) -> RuntimeReport {
+        guard let python = WorkbenchPython.preferredExecutable() else {
+            WatchCoordinator.seedEnvironmentProbe(nil)
+            return RuntimeChecker.report()
+        }
+        var probeEnv = environment
+        probeEnv["PATH"] = python.deletingLastPathComponent().path + ":" +
+            (probeEnv["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+        let script = """
+        import importlib.metadata as md, importlib.util, json, shutil, sys
+        def present(name):
+            try: return importlib.util.find_spec(name) is not None
+            except Exception: return False
+        modules, tools = map(json.loads, sys.argv[1:])
+        try:
+            mlx_lm_version = md.version('mlx-lm')
+        except Exception:
+            mlx_lm_version = None
+        print(json.dumps({
+            'modules': {n: present(n) for n in modules},
+            'executables': {n: bool(shutil.which(n)) or present(n) for n in tools},
+            'mlx_lm_version': mlx_lm_version,
+        }))
+        """
+        var failure: String?
+        do {
+            let inputs = try [runtimeConvertModules, runtimeConvertExecutables + runtimeServeExecutables].map {
+                String(decoding: try JSONEncoder().encode($0), as: UTF8.self)
+            }
+            let output = try BoundedProcessCapture.run(
+                executable: python,
+                arguments: ["-c", script] + inputs,
+                environment: probeEnv,
+                timeout: timeout,
+                outputLimit: 16 * 1024
+            )
+            guard output.status == 0 else {
+                let detail = sanitizedRuntimeDiagnostic(output.stderr)
+                failure = detail.isEmpty
+                    ? "The selected Python could not complete runtime checks (exit \(output.status)). Review its path and installed packages."
+                    : "The selected Python could not complete runtime checks (exit \(output.status)): \(detail)"
+                return buildRuntimeReport(modules: [:], executables: [:], failure: failure, python: python)
+            }
+            if let parsed = parseCoalescedRuntimeProbe(Data(output.stdout.utf8), python: python) {
+                WatchCoordinator.seedEnvironmentProbe(parsed.mlxLMVersion)
+                return parsed.report
+            }
+            let detail = sanitizedRuntimeDiagnostic(output.stderr)
+            failure = detail.isEmpty
+                ? "The selected Python could not complete runtime checks. Review its path and installed packages."
+                : "The selected Python could not complete runtime checks: \(detail)"
+        } catch BoundedProcessCapture.Failure.timedOut, RuntimeInstaller.InstallError.timedOut {
+            failure = "Runtime check timed out. Check the selected Python interpreter before retrying."
+        } catch BoundedProcessCapture.Failure.outputTooLarge, RuntimeInstaller.InstallError.outputTooLarge {
+            failure = "Runtime check returned too much output. Check the selected Python interpreter before retrying."
+        } catch {
+            let detail = sanitizedRuntimeDiagnostic(error.localizedDescription)
+            failure = detail.isEmpty
+                ? "The selected Python could not complete runtime checks. Review its path and installed packages."
+                : "The selected Python could not complete runtime checks: \(detail)"
+        }
+        return buildRuntimeReport(modules: [:], executables: [:], failure: failure, python: python)
+    }
+
+    private nonisolated static func sanitizedRuntimeDiagnostic(_ raw: String) -> String {
+        let limit = 300
+        let collapsed = raw
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " | ")
+        guard !collapsed.isEmpty else { return "" }
+        if collapsed.count <= limit { return collapsed }
+        return "…" + String(collapsed.suffix(limit - 1))
+    }
+
+    private nonisolated static func buildRuntimeReport(
+        modules foundModules: [String: Bool],
+        executables foundExecutables: [String: Bool],
+        failure: String?,
+        python: URL?
+    ) -> RuntimeReport {
+        let modules = Dictionary(uniqueKeysWithValues: runtimeConvertModules.map { ($0, foundModules[$0] == true) })
+        let convertExecs = Dictionary(uniqueKeysWithValues: runtimeConvertExecutables.map { ($0, foundExecutables[$0] == true) })
+        let missingModules = runtimeConvertModules.filter { modules[$0] != true }
+        let missingConvertExecs = runtimeConvertExecutables.filter { convertExecs[$0] != true }
+        let convertOK = missingModules.isEmpty && missingConvertExecs.isEmpty
+        var convertParts: [String] = []
+        if !missingModules.isEmpty { convertParts.append("missing modules: \(missingModules.joined(separator: ", "))") }
+        if !missingConvertExecs.isEmpty { convertParts.append("missing on PATH: \(missingConvertExecs.joined(separator: ", "))") }
+        let convertMessage = convertOK
+            ? "Convert dependencies ready."
+            : failure ?? "\(convertParts.joined(separator: "; ")). On this Mac run `\(runtimeInstallHint)`."
+        let convert = ConvertStatus(
+            ok: convertOK,
+            modules: modules,
+            executables: convertExecs,
+            missingModules: missingModules,
+            missingExecutables: missingConvertExecs,
+            install: runtimeInstallHint,
+            message: convertMessage
+        )
+
+        let serveExecs = Dictionary(uniqueKeysWithValues: runtimeServeExecutables.map { ($0, foundExecutables[$0] == true) })
+        let missingServeExecs = runtimeServeExecutables.filter { serveExecs[$0] != true }
+        let serveOK = missingServeExecs.isEmpty
+        let serveMessage = serveOK
+            ? "Serve runtime ready."
+            : failure ?? "missing on PATH: \(missingServeExecs.joined(separator: ", ")). On this Mac run `\(runtimeInstallHint)`."
+        let serve = ServeStatus(
+            ok: serveOK,
+            executables: serveExecs,
+            missingExecutables: missingServeExecs,
+            install: runtimeInstallHint,
+            message: serveMessage
+        )
+        return RuntimeReport(
+            convert: convert,
+            serve: serve,
+            install: runtimeInstallHint,
+            ok: convert.ok && serve.ok,
+            python: python?.path
+        )
     }
 
     var catalogRefreshUnavailableReason: String? {
@@ -959,6 +1173,8 @@ class AppHost {
         guard !isRefreshingCatalog else { return }
         isRefreshingCatalog = true
         defer { isRefreshingCatalog = false }
+        await catalogLoadTask?.value
+        catalogLoadTask = nil
 
         do {
             let snapshot = try await catalogClient.refresh()
@@ -988,6 +1204,7 @@ class AppHost {
     /// Recreate the API when the agent path changes, so subcommands run from
     /// the newly selected checkout.
     func setAgentPath(_ path: String) async -> Config {
+        let previousAgentPath = config.mlxAgentPath
         var updated = config
         updated.mlxAgentPath = Self.normalizeAgentPath(path)
         do {
@@ -995,6 +1212,7 @@ class AppHost {
             config = saved
             await api.setAgentPath(saved.mlxAgentPath)
             agentHealth = Self.checkAgentHealth(path: saved.mlxAgentPath, cli: cli)
+            if saved.mlxAgentPath != previousAgentPath { refreshRuntimeReport() }
             lastError = nil
             return saved
         } catch {
@@ -1126,28 +1344,80 @@ class AppHost {
         return error.localizedDescription
     }
 
-    var recommendations: [UseCase: [Recommendation]] {
-        guard case .ready = agentHealth, runtimeReport.ok else { return [:] }
-        guard let snapshot = librarySnapshot else { return [:] }
-        return Dictionary(
-            uniqueKeysWithValues: UseCase.allCases.map { useCase in
-                (
-                    useCase,
-                    RecommendationEngine.recommend(
-                        useCase: useCase,
-                        snapshot: snapshot,
-                        catalog: catalog,
-                        benchmarkResults: benchmarkResults,
-                        preferences: recommendationPreferences,
-                        currentEnvironment: watch.currentFingerprintDescription
-                    )
-                )
-            }
+    private struct RecommendationsCacheKey: Equatable {
+        let snapshotVersion: UInt64
+        let snapshotGeneratedAt: Date?
+        let snapshotModelCount: Int
+        let catalogVersion: UInt64
+        let benchmarkVersion: UInt64
+        let benchmarkCount: Int
+        let preferencesVersion: UInt64
+        let environmentFingerprint: String?
+        let agentReady: Bool
+        let runtimeOK: Bool
+    }
+
+    private func currentRecommendationsKey(snapshot: LibrarySnapshot) -> RecommendationsCacheKey? {
+        guard case .ready = agentHealth, runtimeReport.ok else { return nil }
+        return RecommendationsCacheKey(
+            snapshotVersion: librarySnapshotVersion,
+            snapshotGeneratedAt: snapshot.generatedAt,
+            snapshotModelCount: snapshot.models.count,
+            catalogVersion: catalogVersion,
+            benchmarkVersion: benchmarkResultsVersion,
+            benchmarkCount: benchmarkResults.count,
+            preferencesVersion: recommendationPreferencesVersion,
+            environmentFingerprint: watch.currentFingerprintDescription,
+            agentReady: true,
+            runtimeOK: true
         )
     }
 
+    var recommendations: [UseCase: [Recommendation]] {
+        guard let snapshot = librarySnapshot, let key = currentRecommendationsKey(snapshot: snapshot) else {
+            return [:]
+        }
+        var byUseCase = recommendationsCache?.key == key ? recommendationsCache!.byUseCase : [:]
+        if byUseCase.count < UseCase.allCases.count {
+            let environment = key.environmentFingerprint
+            for useCase in UseCase.allCases where byUseCase[useCase] == nil {
+                recommendationComputationCount &+= 1
+                recommendationComputationsByUseCase[useCase, default: 0] &+= 1
+                byUseCase[useCase] = RecommendationEngine.recommend(
+                    useCase: useCase,
+                    snapshot: snapshot,
+                    catalog: catalog,
+                    benchmarkResults: benchmarkResults,
+                    preferences: recommendationPreferences,
+                    currentEnvironment: environment
+                )
+            }
+            recommendationsCache = (key: key, byUseCase: byUseCase)
+        }
+        return byUseCase
+    }
+
     func recommendations(for useCase: UseCase) -> [Recommendation] {
-        recommendations[useCase] ?? []
+        guard let snapshot = librarySnapshot, let key = currentRecommendationsKey(snapshot: snapshot) else {
+            return []
+        }
+        var byUseCase = recommendationsCache?.key == key ? recommendationsCache!.byUseCase : [:]
+        if let cached = byUseCase[useCase] {
+            return cached
+        }
+        recommendationComputationCount &+= 1
+        recommendationComputationsByUseCase[useCase, default: 0] &+= 1
+        let computed = RecommendationEngine.recommend(
+            useCase: useCase,
+            snapshot: snapshot,
+            catalog: catalog,
+            benchmarkResults: benchmarkResults,
+            preferences: recommendationPreferences,
+            currentEnvironment: key.environmentFingerprint
+        )
+        byUseCase[useCase] = computed
+        recommendationsCache = (key: key, byUseCase: byUseCase)
+        return computed
     }
 
     func model(for recommendation: Recommendation) -> LibraryModel? {
@@ -1248,52 +1518,111 @@ class AppHost {
         return await endpoint.unloadServer(server)
     }
 
+    private struct OccupancyCacheKey: Equatable {
+        let librarySnapshotVersion: UInt64
+        let runningServers: [String]
+        let endpointSlots: [String]
+        let preferredModels: [UseCase: String]
+        let retentionPaths: Set<String>
+        let verificationPath: String?
+        let servingProfilePath: String?
+        let modelUpdatePaths: [String]
+        let inferenceTaskPaths: Set<String>
+        let servedTaskPaths: Set<String>
+        let workSessionPaths: [String]
+        let promptTestIdentity: String?
+        let hostedComparisonPaths: [String]
+        let comparisonVariants: [String]
+        let conversionPaths: [String]
+    }
+
     /// Every model active work holds: running and endpoint servers, preferences,
     /// verification, comparisons, Library tasks and the active conversion.
     var occupancy: ModelOccupancy {
+        let runningServers = modelWorkflow.servers.filter { $0.state?.lowercased() == "running" }
+            .flatMap { [$0.repo, $0.path].compactMap { $0 } }
+            + servingInventory.snapshot.services.filter { $0.isLocal && ($0.server?.state == "running" || $0.residency == .loaded || $0.stale) }
+            .flatMap { [$0.modelID] + [$0.modelPath].compactMap { $0 } }
+        let endpointSlots = endpoint.fleet.slots.filter(\.enabled).map(\.modelPath)
+        let preferredModels = recommendationPreferences.preferredModelIDs
+        let retentionPaths = modelPurposes.protectedPaths
+        let verificationPath = verification.activeModelPath
+        let servingProfilePath = servingProfiles.activeID.flatMap { id in
+            servingProfiles.profiles.first(where: { $0.id == id })?.modelPath
+        }
+        let modelUpdatePaths = modelUpdates.protectedPaths
+        let inferenceTaskPaths = inferenceTasks.activeModelPaths
+        let servedTaskPaths = servedTasks.activeModelPaths
+        let workSessionPaths = [useWorkspace.activeServer?.path, useWorkspace.activeServer?.modelIdentity].compactMap { $0 }
+        let promptTestIdentity = endpointTest.activeServer?.modelIdentity
+        let hostedComparisonPaths = hostedComparison.activeRunID.flatMap { id in
+            hostedComparison.records.first(where: { $0.id == id })?.targets.compactMap(\.localPath)
+        } ?? []
+        let comparisonVariants = comparison.activeRunID.flatMap { id in
+            comparison.runs.first(where: { $0.id == id })?.variants
+        } ?? []
+        let conversionPaths = (modelWorkflow.workflow.state == .queued || modelWorkflow.workflow.state == .running)
+            ? [modelWorkflow.workflow.outputPath, modelWorkflow.workflow.sourcePath]
+            : []
+
+        let key = OccupancyCacheKey(
+            librarySnapshotVersion: librarySnapshotVersion,
+            runningServers: runningServers,
+            endpointSlots: endpointSlots,
+            preferredModels: preferredModels,
+            retentionPaths: retentionPaths,
+            verificationPath: verificationPath,
+            servingProfilePath: servingProfilePath,
+            modelUpdatePaths: modelUpdatePaths,
+            inferenceTaskPaths: inferenceTaskPaths,
+            servedTaskPaths: servedTaskPaths,
+            workSessionPaths: workSessionPaths,
+            promptTestIdentity: promptTestIdentity,
+            hostedComparisonPaths: hostedComparisonPaths,
+            comparisonVariants: comparisonVariants,
+            conversionPaths: conversionPaths
+        )
+        if let cached = occupancyCache, cached.key == key {
+            return cached.value
+        }
+
         var occupancy = ModelOccupancy(library: occupancyLibrary)
-        occupancy.add(modelWorkflow.servers.filter { $0.state?.lowercased() == "running" }
-            .flatMap { [$0.repo, $0.path].compactMap { $0 } }, for: .runningServer)
-        occupancy.add(servingInventory.snapshot.services.filter { $0.isLocal && ($0.server?.state == "running" || $0.residency == .loaded || $0.stale) }
-            .flatMap { [$0.modelID] + [$0.modelPath].compactMap { $0 } }, for: .runningServer)
-        occupancy.add(endpoint.fleet.slots.filter(\.enabled).map(\.modelPath), for: .endpoint)
-        occupancy.add(recommendationPreferences.preferredModelIDs.values, for: .preference)
-        occupancy.add(modelPurposes.protectedPaths, for: .retention)
-        occupancy.add([verification.activeModelPath].compactMap { $0 }, for: .verification)
-        if let id = servingProfiles.activeID, let profile = servingProfiles.profiles.first(where: { $0.id == id }) {
-            occupancy.add([profile.modelPath], for: .verification)
-        }
-        occupancy.add(modelUpdates.protectedPaths, for: .modelUpdate)
-        occupancy.add(inferenceTasks.activeModelPaths, for: .inferenceTask)
-        occupancy.add(servedTasks.activeModelPaths, for: .servedTask)
-        occupancy.add([useWorkspace.activeServer?.path, useWorkspace.activeServer?.modelIdentity].compactMap { $0 }, for: .workSession)
-        occupancy.add([endpointTest.activeServer?.modelIdentity].compactMap { $0 }, for: .promptTest)
-        if let id = hostedComparison.activeRunID, let record = hostedComparison.records.first(where: { $0.id == id }) {
-            occupancy.add(record.targets.compactMap(\.localPath), for: .hostedComparison)
-        }
-        if let id = comparison.activeRunID, let run = comparison.runs.first(where: { $0.id == id }) {
-            occupancy.add(run.variants, for: .comparison)
-        }
-        if modelWorkflow.workflow.state == .queued || modelWorkflow.workflow.state == .running {
-            occupancy.add([modelWorkflow.workflow.outputPath, modelWorkflow.workflow.sourcePath], for: .conversion)
-        }
+        occupancy.add(runningServers, for: .runningServer)
+        occupancy.add(endpointSlots, for: .endpoint)
+        occupancy.add(preferredModels.values, for: .preference)
+        occupancy.add(retentionPaths, for: .retention)
+        occupancy.add([verificationPath].compactMap { $0 }, for: .verification)
+        occupancy.add([servingProfilePath].compactMap { $0 }, for: .verification)
+        occupancy.add(modelUpdatePaths, for: .modelUpdate)
+        occupancy.add(inferenceTaskPaths, for: .inferenceTask)
+        occupancy.add(servedTaskPaths, for: .servedTask)
+        occupancy.add(workSessionPaths, for: .workSession)
+        occupancy.add([promptTestIdentity].compactMap { $0 }, for: .promptTest)
+        occupancy.add(hostedComparisonPaths, for: .hostedComparison)
+        occupancy.add(comparisonVariants, for: .comparison)
+        occupancy.add(conversionPaths, for: .conversion)
+        occupancyCache = (key: key, value: occupancy)
         return occupancy
     }
 
     /// Apply the premium feature toggles from the current config: attach or
     /// detach the quality gate, start or stop watch monitoring. Idempotent;
     /// called at app launch and after every config save.
-    func applyFeatureToggles() {
-        // Prewarm the environment fingerprint probe off the main thread;
-        // the render path (recommendations) must never spawn a process.
-        WatchCoordinator.prewarmEnvironmentProbe()
+    func applyFeatureToggles(startWatch: Bool = true) {
+        // Prewarm the environment fingerprint probe off the main thread when
+        // no coalesced runtime check is already in flight.
+        if !isCheckingRuntime {
+            WatchCoordinator.prewarmEnvironmentProbe()
+        }
         if config.verificationEnabled {
             verification.attach(to: modelWorkflow)
         } else {
             verification.detach(from: modelWorkflow)
         }
         if config.watchEnabled {
-            watch.startMonitoring()
+            if startWatch {
+                watch.startMonitoring()
+            }
         } else {
             watch.stopMonitoring()
         }
@@ -1312,15 +1641,22 @@ class AppHost {
         guard !liveServicesStarted else { return nil }
         liveServicesStarted = true
         if isCheckingRuntime { refreshRuntimeReport() }
-        applyFeatureToggles()
+        applyFeatureToggles(startWatch: false)
         startConversionMonitoring()
-        let startup = Task {
-            await comparison.waitForHistory()
-            if comparison.hasLoadedHistory { await endpoint.startMonitoring(on: liveClock) }
+        let startup = Task { [weak self] in
+            guard let self else { return }
+            await self.comparison.waitForHistory()
+            await self.endpoint.startMonitoring(on: self.liveClock)
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            if self.config.watchEnabled {
+                self.watch.startMonitoring()
+            }
+            self.inferenceTasks.beginActiveTaskRecovery()
+            await self.useWorkspace.load()
+            await self.servedTasks.refreshHistories()
+            await self.refreshDiscoveredRoots()
         }
-        inferenceTasks.beginActiveTaskRecovery()
-        Task { await useWorkspace.load() }
-        Task { await servedTasks.refreshHistories() }
         resources.startMonitoring()
         liveClock.addConsumer { [servingInventory, liveClock] in
             await servingInventory.refreshForTick(elapsed: liveClock.interval)
@@ -1331,7 +1667,6 @@ class AppHost {
             Task { @MainActor in liveClock.visibilityChanged(); resources.wake() }
         }
         liveClock.start()
-        Task { await self.refreshDiscoveredRoots() }
         requestRescan()
         return startup
     }
@@ -1375,20 +1710,65 @@ class AppHost {
     /// Provenance timeline for one model, assembled read-only from the
     /// stores the app already keeps (premium spec 07).
     func lineage(for path: String) -> ModelLineage {
-        let canonicalPath = Quarantine.resolve(path)
-        let item = librarySnapshot?.models.first(where: {
-            Quarantine.resolve($0.item.path) == canonicalPath
-                || $0.outputPaths.contains(where: { Quarantine.resolve($0) == canonicalPath })
-        })?.item
-        return LineageIndexer.assemble(
-            modelPath: path,
-            item: item,
+        Self.assembleLineage(
+            path: path,
+            models: librarySnapshot?.models ?? [],
             workflows: modelWorkflow.history,
             reports: verification.reports,
             runs: comparison.runs,
             lastUsedByPath: usage.lastUsedByPath,
             transactions: wiring.transactions,
-            quarantineRecords: Quarantine.ledger(quarantineDir: config.quarantineDir)
+            quarantineDir: config.quarantineDir
+        )
+    }
+
+    /// Reads the quarantine ledger and assembles model lineage off the main actor.
+    func lineageAsync(for path: String) async -> ModelLineage {
+        let models = librarySnapshot?.models ?? []
+        let workflows = modelWorkflow.history
+        let reports = verification.reports
+        let runs = comparison.runs
+        let lastUsedByPath = usage.lastUsedByPath
+        let transactions = wiring.transactions
+        let quarantineDir = config.quarantineDir
+        return await WorkbenchIO.perform {
+            Self.assembleLineage(
+                path: path,
+                models: models,
+                workflows: workflows,
+                reports: reports,
+                runs: runs,
+                lastUsedByPath: lastUsedByPath,
+                transactions: transactions,
+                quarantineDir: quarantineDir
+            )
+        }
+    }
+
+    private nonisolated static func assembleLineage(
+        path: String,
+        models: [LibraryModel],
+        workflows: [ConversionWorkflow],
+        reports: [VerificationReport],
+        runs: [ComparisonRun],
+        lastUsedByPath: [String: Date],
+        transactions: [WiringTransaction],
+        quarantineDir: String
+    ) -> ModelLineage {
+        let canonicalPath = HFRepoID.serveIdentity(for: path)
+        let item = models.first(where: {
+            HFRepoID.serveIdentity(for: $0.item.path) == canonicalPath
+                || $0.outputPaths.contains(where: { HFRepoID.serveIdentity(for: $0) == canonicalPath })
+        })?.item
+        return LineageIndexer.assemble(
+            modelPath: path,
+            item: item,
+            workflows: workflows,
+            reports: reports,
+            runs: runs,
+            lastUsedByPath: lastUsedByPath,
+            transactions: transactions,
+            quarantineRecords: Quarantine.ledger(quarantineDir: quarantineDir)
         )
     }
 }

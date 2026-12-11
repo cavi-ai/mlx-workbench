@@ -127,13 +127,19 @@ final class AgentWorkerTests: XCTestCase {
         XCTAssertEqual(first["calls"] as? Int, 1)
         XCTAssertEqual(second["calls"] as? Int, 2)
         XCTAssertEqual(second["argv"] as? [String], ["serve", "status", "--json"])
-        let workerPID = try XCTUnwrap(worker.processIdentifier)
+        let workerPID = try XCTUnwrap(worker.processIdentifier(for: .status))
         XCTAssertEqual(first["pid"] as? Int, Int(workerPID))
         XCTAssertEqual(second["pid"] as? Int, Int(workerPID))
 
+        let start = try cli.run(agentPath: root.path, argv: ["serve", "start"])
+        XCTAssertNil(start["calls"])
+        XCTAssertNotEqual(start["pid"] as? Int, Int(workerPID))
+
         let scan = try cli.run(agentPath: root.path, argv: ["convert", "scan"])
-        XCTAssertNil(scan["calls"])
-        XCTAssertNotEqual(scan["pid"] as? Int, Int(workerPID))
+        XCTAssertEqual(scan["calls"] as? Int, 1)
+        let generalPID = try XCTUnwrap(worker.processIdentifier(for: .general))
+        XCTAssertEqual(scan["pid"] as? Int, Int(generalPID))
+        XCTAssertNotEqual(generalPID, workerPID)
     }
 
     func testAnExitedWorkerIsReplacedOnTheNextStatusCall() throws {
@@ -159,40 +165,125 @@ final class AgentWorkerTests: XCTestCase {
 
     func testHandlesReadOnlyCommandsAndRejectsMutatingFlags() throws {
         XCTAssertTrue(AgentWorker.handles(["serve", "status"]))
+        XCTAssertTrue(AgentWorker.handles(["convert", "status"]))
+        XCTAssertTrue(AgentWorker.handles(["convert", "status", "--receipts-dir", "/tmp/r"]))
+        XCTAssertTrue(AgentWorker.handles(["task", "list"]))
+        XCTAssertTrue(AgentWorker.handles(["task", "list", "--active", "--limit", "100"]))
         XCTAssertTrue(AgentWorker.handles(["serve", "discover"]))
         XCTAssertTrue(AgentWorker.handles(["serve", "discover", "--receipts-dir", "/tmp/r"]))
         XCTAssertTrue(AgentWorker.handles(["serve", "duplication-policy"]))
         XCTAssertTrue(AgentWorker.handles(["serve", "duplication-policy", "--json"]))
-        XCTAssertTrue(AgentWorker.handles(["convert", "status"]))
-        XCTAssertTrue(AgentWorker.handles(["convert", "status", "--receipts-dir", "/tmp/r"]))
+        XCTAssertTrue(AgentWorker.handles(["convert", "scan"]))
+        XCTAssertTrue(AgentWorker.handles(["convert", "scan", "--mlx-root", "/models"]))
+        XCTAssertTrue(AgentWorker.handles(["doctor"]))
+        XCTAssertTrue(AgentWorker.handles(["doctor", "models", "--project", "/tmp/r"]))
+        XCTAssertTrue(AgentWorker.handles(["intake", "inspect"]))
+        XCTAssertTrue(AgentWorker.handles(["intake", "inspect", "--json"]))
+
+        XCTAssertEqual(AgentWorker.lane(for: ["serve", "status"]), .status)
+        XCTAssertEqual(AgentWorker.lane(for: ["convert", "status"]), .status)
+        XCTAssertEqual(AgentWorker.lane(for: ["task", "list", "--limit", "20"]), .status)
+        XCTAssertEqual(AgentWorker.lane(for: ["serve", "discover"]), .general)
+        XCTAssertEqual(AgentWorker.lane(for: ["serve", "duplication-policy"]), .general)
+        XCTAssertEqual(AgentWorker.lane(for: ["convert", "scan"]), .general)
+        XCTAssertEqual(AgentWorker.lane(for: ["doctor", "models"]), .general)
+        XCTAssertEqual(AgentWorker.lane(for: ["intake", "inspect"]), .general)
 
         XCTAssertFalse(AgentWorker.handles(["serve", "duplication-policy", "--confirm"]))
         XCTAssertFalse(AgentWorker.handles(["serve", "duplication-policy", "--clear"]))
         XCTAssertFalse(AgentWorker.handles(["serve", "duplication-policy", "--allow-model", "/models/a"]))
         XCTAssertFalse(AgentWorker.handles(["serve", "duplication-policy", "--allow-model=/models/a"]))
+        XCTAssertFalse(AgentWorker.handles(["doctor", "models", "--prune"]))
+        XCTAssertFalse(AgentWorker.handles(["doctor", "--confirm"]))
+        XCTAssertFalse(AgentWorker.handles(["convert", "scan", "--write"]))
+        XCTAssertFalse(AgentWorker.handles(["intake", "inspect", "--write=/tmp/out"]))
         XCTAssertFalse(AgentWorker.handles(["serve", "start"]))
         XCTAssertFalse(AgentWorker.handles(["serve", "stop"]))
-        XCTAssertFalse(AgentWorker.handles(["convert", "scan"]))
         XCTAssertFalse(AgentWorker.handles([]))
         XCTAssertFalse(AgentWorker.handles(["serve"]))
 
         let cli = CLIProcess(worker: worker)
         let status = try cli.run(agentPath: root.path, argv: ["serve", "status"])
-        let workerPID = try XCTUnwrap(worker.processIdentifier)
-        let discover = try cli.run(agentPath: root.path, argv: ["serve", "discover"])
-        let policy = try cli.run(agentPath: root.path, argv: ["serve", "duplication-policy"])
+        let statusPID = try XCTUnwrap(worker.processIdentifier(for: .status))
         let convertStatus = try cli.run(agentPath: root.path, argv: ["convert", "status"])
+        let taskList = try cli.run(agentPath: root.path, argv: ["task", "list", "--limit", "20"])
         XCTAssertEqual(status["calls"] as? Int, 1)
-        XCTAssertEqual(discover["calls"] as? Int, 2)
-        XCTAssertEqual(policy["calls"] as? Int, 3)
-        XCTAssertEqual(convertStatus["calls"] as? Int, 4)
-        XCTAssertEqual(discover["pid"] as? Int, Int(workerPID))
-        XCTAssertEqual(policy["pid"] as? Int, Int(workerPID))
-        XCTAssertEqual(convertStatus["pid"] as? Int, Int(workerPID))
+        XCTAssertEqual(convertStatus["calls"] as? Int, 2)
+        XCTAssertEqual(taskList["calls"] as? Int, 3)
+        XCTAssertEqual(convertStatus["pid"] as? Int, Int(statusPID))
+        XCTAssertEqual(taskList["pid"] as? Int, Int(statusPID))
+
+        let discover = try cli.run(agentPath: root.path, argv: ["serve", "discover"])
+        let generalPID = try XCTUnwrap(worker.processIdentifier(for: .general))
+        XCTAssertNotEqual(generalPID, statusPID)
+        let policy = try cli.run(agentPath: root.path, argv: ["serve", "duplication-policy"])
+        let scan = try cli.run(agentPath: root.path, argv: ["convert", "scan"])
+        let doctor = try cli.run(agentPath: root.path, argv: ["doctor", "models"])
+        let inspect = try cli.run(agentPath: root.path, argv: ["intake", "inspect"])
+        XCTAssertEqual(discover["calls"] as? Int, 1)
+        XCTAssertEqual(policy["calls"] as? Int, 2)
+        XCTAssertEqual(scan["calls"] as? Int, 3)
+        XCTAssertEqual(doctor["calls"] as? Int, 4)
+        XCTAssertEqual(inspect["calls"] as? Int, 5)
+        XCTAssertEqual(discover["pid"] as? Int, Int(generalPID))
+        XCTAssertEqual(policy["pid"] as? Int, Int(generalPID))
+        XCTAssertEqual(scan["pid"] as? Int, Int(generalPID))
+        XCTAssertEqual(doctor["pid"] as? Int, Int(generalPID))
+        XCTAssertEqual(inspect["pid"] as? Int, Int(generalPID))
 
         let confirm = try cli.run(agentPath: root.path, argv: ["serve", "duplication-policy", "--confirm"])
         XCTAssertNil(confirm["calls"], "mutating duplication-policy must bypass the worker")
-        XCTAssertNotEqual(confirm["pid"] as? Int, Int(workerPID))
+        XCTAssertNotEqual(confirm["pid"] as? Int, Int(statusPID))
+        XCTAssertNotEqual(confirm["pid"] as? Int, Int(generalPID))
+
+        let prune = try cli.run(agentPath: root.path, argv: ["doctor", "models", "--prune"])
+        XCTAssertNil(prune["calls"], "mutating doctor --prune must bypass the worker")
+    }
+
+    func testSlowScanLaneDoesNotBlockFastStatusLaneAndStopTerminatesBothWorkers() async throws {
+        let scanStarted = root.appendingPathComponent("scan-started")
+        let scanRelease = root.appendingPathComponent("scan-release")
+        try Data("""
+        import json, os, time
+        from pathlib import Path
+        calls = 0
+        def main(argv):
+            global calls
+            calls += 1
+            if argv[:2] == ["convert", "scan"]:
+                Path(\(String(reflecting: scanStarted.path))).touch()
+                deadline = time.monotonic() + 10
+                while not Path(\(String(reflecting: scanRelease.path))).exists():
+                    if time.monotonic() > deadline:
+                        raise TimeoutError("release marker never appeared")
+                    time.sleep(0.01)
+            print(json.dumps({"status": "ok", "data": {"pid": os.getpid(), "calls": calls, "argv": argv}}))
+            return 0
+        """.utf8).write(to: root.appendingPathComponent("src/mlx_agent/cli.py"))
+
+        let cli = CLIProcess(worker: worker), path = root.path
+        let scanTask = Task {
+            await WorkbenchIO.perform { Result { try cli.run(agentPath: path, argv: ["convert", "scan"], timeout: 10) } }
+        }
+        try await waitForMarker(scanStarted)
+
+        let status = try cli.run(agentPath: path, argv: ["serve", "status"], timeout: 2)
+        let convertStatus = try cli.run(agentPath: path, argv: ["convert", "status"], timeout: 2)
+        XCTAssertEqual(status["calls"] as? Int, 1)
+        XCTAssertEqual(convertStatus["calls"] as? Int, 2)
+        let statusPID = try XCTUnwrap(worker.processIdentifier(for: .status))
+        let generalPID = try XCTUnwrap(worker.processIdentifier(for: .general))
+        XCTAssertNotEqual(statusPID, generalPID)
+
+        try Data().write(to: scanRelease)
+        let scanResult = try await scanTask.value.get()
+        XCTAssertEqual(scanResult["calls"] as? Int, 1)
+        XCTAssertEqual(scanResult["pid"] as? Int, Int(generalPID))
+
+        worker.stop()
+        XCTAssertNil(worker.processIdentifier(for: .status))
+        XCTAssertNil(worker.processIdentifier(for: .general))
+        XCTAssertNil(worker.processIdentifier)
     }
 
     func testStartupFailureUsesExponentialBackoffAndRecoversAfterTTL() throws {
@@ -274,5 +365,89 @@ final class AgentWorkerTests: XCTestCase {
         XCTAssertEqual(first["calls"] as? Int, 1)
         XCTAssertEqual(second["calls"] as? Int, 2)
         XCTAssertEqual(first["pid"] as? Int, second["pid"] as? Int)
+    }
+
+    func testWorkerExceptionSurfacesTracebackInErrorDiagnostics() throws {
+        try Data("""
+        def helper_crash():
+            raise RuntimeError("boom api_key=sk-worker-secret")
+        def main(argv):
+            helper_crash()
+        """.utf8).write(to: root.appendingPathComponent("src/mlx_agent/cli.py"))
+
+        let cli = CLIProcess(worker: worker)
+        XCTAssertThrowsError(try cli.run(agentPath: root.path, argv: ["serve", "status"], timeout: 5)) { error in
+            guard case let BridgeError.remote(code, message, _) = error else {
+                return XCTFail("Expected BridgeError.remote, got \(error)")
+            }
+            XCTAssertEqual(code, "skill_output_unreadable")
+            XCTAssertTrue(message.contains("Traceback (most recent call last)"), "Expected traceback, got: \(message)")
+            XCTAssertTrue(message.contains("helper_crash"), "Expected frame name, got: \(message)")
+            XCTAssertTrue(message.contains("RuntimeError:"), "Expected exception type, got: \(message)")
+            XCTAssertFalse(message.contains("sk-worker-secret"))
+            XCTAssertFalse(message.contains("The agent did not return JSON."))
+        }
+    }
+
+    func testWorkerRecyclesProcessWhenCliPyChanges() throws {
+        let cli = CLIProcess(worker: worker)
+        let first = try cli.run(agentPath: root.path, argv: ["serve", "status"])
+        let firstPID = try XCTUnwrap(worker.processIdentifier)
+        XCTAssertEqual(first["calls"] as? Int, 1)
+
+        try Data("""
+        import json, os
+        calls = 0
+        def main(argv):
+            global calls
+            calls += 1
+            print(json.dumps({"status": "ok", "data": {"pid": os.getpid(), "calls": calls, "generation": "v2"}}))
+            return 0
+        """.utf8).write(to: root.appendingPathComponent("src/mlx_agent/cli.py"))
+
+        let second = try cli.run(agentPath: root.path, argv: ["serve", "status"])
+        let secondPID = try XCTUnwrap(worker.processIdentifier)
+        XCTAssertEqual(second["generation"] as? String, "v2")
+        XCTAssertEqual(second["calls"] as? Int, 1)
+        XCTAssertNotEqual(secondPID, firstPID)
+        XCTAssertNotEqual(second["pid"] as? Int, Int(firstPID))
+    }
+
+    func testWorkerNonZeroExitAfterStartupJSONFailsWithStderr() throws {
+        try Data("""
+        import json, sys
+        def main(argv):
+            print(json.dumps({"status": "ok", "data": {"partial": True}}), flush=True)
+            sys.stderr.write("worker crashed after startup\\n")
+            return 2
+        """.utf8).write(to: root.appendingPathComponent("src/mlx_agent/cli.py"))
+
+        let cli = CLIProcess(worker: worker)
+        XCTAssertThrowsError(try cli.run(agentPath: root.path, argv: ["serve", "status"], timeout: 5)) { error in
+            guard case let BridgeError.remote(code, message, _) = error else {
+                return XCTFail("Expected BridgeError.remote, got \(error)")
+            }
+            XCTAssertEqual(code, "skill_failed")
+            XCTAssertTrue(message.contains("worker crashed after startup"), "Expected stderr in message, got: \(message)")
+        }
+    }
+
+    func testWorkerPreservesStructuredErrorEnvelopeOnNonZeroExit() throws {
+        try Data("""
+        import json
+        def main(argv):
+            print(json.dumps({"status": "error", "error": {"code": "custom_worker_error", "message": "Denied", "remediation": "Fix it"}}))
+            return 2
+        """.utf8).write(to: root.appendingPathComponent("src/mlx_agent/cli.py"))
+
+        let cli = CLIProcess(worker: worker)
+        XCTAssertThrowsError(try cli.run(agentPath: root.path, argv: ["serve", "status"], timeout: 5)) { error in
+            guard case let BridgeError.remote(code, message, remediation) = error else {
+                return XCTFail("Expected BridgeError.remote, got \(error)")
+            }
+            XCTAssertEqual(code, "custom_worker_error")
+            XCTAssertEqual(message, "Denied")
+            XCTAssertEqual(remediation, "Fix it")
+        }
     }
 }

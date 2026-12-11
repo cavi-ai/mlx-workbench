@@ -80,7 +80,7 @@ final class RuntimeInstallerTests: XCTestCase {
         let root = try directory(), pidFile = root.appendingPathComponent("pid")
         let result = await WorkbenchIO.perform { Result {
             try BoundedProcessCapture.run(executable: URL(fileURLWithPath: "/bin/sh"),
-                arguments: ["-c", "sleep 30 & child=$!; echo $child > \"$1\"; wait", "capture", pidFile.path], timeout: 0.3)
+                arguments: ["-c", "sleep 30 & child=$!; echo $child > \"$1\"; wait", "capture", pidFile.path], timeout: 1.0)
         } }
         guard case .failure(BoundedProcessCapture.Failure.timedOut) = result else { return XCTFail("Expected bounded timeout: \(result)") }
         let pid = try XCTUnwrap(Int32(String(contentsOf: pidFile).trimmingCharacters(in: .whitespacesAndNewlines)))

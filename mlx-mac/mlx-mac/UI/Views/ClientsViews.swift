@@ -265,7 +265,7 @@ private struct ClientsNoServerView: View {
                 Text("No running server")
                     .font(WorkbenchTypography.cardTitle)
             }
-            Button("Open Run", action: onOpenRun)
+            Button("Open Serving", action: onOpenRun)
                 .buttonStyle(.borderless)
                 .padding(.leading, WorkbenchSize.Clients.rowSymbol + WorkbenchSize.Clients.rowSymbolGap)
         }

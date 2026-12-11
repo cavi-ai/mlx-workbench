@@ -136,6 +136,105 @@ final class LineageIndexerTests: XCTestCase {
         XCTAssertEqual(decoded.events.count, lineage.events.count)
     }
 
+    func testQuarantineLedgerCacheHitsWhenUnmodifiedAndInvalidatesOnMoveTrashAndExternalWrite() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mlx-workbench-ledger-cache-\(UUID().uuidString)", isDirectory: true)
+        let quarantine = root.appendingPathComponent("quarantine", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: quarantine, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let first = root.appendingPathComponent("a.gguf")
+        let second = root.appendingPathComponent("b.gguf")
+        try Data("a".utf8).write(to: first)
+        try Data("b".utf8).write(to: second)
+
+        let movedFirst = try Quarantine.move(target: first.path, roots: [root.path], quarantineDir: quarantine.path, now: now)
+        let readsBefore = Quarantine.currentLedgerDiskReadCount()
+        let loaded = Quarantine.ledger(quarantineDir: quarantine.path)
+        XCTAssertEqual(loaded, [movedFirst])
+        XCTAssertEqual(Quarantine.currentLedgerDiskReadCount(), readsBefore + 1)
+
+        // Repeat unmodified reads (even with different limits) must use the cache.
+        XCTAssertEqual(Quarantine.ledger(quarantineDir: quarantine.path), [movedFirst])
+        XCTAssertEqual(Quarantine.ledger(quarantineDir: quarantine.path, limit: 10), [movedFirst])
+        XCTAssertEqual(Quarantine.currentLedgerDiskReadCount(), readsBefore + 1)
+
+        // Mutating through Quarantine.move invalidates the cache immediately.
+        let movedSecond = try Quarantine.move(target: second.path, roots: [root.path], quarantineDir: quarantine.path, now: now.addingTimeInterval(5))
+        let afterSecondMove = Quarantine.ledger(quarantineDir: quarantine.path)
+        XCTAssertEqual(afterSecondMove, [movedSecond, movedFirst])
+        XCTAssertEqual(Quarantine.currentLedgerDiskReadCount(), readsBefore + 2)
+
+        // Mutating through Quarantine.trash invalidates the cache immediately.
+        let snapshot = try Quarantine.trashSnapshot(movedFirst, quarantineDir: quarantine.path)
+        let trashed = try Quarantine.trash(movedFirst, quarantineDir: quarantine.path, expected: snapshot, now: now.addingTimeInterval(10)) { url in
+            try FileManager.default.removeItem(at: url)
+        }
+        XCTAssertNil(trashed.ledgerWarning)
+        let afterTrash = Quarantine.ledger(quarantineDir: quarantine.path)
+        XCTAssertEqual(Quarantine.currentLedgerDiskReadCount(), readsBefore + 3)
+        XCTAssertNotNil(afterTrash.last?.deletedAt)
+
+        // Replacing the ledger file on disk invalidates the stat stamp.
+        let ledgerURL = quarantine.appendingPathComponent(Quarantine.ledgerName)
+        let external = QuarantineRecord(movedAt: ISO8601DateFormatter().string(from: now.addingTimeInterval(20)),
+                                        from: "/Models/ext.gguf", to: "/q/ext.gguf", bytes: 42)
+        let encoded = try JSONEncoder().encode(external)
+        var rewritten = Data()
+        rewritten.append(encoded)
+        rewritten.append(0x0A)
+        try rewritten.write(to: ledgerURL, options: .atomic)
+
+        let afterExternal = Quarantine.ledger(quarantineDir: quarantine.path)
+        XCTAssertEqual(afterExternal, [external])
+        XCTAssertEqual(Quarantine.currentLedgerDiskReadCount(), readsBefore + 4)
+
+        // Replacing the ledger with a symlink must still be refused and clear cached entries.
+        try FileManager.default.removeItem(at: ledgerURL)
+        let outside = root.appendingPathComponent("outside.jsonl")
+        try rewritten.write(to: outside)
+        try FileManager.default.createSymbolicLink(at: ledgerURL, withDestinationURL: outside)
+        XCTAssertEqual(Quarantine.ledger(quarantineDir: quarantine.path), [])
+    }
+
+    @MainActor
+    func testAppHostLineageAsyncMatchesSyncLineageOffMainActor() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mlx-workbench-lineage-async-\(UUID().uuidString)", isDirectory: true)
+        let modelsDir = root.appendingPathComponent("models", isDirectory: true)
+        let quarantineDir = root.appendingPathComponent("quarantine", isDirectory: true)
+        try FileManager.default.createDirectory(at: modelsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: quarantineDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let gguf = modelsDir.appendingPathComponent("q4.gguf")
+        try Data("weights".utf8).write(to: gguf)
+        let moved = try Quarantine.move(target: gguf.path, roots: [modelsDir.path], quarantineDir: quarantineDir.path, now: now)
+
+        var config = Config.defaults(ggufRoots: [modelsDir.path])
+        config.quarantineDir = quarantineDir.path
+        let host = AppHost(
+            config: config,
+            discoveredRoots: [],
+            vendorAgentPath: "/tmp/vendor/mlx-agent",
+            configPath: root.appendingPathComponent("config.json").path,
+            agentHealth: .notConfigured,
+            runtimeReport: RuntimeReport(
+                convert: ConvertStatus(ok: true, modules: [:], executables: [:], missingModules: [], missingExecutables: [], install: "", message: ""),
+                serve: ServeStatus(ok: true, executables: [:], missingExecutables: [], install: "", message: ""),
+                install: "",
+                ok: true
+            ),
+            hardwareProfile: HardwareProfile(chip: "Apple M4", model: "Mac16,7", memoryBytes: 16_000, macOSVersion: "15.0")
+        )
+        let syncLineage = host.lineage(for: moved.from)
+        let asyncLineage = await host.lineageAsync(for: moved.from)
+
+        XCTAssertEqual(syncLineage, asyncLineage)
+        XCTAssertEqual(asyncLineage.events.first?.kind, .quarantined)
+    }
+
     // MARK: - Helpers
 
     private func makeItem(path: String, signature: String?, modifiedDaysAgo: Int) -> ModelItem {

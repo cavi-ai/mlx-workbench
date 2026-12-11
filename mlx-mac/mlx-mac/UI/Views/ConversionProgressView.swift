@@ -128,6 +128,8 @@ struct ProgressRing: View {
 struct ConversionProgressCard: View {
     let snapshot: ConversionProgressSnapshot
     let startedAt: Date?
+    @Environment(\.isRouteActive) private var isRouteActive
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         HStack(alignment: .center, spacing: WorkbenchSpacing.md) {
@@ -142,16 +144,24 @@ struct ConversionProgressCard: View {
                         .foregroundStyle(WorkbenchColor.muted)
                 }
                 if let startedAt {
-                    TimelineView(.periodic(from: startedAt, by: 1)) { context in
-                        Text("Elapsed \(ConversionProgressReader.elapsedText(seconds: max(0, Int(context.date.timeIntervalSince(startedAt)))))")
-                            .font(WorkbenchTypography.secondary)
-                            .foregroundStyle(WorkbenchColor.muted)
-                            .monospacedDigit()
+                    if isRouteActive && scenePhase == .active {
+                        TimelineView(.periodic(from: startedAt, by: 1)) { context in
+                            elapsedText(startedAt: startedAt, now: context.date)
+                        }
+                    } else {
+                        elapsedText(startedAt: startedAt, now: .now)
                     }
                 }
             }
             Spacer(minLength: 0)
         }
+    }
+
+    private func elapsedText(startedAt: Date, now: Date) -> some View {
+        Text("Elapsed \(ConversionProgressReader.elapsedText(seconds: max(0, Int(now.timeIntervalSince(startedAt)))))")
+            .font(WorkbenchTypography.secondary)
+            .foregroundStyle(WorkbenchColor.muted)
+            .monospacedDigit()
     }
 }
 

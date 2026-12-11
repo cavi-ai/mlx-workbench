@@ -272,6 +272,24 @@ final class LaunchAgentManagerTests: XCTestCase {
         XCTAssertNil(LoginFleetInstall.refusal(verdict: nil, overridden: false))
     }
 
+    func testPlistPreviewUsesWorkbenchPythonDefaultAndRejectsMissingInterpreter() throws {
+        let home = try makeHome()
+        let defaultManager = LaunchAgentManager(home: home, run: recordingRunner().run, uid: 501)
+        let preview = try defaultManager.plistPreview(plan: plan())
+        let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(preview.utf8), format: nil) as? [String: Any])
+        let arguments = try XCTUnwrap(plist["ProgramArguments"] as? [String])
+        let expectedPython = try XCTUnwrap(WorkbenchPython.preferredExecutable(repoRoot: WorkbenchPython.repoRoot(agentPath: plan().agentPath))).path
+        XCTAssertEqual(arguments.first, expectedPython)
+
+        let unavailableManager = LaunchAgentManager(home: home, run: recordingRunner().run, uid: 501, interpreter: { _ in nil })
+        XCTAssertThrowsError(try unavailableManager.plistPreview(plan: plan())) { error in
+            guard case LaunchAgentError.invalidPlan(let message) = error else {
+                return XCTFail("Expected LaunchAgentError.invalidPlan, got \(error)")
+            }
+            XCTAssertTrue(message.contains("No Python interpreter"), message)
+        }
+    }
+
     private func parsedPlist(_ url: URL) throws -> [String: Any] {
         let data = try Data(contentsOf: url)
         return try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])

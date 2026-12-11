@@ -77,6 +77,7 @@ struct SettingsView: View {
     @StateObject private var engineDetection = SettingsEngineDetection()
     @StateObject private var duplication: DuplicationPolicyCoordinator
     @Environment(\.isRouteActive) private var isRouteActive
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage(WorkbenchMenuBarItem.storageKey) private var showsMenuBarItem = true
     @AppStorage(WorkbenchTheme.storageKey) private var themeID = WorkbenchTheme.system.rawValue
     private let probe: SettingsDirectoryProbe
@@ -281,8 +282,12 @@ struct SettingsView: View {
             SettingsSeparator()
             rootsBlock(title: "MLX roots", rows: ledger.mlx, empty: SettingsPresentation.emptyMLX, roots: $mlxRoots, suggestions: [])
         } footer: {
-            TimelineView(.everyMinute) { context in
-                Text(SettingsPresentation.footer(snapshot: appHost.librarySnapshot, now: context.date))
+            if isRouteActive && scenePhase == .active {
+                TimelineView(.everyMinute) { context in
+                    Text(SettingsPresentation.footer(snapshot: appHost.librarySnapshot, now: context.date))
+                }
+            } else {
+                Text(SettingsPresentation.footer(snapshot: appHost.librarySnapshot, now: .now))
             }
             if let outside = SettingsPresentation.outsideText(ledger.outsideModels) {
                 Text(outside)
@@ -493,7 +498,7 @@ struct SettingsView: View {
             SettingsSeparator()
             SettingsToggleRow(title: "Sign converted outputs", isOn: $signatures, stacked: layout.stacksRows)
         } footer: {
-            Text("Defaults applied to new Prepare previews.")
+            Text("Defaults applied to new Convert previews.")
         }
     }
 
@@ -517,7 +522,7 @@ struct SettingsView: View {
             }
             SettingsSeparator()
             SettingsRow(
-                label: "Stale after", hint: "Reclaim advisor flags models unused this long.",
+                label: "Stale after", hint: "Disk space advisor flags models unused this long.",
                 message: staleDaysError, stacked: layout.stacksRows
             ) {
                 unitField("Stale after days", prompt: "60", text: $staleDaysText, unit: "days", field: .staleDays)

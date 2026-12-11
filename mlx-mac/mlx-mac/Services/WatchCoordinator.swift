@@ -23,6 +23,15 @@ final class EnvironmentVersionProbe: Sendable {
 
     init(run: @escaping @Sendable (CLIInvocationCancellation) -> String?) { self.run = run }
     var valueIfProbed: String?? { state.withLock { $0.cached } }
+    var isProbed: Bool { state.withLock { $0.cached != nil } }
+    func seed(_ value: String?) {
+        state.withLock { state in
+            state.generation = UUID()
+            state.cached = .some(value)
+            state.pending?.cancellation.cancel()
+            state.pending = nil
+        }
+    }
     func invalidate() {
         state.withLock { state in
             state.generation = UUID(); state.cached = nil
@@ -184,13 +193,20 @@ final class WatchCoordinator: ObservableObject {
     /// View evaluation reads only the cached result; cold probes run on an I/O worker.
     nonisolated static func probeMLXLVersion() -> String? { versionProbe.valueIfProbed ?? nil }
 
+    nonisolated static var hasProbedEnvironmentVersion: Bool { versionProbe.isProbed }
+
+    nonisolated static func seedEnvironmentProbe(_ version: String?) {
+        versionProbe.seed(version)
+    }
+
     nonisolated static func prewarmEnvironmentProbe() {
+        guard !versionProbe.isProbed else { return }
         Task(priority: .utility) { _ = await versionProbe.value() }
     }
 
-    nonisolated static func invalidateEnvironmentProbe() {
+    nonisolated static func invalidateEnvironmentProbe(prewarm: Bool = true) {
         versionProbe.invalidate()
-        prewarmEnvironmentProbe()
+        if prewarm { prewarmEnvironmentProbe() }
     }
 
     nonisolated static func refreshEnvironmentProbe() async {

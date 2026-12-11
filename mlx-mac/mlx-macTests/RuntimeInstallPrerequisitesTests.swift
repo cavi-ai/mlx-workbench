@@ -128,4 +128,45 @@ final class RuntimeInstallPrerequisitesTests: XCTestCase {
         XCTAssertFalse(report.canInstall)
         XCTAssertTrue(report.issues.contains { $0.detail.contains("uv command") })
     }
+
+    func testRuntimeCheckerDefaultTimeoutIsFifteenSeconds() {
+        XCTAssertEqual(RuntimeChecker.defaultTimeout, 15)
+    }
+
+    func testRuntimeCheckerPreservesStderrAndExitStatusOnFailure() throws {
+        let dir = try root()
+        let python = dir.appendingPathComponent("failing-python")
+        let script = """
+        #!/bin/sh
+        printf 'Traceback (most recent call last):\\nImportError: libmlx missing\\n' >&2
+        exit 2
+        """
+        try Data(script.utf8).write(to: python)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: python.path)
+
+        let report = RuntimeChecker.report(python: python, environment: ["PATH": "/usr/bin:/bin"], timeout: 5)
+        XCTAssertFalse(report.ok)
+        XCTAssertFalse(report.convert.ok)
+        XCTAssertFalse(report.serve.ok)
+        XCTAssertTrue(report.convert.message.contains("exit 2"), report.convert.message)
+        XCTAssertTrue(report.convert.message.contains("ImportError: libmlx missing"), report.convert.message)
+        XCTAssertTrue(report.serve.message.contains("ImportError: libmlx missing"), report.serve.message)
+    }
+
+    func testRuntimeCheckerSucceedsWhenPythonEmitsStderrWarnings() throws {
+        let dir = try root()
+        let python = dir.appendingPathComponent("warning-python")
+        let script = """
+        #!/bin/sh
+        printf 'UserWarning: noisy warning\\n' >&2
+        printf '{"modules":{"torch":true,"transformers":true,"gguf":true,"accelerate":true},"executables":{"mlx_lm.convert":true,"mlx_lm.server":true}}\\n'
+        """
+        try Data(script.utf8).write(to: python)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: python.path)
+
+        let report = RuntimeChecker.report(python: python, environment: ["PATH": "/usr/bin:/bin"], timeout: 5)
+        XCTAssertTrue(report.ok, report.convert.message)
+        XCTAssertTrue(report.convert.ok)
+        XCTAssertTrue(report.serve.ok)
+    }
 }

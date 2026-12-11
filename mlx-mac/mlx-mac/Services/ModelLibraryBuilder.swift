@@ -1,13 +1,49 @@
+import Darwin
 import Foundation
+import os
 
 enum ModelLibraryBuilder {
+    private struct SignatureCacheKey: Hashable, Sendable {
+        let canonicalPath: String
+        let dirMtimeSec: Int
+        let dirMtimeNS: Int
+        let dirCtimeSec: Int
+        let dirCtimeNS: Int
+        let bytes: Int64
+    }
+
+    private static let signatureCache = OSAllocatedUnfairLock(initialState: [SignatureCacheKey: String]())
+    private static let maxSignatureCacheEntries = 2048
+
+    static func clearSignatureCache() {
+        signatureCache.withLock { $0.removeAll(keepingCapacity: false) }
+    }
+
     static func build(scan: ScanResult, hardware: HardwareProfile, now: Date) -> LibrarySnapshot {
+        build(
+            scan: scan,
+            hardware: hardware,
+            now: now,
+            footprint: { directoryFootprint(at: $0) },
+            computeSignature: { try ManagedModelInstallStore.signature(path: $0) }
+        )
+    }
+
+    static func build(
+        scan: ScanResult,
+        hardware: HardwareProfile,
+        now: Date,
+        footprint: (String) -> (bytes: Int64, modifiedAt: Int?),
+        computeSignature: (String) throws -> String
+    ) -> LibrarySnapshot {
         let duplicatePaths = redundantDuplicatePaths(in: scan.duplicates)
         let pendingPaths = Set(scan.pending)
         let models = buildModels(
             scan: scan,
             duplicatePaths: duplicatePaths,
-            pendingPaths: pendingPaths
+            pendingPaths: pendingPaths,
+            footprint: footprint,
+            computeSignature: computeSignature
         )
         let groups = buildGroups(from: models)
         // Total storage counts every displayed model — GGUF sources and MLX
@@ -31,8 +67,21 @@ enum ModelLibraryBuilder {
     private static func buildModels(
         scan: ScanResult,
         duplicatePaths: Set<String>,
-        pendingPaths: Set<String>
+        pendingPaths: Set<String>,
+        footprint: (String) -> (bytes: Int64, modifiedAt: Int?),
+        computeSignature: (String) throws -> String
     ) -> [LibraryModel] {
+        var storageBytesByPath: [String: Int64] = [:]
+        if let items = scan.storage?.items {
+            storageBytesByPath.reserveCapacity(items.count * 2)
+            for stored in items where stored.bytes > 0 {
+                storageBytesByPath[stored.path] = stored.bytes
+                let standardized = URL(fileURLWithPath: stored.path).standardizedFileURL.path
+                if storageBytesByPath[standardized] == nil {
+                    storageBytesByPath[standardized] = stored.bytes
+                }
+            }
+        }
         func projectorIdentity(path: String, bytes: Int64) -> MLXOutput.Projector {
             let path = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
             return MLXOutput.Projector(path: path, bytes: bytes)
@@ -70,20 +119,27 @@ enum ModelLibraryBuilder {
         }
         let outputModels = scan.outputs.map { output in
             let config = configObject(at: output.path)
-            let footprint = directoryFootprint(at: output.path)
+            let resolvedFootprint: (bytes: Int64, modifiedAt: Int?)
+            if let scannedBytes = scannedOutputBytes(for: output.path, in: storageBytesByPath), scannedBytes > 0 {
+                resolvedFootprint = (bytes: scannedBytes, modifiedAt: directoryModifiedAt(at: output.path))
+            } else {
+                resolvedFootprint = footprint(output.path)
+            }
+            let signature = cachedSignature(for: output.path, bytes: resolvedFootprint.bytes, compute: computeSignature)
+                ?? output.provenance
             let readiness: ModelReadiness = output.backend?.installed == false ? .needsRuntime : .ready
             let item = ModelItem(
                 path: output.path,
                 name: output.name,
-                bytes: footprint.bytes,
-                modifiedAt: footprint.modifiedAt,
+                bytes: resolvedFootprint.bytes,
+                modifiedAt: resolvedFootprint.modifiedAt,
                 shard: nil,
                 modelKey: output.modelKey,
                 architecture: configModelType(config),
                 quantization: output.quantization.map { "q\($0.bits)" } ?? output.precision,
                 parameters: nil,
                 structure: nil,
-                signature: (try? ManagedModelInstallStore.signature(path: output.path)) ?? output.provenance,
+                signature: signature,
                 companion: nil,
                 readable: true,
                 status: readiness == .ready ? "ready" : "needs_runtime",
@@ -319,6 +375,49 @@ enum ModelLibraryBuilder {
             }
         }
         return (total, newest.map { Int($0.timeIntervalSince1970) })
+    }
+
+    private static func scannedOutputBytes(for path: String, in storageBytesByPath: [String: Int64]) -> Int64? {
+        if let direct = storageBytesByPath[path] { return direct }
+        let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
+        return storageBytesByPath[standardized]
+    }
+
+    private static func directoryModifiedAt(at path: String) -> Int? {
+        var info = stat()
+        guard stat(path, &info) == 0 else { return nil }
+        return Int(info.st_mtimespec.tv_sec)
+    }
+
+    private static func cachedSignature(
+        for path: String,
+        bytes: Int64,
+        compute: (String) throws -> String
+    ) -> String? {
+        let canonical = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+        var dirInfo = stat()
+        guard stat(canonical, &dirInfo) == 0 else {
+            return try? compute(path)
+        }
+        let key = SignatureCacheKey(
+            canonicalPath: canonical,
+            dirMtimeSec: Int(dirInfo.st_mtimespec.tv_sec),
+            dirMtimeNS: Int(dirInfo.st_mtimespec.tv_nsec),
+            dirCtimeSec: Int(dirInfo.st_ctimespec.tv_sec),
+            dirCtimeNS: Int(dirInfo.st_ctimespec.tv_nsec),
+            bytes: bytes
+        )
+        if let cached = signatureCache.withLock({ $0[key] }) {
+            return cached
+        }
+        guard let computed = try? compute(path) else { return nil }
+        signatureCache.withLock { cache in
+            if cache.count >= maxSignatureCacheEntries {
+                cache.removeAll(keepingCapacity: true)
+            }
+            cache[key] = computed
+        }
+        return computed
     }
 
     /// The output's config.json, read once at build time; absence is fine.

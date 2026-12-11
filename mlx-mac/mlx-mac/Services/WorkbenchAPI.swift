@@ -141,7 +141,7 @@ actor WorkbenchAPI {
         }
         let envelope: [String: Any]
         do {
-            envelope = try await taskEnvelope(taskArguments(["task", "start", "--request", file.path]), timeout: 20)
+            envelope = try await taskEnvelope(taskArguments(["task", "start", "--request", file.path]), timeout: 20, trackLaunch: true)
         }
         catch let failure as TaskInvocationFailure {
             if failure.launched { throw TaskStartOutcomeUnknown() }
@@ -209,26 +209,34 @@ actor WorkbenchAPI {
         return uuid.uuidString.lowercased()
     }
 
-    private func taskEnvelope(_ argv: [String], timeout: TimeInterval = 300) async throws -> [String: Any] {
+    private func taskEnvelope(_ argv: [String], timeout: TimeInterval = 300, trackLaunch: Bool = false) async throws -> [String: Any] {
         let cli = self.cli, agentPath = self.agentPath
         let injected = self.taskEnvelopeCommand, legacyInjected = self.command
         let launched = ChildLaunchState()
+        let cancellation = CLIInvocationCancellation()
         do {
-            return try await withCheckedThrowingContinuation { continuation in
-                DispatchQueue.global(qos: .userInitiated).async {
-                    do {
-                        let envelope: [String: Any]
-                        if let injected { envelope = try injected(agentPath, argv + ["--json"], timeout) }
-                        else if let legacyInjected {
-                            envelope = ["status": "ok", "data": try legacyInjected(agentPath, argv + ["--json"], false, timeout)]
-                        } else {
-                            envelope = try cli.run(agentPath: agentPath, argv: argv, timeout: timeout, preserveEnvelope: true, onChildLaunched: launched.mark)
-                        }
-                        continuation.resume(returning: envelope)
-                    } catch { continuation.resume(throwing: TaskInvocationFailure(launched: launched.value, underlying: error)) }
+            return try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                return try await withCheckedThrowingContinuation { continuation in
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        do {
+                            if cancellation.isRequested { throw CancellationError() }
+                            let envelope: [String: Any]
+                            if let injected { envelope = try injected(agentPath, argv + ["--json"], timeout) }
+                            else if let legacyInjected {
+                                envelope = ["status": "ok", "data": try legacyInjected(agentPath, argv + ["--json"], false, timeout)]
+                            } else {
+                                envelope = try cli.run(agentPath: agentPath, argv: argv, timeout: timeout, cancellation: cancellation, preserveEnvelope: true, onChildLaunched: launched.mark)
+                            }
+                            if cancellation.isRequested { throw CancellationError() }
+                            continuation.resume(returning: envelope)
+                        } catch { continuation.resume(throwing: TaskInvocationFailure(launched: launched.value, underlying: error)) }
+                    }
                 }
-            }
-        } catch { throw error }
+            } onCancel: { cancellation.cancel() }
+        } catch let failure as TaskInvocationFailure {
+            throw trackLaunch ? failure : failure.underlying
+        }
     }
 
     private static func decodeTask<T: Decodable>(_ type: T.Type, envelope: [String: Any]) throws -> T {
@@ -1024,7 +1032,7 @@ actor WorkbenchAPI {
                 arguments: Self.trainedAdapterArguments(receipt: receipt, port: slot.port, receipts: receiptDirectory, previewHash: hash))
         }
         let capturedAgent = agentPath
-        let launch = try ServeLaunch.saved(splashPresetName: slot.splashPresetName, hasServingProfile: slot.servingProfile != nil, jit: slot.usesJIT, accelerationRequested: slot.inferenceOptions.accelerationRequested, thinkingOff: slot.inferenceOptions.thinkingOff, sharedPrefixCacheMiB: slot.inferenceOptions.sharedPrefixCacheMiB, hasAPIKey: slot.apiKeySHA256 != nil, systemPrompt: slot.inferenceOptions.systemPrompt)
+        let launch = try ServeLaunch.saved(splashPresetName: slot.splashPresetName, hasServingProfile: slot.servingProfile != nil, jit: slot.usesJIT, accelerationRequested: slot.inferenceOptions.accelerationRequested, thinkingOff: slot.inferenceOptions.thinkingOff, sharedPrefixCacheMiB: slot.inferenceOptions.sharedPrefixCacheMiB, hasAPIKey: slot.apiKeySHA256 != nil, systemPrompt: slot.inferenceOptions.systemPrompt, servingProfileRuntime: slot.servingProfile?.effectiveRuntime)
         let runtime = launch.runtime
         let options = slot.servingProfile?.options
         var resolvedKeyFile: String? = nil

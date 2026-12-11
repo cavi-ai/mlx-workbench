@@ -7,13 +7,15 @@ struct RuntimeChecker {
     private static let convertExecutables = ["mlx_lm.convert"]
     private static let serveExecutables = ["mlx_lm.server"]
     private static let installHint = "make install"
+    static let defaultTimeout: TimeInterval = 15
+    private static let diagnosticLimit = 300
 
     static func report() -> RuntimeReport {
         report(python: pythonPath())
     }
 
     static func report(python: URL?, environment: [String: String] = ProcessInfo.processInfo.environment,
-                       timeout: TimeInterval = 5) -> RuntimeReport {
+                       timeout: TimeInterval = defaultTimeout) -> RuntimeReport {
         var modules: [String: Bool] = [:]
         var executables: [String: Bool] = [:]
         var failure: String?
@@ -34,21 +36,54 @@ struct RuntimeChecker {
                 let inputs = try [convertModules, convertExecutables + serveExecutables].map {
                     String(decoding: try JSONEncoder().encode($0), as: UTF8.self)
                 }
-                let output = try RuntimeInstaller.probe(executable: python, arguments: ["-c", script] + inputs,
-                    environment: environment, timeout: timeout)
-                let snapshot = try JSONDecoder().decode(Snapshot.self, from: Data(output.utf8))
-                guard Set(snapshot.modules.keys) == Set(convertModules),
-                      Set(snapshot.executables.keys) == Set(convertExecutables + serveExecutables) else {
-                    throw ProbeError.invalidReply
+                let output = try BoundedProcessCapture.run(
+                    executable: python,
+                    arguments: ["-c", script] + inputs,
+                    environment: environment,
+                    timeout: timeout,
+                    outputLimit: 16 * 1024
+                )
+                guard output.status == 0 else {
+                    throw ProbeError.exited(status: output.status, stderr: output.stderr)
                 }
-                modules = snapshot.modules
-                executables = snapshot.executables
-            } catch RuntimeInstaller.InstallError.timedOut {
+                do {
+                    let snapshot = try JSONDecoder().decode(Snapshot.self, from: Data(output.stdout.utf8))
+                    guard Set(snapshot.modules.keys) == Set(convertModules),
+                          Set(snapshot.executables.keys) == Set(convertExecutables + serveExecutables) else {
+                        throw ProbeError.invalidReply(stderr: output.stderr)
+                    }
+                    modules = snapshot.modules
+                    executables = snapshot.executables
+                } catch let error as ProbeError {
+                    throw error
+                } catch {
+                    throw ProbeError.invalidReply(stderr: output.stderr)
+                }
+            } catch BoundedProcessCapture.Failure.timedOut, RuntimeInstaller.InstallError.timedOut {
                 failure = "Runtime check timed out. Check the selected Python interpreter before retrying."
-            } catch RuntimeInstaller.InstallError.outputTooLarge {
+            } catch BoundedProcessCapture.Failure.outputTooLarge, RuntimeInstaller.InstallError.outputTooLarge {
                 failure = "Runtime check returned too much output. Check the selected Python interpreter before retrying."
+            } catch ProbeError.exited(let status, let stderr) {
+                let detail = sanitizedDiagnostic(stderr)
+                if detail.isEmpty {
+                    failure = "The selected Python could not complete runtime checks (exit \(status)). Review its path and installed packages."
+                } else {
+                    failure = "The selected Python could not complete runtime checks (exit \(status)): \(detail)"
+                }
+            } catch ProbeError.invalidReply(let stderr) {
+                let detail = sanitizedDiagnostic(stderr)
+                if detail.isEmpty {
+                    failure = "The selected Python could not complete runtime checks. Review its path and installed packages."
+                } else {
+                    failure = "The selected Python could not complete runtime checks: \(detail)"
+                }
             } catch {
-                failure = "The selected Python could not complete runtime checks. Review its path and installed packages."
+                let detail = sanitizedDiagnostic(error.localizedDescription)
+                if detail.isEmpty {
+                    failure = "The selected Python could not complete runtime checks. Review its path and installed packages."
+                } else {
+                    failure = "The selected Python could not complete runtime checks: \(detail)"
+                }
             }
         } else {
             failure = "No Python interpreter was found. Configure the runtime before retrying."
@@ -57,6 +92,17 @@ struct RuntimeChecker {
         let serve = checkServe(executables: executables, failure: failure)
         return RuntimeReport(convert: convert, serve: serve, install: installHint,
                              ok: convert.ok && serve.ok, python: python?.path)
+    }
+
+    private static func sanitizedDiagnostic(_ raw: String) -> String {
+        let collapsed = raw
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " | ")
+        guard !collapsed.isEmpty else { return "" }
+        if collapsed.count <= diagnosticLimit { return collapsed }
+        return "…" + String(collapsed.suffix(diagnosticLimit - 1))
     }
 
     private static func checkConvert(modules foundModules: [String: Bool], executables foundExecutables: [String: Bool],
@@ -94,7 +140,10 @@ struct RuntimeChecker {
         let executables: [String: Bool]
     }
 
-    private enum ProbeError: Error { case invalidReply }
+    private enum ProbeError: Error {
+        case invalidReply(stderr: String)
+        case exited(status: Int32, stderr: String)
+    }
 
     /// The same resolution order used by CLIProcess: override, repo venv, PATH.
     private static func pythonPath() -> URL? {

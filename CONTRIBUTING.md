@@ -2,10 +2,14 @@
 
 ## Setup (Apple Silicon Mac)
 
+Set `WORKBENCH_CLONE_URL` to the HTTPS clone URL shown by the Workbench repository in Forgejo. The engine is pinned in the sibling `mlx-agent` repository.
+
 ```bash
-git clone --recurse-submodules https://github.com/cavi-ai/mlx-workbench.git
+git clone --no-recurse-submodules "${WORKBENCH_CLONE_URL:?Set the Workbench clone URL}" mlx-workbench
 cd mlx-workbench
-make install   # submodule + .venv + ML packages
+git config --local submodule.vendor/mlx-agent.url "${WORKBENCH_CLONE_URL%/*}/mlx-agent.git"
+git submodule update --init -- vendor/mlx-agent
+make install   # .venv + ML packages
 make test
 make start
 ```

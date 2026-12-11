@@ -269,13 +269,13 @@ final class LibraryViewTests: XCTestCase {
         XCTAssertFalse(readyRows.contains { $0.label == "Source" })
         XCTAssertEqual(readyRows.first { $0.label == "Outputs" }?.value, "/mlx/Assistant")
         XCTAssertFalse(readyRows.contains { $0.label == "Duplicate status" })
-        XCTAssertFalse(readyRows.contains { $0.label == "Prepare destination" })
+        XCTAssertFalse(readyRows.contains { $0.label == "Convert destination" })
         XCTAssertTrue(readyRows.first { $0.label == "Readiness" }?.value.hasPrefix("Ready — ") == true)
         XCTAssertFalse(readyRows.contains { $0.label == "Signature" })
 
         let source = makeLibraryModel(path: "/models/source.gguf", name: "Source", modelKey: "source", quantization: "Q4_K_M", status: "needs_conversion")
         let sourceRows = ModelDetailsPresentation.identityRows(for: source, prepareDestination: "/models/source-mlx")
-        XCTAssertEqual(sourceRows.first { $0.label == "Prepare destination" }?.value, "/models/source-mlx")
+        XCTAssertEqual(sourceRows.first { $0.label == "Convert destination" }?.value, "/models/source-mlx")
         XCTAssertFalse(sourceRows.contains { $0.label == "Outputs" })
 
         let duplicate = makeLibraryModel(path: "/models/dup.gguf", name: "Dup", modelKey: "dup", quantization: nil, status: "duplicate")
@@ -481,6 +481,43 @@ final class LibraryViewTests: XCTestCase {
                 "/vault/bravo-ready.gguf",
             ]
         )
+    }
+
+    func testOrderedGroupsBreaksNameAndKeyTiesUsingMinimumVariantPath() {
+        let modelAHigh = makeLibraryModel(path: "/models/z-second.gguf", name: "Same", modelKey: "same-key", quantization: "Q4_K_M", status: "ready")
+        let modelALow = makeLibraryModel(path: "/models/b-first.gguf", name: "Same", modelKey: "same-key", quantization: "Q8_0", status: "ready")
+        let modelB = makeLibraryModel(path: "/models/a-earliest.gguf", name: "Same", modelKey: "same-key", quantization: "Q4_K_M", status: "ready")
+
+        let groupA = ModelGroup(variants: [modelAHigh, modelALow], normalizedModelKey: "same-key", primaryDisplayName: "Same")
+        let groupB = ModelGroup(variants: [modelB], normalizedModelKey: "same-key", primaryDisplayName: "Same")
+
+        let ordered = LibraryPresentation.orderedGroups([groupA, groupB])
+        XCTAssertEqual(ordered.map { $0.variants.map(\.item.path) }, [
+            ["/models/a-earliest.gguf"],
+            ["/models/z-second.gguf", "/models/b-first.gguf"],
+        ])
+
+        let snapshot = LibrarySnapshot(
+            models: [modelAHigh, modelALow, modelB],
+            groups: [groupA, groupB],
+            hardware: HardwareProfile(chip: "M4", model: "Mac16,1", memoryBytes: 32_000_000_000, macOSVersion: "14.0"),
+            generatedAt: Date(timeIntervalSince1970: 1_726_500_000)
+        )
+        let projection = LibraryBrowseProjection(
+            snapshot: snapshot,
+            search: "",
+            readiness: nil,
+            quantization: nil,
+            sidebarFilter: .all,
+            groupMode: .family,
+            sortOrder: [],
+            contextTokens: FitAdvisor.defaultContextTokens
+        )
+        XCTAssertEqual(projection.visiblePaths, [
+            "/models/a-earliest.gguf",
+            "/models/b-first.gguf",
+            "/models/z-second.gguf",
+        ])
     }
 
     func testPreparePresentationShowsSourceAndSameDirectoryDestination() {
