@@ -349,7 +349,7 @@ struct ServeLifecycle: Sendable {
     var configureMemory: (@Sendable (_ port: Int, _ expectedPID: Int, _ policy: EndpointMemoryPolicy) async throws -> Void)? = nil
     var reviewedPreview: (@Sendable (_ modelPath: String, _ port: Int) async throws -> ProbeServePreview)? = nil
     var startWithReceipt: (@Sendable (_ modelPath: String, _ port: Int, _ previewHash: String) async throws -> ComparisonServerReceipt?)? = nil
-    var jitStartWithReceipt: (@Sendable (String, Int, String) async throws -> ComparisonServerReceipt?)? = nil
+    var jitStartWithReceipt: (@Sendable (String, Int, String, EndpointMemoryPolicy?) async throws -> ComparisonServerReceipt?)? = nil
     var stopWithReceipt: (@Sendable (ComparisonServerReceipt) async throws -> Void)? = nil
     var authenticated: (@Sendable (_ keySHA256: String) -> ServeLifecycle)? = nil
     var configured: (@Sendable (LocalInferenceOptions) -> ServeLifecycle)? = nil
@@ -405,8 +405,8 @@ extension ServeLifecycle {
                 let response = try await start(path, port, hash, false, nil)
                 return try? ComparisonServerReceipt(response: response, modelPath: path, port: port, previewHash: hash)
             },
-            jitStartWithReceipt: { path, port, hash in
-                let response = try await start(path, port, hash, true, nil)
+            jitStartWithReceipt: { path, port, hash, policy in
+                let response = try await start(path, port, hash, true, policy)
                 return try? ComparisonServerReceipt(response: response, modelPath: path, port: port, previewHash: hash)
             },
             stopWithReceipt: { try await api.recoverComparisonServer($0) },
@@ -585,7 +585,7 @@ struct ServeProbe: Sendable {
         try Task.checkCancellation()
         let receipt: ComparisonServerReceipt?
         if let start = lifecycle.jitStartWithReceipt {
-            receipt = try await start(modelPath, port, hash)
+            receipt = try await start(modelPath, port, hash, nil)
             guard receipt != nil else {
                 throw ServeProbeError.stopFailed("The confirmed server did not return valid ownership evidence", port: port)
             }

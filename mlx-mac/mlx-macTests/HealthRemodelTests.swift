@@ -143,23 +143,32 @@ final class HealthBackendTests: XCTestCase {
     private func recoveryRequest() throws -> ModelRuntimeRecoveryRequest {
         let item = try JSONDecoder().decode(ModelItem.self, from: Data("""
         {"path":"/models/audio","name":"Audio","bytes":1024,"status":"needs_runtime","outputs":[],
-         "backend":{"id":"mlx-audio","installed":false}}
+         "signature":"original","backend":{"id":"mlx-audio","installed":false}}
         """.utf8))
         return try XCTUnwrap(ModelRuntimeRecoveryRequest(model: LibraryModel(item: item, readiness: .needsRuntime)))
     }
 
     @MainActor
     func testReturnRescansAndRejectsMissingOrChangedModels() async throws {
-        let original = try JSONDecoder().decode(ModelItem.self, from: Data("""
-        {"path":"/models/audio","name":"Audio","bytes":1024,"status":"needs_runtime","outputs":[],
-         "signature":"original","backend":{"id":"mlx-audio","installed":false}}
-        """.utf8))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("recover-model-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let config = root.appendingPathComponent("config.json")
+        try Data(#"{"revision":"a"}"#.utf8).write(to: config)
+        var originalData: [String: Any] = [
+            "path": root.path, "name": "Audio", "bytes": 1024, "status": "needs_runtime", "outputs": [],
+            "backend": ["id": "mlx-audio", "installed": false]]
+        let unsigned = try JSONDecoder().decode(ModelItem.self, from: JSONSerialization.data(withJSONObject: originalData))
+        XCTAssertNil(ModelRuntimeRecoveryRequest(model: LibraryModel(item: unsigned, readiness: .needsRuntime)))
+        originalData["signature"] = try ManagedModelInstallStore.signature(path: root.path)
+        let original = try JSONDecoder().decode(ModelItem.self, from: JSONSerialization.data(withJSONObject: originalData))
         let model = LibraryModel(item: original, readiness: .needsRuntime)
         let request = try XCTUnwrap(ModelRuntimeRecoveryRequest(model: model))
         for outcome in ["installed", "missing", "changed", "failed"] {
+            if outcome == "changed" { try Data(#"{"revision":"b"}"#.utf8).write(to: config, options: .atomic) }
             let outputs: [[String: Any]] = outcome == "missing" ? [] : [[
                 "path": original.path, "name": "Audio", "bytes": 1024,
-                "provenance": outcome == "changed" ? "replacement" : "original",
+                "provenance": "same-source",
                 "backend": ["id": "mlx-audio", "installed": true]]]
             let scan = try JSONDecoder().decode(ScanResult.self, from: JSONSerialization.data(withJSONObject: [
                 "models": [], "outputs": outputs, "pending": [], "duplicates": [],
@@ -880,7 +889,8 @@ final class HealthSpawnSafetyTests: XCTestCase {
 
     func testRuntimeReportIsProducedOnlyByAppHost() throws {
         let host = try Fixture.source("AppHost.swift")
-        XCTAssertEqual(host.components(separatedBy: "RuntimeChecker.report()").count - 1, 2)
+        let probe = "RuntimeChecker.report("
+        XCTAssertEqual(host.components(separatedBy: probe).count - 1, 2)
         // Guided installation receives its post-exit probe from this owner too.
         // Initialization stores a deferred probe; the serial worker executes it.
         XCTAssertTrue(host.contains("\n    var runtimeReport: RuntimeReport\n"))
@@ -888,7 +898,7 @@ final class HealthSpawnSafetyTests: XCTestCase {
         let enumerator = FileManager.default.enumerator(at: Fixture.sourceDirectory, includingPropertiesForKeys: nil)
         for case let url as URL in enumerator?.allObjects ?? [] where url.pathExtension == "swift" {
             guard url.lastPathComponent != "AppHost.swift", url.lastPathComponent != "RuntimeChecker.swift" else { continue }
-            if try String(contentsOf: url, encoding: .utf8).contains("RuntimeChecker.report()") { others.append(url.lastPathComponent) }
+            if try String(contentsOf: url, encoding: .utf8).contains(probe) { others.append(url.lastPathComponent) }
         }
         XCTAssertEqual(others, [])
     }

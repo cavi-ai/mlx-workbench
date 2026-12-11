@@ -204,7 +204,7 @@ winner; use Compare to judge models against matching prompts.
 
 ## Act on the result
 
-- **Use model A…** (using the eligible model’s lane letter) requires a completed chat run, a positive finite speed and a finished outcome for every recorded prompt in the selected model’s cohort. Legacy runs without recorded prompt coverage cannot qualify. The action saves the winner as the preferred model for its use case and can enable or swap the always-on endpoint, keeping verified gating. Wiring and reclaim keep their own previews.
+- **Use model A…** requires a completed chat run with an answer for every prompt and a current model signature. Save the preference alone or review a switch for a specific running chat role. The role keeps its port and API key. Workbench verifies the replacement receipt before saving. On failure, it restarts the previous model when the port is clear. **Test in Serving…** opens the changed role.
 - Measured chat speed feeds the recommendation engine as local benchmark evidence. Media runs do not.
 - Measurements count as current only when the selected prompt set still matches the recorded prompts exactly.
 

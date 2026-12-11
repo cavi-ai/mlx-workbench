@@ -2,7 +2,9 @@
 
 ## Overview
 
-The app opens on Library. The sidebar's **Models** group lists **All models** and one row per kind of model (Chat, Vision, Speech, Image and video, Music and 3D, Embedding and other) with its count; choosing a kind filters the table to it. After **To convert**, which filters the table to sources awaiting conversion, the group lists Model sources, Discover, Convert and Disk space. Overview and Use sit above it without a heading; Serving, Studio and System follow, and Studio and System collapse, showing the total of their pages' counts beside the name. ⌘1 through ⌘9 open the first nine pages in sidebar order (Overview, Use, Library, Model sources, Discover, Convert, Disk space, Serving and Clients), and ⌘0 opens Settings. **Overview**, the first sidebar page, leads with a **Model budget** instrument for this Mac, offers one **Next step** action and shows the **Flight path** of the model chosen in Library: how far it has come from source to ready. **Watch alerts** appear here; see [Health and alerts](health.md).
+- **Workspaces** opens Library (the default), Serving, Compare and Activity (⌘1–⌘4). Select **Library** to clear the model-kind filter.
+- **Models** lists model kinds and **To convert** above Model sources, Discover, Convert and Disk space. ⌘5–⌘9 open Overview, Use, Model sources, Discover and Convert; ⌘0 opens Settings.
+- **Overview** shows the Mac's model budget, the selected model's progress and [Watch alerts](health.md).
 
 The **Next step** follows the model selected in Library: ready supported models open
 Run for a serve preview, sources needing conversion open Convert, and other task
@@ -90,7 +92,7 @@ its action. A vision-language model's image task folds under **Run a task**. Exp
 runtime and other technical facts, including a speculative-decoding drafter's
 target. The inspector also holds:
 
-- **Repair runtime…**, for models whose declared backend is missing: review and explicitly confirm its installation in Health, then **Return to model** to refresh readiness and reveal the same model. No model download or execution starts from this navigation.
+- **Repair runtime…** reviews a missing backend for a model with a file signature. **Return to model** rescans and opens the same model.
 
 - **Model lineage**: a provenance timeline of source, converted, verified, benchmarked, served, wired and quarantined events, built from the records the app already keeps. Each event lists its details as labeled rows. Events whose model signature no longer matches are dimmed. Export it as Markdown or JSON.
 - **Measured performance**: throughput and first-token latency aggregated from past comparisons. Classification models list their completed classification comparisons, newest first: the prompt set, when it ran, the share of expected answers this model matched and every other lane's share, including System One models from Hosted & mixed runs. **Review** opens a local run in Compare.

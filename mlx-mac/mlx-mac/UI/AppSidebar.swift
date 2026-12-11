@@ -147,19 +147,21 @@ struct AppSidebar: View {
     var body: some View {
         let counts = LibrarySidebarCounts(models: models)
         List(selection: selection) {
+            Section(AppRoute.Group.workspaces.rawValue) {
+                filterRow(.all, title: AppRoute.library.label, symbol: AppRoute.library.symbolName, total: counts.all)
+                routeRows(AppRoute.routes(in: .workspaces).filter { $0 != .library })
+            }
             Section {
                 routeRows(AppRoute.routes(in: .home))
             }
             Section(AppRoute.Group.models.rawValue) {
-                filterRow(.all, title: "All models", symbol: AppRoute.library.symbolName, total: counts.all)
-                    .accessibilityLabel(AppRoute.library.label)
                 ForEach(ModelCategory.allCases.filter { (counts.categories[$0] ?? 0) > 0 }) { category in
                     filterRow(.category(category), title: category.title, symbol: category.symbolName,
                               total: counts.categories[category, default: 0])
                 }
                 filterRow(.needsConversion, title: "To convert", symbol: "arrow.triangle.2.circlepath",
                           total: counts.needsConversion)
-                routeRows(AppRoute.routes(in: .models).filter { $0 != .library })
+                routeRows(AppRoute.routes(in: .models))
             }
             Section(AppRoute.Group.serving.rawValue) {
                 routeRows(AppRoute.routes(in: .serving))

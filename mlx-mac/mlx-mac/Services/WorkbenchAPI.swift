@@ -1340,10 +1340,8 @@ actor WorkbenchAPI {
         }
         let matching = servers.filter { $0.port == expected.port }
         guard matching.count <= 1 else { throw WorkflowEvidenceError.invalid("Server ownership is ambiguous; no process was stopped.") }
-        if let server = matching.first, server.pid == expected.pid, server.modelIdentity == expected.modelIdentity,
-           server.startedAt == expected.startedAt, server.state == "running",
+        if let server = matching.first, expected.matches(server), server.state == "running",
            let start = server.processStartedAt, !start.isEmpty,
-           expected.processStartedAt == nil || expected.processStartedAt == start,
            server.receipt.map({ URL(fileURLWithPath: $0).standardizedFileURL == URL(fileURLWithPath: receiptDirectory)
                 .appendingPathComponent(".mlx-agent-receipts/serve/\(expected.port).json").standardizedFileURL }) == true,
            ServingProfile.matchesReceipt(server, previewHash: expected.previewHash, startedAt: expected.startedAt) {
