@@ -23,19 +23,21 @@ final class LiveStateClock {
 
     private let fetch: @Sendable () async throws -> ServingEngineSnapshot
     private let sleep: (Duration) async throws -> Void
-    private let isVisible: () -> Bool
+    private let isVisible: @MainActor () -> Bool
     private let now: () -> Date
     private var consumers: [Consumer] = []
+    private var consuming: [Int: Task<Void, Never>] = [:]
+    private var consumerNeedsRefresh = Set<Int>()
     private var loop: Task<Void, Never>?
     private var sleeper: Task<Void, Error>?
     private var visibilityWake: Bool?
     private var inFlight: (id: Int, task: Task<Outcome, Never>)?
     private var started = 0
-    private var last: (result: Outcome, at: Date)?
+    private var last: (id: Int, result: Outcome, at: Date)?
 
     init(fetch: @escaping @Sendable () async throws -> ServingEngineSnapshot,
          sleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-         isVisible: @escaping () -> Bool = { NSApp.occlusionState.contains(.visible) },
+         isVisible: @escaping @MainActor () -> Bool = { NSApp.occlusionState.contains(.visible) },
          now: @escaping () -> Date = Date.init) {
         self.fetch = fetch
         self.sleep = sleep
@@ -58,10 +60,13 @@ final class LiveStateClock {
     /// The latest discovery's servers; throws only when discovery is unavailable with no usable servers.
     func servers() async throws -> [ServerInfo] {
         let current = try await snapshot()
-        if current.servers.isEmpty, !current.errors.isEmpty {
+        let servers = current.servers.filter { server in
+            server.receiptsDirectory.flatMap(current.problem(reading:)) == nil
+        }
+        if servers.isEmpty, !current.errors.isEmpty {
             throw LiveStateClockError.partialInventory(current.errors.keys.sorted().joined(separator: ", "))
         }
-        return current.servers
+        return servers
     }
 
     /// A fetch that starts after this call, never one already in flight.
@@ -70,7 +75,7 @@ final class LiveStateClock {
     /// Forces a fetch and runs the consumers, after a serving mutation or a route activation.
     func tickNow() async {
         _ = await fetchNow(force: true)
-        await notify()
+        for task in notify() { await task.value }
     }
 
     /// Fetches only when the latest snapshot is older than one tick.
@@ -92,7 +97,11 @@ final class LiveStateClock {
             var skipTick = false
             while !Task.isCancelled {
                 guard let self else { return }
-                if !skipTick { await tickNow() }
+                if !skipTick {
+                    _ = await fetchNow(force: true)
+                    if Task.isCancelled { return }
+                    _ = notify()
+                }
                 skipTick = false
                 visibilityWake = nil
                 let delay = interval
@@ -112,7 +121,11 @@ final class LiveStateClock {
         return task
     }
 
-    func stop() { loop?.cancel(); loop = nil }
+    func stop() {
+        loop?.cancel(); loop = nil
+        consumerNeedsRefresh.removeAll()
+        for task in consuming.values { task.cancel() }
+    }
 
     func invalidate() {
         last = nil
@@ -131,6 +144,7 @@ final class LiveStateClock {
             if !force { return shared }
         }
         if let newer = inFlight, newer.id > requested { return await newer.task.value }
+        if let last, last.id > requested { return last.result }
         started += 1
         let id = started
         let fetch = self.fetch
@@ -150,14 +164,26 @@ final class LiveStateClock {
 
     private func finish(id: Int, _ outcome: Outcome) {
         guard inFlight?.id == id else { return }
-        last = (outcome, now())
+        last = (id, outcome, now())
         inFlight = nil
     }
 
-    private func notify() async {
-        let current = consumers
-        await withTaskGroup(of: Void.self) { group in
-            for consumer in current { group.addTask { await consumer() } }
+    private func notify() -> [Task<Void, Never>] {
+        consumers.enumerated().map { index, consumer in
+            if let existing = consuming[index] {
+                consumerNeedsRefresh.insert(index)
+                return existing
+            }
+            let task = Task { [weak self] in
+                guard let self else { return }
+                defer { consuming[index] = nil }
+                repeat {
+                    consumerNeedsRefresh.remove(index)
+                    await consumer()
+                } while !Task.isCancelled && consumerNeedsRefresh.contains(index)
+            }
+            consuming[index] = task
+            return task
         }
     }
 }

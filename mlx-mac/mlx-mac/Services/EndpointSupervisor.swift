@@ -73,6 +73,8 @@ final class EndpointSupervisor: ObservableObject {
     var adapterLaunch: AdapterEndpointLaunch?
     /// Per-model defaults that slots with `overrides != nil` follow. Nil in tests that do not use them.
     var modelDefaultsStore: ModelDefaultsStore?
+    @Published private var displayedDefaults: [ModelDefaultsRecord] = []
+    private var defaultsRead = 0
     /// Resolves a default's serving profile id through the profile owner.
     var profileResolver: ((UUID) -> ServingProfile?)?
     /// Occupancy gate for stopping a slot's model; nil allows it.
@@ -911,7 +913,27 @@ final class EndpointSupervisor: ObservableObject {
 
     /// The slot with model defaults applied; a slot with `overrides == nil` is returned unchanged.
     func effectiveSlot(_ slot: EndpointSlot) -> EndpointSlot {
-        effectiveSlot(slot, defaults: modelDefaults(for: slot.modelPath))
+        guard slot.overrides != nil else { return slot }
+        return effectiveSlot(slot, defaults: modelDefaults(for: slot.modelPath))
+    }
+
+    func refreshDefaultsForDisplay() async {
+        guard let modelDefaultsStore else { return }
+        defaultsRead += 1
+        let requested = defaultsRead
+        guard let records = await modelDefaultsStore.records(), requested == defaultsRead, !Task.isCancelled,
+              records != displayedDefaults else { return }
+        displayedDefaults = records
+    }
+
+    func displayedModelDefaults(for modelPath: String) -> ModelServingDefaults? {
+        let identity = HFRepoID.Identity(modelPath)
+        return displayedDefaults.first { HFRepoID.Identity($0.modelPath).matches(identity) }?.defaults
+    }
+
+    func displayedSlot(_ slot: EndpointSlot) -> EndpointSlot {
+        guard slot.overrides != nil else { return slot }
+        return effectiveSlot(slot, defaults: displayedModelDefaults(for: slot.modelPath))
     }
 
     /// The one merge site: the slot resolved against the given defaults and the profile owner.
@@ -1060,6 +1082,7 @@ final class EndpointSupervisor: ObservableObject {
                     }
                 } else {
                     try saveReviewedModelDefaults(preview)
+                    await refreshDefaultsForDisplay()
                 }
             } catch {
                 await restartSavedSlots(preview.restarting)

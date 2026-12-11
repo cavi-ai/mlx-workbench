@@ -266,12 +266,12 @@ struct ServingInspector<Content: View>: View {
         self.context = context
         self.onManageProfile = onManageProfile
         self.content = content
-        _options = State(initialValue: slot.map { endpoint.effectiveSlot($0).inferenceOptions } ?? .init())
+        _options = State(initialValue: slot.map { endpoint.displayedSlot($0).inferenceOptions } ?? .init())
     }
 
     var body: some View {
         let twoColumn = viewport.width >= 1160
-        let effectiveSlot = slot.map { endpoint.effectiveSlot($0) }
+        let effectiveSlot = slot.map { endpoint.displayedSlot($0) }
         let edited = effectiveSlot.map { ServingInspectorPresentation.hasUnsavedEdits(options, effective: $0) } ?? false
         VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
             sectionStack([.status])
@@ -306,7 +306,11 @@ struct ServingInspector<Content: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onChange(of: options) { _, _ in preview = nil; error = nil }
-        .onChange(of: slot) { _, value in options = value.map { endpoint.effectiveSlot($0).inferenceOptions } ?? .init(); preview = nil; defaultsPreview = nil }
+        .task(id: slot?.modelPath) { await endpoint.refreshDefaultsForDisplay() }
+        .onChange(of: slot) { _, value in options = value.map { endpoint.displayedSlot($0).inferenceOptions } ?? .init(); preview = nil; defaultsPreview = nil }
+        .onChange(of: effectiveSlot?.inferenceOptions) { old, new in
+            if options == old ?? .init() { options = new ?? .init() }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("serving-inspector")
     }
@@ -667,10 +671,10 @@ struct ServingDefaultsEditor: View {
     @State private var preview: ModelDefaultsChangePreview?
     @State private var error: String?
     @State private var loaded = false
+    private var saved: ModelServingDefaults? { endpoint.displayedModelDefaults(for: model.item.path) }
 
     /// Load on request is written only after the user changes it; the saved values of the other fields round-trip.
     private var draft: ModelServingDefaults {
-        let saved = endpoint.modelDefaults(for: model.item.path)
         var value = saved ?? ModelServingDefaults()
         value.inference = options
         value.loadOnRequest = loadTouched ? loadOnRequest : saved?.loadOnRequest
@@ -699,7 +703,7 @@ struct ServingDefaultsEditor: View {
             if let error { InlineMessage(kind: .error, text: error) }
             if let preview { ModelDefaultsRestartList(preview: preview) }
             HStack {
-                Button("Clear defaults") { review(nil) }.disabled(endpoint.modelDefaults(for: model.item.path) == nil)
+                Button("Clear defaults") { review(nil) }.disabled(saved == nil)
                 Spacer()
                 if let preview {
                     Button("Cancel") { self.preview = nil }
@@ -714,10 +718,13 @@ struct ServingDefaultsEditor: View {
                 }
             }
         }
-        .onAppear {
+        .disabled(!loaded)
+        .task(id: model.item.path) {
             guard !loaded else { return }
+            await endpoint.refreshDefaultsForDisplay()
+            guard !Task.isCancelled else { return }
             loaded = true
-            guard let saved = endpoint.modelDefaults(for: model.item.path) else { return }
+            guard let saved else { return }
             options = saved.inference; loadOnRequest = saved.loadOnRequest ?? true
             if let policy = saved.memoryPolicy { memoryEnabled = true; keepLoaded = policy.keepLoaded; idleMinutes = policy.idleTimeoutSeconds / 60 }
             splashName = saved.splashPresetName ?? ""; profileID = saved.servingProfileID

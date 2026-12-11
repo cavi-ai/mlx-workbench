@@ -306,6 +306,8 @@ struct LibraryBrowseProjection {
     private let groups: [LibraryGroupViewModel]
     let rows: [LibraryRow]
     let visiblePaths: [String]
+    static let empty = Self(snapshot: nil, search: "", readiness: nil, quantization: nil, sidebarFilter: .all,
+                            groupMode: .family, sortOrder: [], contextTokens: 0)
 
     init(
         snapshot: LibrarySnapshot?,
@@ -573,9 +575,7 @@ private struct LibrarySourcePicker: View {
 
 private final class LibraryViewCache {
     struct ProjectionKey: Equatable {
-        let generatedAt: Date?
-        let modelCount: Int
-        let totalBytes: Int64
+        let snapshotVersion: UInt64
         let search: String
         let readiness: ModelReadiness?
         let quantization: String?
@@ -583,6 +583,12 @@ private final class LibraryViewCache {
         let groupMode: LibraryGroupMode
         let sortOrder: [KeyPathComparator<LibraryRow>]
         let contextTokens: Int
+
+        func projection(snapshot: LibrarySnapshot?) -> LibraryBrowseProjection {
+            LibraryBrowseProjection(snapshot: snapshot, search: search, readiness: readiness,
+                quantization: quantization, sidebarFilter: sidebarFilter, groupMode: groupMode,
+                sortOrder: sortOrder, contextTokens: contextTokens)
+        }
     }
 
     struct SnapshotKey: Equatable {
@@ -599,27 +605,8 @@ private final class LibraryViewCache {
         }
     }
 
-    private var cachedProjection: (key: ProjectionKey, projection: LibraryBrowseProjection)?
     private var cachedSummary: (key: SnapshotKey, summary: LibrarySummary)?
     private var cachedQuantizations: (key: SnapshotKey, options: [String])?
-
-    func projection(for key: ProjectionKey, snapshot: LibrarySnapshot?) -> LibraryBrowseProjection {
-        if let cachedProjection, cachedProjection.key == key {
-            return cachedProjection.projection
-        }
-        let built = LibraryBrowseProjection(
-            snapshot: snapshot,
-            search: key.search,
-            readiness: key.readiness,
-            quantization: key.quantization,
-            sidebarFilter: key.sidebarFilter,
-            groupMode: key.groupMode,
-            sortOrder: key.sortOrder,
-            contextTokens: key.contextTokens
-        )
-        cachedProjection = (key: key, projection: built)
-        return built
-    }
 
     func summary(for snapshot: LibrarySnapshot) -> LibrarySummary {
         let key = SnapshotKey(snapshot)
@@ -667,6 +654,8 @@ struct LibraryView: View {
     @State private var contextTokens = FitAdvisor.defaultContextTokens
     @State private var servingModelPaths: Set<String>
     @State private var viewCache = LibraryViewCache()
+    @State private var visibleProjection: (key: LibraryViewCache.ProjectionKey, value: LibraryBrowseProjection)?
+    private static let projectionQueue = DispatchQueue(label: "mlx-workbench.library-projection", qos: .userInitiated)
     @AppStorage("library.groupMode") private var groupModeRaw = LibraryGroupMode.family.rawValue
     @AppStorage("library.viewAsTable") private var viewAsTable = false
     @AppStorage("library.showDetails") private var showDetails = true
@@ -724,9 +713,7 @@ struct LibraryView: View {
 
     var body: some View {
         let projectionKey = LibraryViewCache.ProjectionKey(
-            generatedAt: snapshot?.generatedAt,
-            modelCount: snapshot?.models.count ?? 0,
-            totalBytes: snapshot?.totalBytes ?? 0,
+            snapshotVersion: appHost.librarySnapshotVersion,
             search: searchIsLink ? "" : search,
             readiness: readinessFilter,
             quantization: quantizationFilter,
@@ -735,7 +722,8 @@ struct LibraryView: View {
             sortOrder: sortOrder,
             contextTokens: contextTokens
         )
-        let projection = viewCache.projection(for: projectionKey, snapshot: snapshot)
+        let projection = visibleProjection?.key.snapshotVersion == projectionKey.snapshotVersion
+            ? visibleProjection?.value ?? .empty : .empty
         let selectedModel = projection.contextModel(for: selection)
 
         HStack(spacing: 0) {
@@ -766,7 +754,11 @@ struct LibraryView: View {
                         .padding([.horizontal, .top], WorkbenchSpacing.pageInset)
                         .accessibilityIdentifier("library-reveal-error")
                 }
-                content(projection, selectedModel: selectedModel)
+                if snapshot != nil, visibleProjection?.key.snapshotVersion != projectionKey.snapshotVersion {
+                    ProgressView("Preparing Library…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    content(projection, selectedModel: selectedModel)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             if showInspector && selection != nil && isRouteActive && usesInspectorColumn {
@@ -847,15 +839,27 @@ struct LibraryView: View {
             }
             .onReceive(appHost.resources.$contextTokens.removeDuplicates()) { contextTokens = $0 }
             .onReceive(appHost.servingInventory.$snapshot.map(Self.servingPaths(in:)).removeDuplicates()) { servingModelPaths = $0 }
+            .task(id: isRouteActive ? projectionKey : nil) {
+                guard isRouteActive, visibleProjection?.key != projectionKey else { return }
+                let input = snapshot
+                let cancellation = CLIInvocationCancellation()
+                let projected = await withTaskCancellationHandler {
+                    await WorkbenchIO.perform(on: Self.projectionQueue) {
+                        cancellation.isRequested ? nil : projectionKey.projection(snapshot: input)
+                    }
+                } onCancel: { cancellation.cancel() }
+                if let projected, !Task.isCancelled { visibleProjection = (projectionKey, projected) }
+            }
             .toolbar { libraryToolbar }
             .onAppear {
                 showInspector = usesInspectorColumn && showDetails
                 if appHost.librarySnapshot == nil, !appHost.isScanning {
                     appHost.requestRescan()
                 }
-                syncSelection(in: projection.visiblePaths)
+                if visibleProjection != nil { syncSelection(in: projection.visiblePaths) }
             }
             .onChange(of: projection.visiblePaths) { _, paths in
+                guard visibleProjection?.key.snapshotVersion == projectionKey.snapshotVersion else { return }
                 syncSelection(in: paths)
             }
             .onChange(of: selection) { _, newValue in

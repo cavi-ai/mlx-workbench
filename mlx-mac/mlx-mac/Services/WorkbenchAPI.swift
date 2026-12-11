@@ -41,6 +41,8 @@ actor WorkbenchAPI {
     private var scopedWatchSupported = false
     private var preparedUpdatesSupported = false
     private var modelStorageSupported = false
+    private var activeCommands: [CommandLane: Int] = [:]
+    private var waitingCommands: [CommandLane: [WaitingCommand]] = [:]
     private let taskStateDirectory: URL?
     nonisolated var taskArtifactsRoot: URL {
         taskStateDirectory ?? WorkbenchStatePaths.userHome().appendingPathComponent("Library/Application Support/mlx-agent/tasks", isDirectory: true)
@@ -77,12 +79,100 @@ actor WorkbenchAPI {
 
     var resolvedAgentPath: String { agentPath }
 
+    private enum CommandLane: Hashable, Sendable {
+        case discovery, status, recovery, submission, general
+
+        var limit: Int {
+            switch self {
+            case .discovery: 1
+            case .status, .recovery, .submission: 2
+            case .general: 4
+            }
+        }
+
+        static func forCommand(_ argv: [String], useWorker: Bool) -> Self {
+            let command = Array(argv.prefix(2))
+            switch command {
+            case ["serve", "discover"]: return .discovery
+            case ["serve", "status"]: return useWorker ? .status : .recovery
+            case ["convert", "status"], ["task", "status"], ["task", "list"], ["intake", "status"], ["lora", "status"]:
+                return .status
+            case ["serve", "stop"], ["serve", "unload"], ["serve", "policy"], ["serve", "reclaim-cache"],
+                 ["task", "cancel"], ["lora", "stop"]: return .recovery
+            case ["task", "start"]: return .submission
+            case ["serve", "start"], ["convert", "start"], ["lora", "start"], ["intake", "fetch"],
+                 ["backend", "install"], ["fuse", "start"]:
+                return argv.contains("--confirm") ? .submission : .general
+            default:
+                return ["transcribe", "generate", "decide", "describe"].contains(argv.first ?? "") ? .submission : .general
+            }
+        }
+    }
+
+    private struct WaitingCommand {
+        let id: UUID
+        let continuation: CheckedContinuation<Void, Error>
+        let expiry: Task<Void, Never>
+    }
+
+    private static var commandBusy: BridgeError {
+        .remote(code: "engine_busy", message: "Workbench's engine command queue is busy.",
+                remediation: "Wait for a running command to finish, then retry.")
+    }
+
+    private func acquireCommand(_ lane: CommandLane, timeout: TimeInterval?, cancellable: Bool) async throws -> TimeInterval? {
+        if cancellable { try Task.checkCancellation() }
+        if activeCommands[lane, default: 0] < lane.limit {
+            activeCommands[lane, default: 0] += 1
+            return timeout
+        }
+        guard waitingCommands[lane, default: []].count < 16 else { throw Self.commandBusy }
+        let id = UUID()
+        let began = ProcessInfo.processInfo.systemUptime
+        let wait = min(10, timeout ?? 10)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let expiry = Task { [weak self] in
+                    do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+                    await self?.removeCommand(id, lane: lane, error: Self.commandBusy)
+                }
+                waitingCommands[lane, default: []].append(.init(id: id, continuation: continuation, expiry: expiry))
+            }
+        } onCancel: {
+            if cancellable { Task { await self.removeCommand(id, lane: lane, error: CancellationError()) } }
+        }
+        return timeout.map { $0 - (ProcessInfo.processInfo.systemUptime - began) }
+    }
+
+    private func removeCommand(_ id: UUID, lane: CommandLane, error: Error) {
+        guard let index = waitingCommands[lane]?.firstIndex(where: { $0.id == id }),
+              let item = waitingCommands[lane]?.remove(at: index) else { return }
+        item.expiry.cancel()
+        item.continuation.resume(throwing: error)
+    }
+
+    private func releaseCommand(_ lane: CommandLane) {
+        if let item = waitingCommands[lane]?.first {
+            waitingCommands[lane]?.removeFirst()
+            item.expiry.cancel()
+            item.continuation.resume()
+        } else {
+            activeCommands[lane, default: 1] -= 1
+        }
+    }
+
     // MARK: - Raw
 
     /// Blocking subprocess waits belong on a dispatch worker, not Swift's cooperative pool.
     /// Suspending this actor also lets serve status, scan and endpoint reconciliation proceed.
     func raw(_ argv: [String], isScout: Bool = false, timeout: TimeInterval? = nil, cancellable: Bool = false,
              useWorker: Bool = true) async throws -> [String: Any] {
+        let generation = engineGeneration
+        let lane = CommandLane.forCommand(argv, useWorker: useWorker)
+        let timeout = try await acquireCommand(lane, timeout: timeout, cancellable: cancellable)
+        defer { releaseCommand(lane) }
+        try requireEngineGeneration(generation)
+        if let timeout, timeout <= 0 { throw BridgeError.skillTimeout }
         let command = self.command
         let cli = self.cli
         let agentPath = self.agentPath
@@ -218,6 +308,12 @@ actor WorkbenchAPI {
     }
 
     private func taskEnvelope(_ argv: [String], timeout: TimeInterval = 300, trackLaunch: Bool = false) async throws -> [String: Any] {
+        let generation = engineGeneration
+        let lane = CommandLane.forCommand(argv, useWorker: true)
+        let remaining = try await acquireCommand(lane, timeout: timeout, cancellable: true) ?? timeout
+        defer { releaseCommand(lane) }
+        try requireEngineGeneration(generation)
+        guard remaining > 0 else { throw BridgeError.skillTimeout }
         let cli = self.cli, agentPath = self.agentPath
         let injected = self.taskEnvelopeCommand, legacyInjected = self.command
         let launched = ChildLaunchState()
@@ -230,11 +326,12 @@ actor WorkbenchAPI {
                         do {
                             if cancellation.isRequested { throw CancellationError() }
                             let envelope: [String: Any]
-                            if let injected { envelope = try injected(agentPath, argv + ["--json"], timeout) }
-                            else if let legacyInjected {
-                                envelope = ["status": "ok", "data": try legacyInjected(agentPath, argv + ["--json"], false, timeout)]
-                            } else {
-                                envelope = try cli.run(agentPath: agentPath, argv: argv, timeout: timeout, cancellation: cancellation, preserveEnvelope: true, onChildLaunched: launched.mark)
+                             if let injected { envelope = try injected(agentPath, argv + ["--json"], remaining) }
+                             else if let legacyInjected {
+                                 envelope = ["status": "ok", "data": try legacyInjected(agentPath, argv + ["--json"], false, remaining)]
+                             } else {
+                                 envelope = try cli.run(agentPath: agentPath, argv: argv, timeout: remaining, cancellation: cancellation,
+                                                        preserveEnvelope: true, onChildLaunched: trackLaunch ? launched.mark : nil)
                             }
                             if cancellation.isRequested { throw CancellationError() }
                             continuation.resume(returning: envelope)

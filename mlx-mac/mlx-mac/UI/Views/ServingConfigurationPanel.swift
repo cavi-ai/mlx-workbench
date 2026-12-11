@@ -57,10 +57,10 @@ struct ServingConfigurationPanel: View {
         return nil
     }
 
-    private var savedDefaults: ModelServingDefaults? { endpoint.modelDefaults(for: slot.modelPath) }
+    private var savedDefaults: ModelServingDefaults? { endpoint.displayedModelDefaults(for: slot.modelPath) }
 
     private var text: String {
-        let effective = endpoint.effectiveSlot(slot)
+        let effective = endpoint.displayedSlot(slot)
         do {
             switch choice {
             case .endpoint: return try ServingConfiguration.json(effective: effective)
@@ -76,7 +76,7 @@ struct ServingConfigurationPanel: View {
 
     /// Engine defaults: no inference values, memory policy, Splash preset or serving profile.
     private var engineDefault: EndpointSlot {
-        var result = endpoint.effectiveSlot(slot)
+        var result = endpoint.displayedSlot(slot)
         result.acceleration = nil; result.memoryPolicy = nil; result.splashPresetName = nil; result.servingProfile = nil
         return result
     }
@@ -86,12 +86,12 @@ struct ServingConfigurationPanel: View {
         guard savedDefaults != nil else { return engineDefault }
         var followed = slot
         followed.overrides = []
-        return endpoint.effectiveSlot(followed)
+        return endpoint.displayedSlot(followed)
     }
 
     /// The endpoint carrying a profile's values, as Apply would write them.
     private func carrying(_ settings: ModelServingDefaults) -> EndpointSlot {
-        var result = endpoint.effectiveSlot(slot)
+        var result = endpoint.displayedSlot(slot)
         result.acceleration = settings.inference.requested ? settings.inference : nil
         if let mode = settings.loadOnRequest { result.loadOnRequest = mode }
         result.memoryPolicy = settings.memoryPolicy
@@ -109,7 +109,7 @@ struct ServingConfigurationPanel: View {
         }
         switch choice {
         case .endpoint:
-            return rows(endpoint.effectiveSlot(slot), base: modelDefault) { ServingInspectorPresentation.sourceLabel($0, slot: slot) }
+            return rows(endpoint.displayedSlot(slot), base: modelDefault) { ServingInspectorPresentation.sourceLabel($0, slot: slot) }
         case .modelDefault:
             guard savedDefaults != nil else { return nil }
             return rows(modelDefault, base: engineDefault) { _ in "Model default" }
