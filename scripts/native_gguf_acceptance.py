@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import platform
@@ -65,9 +66,12 @@ def _absolute_path(value: str, key: str) -> Path:
     return path.resolve()
 
 
-def _read_object(path: Path, label: str) -> dict[str, Any]:
+def _read_object(path: Path, label: str, expected_digest: str | None = None) -> dict[str, Any]:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        data = path.read_bytes()
+        if expected_digest is not None and hashlib.sha256(data).hexdigest() != expected_digest:
+            raise ManifestError(f"{label} changed after review: {path}")
+        value = json.loads(data.decode("utf-8"))
     except FileNotFoundError as error:
         raise ManifestError(f"{label} does not exist: {path}") from error
     except (OSError, UnicodeError, json.JSONDecodeError) as error:
@@ -81,12 +85,12 @@ def _inside(path: Path, roots: list[Path]) -> bool:
     return any(path == root or path.is_relative_to(root) for root in roots)
 
 
-def load_manifest(manifest_path: str, source_format: str = "gguf") -> RuntimeManifest:
+def load_manifest(manifest_path: str, source_format: str = "gguf", *, expected_digest: str | None = None) -> RuntimeManifest:
     raw_path = Path(manifest_path)
     if not raw_path.is_absolute():
         raise ManifestError("manifest path must be absolute")
     path = raw_path.resolve()
-    values = _read_object(path, "manifest")
+    values = _read_object(path, "manifest", expected_digest)
 
     missing = sorted(REQUIRED_KEYS - values.keys())
     if missing:
@@ -320,6 +324,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--manifest", required=True, help="absolute path to the local runtime manifest")
     parser.add_argument("--source-format", choices=("gguf", "mlx"), default="gguf")
     parser.add_argument("--workflow", choices=("serving", "training"), default="serving")
+    parser.add_argument("--evidence-index", type=Path)
+    parser.add_argument("--manifest-sha256")
     return parser.parse_args(argv)
 
 
@@ -328,7 +334,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.workflow == "training" and args.source_format != "mlx":
             raise ManifestError("training acceptance requires --source-format mlx")
-        manifest = load_manifest(args.manifest, args.source_format)
+        manifest = load_manifest(args.manifest, args.source_format, expected_digest=args.manifest_sha256)
         repo = training_repo(manifest) if args.workflow == "training" else None
         evidence = create_evidence_directory(manifest.evidence_root, "training" if repo else args.source_format)
     except ManifestError as error:
@@ -336,6 +342,9 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_MANIFEST_INVALID
 
     print(f"evidence directory: {evidence}", flush=True)
+    if args.evidence_index is not None:
+        with args.evidence_index.open("x", encoding="utf-8") as location:
+            location.write(str(evidence) + "\n")
 
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         detail = f"requires Apple Silicon macOS; got {platform.system()}/{platform.machine()}"

@@ -1,23 +1,28 @@
-import importlib.util
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 import urllib.error
 import urllib.request
+from unittest.mock import Mock, patch
+
+from scripts import release_candidate as candidate
+from scripts import release_e2e as e2e
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts/release_candidate.py"
-spec = importlib.util.spec_from_file_location("release_candidate", SCRIPT)
-candidate = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(candidate)
+def summary(count):
+    return dict(result="Passed", totalTestCount=count, passedTests=count,
+                failedTests=0, skippedTests=0, expectedFailures=0)
 
 
 class ReleaseCandidateTests(unittest.TestCase):
     def test_candidate_gate_requires_one_pass_without_skips_or_failures(self):
-        passed = dict(result="Passed", totalTestCount=1, passedTests=1,
-                      failedTests=0, skippedTests=0, expectedFailures=0)
+        passed = summary(1)
         candidate.validate_summary(passed)
-        for key, value in [("result", "Failed"), ("passedTests", 0),
+        for key, value in [("result", "Failed"), ("passedTests", 0), ("passedTests", True),
                            ("totalTestCount", 0), ("skippedTests", 1),
                            ("failedTests", 1), ("expectedFailures", 1)]:
             with self.subTest(key=key), self.assertRaises(ValueError):
@@ -38,3 +43,63 @@ class ReleaseCandidateTests(unittest.TestCase):
                     urllib.request.urlopen(url.replace("candidate.dmg", "private.txt"), timeout=2)
                 self.assertEqual(caught.exception.code, 404)
                 caught.exception.close()
+
+
+class ReleaseE2ETests(unittest.TestCase):
+    identity = {"commit": "a" * 40, "engine_revision": "b" * 40, "version": "0.16.0"}
+
+    def test_stable_release_gate_requires_matching_native_and_contract_evidence(self):
+        stages = {"python_contract": "passed", "swift_contract": summary(e2e.CONTRACT_CASES),
+                  "native": {"manifest_sha256": "c" * 64, "summary": summary(1)}}
+        receipt = {"schema": 1, **self.identity, "stages": stages}
+        e2e.verify_evidence(receipt, self.identity)
+        for key in self.identity:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                e2e.verify_evidence({**receipt, key: "old"}, self.identity)
+        for key in stages:
+            with self.subTest(stage=key), self.assertRaises(ValueError):
+                e2e.verify_evidence({**receipt, "stages": {k: v for k, v in stages.items() if k != key}}, self.identity)
+        for invalid in (None, [], {**receipt, "stages": None}, {**receipt, "schema": True}):
+            with self.subTest(receipt=invalid), self.assertRaises(ValueError):
+                e2e.verify_evidence(invalid, self.identity)
+
+    def test_gate_requires_an_absolute_manifest_before_running_tests(self):
+        for argv in ([], ["--manifest", ""], ["--manifest", "relative.json"]):
+            with self.subTest(argv=argv), patch.object(e2e, "candidate") as identify, redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    e2e.main(argv)
+                self.assertEqual(error.exception.code, 2)
+                identify.assert_not_called()
+
+    def test_only_a_complete_unchanged_run_writes_release_evidence(self):
+        for mode in ("full", "contract-only", "native-skipped", "candidate-changed"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                manifest = root / "runtime.json"
+                manifest.write_text("{}")
+                native = root / "native"
+                native.mkdir()
+                (native / "outcome.json").write_text(json.dumps({"classification": "passed", "xcodebuild_exit_code": 0}))
+                (native / "test-summary.json").write_text(json.dumps(
+                    {**summary(1), "skippedTests": int(mode == "native-skipped")}))
+                last_identity = {**self.identity, "commit": "d" * 40} if mode == "candidate-changed" else self.identity
+
+                def run(argv, output, name, _env, **_kwargs):
+                    if name == "native":
+                        self.assertIn(f"NATIVE_MANIFEST_SHA256={candidate.file_digest(manifest)}", argv)
+                        (output / "native-evidence-path.txt").write_text(str(native))
+
+                args = ["--contract-only"] if mode == "contract-only" else ["--manifest", str(manifest)]
+                with patch.multiple(e2e, REPO=root, candidate=Mock(side_effect=[self.identity, last_identity]),
+                                    run=Mock(side_effect=run),
+                                    load_manifest=Mock(return_value=SimpleNamespace(path=manifest, agent_home=e2e.ENGINE.resolve())),
+                                    command_output=Mock(return_value=json.dumps(summary(e2e.CONTRACT_CASES)))), \
+                        redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    self.assertEqual(e2e.main(args), int(mode not in ("full", "contract-only")))
+                run_dir, = (root / ".run/release-e2e").iterdir()
+                receipt = run_dir / e2e.EVIDENCE_NAME
+                self.assertEqual(receipt.is_file(), mode == "full")
+                if mode == "full":
+                    e2e.verify_evidence(json.loads(receipt.read_text()), self.identity)
+                else:
+                    self.assertTrue((run_dir / "outcome.json").is_file())

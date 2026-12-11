@@ -864,6 +864,44 @@ final class CrossBoundaryE2ETests: XCTestCase {
 
         let dupPortA = try XCTUnwrap(backendPortsByRole["collision-a"])
         let dupPortB = try XCTUnwrap(backendPortsByRole["collision-b"])
+        let failedRoot = tempDir.appendingPathComponent("failed-source")
+        let failedReceipts = failedRoot.appendingPathComponent(".mlx-agent-receipts")
+        try FileManager.default.createDirectory(at: failedReceipts, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: failedReceipts.appendingPathComponent("serve"),
+                                                   withDestinationURL: serveReceiptsDir)
+        let discoveryAPI = WorkbenchAPI(cli: CLIProcess(), agentPath: repoRoot.appendingPathComponent("vendor/mlx-agent").path,
+            receiptDirectory: receiptsRoot.path, command: { _, args, _, _ in
+                let sourceArgs = args.starts(with: ["serve", "discover"]) ? ["--receipts-dir", failedRoot.path] : []
+                let result = try Self.runPythonOneShot(python: python, vendorSrc: vendorSrc, code: """
+                    import sys
+                    from mlx_agent.cli import main
+                    raise SystemExit(main(sys.argv[1:]))
+                    """, arguments: args + sourceArgs + ["--json"], extraEnv: isolatedEnv)
+                let response = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(result.stdout.utf8)) as? [String: Any])
+                if let error = response["error"] as? [String: Any] {
+                    throw BridgeError.remote(code: error.string("code") ?? "unknown", message: error.string("message") ?? "",
+                                             remediation: error.string("remediation") ?? "")
+                }
+                XCTAssertEqual(result.exitCode, 0, result.stderr)
+                return try XCTUnwrap(response["data"] as? [String: Any])
+            })
+        let discovery = try await discoveryAPI.discoverServingServices()
+        XCTAssertNotNil(discovery.problem(reading: failedRoot.path))
+        XCTAssertNil(discovery.problem(reading: receiptsRoot.path))
+        let chatPort = try XCTUnwrap(backendPortsByRole["chat"])
+        let discoveredChat = try XCTUnwrap(discovery.servers.first { $0.port == chatPort && $0.modelIdentity == chatModel })
+        let pid = try XCTUnwrap(discoveredChat.pid)
+        let born = try XCTUnwrap(discoveredChat.processStartedAt)
+        XCTAssertEqual(discoveredChat.state, "running")
+        let staleStop = WorkbenchAPI.discoveredServiceArguments(action: "stop", port: chatPort, receipts: receiptsRoot.path,
+                                                                pid: pid, processStart: born + "-stale")
+        do { _ = try await discoveryAPI.runCLI(staleStop); XCTFail("The pinned engine accepted a stale process identity") }
+        catch let error as BridgeError { XCTAssertEqual(error.code, "server_changed") }
+        let stillRunning = try await discoveryAPI.serveStatus()
+        XCTAssertTrue(stillRunning.contains {
+            $0.port == chatPort && $0.pid == pid && $0.processStartedAt == born
+                && $0.modelIdentity == chatModel && $0.state == "running"
+        })
 
         // Reserve an ephemeral port and start the REAL mlx_agent.cli serve front-door via FrontDoorCoordinator.
         let frontDoorPort = try Self.reserveEphemeralLoopbackPort()

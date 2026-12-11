@@ -102,6 +102,16 @@ jobs:
           fi
           echo "skip=$skip" >> "$GITHUB_OUTPUT"
 
+      - name: Verify stable release E2E evidence
+        if: env.CHANNEL == 'release'
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/mlx-workbench-e2e.json"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern mlx-workbench-e2e.json --output "$evidence"
+          python3 -m scripts.release_e2e --verify-evidence "$evidence"
+
       - name: Use an existing release disk image
         id: existing
         if: env.CHANNEL == 'release'
