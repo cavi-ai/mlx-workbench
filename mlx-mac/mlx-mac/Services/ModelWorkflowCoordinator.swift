@@ -741,7 +741,7 @@ final class ModelWorkflowCoordinator: ObservableObject {
         do {
             let owned = try await api.serveStatus()
             guard workflow.id == workflowID, workflow.completedModelPath == model else { return false }
-            if showsServers(request) { servers = owned }
+            if showsServers(request), servers != owned { servers = owned }
             let ownedMatches = owned.filter { serverRunsModel($0, model) }
             if !ownedMatches.isEmpty {
                 existingServers = ownedMatches
@@ -850,11 +850,10 @@ final class ModelWorkflowCoordinator: ObservableObject {
         do {
             let snapshot = try await api.serveStatus()
             guard !Task.isCancelled, showsServers(request) else { return }
-            servers = snapshot
-            serversError = nil
+            applyServersSnapshot(snapshot)
         } catch {
             guard !Task.isCancelled, !(error is CancellationError), showsServers(request) else { return }
-            serversError = "Serving status unavailable: \(AppHost.render(error))"
+            applyServersError("Serving status unavailable: \(AppHost.render(error))")
         }
     }
 
@@ -863,14 +862,23 @@ final class ModelWorkflowCoordinator: ObservableObject {
         let request = nextServersRequest()
         do {
             let snapshot = try await api.serveStatus()
-            if showsServers(request) { servers = snapshot; serversError = nil }
+            if showsServers(request) { applyServersSnapshot(snapshot) }
             return true
         } catch {
             if !Task.isCancelled, !(error is CancellationError), showsServers(request) {
-                serversError = "Serving status unavailable: \(AppHost.render(error))"
+                applyServersError("Serving status unavailable: \(AppHost.render(error))")
             }
             return false
         }
+    }
+
+    private func applyServersSnapshot(_ snapshot: [ServerInfo]) {
+        if servers != snapshot { servers = snapshot }
+        if serversError != nil { serversError = nil }
+    }
+
+    private func applyServersError(_ message: String) {
+        if serversError != message { serversError = message }
     }
 
     private func nextServersRequest() -> Int {

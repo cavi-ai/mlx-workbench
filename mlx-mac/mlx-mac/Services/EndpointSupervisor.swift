@@ -43,6 +43,7 @@ final class EndpointSupervisor: ObservableObject {
     @Published private(set) var pendingStops: [UUID: EndpointSlot] = [:]
     @Published private(set) var isUnloading = false
     @Published private var isReconciling = false
+    private var reconcileInFlight = false
     @Published private var activeUserOperations = 0
     var isChanging: Bool { activeUserOperations > 0 || isUnloading || isReconciling }
     /// Per-slot live state and restart counters (fleet surface; P2 UI).
@@ -172,7 +173,7 @@ final class EndpointSupervisor: ObservableObject {
     /// Read durable and in-memory references; disabled slots still own their configuration.
     /// This synchronous check cannot interleave with another main-actor fleet mutation.
     func requireUnreferencedProfile(_ id: UUID) throws {
-        guard activeUserOperations == 0, !isReconciling, !isUnloading else {
+        guard activeUserOperations == 0, !reconcileInFlight, !isUnloading else {
             throw WorkflowEvidenceError.invalid("Wait for the endpoint operation to finish before removing a profile.")
         }
         let persisted = loadPersistedFleet()
@@ -750,7 +751,7 @@ final class EndpointSupervisor: ObservableObject {
     /// Persist the selected mode before restarting this endpoint. Existing
     /// fleets stay eager until the user changes their mode.
     func setSlotLoadOnRequest(id: UUID, _ enabled: Bool) async {
-        guard !isUnloading, !isReconciling, activeUserOperations == 0 else {
+        guard !isUnloading, !reconcileInFlight, activeUserOperations == 0 else {
             lastError = "Serving is changing. Wait before changing load mode."
             return
         }
@@ -1790,7 +1791,7 @@ final class EndpointSupervisor: ObservableObject {
     /// Save desired policy before applying it to the receipt-owned gateway.
     /// Policy updates do not stop the endpoint or interrupt inference leases.
     func setSlotMemoryPolicy(id: UUID, _ policy: EndpointMemoryPolicy) async {
-        guard !isUnloading, !isReconciling, activeUserOperations == 0 else {
+        guard !isUnloading, !reconcileInFlight, activeUserOperations == 0 else {
             lastError = "Serving is changing. Wait before changing memory management."
             return
         }
@@ -1835,7 +1836,7 @@ final class EndpointSupervisor: ObservableObject {
 
     /// Persist disabled desired state before stopping an observed owned server.
     func stopObservedServer(_ expected: ServerInfo, stop: (ServerInfo) async throws -> Void) async -> Bool {
-        guard !isUnloading, !isReconciling, activeUserOperations == 0, let port = expected.port else {
+        guard !isUnloading, !reconcileInFlight, activeUserOperations == 0, let port = expected.port else {
             lastError = "Serving is changing. Wait for it to finish, then retry stop."
             return false
         }
@@ -1890,7 +1891,7 @@ final class EndpointSupervisor: ObservableObject {
     /// endpoints persist disabled desired state before their server stops.
     /// The agent's receipt/PID fence remains the authority for stopping it.
     func unloadServer(_ expected: ServerInfo) async -> Bool {
-        guard !isUnloading, !isReconciling, activeUserOperations == 0 else {
+        guard !isUnloading, !reconcileInFlight, activeUserOperations == 0 else {
             lastError = "Serving is changing. Wait for it to finish, then retry unload."
             return false
         }
@@ -1966,7 +1967,7 @@ final class EndpointSupervisor: ObservableObject {
             pendingUserServeBySlot[id] = (slot.modelPath, slot.port)
         }
         guard !isUnloading else { return }
-        if isReconciling {
+        if reconcileInFlight {
             if let id = userRequestedSlotID, !queuedUserReconcileIDs.contains(id) {
                 queuedUserReconcileIDs.append(id)
             }
@@ -1977,11 +1978,16 @@ final class EndpointSupervisor: ObservableObject {
            !needsIdleSlotOrShimUpdate {
             return
         }
-        isReconciling = true
-        defer { if isReconciling { isReconciling = false } }
+        reconcileInFlight = true
+        if userRequestedSlotID != nil, !isReconciling { isReconciling = true }
+        defer {
+            reconcileInFlight = false
+            if isReconciling { isReconciling = false }
+        }
 
         var nextTarget: UUID? = userRequestedSlotID
         while true {
+            if nextTarget != nil, !isReconciling { isReconciling = true }
             await performReconcilePass(userRequestedSlotID: nextTarget)
             guard !isUnloading, !queuedUserReconcileIDs.isEmpty else { break }
             nextTarget = queuedUserReconcileIDs.removeFirst()
@@ -2107,6 +2113,7 @@ final class EndpointSupervisor: ObservableObject {
                     return
                 }
                 if slot.usesJIT, let policy = slot.memoryPolicy, ours.memoryPolicy != policy {
+                    if !isReconciling { isReconciling = true }
                     do {
                         guard let configure = lifecycle.configureMemory, let pid = ours.pid, pid > 0 else {
                             throw WorkflowEvidenceError.invalid("Memory management is unavailable in this runtime.")
@@ -2126,6 +2133,7 @@ final class EndpointSupervisor: ObservableObject {
                 do {
                     if let hash = try await confirmedAccelerationHash(ours, slot: slot), hash != slot.accelerationPreviewHash {
                         guard fleet.slots.contains(stored), let index = fleet.slots.firstIndex(where: { $0.id == slot.id }) else { return }
+                        if !isReconciling { isReconciling = true }
                         var candidate = fleet
                         candidate.slots[index].accelerationPreviewHash = hash
                         guard commit(candidate) else {
@@ -2147,6 +2155,7 @@ final class EndpointSupervisor: ObservableObject {
                     return
                 }
                 if slot.usesJIT, let policy = slot.memoryPolicy, ours.memoryPolicy != policy {
+                    if !isReconciling { isReconciling = true }
                     do {
                         guard let configure = lifecycle.configureMemory, let pid = ours.pid, pid > 0 else {
                             throw WorkflowEvidenceError.invalid("Memory management is unavailable in this runtime.")
@@ -2183,6 +2192,7 @@ final class EndpointSupervisor: ObservableObject {
             return
         }
 
+        if !isReconciling { isReconciling = true }
         setSlotState(.starting, for: slot.id)
         setSlotResidency(nil, for: slot.id)
         setSlotMemoryPolicy(nil, for: slot.id)
@@ -2320,7 +2330,7 @@ final class EndpointSupervisor: ObservableObject {
     }
 
     private func beginUserOperation() -> Bool {
-        guard !isChanging else {
+        guard !isChanging, !reconcileInFlight else {
             lastError = "Serving is changing. Wait for the current operation to finish."
             return false
         }
