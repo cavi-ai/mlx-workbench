@@ -2732,10 +2732,12 @@ final class EndpointSupervisorTests: XCTestCase {
         XCTAssertEqual(supervisor.slotStates[slotID], .running(modelPath: "/Models/steady", port: 8941))
         XCTAssertEqual(try world.status().count, 1)
 
+        var objectChanges = 0
         var slotStatePublications = 0
         var slotResidencyPublications = 0
         var statePublications = 0
         let subscriptions = [
+            supervisor.objectWillChange.sink { _ in objectChanges += 1 },
             supervisor.$slotStates.dropFirst().sink { _ in slotStatePublications += 1 },
             supervisor.$slotResidencies.dropFirst().sink { _ in slotResidencyPublications += 1 },
             supervisor.$state.dropFirst().sink { _ in statePublications += 1 }
@@ -2746,6 +2748,8 @@ final class EndpointSupervisorTests: XCTestCase {
             await supervisor.reconcile()
         }
 
+        XCTAssertEqual(objectChanges, 0)
+        XCTAssertFalse(supervisor.isChanging)
         XCTAssertEqual(slotStatePublications, 0)
         XCTAssertEqual(slotResidencyPublications, 0)
         XCTAssertEqual(statePublications, 0)
