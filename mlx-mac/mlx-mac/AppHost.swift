@@ -23,19 +23,31 @@ class AppHost {
     var vendorAgentPath: String = ""
     var configPath: String = ""
     var isScanning = false
+    @ObservationIgnored private var rescanRequested = false
     var scanResult: ScanResult?
     private(set) var scanError: String?
     var librarySnapshot: LibrarySnapshot? {
-        didSet {
-            librarySnapshotVersion &+= 1
+        get { publishedLibrary }
+        set {
             HFRepoID.forgetResolvedPaths()
-            occupancyLibrary = (librarySnapshot?.models.map(\.item.path) ?? []).map {
-                ModelOccupancy.LibraryPath(path: $0, key: HFRepoID.Identity($0))
-            }
+            publishLibrary(newValue, paths: Self.indexLibraryPaths(newValue))
         }
     }
-    @ObservationIgnored private var librarySnapshotVersion: UInt64 = 0
+    private var publishedLibrary: LibrarySnapshot?
+    private(set) var librarySnapshotVersion: UInt64 = 0
     private var occupancyLibrary: [ModelOccupancy.LibraryPath] = []
+
+    private nonisolated static func indexLibraryPaths(_ snapshot: LibrarySnapshot?) -> [ModelOccupancy.LibraryPath] {
+        (snapshot?.models ?? []).map {
+            ModelOccupancy.LibraryPath(path: $0.item.path, key: HFRepoID.Identity($0.item.path))
+        }
+    }
+
+    private func publishLibrary(_ snapshot: LibrarySnapshot?, paths: [ModelOccupancy.LibraryPath]) {
+        occupancyLibrary = paths
+        librarySnapshotVersion &+= 1
+        publishedLibrary = snapshot
+    }
     /// The effective roots `librarySnapshot` was scanned from; nil until a scan succeeds.
     var scannedRoots: ScanRoots?
     var catalog: CatalogState {
@@ -224,10 +236,14 @@ class AppHost {
                 timeout: 30
             )
         }
-        self.modelWorkflow = ModelWorkflowCoordinator(
+        let workflow = ModelWorkflowCoordinator(
             api: modelWorkflowAPI ?? .live(api: api, resolveProfile: { try profiles.resolve($0) }),
             persistence: modelWorkflowPersistence ?? .live(store: ModelWorkflowStore(fileURL: ModelWorkflowStore.defaultFileURL()))
         )
+        if modelWorkflowAPI == nil {
+            workflow.serveObservations = { try await clock.servers() }
+        }
+        self.modelWorkflow = workflow
         self.verification = verification ?? VerificationCoordinator(
             probe: ServeProbe(
                 // Canaries judge the answer path; reasoning is switched off where the template allows.
@@ -624,6 +640,7 @@ class AppHost {
     }
 
     func requestRescan() {
+        if isScanning { rescanRequested = true; return }
         Task { await self.rescan() }
     }
 
@@ -676,7 +693,7 @@ class AppHost {
             throw failure("The model or engine changed. Select the model again in Library.")
         }
         guard !isScanning else { throw failure("A library scan is already running. Wait for it to finish, then return to the model.") }
-        guard let snapshot = await rescan(limit: nil, reconcileWorkflow: false) else {
+        guard let snapshot = await scanLibrary(limit: nil) else {
             throw failure(lastError ?? "The model inventory could not be refreshed. Retry Return to model.")
         }
         guard config.mlxAgentPath == source, handoffs[.recoverModelRuntime]?.id == request.id,
@@ -689,7 +706,10 @@ class AppHost {
     }
 
     func rescan(limit: Int? = nil) async {
-        _ = await rescan(limit: limit, reconcileWorkflow: true)
+        if isScanning { rescanRequested = true; return }
+        guard await scanLibrary(limit: limit) != nil else { return }
+        await modelWorkflow.refreshOperationalStatus()
+        await finishCompletionReconciliationIfNeeded()
     }
 
     func refreshWorkflowStatus(jobs: [Job]? = nil) async {
@@ -860,14 +880,24 @@ class AppHost {
     }
 
     func compareStoredAssets() async {
-        _ = await rescan(limit: nil, reconcileWorkflow: false, compareAssets: true)
+        _ = await scanLibrary(limit: nil, compareAssets: true)
     }
 
-    private func rescan(limit: Int?, reconcileWorkflow: Bool, compareAssets: Bool = false) async -> LibrarySnapshot? {
+    private func scanLibrary(limit: Int?, compareAssets: Bool = false) async -> LibrarySnapshot? {
         guard !isScanning else { return nil }
         if let scanError, lastError == scanError { lastError = nil }
         scanError = nil
         isScanning = true
+        var superseded = false
+        defer {
+            if !superseded {
+                isScanning = false
+                if rescanRequested {
+                    rescanRequested = false
+                    requestRescan()
+                }
+            }
+        }
         let scanConfig = config
 
         do {
@@ -881,54 +911,47 @@ class AppHost {
             }
             let exclusions = [scanConfig.quarantineDir].filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             let scan = try await scanOperation(roots, mlxRoots, scanConfig.signatures, limit, compareAssets, exclusions)
-            if !exclusions.isEmpty {
+            try Task.checkCancellation()
+            let builder = libraryBuildOperation, hardware = hardwareProfile, capturedAt = now()
+            let (snapshot, identityPaths) = try await WorkbenchIO.perform { Result {
                 let reported = Set((scan.assetScan?.excludedRoots ?? []).map(Quarantine.resolve))
                 guard exclusions.allSatisfy({ reported.contains(Quarantine.resolve($0)) }) else {
                     throw BridgeError.remote(code: "engine_update_required", message: "This engine did not confirm the quarantine exclusion.",
                                              remediation: "Update the engine in Health, then scan again.")
                 }
-            }
-            guard !Task.isCancelled else { isScanning = false; return nil }
-            let builder = libraryBuildOperation, hardware = hardwareProfile, capturedAt = now()
-            let snapshot = await WorkbenchIO.perform { builder(scan, hardware, capturedAt) }
-            await verification.waitForHistory()
-            await modelWorkflow.waitForHistory()
-            await usage.waitForHistory()
-            guard !Task.isCancelled else { isScanning = false; return nil }
+                HFRepoID.forgetResolvedPaths()
+                let snapshot = builder(scan, hardware, capturedAt)
+                return (snapshot, Self.indexLibraryPaths(snapshot))
+            } }.get()
+            try Task.checkCancellation()
             guard config == scanConfig else {
-                isScanning = false
                 if compareAssets {
                     scanError = "Model folders changed. Compare files again using the current folders."
                     return nil
                 }
-                return await rescan(limit: limit, reconcileWorkflow: reconcileWorkflow)
+                superseded = true
+                isScanning = false
+                rescanRequested = false
+                return await scanLibrary(limit: limit)
             }
             scanResult = scan
             scanError = nil
             scannedRoots = ScanRoots(gguf: roots, mlx: mlxRoots)
-            librarySnapshot = snapshot
+            publishLibrary(snapshot, paths: identityPaths)
             lastError = nil
-            if reconcileWorkflow {
-                await modelWorkflow.refreshOperationalStatus()
-                isScanning = false
-                await finishCompletionReconciliationIfNeeded()
-                return snapshot
-            }
-            isScanning = false
             return snapshot
         } catch {
             if !(error is CancellationError) && !Task.isCancelled {
                 scanError = Self.render(error)
                 lastError = Self.render(error)
             }
-            isScanning = false
             return nil
         }
     }
 
     private func finishCompletionReconciliationIfNeeded() async {
         guard modelWorkflow.consumeCompletionRescanRequest() else { return }
-        guard let freshSnapshot = await rescan(limit: nil, reconcileWorkflow: false) else {
+        guard let freshSnapshot = await scanLibrary(limit: nil) else {
             modelWorkflow.deferCompletionRescan()
             return
         }
@@ -1340,7 +1363,7 @@ class AppHost {
         return error.localizedDescription
     }
 
-    private struct RecommendationsCacheKey: Equatable {
+    struct RecommendationsCacheKey: Equatable {
         let snapshotVersion: UInt64
         let snapshotGeneratedAt: Date?
         let snapshotModelCount: Int
@@ -1353,8 +1376,8 @@ class AppHost {
         let runtimeOK: Bool
     }
 
-    private func currentRecommendationsKey(snapshot: LibrarySnapshot) -> RecommendationsCacheKey? {
-        guard case .ready = agentHealth, runtimeReport.ok else { return nil }
+    var recommendationsKey: RecommendationsCacheKey? {
+        guard let snapshot = librarySnapshot, case .ready = agentHealth, runtimeReport.ok else { return nil }
         return RecommendationsCacheKey(
             snapshotVersion: librarySnapshotVersion,
             snapshotGeneratedAt: snapshot.generatedAt,
@@ -1369,48 +1392,20 @@ class AppHost {
         )
     }
 
-    var recommendations: [UseCase: [Recommendation]] {
-        guard let snapshot = librarySnapshot, let key = currentRecommendationsKey(snapshot: snapshot) else {
-            return [:]
-        }
-        var byUseCase = recommendationsCache?.key == key ? recommendationsCache!.byUseCase : [:]
-        if byUseCase.count < UseCase.allCases.count {
-            let environment = key.environmentFingerprint
-            for useCase in UseCase.allCases where byUseCase[useCase] == nil {
-                recommendationComputationCount &+= 1
-                recommendationComputationsByUseCase[useCase, default: 0] &+= 1
-                byUseCase[useCase] = RecommendationEngine.recommend(
-                    useCase: useCase,
-                    snapshot: snapshot,
-                    catalog: catalog,
-                    benchmarkResults: benchmarkResults,
-                    preferences: recommendationPreferences,
-                    currentEnvironment: environment
-                )
-            }
-            recommendationsCache = (key: key, byUseCase: byUseCase)
-        }
-        return byUseCase
-    }
-
-    func recommendations(for useCase: UseCase) -> [Recommendation] {
-        guard let snapshot = librarySnapshot, let key = currentRecommendationsKey(snapshot: snapshot) else {
-            return []
-        }
-        var byUseCase = recommendationsCache?.key == key ? recommendationsCache!.byUseCase : [:]
-        if let cached = byUseCase[useCase] {
+    func recommendations(for useCase: UseCase) async -> [Recommendation] {
+        guard let snapshot = librarySnapshot, let key = recommendationsKey else { return [] }
+        if let cache = recommendationsCache, cache.key == key, let cached = cache.byUseCase[useCase] {
             return cached
         }
         recommendationComputationCount &+= 1
         recommendationComputationsByUseCase[useCase, default: 0] &+= 1
-        let computed = RecommendationEngine.recommend(
-            useCase: useCase,
-            snapshot: snapshot,
-            catalog: catalog,
-            benchmarkResults: benchmarkResults,
-            preferences: recommendationPreferences,
-            currentEnvironment: key.environmentFingerprint
-        )
+        let catalog = self.catalog, benchmarks = benchmarkResults, preferences = recommendationPreferences
+        let computed = await WorkbenchIO.perform {
+            RecommendationEngine.recommend(useCase: useCase, snapshot: snapshot, catalog: catalog,
+                benchmarkResults: benchmarks, preferences: preferences, currentEnvironment: key.environmentFingerprint)
+        }
+        guard !Task.isCancelled, recommendationsKey == key else { return [] }
+        var byUseCase = recommendationsCache?.key == key ? recommendationsCache?.byUseCase ?? [:] : [:]
         byUseCase[useCase] = computed
         recommendationsCache = (key: key, byUseCase: byUseCase)
         return computed
@@ -1456,7 +1451,7 @@ class AppHost {
     /// Explicit actions refresh inventory and resource probes outside view evaluation.
     func reviewModelGuidance(evidence: AgentEvidenceExport, taskID: String, path: String) async throws -> ModelGuidanceReview {
         await WatchCoordinator.refreshEnvironmentProbe()
-        guard let snapshot = await rescan(limit: nil, reconcileWorkflow: false) else {
+        guard let snapshot = await scanLibrary(limit: nil) else {
             throw WorkflowEvidenceError.invalid(lastError ?? "Library scan is already running; try again when it finishes.")
         }
         let capture = await Task.detached(priority: .utility) { (MemorySnapshot.probe(), Date()) }.value
@@ -1641,6 +1636,7 @@ class AppHost {
         startConversionMonitoring()
         let startup = Task { [weak self] in
             guard let self else { return }
+            async let defaults: Void = self.endpoint.refreshDefaultsForDisplay()
             await self.comparison.waitForHistory()
             await self.endpoint.startMonitoring(on: self.liveClock)
             try? await Task.sleep(for: .milliseconds(350))
@@ -1652,12 +1648,14 @@ class AppHost {
             await self.useWorkspace.load()
             await self.servedTasks.refreshHistories()
             await self.refreshDiscoveredRoots()
+            await defaults
         }
         resources.startMonitoring()
         liveClock.addConsumer { [servingInventory, liveClock] in
             await servingInventory.refreshForTick(elapsed: liveClock.interval)
         }
         liveClock.addConsumer { [resources] in await resources.refreshServers() }
+        liveClock.addConsumer { [weak modelWorkflow] in await modelWorkflow?.refreshServers() }
         occlusionObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeOcclusionStateNotification, object: nil, queue: .main) { [liveClock, resources] _ in
             Task { @MainActor in liveClock.visibilityChanged(); resources.wake() }

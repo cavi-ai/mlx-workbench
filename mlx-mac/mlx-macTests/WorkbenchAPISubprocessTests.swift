@@ -346,6 +346,32 @@ final class WorkbenchAPISubprocessTests: XCTestCase {
         catch let error as BridgeError { XCTAssertEqual(error.code, "engine_changed") }
     }
 
+    func testHeavySubmissionsShareALimitAndDoNotBlockDiscovery() async throws {
+        let entered = expectation(description: "two heavy submissions started")
+        entered.expectedFulfillmentCount = 2
+        let release = DispatchSemaphore(value: 0)
+        let recorder = AgentCallRecorder()
+        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/fixture", command: { path, argv, scout, timeout in
+            recorder.record(path: path, argv: argv, isScout: scout, timeout: timeout)
+            if argv.starts(with: ["serve", "discover"]) { return ["schema_version": 1, "services": []] }
+            entered.fulfill()
+            _ = release.wait(timeout: .now() + 5)
+            return [:]
+        })
+        let serve = Task { try await api.raw(["serve", "start", "--confirm"]) }
+        let convert = Task { try await api.raw(["convert", "start", "--confirm"]) }
+        defer { release.signal(); release.signal() }
+        await fulfillment(of: [entered], timeout: 2)
+        let waiting = Task { try await api.raw(["lora", "start", "--confirm"], cancellable: true) }
+        _ = try await api.discoverServingServices()
+        waiting.cancel()
+        do { _ = try await waiting.value; XCTFail("Cancellation must remove a waiting launch") } catch is CancellationError {}
+        XCTAssertEqual(recorder.values.count, 3)
+        release.signal(); release.signal()
+        _ = try await serve.value
+        _ = try await convert.value
+    }
+
     func testCompanionFetchPreviewAndConfirmationUseTheSamePinnedSelection() async throws {
         let recorder = AgentCallRecorder()
         let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/fixture", receiptDirectory: "/state/workbench", command: { path, argv, scout, timeout in

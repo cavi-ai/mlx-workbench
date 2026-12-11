@@ -58,6 +58,10 @@ final class ModelDefaultsStore: @unchecked Sendable {
         self.store = store
     }
 
+    func records() async -> [ModelDefaultsRecord]? {
+        await WorkbenchIO.perform(on: queue) { [store] in try? store.load() }
+    }
+
     func defaults(for modelPath: String) -> ModelServingDefaults? {
         queue.sync {
             let identity = HFRepoID.Identity(modelPath)

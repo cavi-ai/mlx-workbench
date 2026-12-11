@@ -30,6 +30,8 @@ final class LiveStateClockTests: XCTestCase {
         let clock = LiveStateClock(
             fetch: { fetches.bump(); return ServingEngineSnapshot(servers: []) },
             sleep: { delay in
+                let expectedReads = fetches.count * consumers
+                for _ in 0..<1000 where reads.count < expectedReads { await Task.yield() }
                 time.elapsed += Double(delay.components.seconds)
                 if time.elapsed >= limit { throw CancellationError() }
             },
@@ -134,6 +136,20 @@ final class LiveStateClockTests: XCTestCase {
         XCTAssertEqual(fetches.count, 2)
         XCTAssertEqual(sleeps.values, ["60", "10", "60"])
         clock.stop()
+        await loop.value
+    }
+
+    func testStalledConsumerDoesNotDelayDiscoveryOrOtherConsumers() async {
+        let gate = Gate(), fetches = Counter(), quick = Counter(), slow = Counter()
+        let clock = LiveStateClock(fetch: { fetches.bump(); return ServingEngineSnapshot(servers: []) },
+            sleep: { _ in try await Task.sleep(for: .milliseconds(10)) }, isVisible: { true })
+        clock.addConsumer { slow.bump(); await gate.wait() }
+        clock.addConsumer { quick.bump() }
+        let loop = clock.start()
+        await waitUntil("independent consumers and discovery") { fetches.count >= 3 && quick.count >= 3 }
+        XCTAssertEqual(slow.count, 1, "No overlapping work for the stalled consumer")
+        clock.stop()
+        await gate.release()
         await loop.value
     }
 

@@ -65,16 +65,16 @@ final class ModelLibraryBuilderTests: XCTestCase {
     func testLibraryBuildKeepsUIResponsiveUntilCompleteSnapshotIsPublished() async throws {
         let scan = makeFixtureScan(), date = fixtureDate, hardware = fixtureHardware
         let entered = expectation(description: "Building inventory")
-        let release = DispatchSemaphore(value: 0)
-        defer { release.signal() }
+        let gate = LibraryBuildGate(started: entered)
+        let builds = expectation(description: "Original and coalesced rescans")
+        builds.expectedFulfillmentCount = 2
+        defer { gate.release.signal() }
         let host = AppHost(config: makeConfig(), discoveredRoots: [], runtimeReport: makeRuntimeReport(),
             hardwareProfile: hardware, now: { date }, scanOperation: { _, _, _, _, _, exclusions in scan.reportingExclusions(exclusions) },
             libraryBuildOperation: { scan, hardware, date in
                 XCTAssertFalse(Thread.isMainThread, "Model-folder reads must not block the UI thread")
-                entered.fulfill()
-                if !Thread.isMainThread {
-                    XCTAssertEqual(release.wait(timeout: .now() + 5), .success)
-                }
+                gate.pauseOnce()
+                builds.fulfill()
                 return ModelLibraryBuilder.build(scan: scan, hardware: hardware, now: date)
             })
         let previous = ModelLibraryBuilder.build(scan: scan, hardware: hardware, now: date.addingTimeInterval(-1))
@@ -85,10 +85,11 @@ final class ModelLibraryBuilderTests: XCTestCase {
         XCTAssertEqual(host.librarySnapshot, previous, "Keep the previous inventory until all metadata is ready")
         XCTAssertNil(host.scanResult)
         host.selectedModelPath = "/models/selected-during-refresh"
-        await host.rescan() // A second request must not start a concurrent folder walk.
-        release.signal()
+        await host.rescan()
+        host.requestRescan()
+        gate.release.signal()
         await refresh.value
-        XCTAssertFalse(host.isScanning)
+        await fulfillment(of: [builds], timeout: 5)
         XCTAssertEqual(host.librarySnapshot?.generatedAt, date)
         XCTAssertEqual(host.librarySnapshot?.models.count, 8)
         XCTAssertEqual(host.scanResult, scan.reportingExclusions([makeConfig().quarantineDir]))

@@ -206,7 +206,7 @@ struct ServingMonitorView: View {
             headerCard(row)
             performanceCard(row)
             if let server = ServingWorkspacePresentation.server(row) { reportedSettingsCard(server, row: row) }
-            if case .endpoint(let slot, _, _) = row { settingsCard(endpoint.effectiveSlot(slot), row: row) }
+            if case .endpoint(let slot, _, _) = row { settingsCard(endpoint.displayedSlot(slot), row: row) }
             memoryCard(row)
             connectionCard(row)
             ServingSiblingEndpoints(row: row, rows: rows) { selection = $0 }
