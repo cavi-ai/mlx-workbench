@@ -2848,14 +2848,7 @@ private struct ServeQuickConnectDisclosure: View {
     }
 }
 
-private struct ServeModelIndex {
-    private struct Key: Equatable {
-        let path: String
-        let readiness: ModelReadiness
-        let outputPaths: [String]
-    }
-
-    private let signature: [Key]
+struct ServeModelIndex {
     private let models: [LibraryModel]
     private let exactLookup: [String: LibraryModel]
     private let readyResolvedPaths: Set<String>
@@ -2863,7 +2856,6 @@ private struct ServeModelIndex {
 
     init(models: [LibraryModel] = []) {
         self.models = models
-        self.signature = models.map { Key(path: $0.item.path, readiness: $0.readiness, outputPaths: $0.outputPaths) }
         var lookup: [String: LibraryModel] = [:]
         var resolvedReady = Set<String>()
         var endpointReady: [LibraryModel] = []
@@ -2891,13 +2883,7 @@ private struct ServeModelIndex {
     }
 
     func matches(models other: [LibraryModel]) -> Bool {
-        guard signature.count == other.count else { return false }
-        for (lhs, rhs) in zip(signature, other) {
-            if lhs.path != rhs.item.path || lhs.readiness != rhs.readiness || lhs.outputPaths != rhs.outputPaths {
-                return false
-            }
-        }
-        return true
+        models == other
     }
 
     func model(for identity: String) -> LibraryModel? {
@@ -2913,7 +2899,7 @@ private struct ServeModelIndex {
     }
 }
 
-private final class ServeModelIndexCache {
+final class ServeModelIndexCache {
     private var cached = ServeModelIndex()
     private var initialized = false
 
