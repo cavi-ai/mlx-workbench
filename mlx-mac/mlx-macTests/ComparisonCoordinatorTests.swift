@@ -302,18 +302,15 @@ final class ComparisonCoordinatorTests: XCTestCase {
         await cancelled.value
         XCTAssertNil(coordinator.detailError)
         XCTAssertNil(coordinator.detailedRun)
-        let pending: Task<Void, Never>
         do {
-            let blocker = try HistoryReadBlocker(url: store.url.appendingPathExtension("sqlite"))
-            defer { blocker.release() }
-            let entered = expectation(description: "Selected output load started")
-            let subscription = coordinator.$detailedRun.dropFirst().sink { _ in entered.fulfill() }
+            var request: Task<Void, Never>?
+            let subscription = coordinator.$detailedRun.dropFirst().prefix(1).sink { _ in request?.cancel() }
             defer { subscription.cancel() }
-            pending = Task { await coordinator.loadDetails(for: run.id) }
-            await fulfillment(of: [entered], timeout: 5)
-            pending.cancel()
+            let pending = Task { await coordinator.loadDetails(for: run.id) }
+            request = pending
+            await pending.value
+            XCTAssertTrue(pending.isCancelled)
         }
-        await pending.value
         XCTAssertNil(coordinator.detailError, "Cancelling a pending selection must not show an output-load error")
         XCTAssertNil(coordinator.detailedRun)
         await coordinator.loadDetails(for: run.id)
