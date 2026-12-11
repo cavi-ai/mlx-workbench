@@ -13,6 +13,7 @@ final class AgentWorker: Sendable {
 
     enum Lane: CaseIterable, Sendable {
         case status
+        case discovery
         case general
     }
 
@@ -23,7 +24,6 @@ final class AgentWorker: Sendable {
     ]
 
     private static let generalPairCommands: Set<[String]> = [
-        ["serve", "discover"],
         ["serve", "duplication-policy"],
         ["convert", "scan"],
         ["intake", "inspect"],
@@ -51,7 +51,9 @@ final class AgentWorker: Sendable {
         } else {
             guard argv.count >= 2 else { return nil }
             let pair = Array(argv.prefix(2))
-            if statusCommands.contains(pair) {
+            if pair == ["serve", "discover"] {
+                lane = .discovery
+            } else if statusCommands.contains(pair) {
                 lane = .status
             } else if generalPairCommands.contains(pair) {
                 lane = .general
@@ -299,6 +301,7 @@ final class AgentWorker: Sendable {
     static let defaultMaxCooldown: TimeInterval = 60
 
     private let statusWorker: LaneWorker
+    private let discoveryWorker: LaneWorker
     private let generalWorker: LaneWorker
     private let lastStartupStderrStorage: OSAllocatedUnfairLock<String?>
 
@@ -321,6 +324,14 @@ final class AgentWorker: Sendable {
             now: now,
             onStartupStderr: recordStderr
         )
+        self.discoveryWorker = LaneWorker(
+            script: script,
+            replyTimeout: Self.statusReplyTimeout,
+            initialCooldown: initialCooldown,
+            maxCooldown: maxCooldown,
+            now: now,
+            onStartupStderr: recordStderr
+        )
         self.generalWorker = LaneWorker(
             script: script,
             replyTimeout: Self.generalReplyTimeout,
@@ -332,12 +343,13 @@ final class AgentWorker: Sendable {
     }
 
     var processIdentifier: pid_t? {
-        statusWorker.processIdentifier ?? generalWorker.processIdentifier
+        statusWorker.processIdentifier ?? discoveryWorker.processIdentifier ?? generalWorker.processIdentifier
     }
 
     func processIdentifier(for lane: Lane) -> pid_t? {
         switch lane {
         case .status: statusWorker.processIdentifier
+        case .discovery: discoveryWorker.processIdentifier
         case .general: generalWorker.processIdentifier
         }
     }
@@ -371,6 +383,7 @@ final class AgentWorker: Sendable {
         guard let lane = Self.lane(for: argv) else { return nil }
         let worker = switch lane {
         case .status: statusWorker
+        case .discovery: discoveryWorker
         case .general: generalWorker
         }
         return try worker.run(
@@ -386,6 +399,7 @@ final class AgentWorker: Sendable {
 
     func stop() {
         statusWorker.stop()
+        discoveryWorker.stop()
         generalWorker.stop()
     }
 

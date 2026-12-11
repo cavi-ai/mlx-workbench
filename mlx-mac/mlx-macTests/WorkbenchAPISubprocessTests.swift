@@ -733,16 +733,19 @@ final class WorkbenchAPISubprocessTests: XCTestCase {
         let receipt = root.appendingPathComponent(".mlx-agent-receipts/serve/9997.json")
         try FileManager.default.createDirectory(at: receipt.deletingLastPathComponent(), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let expected = ComparisonServerReceipt(port: 9997, pid: 131071, modelIdentity: "/Models/a", previewHash: "owned", startedAt: "original")
+        let expected = ComparisonServerReceipt(port: 9997, pid: 131071, modelIdentity: "/Models/a", previewHash: "owned",
+                                               startedAt: "original", processStartedAt: "original-birth")
         let original: [String: Any] = ["port": 9997, "pid": 131071, "path": "/Models/a", "preview_hash": "owned", "started_at": "original"]
         let base: [String: Any] = ["port": 9997, "pid": 131071, "path": "/Models/a", "started_at": "original",
             "receipt": receipt.path, "alive": true, "argv_match": true, "process_started_at": "original-birth"]
-        for scenario in 0..<9 {
+        for scenario in 0..<11 {
             var row = base, file = original
             if scenario == 1 { file["preview_hash"] = "different" }
             if scenario == 2 { row["started_at"] = "replacement" }
             if scenario == 6 { row["pid"] = 131072 }
             if scenario == 8 { file["started_at"] = "replacement" }
+            if scenario == 9 { row["process_started_at"] = "replacement-birth" }
+            if scenario == 10 { row.removeValue(forKey: "process_started_at") }
             try JSONSerialization.data(withJSONObject: file).write(to: receipt)
             let recorder = AgentCallRecorder()
             let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/fixture", receiptDirectory: root.path, command: { path, argv, scout, timeout in
@@ -754,7 +757,7 @@ final class WorkbenchAPISubprocessTests: XCTestCase {
                 if scenario == 4 { throw BridgeError.skillOutputUnreadable }
                 return ["status": "stopped"]
             })
-            let expectFailure = [1, 2, 5, 7, 8].contains(scenario)
+            let expectFailure = [1, 2, 5, 7, 8, 9, 10].contains(scenario)
             do {
                 try await api.recoverComparisonServer(expected, mayBeAlive: { _ in ![3, 4, 5, 6].contains(scenario) })
                 XCTAssertFalse(expectFailure, "scenario \(scenario)")

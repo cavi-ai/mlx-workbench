@@ -113,7 +113,7 @@ final class RunRemodelTests: XCTestCase {
         let server = ServerInfo(path: path, runtime: "mlx_lm", port: 19081, pid: 42, state: "running",
                                 receiptsDirectory: "/other", processStartedAt: "start")
         let snapshot = ServingInventorySnapshot.make(engine: [server], hosts: [], managedReceipts: "/owned", capturedAt: Date())
-        let row = try XCTUnwrap(ServingRows.build(slots: [], servers: [], snapshot: snapshot).first)
+        let row = try XCTUnwrap(ServingRows.build(slots: [], snapshot: snapshot).first)
         XCTAssertEqual(ServingWorkspacePresentation.name(row, models: [model]), "mlx-community/Qwen3-4B-4bit")
     }
 

@@ -137,14 +137,14 @@ struct ServeView: View {
     private var innerWidth: CGFloat { layout.innerWidth }
     private var isCompact: Bool { layout.isCompact }
     private var isTwoLine: Bool { layout.isTwoLine }
-    private var runningServers: [ServerInfo] { modelWorkflow.servers.filter { $0.state?.lowercased() == "running" } }
+    private var runningServers: [ServerInfo] { appHost.servingInventory.structural.snapshot.liveServers }
 
     var body: some View {
         let presentation = presentation
         let structural = appHost.servingInventory.structural
         let allModels = models
         let modelIndex = modelIndexCache.index(for: allModels)
-        let allRows = ServingRows.build(slots: endpoint.fleet.slots, servers: modelWorkflow.servers, snapshot: structural.snapshot)
+        let allRows = ServingRows.build(slots: endpoint.fleet.slots, snapshot: structural.snapshot)
         let rows = ServingWorkspacePresentation.rows(allRows, includeAvailable: includesAvailable)
         let activeRow = resolvedSelectedRow(in: rows)
         let isWideSplit = viewport.width >= WorkbenchSize.Serving.splitMinimum
@@ -1432,7 +1432,7 @@ struct ServeView: View {
     }
 
     private var servingRows: [ServingRow] {
-        ServingRows.build(slots: endpoint.fleet.slots, servers: modelWorkflow.servers, snapshot: appHost.servingInventory.structural.snapshot)
+        ServingRows.build(slots: endpoint.fleet.slots, snapshot: appHost.servingInventory.structural.snapshot)
     }
 
     private func openExistingEndpoint(_ expected: ServerInfo) async {
@@ -1465,7 +1465,7 @@ struct ServeView: View {
         guard !enabledSlots.isEmpty, let memory = appHost.resources.memory else { return nil }
         let estimates = enabledSlots.map { slot -> FleetFitAdvisor.Estimate in
             let model = modelIndex.model(for: slot.modelPath)
-            let server = modelWorkflow.servers.first(where: { $0.port == slot.port })
+            let server = ServingInventoryPresentation.liveServer(for: slot, in: appHost.servingInventory.structural.snapshot)
             let modality = FleetFitAdvisor.modality(for: model, server: server, role: slot.role)
             let residency: FleetFitAdvisor.Residency
             if let presetName = slot.splashPresetName,
@@ -1647,7 +1647,7 @@ struct ServeView: View {
         structural: ServingInventoryCoordinator.StructuralState,
         includeCopyURL: Bool
     ) -> some View {
-        let connection = ServedModelsSelection.connection(slot: slot, state: endpoint.slotStates[slot.id], servers: modelWorkflow.servers)
+        let connection = ServedModelsSelection.connection(slot: slot, state: endpoint.slotStates[slot.id], server: server)
         Group {
             if includeCopyURL {
                 Button("Copy base URL") { ServedModelsSelection.copy("http://127.0.0.1:\(slot.port)/v1") }
@@ -1686,7 +1686,7 @@ struct ServeView: View {
                 prepareAuthentication(slot, required: slot.apiKeySHA256 == nil)
             }.disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
                 .help("Changes to authentication on a running endpoint trigger a restart.")
-            if modelWorkflow.servers.contains(where: { $0.port == slot.port && $0.runtime == "tasks" }) {
+            if server?.runtime == "tasks" {
                 Button("Copy jobs URL") { ServedModelsSelection.copy("http://127.0.0.1:\(slot.port)/v1/tasks") }
             }
             if let service, service.canUnload {
@@ -2271,7 +2271,7 @@ struct EndpointChanges {
 
     /// Workbench's servers plus the local servers other tools run, whose ports a new endpoint must not take.
     var occupiedServers: [ServerInfo] {
-        appHost.modelWorkflow.servers + appHost.servingInventory.snapshot.services.compactMap(\.server)
+        appHost.servingInventory.snapshot.services.compactMap(\.server)
     }
 
     func reviewAdd(model: LibraryModel?, portText: String, suggestedPort: Int, role: ServingRole?, loadOnRequest: Bool,
@@ -2400,7 +2400,7 @@ struct EndpointChanges {
     private func startResult(slotID: UUID) -> Confirmation {
         let endpoint = appHost.endpoint
         switch endpoint.slotStates[slotID] {
-        case .degraded(let reason):
+        case .degraded(let reason), .statusUnavailable(let reason):
             return .refused(reason)
         case .modelMismatch(let served, let port):
             return .refused(EndpointState.modelMismatch(servedModel: served, port: port).summary)

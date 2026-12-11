@@ -225,6 +225,11 @@ extension ServeLifecycle {
             guard path == profile.modelPath else { throw WorkflowEvidenceError.invalid("Serving profile model changed.") }
             _ = try await profile.start(api: api, port: port, hash: hash, jit: true, policy: policy, apiKeySHA256: apiKeySHA256, inference: inference)
         }
+        lifecycle.jitStartWithReceipt = { path, port, hash in
+            guard path == profile.modelPath else { throw WorkflowEvidenceError.invalid("Serving profile model changed.") }
+            let response = try await profile.start(api: api, port: port, hash: hash, jit: true, apiKeySHA256: apiKeySHA256, inference: inference)
+            return try? ComparisonServerReceipt(response: response, modelPath: path, port: port, previewHash: hash)
+        }
         return lifecycle
     }
 }

@@ -223,6 +223,7 @@ model does not establish that one configuration is fastest for every workload.
 Saved endpoints in **Served models** keep chosen models serving on stable ports. The app reconciles each endpoint's desired state against the engine's serving status and restarts a crashed endpoint, with a crash-loop guard per endpoint.
 Starting one endpoint checks that endpoint immediately. The background supervisor handles repairs for the rest of the fleet.
 
+- **Serving status unavailable**: the saved endpoint's receipt location could not be checked. Automatic restart waits for a successful check.
 - **Choose model…** on a role row uses that role's canonical port; **Add custom endpoint…** suggests the next free port. Up to sixteen endpoints.
 - The role review offers saved Splash presets for compatible models. Choose one to serve the model with Splash. Workbench checks that the launch can be planned before saving a new role assignment.
 - Endpoints require a verified model unless you explicitly override for an unverified one.

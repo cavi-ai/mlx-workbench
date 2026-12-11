@@ -102,6 +102,11 @@ struct ServingEngineSnapshot {
     let servers: [ServerInfo]
     var errors: [String: String] = [:]
     var supportsDiscovery = true
+
+    func problem(reading directory: String) -> String? {
+        let path = URL(fileURLWithPath: directory).standardizedFileURL.path
+        return errors["engine:" + path] ?? errors["engine:" + directory]
+    }
 }
 
 struct ServingInventorySnapshot: Equatable {
@@ -111,6 +116,9 @@ struct ServingInventorySnapshot: Equatable {
     var capturedAt: Date?
 
     static let empty = ServingInventorySnapshot(services: [])
+    var liveServers: [ServerInfo] {
+        services.compactMap { !$0.stale && $0.server?.state == "running" ? $0.server : nil }
+    }
     var loadedCount: Int { services.filter { $0.isLocal && !$0.stale && $0.residency == .loaded }.count }
     /// Local services bound to a model path: the ones a Library row marks Serving, loaded or not.
     var servingCount: Int { services.filter { $0.isLocal && $0.modelPath != nil }.count }
@@ -127,14 +135,14 @@ struct ServingInventorySnapshot: Equatable {
         }
         for server in ordered {
             guard !server.modelIdentity.isEmpty else { continue }
-            let root = server.receiptsDirectory ?? "unscoped"
+            let root = server.receiptsDirectory.map(normalized) ?? "unscoped"
             let process = server.processStartedAt ?? server.receipt ?? root
-            let id = "engine:\(server.pid ?? 0):\(process):\(server.port ?? 0):\(server.modelIdentity)"
+            let id = "engine:\(root):\(server.pid ?? 0):\(process):\(server.port ?? 0):\(server.modelIdentity)"
             guard seen.insert(id).inserted else { continue }
-            let managed = server.receiptsDirectory != nil && normalized(root) == normalized(managedReceipts)
+            let managed = server.receiptsDirectory != nil && root == normalized(managedReceipts)
             let residency = server.state == "running" ? (server.modelState.flatMap(ServingResidency.init(rawValue:)) ?? .unknown) : .unknown
             rows.append(ServingServiceObservation(
-                id: id, sourceID: "engine:" + normalized(root), providerName: managed ? "MLX Workbench" : "MLX Agent",
+                id: id, sourceID: "engine:" + root, providerName: managed ? "MLX Workbench" : "MLX Agent",
                 modelID: server.modelIdentity, modelPath: server.path, baseURL: server.port.map { "http://127.0.0.1:\($0)/v1" },
                 runtime: server.runtime, residency: residency, isLocal: true, isWorkbenchManaged: managed,
                 modelProcessID: server.jit == true ? server.workerPid : server.pid, reportedMemoryBytes: nil,

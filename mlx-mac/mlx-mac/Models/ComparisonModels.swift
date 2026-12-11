@@ -1082,15 +1082,17 @@ struct ComparisonServerReceipt: Codable, Equatable, Sendable {
     let modelIdentity: String
     let previewHash: String
     let startedAt: String
+    let processStartedAt: String?
 
     var isValid: Bool {
         (1...65535).contains(port) && pid > 0 && pid <= Int(Int32.max)
             && !modelIdentity.isEmpty && !previewHash.isEmpty && !startedAt.isEmpty
     }
 
-    init(port: Int, pid: Int, modelIdentity: String, previewHash: String, startedAt: String) {
+    init(port: Int, pid: Int, modelIdentity: String, previewHash: String, startedAt: String, processStartedAt: String? = nil) {
         self.port = port; self.pid = pid; self.modelIdentity = modelIdentity
         self.previewHash = previewHash; self.startedAt = startedAt
+        self.processStartedAt = processStartedAt
     }
 
     init(response: [String: Any], modelPath: String, port: Int, previewHash: String) throws {
@@ -1099,7 +1101,8 @@ struct ComparisonServerReceipt: Codable, Equatable, Sendable {
               let identity = receipt.string("path") ?? receipt.string("repo"), let started = receipt.string("started_at") else {
             throw WorkflowEvidenceError.invalid("The confirmed server did not return its ownership receipt.")
         }
-        self.init(port: port, pid: pid, modelIdentity: identity, previewHash: previewHash, startedAt: started)
+        self.init(port: port, pid: pid, modelIdentity: identity, previewHash: previewHash, startedAt: started,
+                  processStartedAt: receipt.string("process_started_at"))
         let samePath = identity.hasPrefix("/") && modelPath.hasPrefix("/")
             && URL(fileURLWithPath: identity).resolvingSymlinksInPath() == URL(fileURLWithPath: modelPath).resolvingSymlinksInPath()
         guard isValid, samePath || HFRepoID.serveIdentity(for: identity) == HFRepoID.serveIdentity(for: modelPath) else {

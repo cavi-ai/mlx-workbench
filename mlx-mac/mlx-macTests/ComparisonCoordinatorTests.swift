@@ -538,7 +538,7 @@ final class ComparisonCoordinatorTests: XCTestCase {
         let prober = LiveCancellationComparisonProber()
         let stage = ProcessInfo.processInfo.environment["MLX_WORKBENCH_COMPARISON_RECOVERY_STAGE"]
         var lifecycle = ServeLifecycle.verifiedProfile(profile, api: api)
-        if stage == "prepare" { lifecycle.stop = { _ in throw WorkflowEvidenceError.invalid("Cleanup transport unavailable") } }
+        if stage == "prepare" { lifecycle.stopWithReceipt = { _ in throw WorkflowEvidenceError.invalid("Cleanup transport unavailable") } }
         let probe = ServeProbe(lifecycle: lifecycle, prober: prober, readyTimeout: 900)
         let store = JSONStore<ComparisonRun>(fileURL: root.appendingPathComponent("runs.json"))
         let coordinator = ComparisonCoordinator(probe: probe, runStore: store,

@@ -132,8 +132,8 @@ final class EndpointSupervisor: ObservableObject {
     private var cachedFleetLoad: (fleetStamp: FleetFileStamp, legacyStamp: FleetFileStamp, load: EndpointFleetLoad)?
     /// A slot started within this window is waiting for its server, not restarted.
     private static let startGrace: TimeInterval = 30
-    /// Status source for periodic reconcile passes; user-requested passes always read live status.
-    var reconcileStatus: (@Sendable () async throws -> [ServerInfo])?
+    var reconcileStatus: (@Sendable (_ fresh: Bool) async throws -> ServingEngineSnapshot)?
+    var managedReceiptsDirectory: String?
     /// Called after a user-requested pass changed serving state.
     var servingChanged: (() -> Void)?
 
@@ -777,7 +777,7 @@ final class EndpointSupervisor: ObservableObject {
             let current = try await statusProvider().first { $0.port == slot.port && $0.state?.lowercased() == "running" }
             if let current {
                 if slot.isTrainedAdapter {
-                    guard matchesTrainedAdapter(current, slot: slot) else {
+                    guard current.matchesModel(of: slot) else {
                         lastError = "A different model is serving on this port. Refresh before changing load mode."
                         return
                     }
@@ -2035,9 +2035,13 @@ final class EndpointSupervisor: ObservableObject {
             syncShim()
             return
         }
-        let servers: [ServerInfo]
+        let snapshot: ServingEngineSnapshot
         do {
-            servers = try await (userRequestedSlotID == nil ? reconcileStatus ?? statusProvider : statusProvider)()
+            if let reconcileStatus {
+                snapshot = try await reconcileStatus(userRequestedSlotID != nil)
+            } else {
+                snapshot = ServingEngineSnapshot(servers: try await statusProvider())
+            }
             if pendingStops.isEmpty && lastError != nil { lastError = nil }
         } catch {
             // Status is the authority; when it is unavailable, preserve the
@@ -2054,15 +2058,27 @@ final class EndpointSupervisor: ObservableObject {
             return
         }
 
-        let running = servers.filter { $0.state?.lowercased() == "running" }
-        // Explicit starts must not wait behind repairs of other slots.
         let targetSlots = enabledSlots.filter { slot in
             if let userRequestedSlotID, slot.id != userRequestedSlotID { return false }
             return fleet.slots.contains(slot)
         }
+        if let problem = managedReceiptsDirectory.flatMap(snapshot.problem(reading:)) {
+            let message = "Serving status unavailable: \(problem)"
+            if lastError != message { lastError = message }
+            for slot in targetSlots where pendingStops[slot.id] == nil {
+                setSlotState(.statusUnavailable(reason: message), for: slot.id)
+            }
+            syncShim()
+            return
+        }
+        let active = snapshot.servers.reduce(into: [Int: [ServerInfo]]()) { ports, server in
+            if let port = server.port, server.state?.lowercased() != "stopped" {
+                ports[port, default: []].append(server)
+            }
+        }
         if targetSlots.count <= 1 {
             if let slot = targetSlots.first {
-                await reconcileSlot(slot, running: running)
+                await reconcileSlot(slot, observed: active[slot.port] ?? [])
             }
         } else {
             let maxConcurrency = 4
@@ -2071,14 +2087,14 @@ final class EndpointSupervisor: ObservableObject {
                 for _ in 0..<min(maxConcurrency, targetSlots.count) {
                     if let slot = iterator.next() {
                         group.addTask {
-                            await self.reconcileSlot(slot, running: running)
+                            await self.reconcileSlot(slot, observed: active[slot.port] ?? [])
                         }
                     }
                 }
                 while await group.next() != nil {
                     if let slot = iterator.next() {
                         group.addTask {
-                            await self.reconcileSlot(slot, running: running)
+                            await self.reconcileSlot(slot, observed: active[slot.port] ?? [])
                         }
                     }
                 }
@@ -2087,19 +2103,28 @@ final class EndpointSupervisor: ObservableObject {
         syncShim()
     }
 
-    private func reconcileSlot(_ stored: EndpointSlot, running: [ServerInfo]) async {
+    private func reconcileSlot(_ stored: EndpointSlot, observed: [ServerInfo]) async {
         guard pendingStops[stored.id] == nil, fleet.slots.contains(stored) else { return }
         let slot = effectiveSlot(stored)
         if let profile = slot.servingProfile, !profile.isValid || profile.modelPath != slot.modelPath || !ServeLaunch.profileAllows(accelerationRequested: slot.inferenceOptions.accelerationRequested, thinkingOff: slot.inferenceOptions.thinkingOff, sharedPrefixCacheRequested: slot.inferenceOptions.sharedPrefixCacheRequested) {
             setSlotState(.degraded(reason: "The endpoint serving profile is invalid."), for: slot.id); return
         }
-        if let ours = running.first(where: { $0.port == slot.port }) {
+        if let ours = observed.first {
+            guard observed.count == 1, ours.state?.lowercased() == "running" else {
+                setSlotState(.statusUnavailable(reason: "The process on port \(slot.port) could not be identified."), for: slot.id)
+                return
+            }
+            if let managedReceiptsDirectory,
+               ours.receiptsDirectory.map({ URL(fileURLWithPath: $0).standardizedFileURL.path }) != managedReceiptsDirectory {
+                setSlotState(.degraded(reason: "Port \(slot.port) belongs to another serving location."), for: slot.id)
+                return
+            }
             guard ours.apiKeySHA256 == slot.apiKeySHA256 else {
                 setSlotState(.degraded(reason: "Endpoint authentication differs from its configuration. Stop it and review authentication before restarting."), for: slot.id)
                 return
             }
             if slot.isTrainedAdapter {
-                guard matchesTrainedAdapter(ours, slot: slot) else {
+                guard ours.matchesModel(of: slot) else {
                     pendingUserServeBySlot.removeValue(forKey: slot.id)
                     let name = ours.modelIdentity.isEmpty ? "unknown" : URL(fileURLWithPath: ours.modelIdentity).lastPathComponent
                     setSlotState(.modelMismatch(servedModel: ours.adapterSummary.map { name + " · " + $0 } ?? name, port: slot.port), for: slot.id)
@@ -2183,8 +2208,12 @@ final class EndpointSupervisor: ObservableObject {
         // Desired but not running: restart, with a per-slot crash-loop guard.
         let cutoff = now().addingTimeInterval(-restartWindow)
         var attempts = (slotAttemptTimestamps[slot.id] ?? []).filter { $0 > cutoff }
-        if case .waitingForServer = slotStates[slot.id], let latest = attempts.last,
-           now().timeIntervalSince(latest) < Self.startGrace { return }
+        if let latest = attempts.last, now().timeIntervalSince(latest) < Self.startGrace {
+            switch slotStates[slot.id] {
+            case .waitingForServer, .statusUnavailable: return
+            default: break
+            }
+        }
         guard attempts.count < maxRestarts else {
             pendingUserServeBySlot.removeValue(forKey: slot.id)
             slotAttemptTimestamps[slot.id] = attempts
@@ -2417,7 +2446,7 @@ final class EndpointSupervisor: ObservableObject {
             if let current = servers.first(where: { $0.state?.lowercased() == "running" && $0.port == slot.port }) {
                 let matches: Bool
                 if slot.isTrainedAdapter {
-                    matches = matchesTrainedAdapter(current, slot: slot)
+                    matches = current.matchesModel(of: slot)
                 } else if slot.servingProfile != nil || slot.splashPresetName != nil {
                     matches = ServingProfile.matchesReceipt(current, previewHash: slot.profilePreviewHash)
                 } else {
@@ -2444,12 +2473,6 @@ final class EndpointSupervisor: ObservableObject {
             lastError = reason
             return false
         }
-    }
-
-    private func matchesTrainedAdapter(_ server: ServerInfo, slot: EndpointSlot) -> Bool {
-        guard let receipt = slot.trainingReceipt, let binding = server.trainingBinding else { return false }
-        return server.runtime == "mlx_lm" && binding.receiptPath == receipt && binding.basePath == slot.modelPath
-            && binding.isValid && HFRepoID.matches(server.modelIdentity, slot.modelPath)
     }
 
     private func confirmedAccelerationHash(_ server: ServerInfo, slot: EndpointSlot) async throws -> String? {
