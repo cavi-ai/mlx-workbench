@@ -642,7 +642,10 @@ actor WorkbenchAPI {
             modelStorageSupported = (data["capabilities"] as? [String: Any])?.bool("model_storage_admission") == true
             var errors: [String: String] = [:]
             for item in data["errors"] as? [[String: Any]] ?? [] {
-                if let source = item.string("source"), let message = item.string("message") { errors["engine:" + source] = message }
+                if let source = item.string("source"), let message = item.string("message") {
+                    let identity = source.hasPrefix("/") ? URL(fileURLWithPath: source).standardizedFileURL.path : source
+                    errors["engine:" + identity] = message
+                }
             }
             return ServingEngineSnapshot(servers: servers, errors: errors)
         } catch let error as BridgeError where error.code == "skill_output_unreadable" && error.message.contains("discover") &&
@@ -678,7 +681,7 @@ actor WorkbenchAPI {
             throw WorkflowEvidenceError.invalid("Service ownership is unavailable. Refresh serving status.")
         }
         let current = try await discoverServingServices()
-        guard current.supportsDiscovery, current.errors["engine:" + root] == nil,
+        guard current.supportsDiscovery, current.problem(reading: root) == nil,
               let live = current.servers.first(where: { $0.receiptsDirectory == root && $0.port == port }),
               live.pid == pid, live.processStartedAt == start, live.startedAt == expected.startedAt,
               live.modelIdentity == expected.modelIdentity, live.runtime == expected.runtime, live.state == "running" else {
@@ -704,7 +707,7 @@ actor WorkbenchAPI {
         }
         _ = try await raw(argv, timeout: onlyWhenIdle ? 25 : 20)
         let after = try await discoverServingServices()
-        guard after.errors["engine:" + root] == nil else { throw WorkflowEvidenceError.invalid("The service action could not be confirmed. Refresh serving status.") }
+        guard after.problem(reading: root) == nil else { throw WorkflowEvidenceError.invalid("The service action could not be confirmed. Refresh serving status.") }
         let remaining = after.servers.first { $0.receiptsDirectory == root && $0.port == port && $0.state == "running" }
         switch action {
         case "stop":
@@ -1224,13 +1227,14 @@ actor WorkbenchAPI {
         let matching = servers.filter { $0.port == expected.port }
         guard matching.count <= 1 else { throw WorkflowEvidenceError.invalid("Server ownership is ambiguous; no process was stopped.") }
         if let server = matching.first, server.pid == expected.pid, server.modelIdentity == expected.modelIdentity,
-           server.startedAt == expected.startedAt, ["running", "stopped"].contains(server.state ?? ""),
+           server.startedAt == expected.startedAt, server.state == "running",
+           let start = server.processStartedAt, !start.isEmpty,
+           expected.processStartedAt == nil || expected.processStartedAt == start,
            server.receipt.map({ URL(fileURLWithPath: $0).standardizedFileURL == URL(fileURLWithPath: receiptDirectory)
                 .appendingPathComponent(".mlx-agent-receipts/serve/\(expected.port).json").standardizedFileURL }) == true,
            ServingProfile.matchesReceipt(server, previewHash: expected.previewHash, startedAt: expected.startedAt) {
-            var stop = ["serve", "stop", "--port", String(expected.port), "--receipts-dir", receiptDirectory,
-                        "--expected-pid", String(expected.pid)]
-            if let start = server.processStartedAt, !start.isEmpty { stop += ["--expected-start", start] }
+            let stop = Self.discoveredServiceArguments(action: "stop", port: expected.port, receipts: receiptDirectory,
+                                                       pid: expected.pid, processStart: start)
             // The engine gives Splash 20 seconds and other runtimes 10 seconds to stop.
             do { _ = try await raw(stop, timeout: server.runtime == "splash" ? 24 : 14); return }
             catch {

@@ -42,8 +42,7 @@ struct ModelActions {
     }
 
     func manageServing(service: ServingServiceObservation? = nil) {
-        let rows = ServingRows.build(slots: appHost.endpoint.fleet.slots, servers: appHost.modelWorkflow.servers,
-                                     snapshot: appHost.servingInventory.snapshot)
+        let rows = ServingRows.build(slots: appHost.endpoint.fleet.slots, snapshot: appHost.servingInventory.snapshot)
         let matches = rows.filter { row in
             guard let candidate = ServingWorkspacePresentation.service(row) else { return false }
             return service.map { candidate.id == $0.id } ?? linkedServices.contains { $0.id == candidate.id }

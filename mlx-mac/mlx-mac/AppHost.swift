@@ -277,7 +277,11 @@ class AppHost {
             store: JSONStore<EndpointConfig>(fileURL: JSONStore<EndpointConfig>.defaultFileURL("endpoint-config.json"))
         )
         if endpoint == nil {
-            supervised.reconcileStatus = { try await clock.servers() }
+            supervised.reconcileStatus = { fresh in
+                if fresh { return try await clock.fresh() }
+                return try await clock.snapshot()
+            }
+            supervised.managedReceiptsDirectory = URL(fileURLWithPath: api.receiptDirectory).standardizedFileURL.path
             supervised.modelDefaultsStore = ModelDefaultsStore()
             supervised.profileResolver = { [weak profiles] id in profiles?.profiles.first { $0.id == id } }
             supervised.adapterLaunch = AdapterEndpointLaunch(

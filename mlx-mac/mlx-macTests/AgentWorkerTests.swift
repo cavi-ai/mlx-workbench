@@ -183,7 +183,7 @@ final class AgentWorkerTests: XCTestCase {
         XCTAssertEqual(AgentWorker.lane(for: ["serve", "status"]), .status)
         XCTAssertEqual(AgentWorker.lane(for: ["convert", "status"]), .status)
         XCTAssertEqual(AgentWorker.lane(for: ["task", "list", "--limit", "20"]), .status)
-        XCTAssertEqual(AgentWorker.lane(for: ["serve", "discover"]), .general)
+        XCTAssertEqual(AgentWorker.lane(for: ["serve", "discover"]), .discovery)
         XCTAssertEqual(AgentWorker.lane(for: ["serve", "duplication-policy"]), .general)
         XCTAssertEqual(AgentWorker.lane(for: ["convert", "scan"]), .general)
         XCTAssertEqual(AgentWorker.lane(for: ["doctor", "models"]), .general)
@@ -214,18 +214,19 @@ final class AgentWorkerTests: XCTestCase {
         XCTAssertEqual(taskList["pid"] as? Int, Int(statusPID))
 
         let discover = try cli.run(agentPath: root.path, argv: ["serve", "discover"])
-        let generalPID = try XCTUnwrap(worker.processIdentifier(for: .general))
-        XCTAssertNotEqual(generalPID, statusPID)
+        let discoveryPID = try XCTUnwrap(worker.processIdentifier(for: .discovery))
         let policy = try cli.run(agentPath: root.path, argv: ["serve", "duplication-policy"])
+        let generalPID = try XCTUnwrap(worker.processIdentifier(for: .general))
+        XCTAssertEqual(Set([discoveryPID, generalPID, statusPID]).count, 3)
         let scan = try cli.run(agentPath: root.path, argv: ["convert", "scan"])
         let doctor = try cli.run(agentPath: root.path, argv: ["doctor", "models"])
         let inspect = try cli.run(agentPath: root.path, argv: ["intake", "inspect"])
         XCTAssertEqual(discover["calls"] as? Int, 1)
-        XCTAssertEqual(policy["calls"] as? Int, 2)
-        XCTAssertEqual(scan["calls"] as? Int, 3)
-        XCTAssertEqual(doctor["calls"] as? Int, 4)
-        XCTAssertEqual(inspect["calls"] as? Int, 5)
-        XCTAssertEqual(discover["pid"] as? Int, Int(generalPID))
+        XCTAssertEqual(policy["calls"] as? Int, 1)
+        XCTAssertEqual(scan["calls"] as? Int, 2)
+        XCTAssertEqual(doctor["calls"] as? Int, 3)
+        XCTAssertEqual(inspect["calls"] as? Int, 4)
+        XCTAssertEqual(discover["pid"] as? Int, Int(discoveryPID))
         XCTAssertEqual(policy["pid"] as? Int, Int(generalPID))
         XCTAssertEqual(scan["pid"] as? Int, Int(generalPID))
         XCTAssertEqual(doctor["pid"] as? Int, Int(generalPID))
@@ -240,7 +241,7 @@ final class AgentWorkerTests: XCTestCase {
         XCTAssertNil(prune["calls"], "mutating doctor --prune must bypass the worker")
     }
 
-    func testSlowScanLaneDoesNotBlockFastStatusLaneAndStopTerminatesBothWorkers() async throws {
+    func testSlowScanDoesNotBlockLiveDiscoveryOrStatus() async throws {
         let scanStarted = root.appendingPathComponent("scan-started")
         let scanRelease = root.appendingPathComponent("scan-release")
         try Data("""
@@ -267,8 +268,10 @@ final class AgentWorkerTests: XCTestCase {
         }
         try await waitForMarker(scanStarted)
 
+        let discover = try cli.run(agentPath: path, argv: ["serve", "discover"], timeout: 2)
         let status = try cli.run(agentPath: path, argv: ["serve", "status"], timeout: 2)
         let convertStatus = try cli.run(agentPath: path, argv: ["convert", "status"], timeout: 2)
+        XCTAssertEqual(discover["calls"] as? Int, 1)
         XCTAssertEqual(status["calls"] as? Int, 1)
         XCTAssertEqual(convertStatus["calls"] as? Int, 2)
         let statusPID = try XCTUnwrap(worker.processIdentifier(for: .status))
@@ -282,6 +285,7 @@ final class AgentWorkerTests: XCTestCase {
 
         worker.stop()
         XCTAssertNil(worker.processIdentifier(for: .status))
+        XCTAssertNil(worker.processIdentifier(for: .discovery))
         XCTAssertNil(worker.processIdentifier(for: .general))
         XCTAssertNil(worker.processIdentifier)
     }

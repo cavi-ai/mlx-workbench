@@ -2088,10 +2088,21 @@ final class EndpointSupervisorTests: XCTestCase {
             start: { _, _, _ in XCTFail("A matching adapter server must be adopted") }
         )
         await supervisor.addTrainedAdapterSlot(binding: binding, port: 8766, allowUnverified: true)
-        let id = try XCTUnwrap(supervisor.fleet.slots.first?.id)
-        guard case .running = supervisor.slotStates[id] else {
-            return XCTFail("Expected the pinned adapter server, got \(String(describing: supervisor.slotStates[id]))")
+        let slot = try XCTUnwrap(supervisor.fleet.slots.first)
+        guard case .running = supervisor.slotStates[slot.id] else {
+            return XCTFail("Expected the pinned adapter server, got \(String(describing: supervisor.slotStates[slot.id]))")
         }
+        let snapshot = ServingInventorySnapshot.make(engine: [adapter], hosts: [], managedReceipts: "/managed", capturedAt: Date())
+        let rows = ServingRows.build(slots: [slot], snapshot: snapshot)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(ServingWorkspacePresentation.server(try XCTUnwrap(rows.first)), adapter)
+
+        let base = ServerInfo(path: slot.modelPath, runtime: "mlx_lm", port: slot.port, pid: 78, state: "running",
+                              receiptsDirectory: "/managed")
+        let replacement = ServingInventorySnapshot.make(engine: [base], hosts: [], managedReceipts: "/managed", capturedAt: Date())
+        let replaced = ServingRows.build(slots: [slot], snapshot: replacement)
+        XCTAssertEqual(replaced.count, 2)
+        XCTAssertNil(ServingWorkspacePresentation.server(try XCTUnwrap(replaced.first)))
     }
 
     func testTrainedAdapterAuthenticationReviewsThePinnedReceipt() async throws {
@@ -2271,6 +2282,51 @@ final class EndpointSupervisorTests: XCTestCase {
         XCTAssertEqual(supervisor.slotStates[slotB.id], .waitingForServer)
         XCTAssertEqual(supervisor.slotRestartAttempts[slotA.id], 1)
         XCTAssertEqual(supervisor.slotRestartAttempts[slotB.id], 1)
+    }
+
+    func testPartialDiscoveryCannotRestartAManagedEndpointOrAdoptAForeignProcess() async throws {
+        let root = "/receipts/workbench"
+        let slot = EndpointSlot(enabled: true, port: 8766, modelPath: "/Models/model", loadOnRequest: false)
+        let fleetStore = JSONStore<EndpointFleetConfig>(fileURL: temporaryURL("partial-fleet.json"))
+        try fleetStore.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false)])
+        let foreign = ServerInfo(path: slot.modelPath, port: slot.port, pid: 77, state: "running",
+                                 receiptsDirectory: "/receipts/external")
+        let coverage = OSAllocatedUnfairLock(initialState: true)
+        let supervisor = EndpointSupervisor(lifecycle: ServeLifecycle(
+            preview: { _, _ in XCTFail("Cannot preview a restart from this inventory"); return "" },
+            start: { _, _, _ in XCTFail("Cannot start this endpoint") },
+            stop: { _ in XCTFail("Cannot stop a foreign process") }
+        ), statusProvider: { [] }, store: JSONStore<EndpointConfig>(fileURL: storeURL), fleetStore: fleetStore)
+        supervisor.managedReceiptsDirectory = root
+        supervisor.reconcileStatus = { _ in
+            ServingEngineSnapshot(servers: [foreign], errors: coverage.withLock { partial in
+                partial ? ["engine:" + root: "source unavailable"] : [:]
+            })
+        }
+
+        await supervisor.reconcile()
+        XCTAssertEqual(supervisor.slotStates[slot.id], .statusUnavailable(reason: "Serving status unavailable: source unavailable"))
+        XCTAssertNil(supervisor.slotRestartAttempts[slot.id])
+
+        coverage.withLock { $0 = false }
+        await supervisor.reconcile(userRequestedSlotID: slot.id)
+        XCTAssertEqual(supervisor.slotStates[slot.id], .degraded(reason: "Port 8766 belongs to another serving location."))
+        XCTAssertNil(supervisor.slotRestartAttempts[slot.id])
+    }
+
+    func testDifferentDiscoverySourceFailureDoesNotHideManagedServer() async throws {
+        let root = "/receipts/workbench"
+        let slot = EndpointSlot(enabled: true, port: 8766, modelPath: "/Models/model", loadOnRequest: false)
+        let fleetStore = JSONStore<EndpointFleetConfig>(fileURL: temporaryURL("healthy-fleet.json"))
+        try fleetStore.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false)])
+        let owned = ServerInfo(path: slot.modelPath, port: slot.port, pid: 77, state: "running", receiptsDirectory: root)
+        let supervisor = EndpointSupervisor(lifecycle: FakeServeWorld().lifecycle, statusProvider: { [] },
+            store: JSONStore<EndpointConfig>(fileURL: storeURL), fleetStore: fleetStore)
+        supervisor.managedReceiptsDirectory = root
+        supervisor.reconcileStatus = { _ in ServingEngineSnapshot(servers: [owned], errors: ["engine:/receipts/other": "unavailable"]) }
+
+        await supervisor.reconcile()
+        XCTAssertEqual(supervisor.slotStates[slot.id], .running(modelPath: slot.modelPath, port: slot.port))
     }
 
     func testUserRequestedReconcileDuringActivePassQueuesAndRunsAfterActivePass() async throws {
@@ -2634,7 +2690,7 @@ final class EndpointSupervisorTests: XCTestCase {
         static var plan: [String: Any] { ["runtime": "mlx_lm", "port": 8766, "path": "/models/base", "adapter_path": "/adapters/tuned",
             "adapter_identity": identity, "training_binding": binding, "preview_hash": hash] }
         static func server() throws -> ServerInfo {
-            let row = plan.merging(["state": "running", "pid": 77]) { _, new in new }
+            let row = plan.merging(["state": "running", "pid": 77, "receipts_dir": "/managed"]) { _, new in new }
             return try XCTUnwrap(WorkbenchAPI.servers(from: ["servers": [row]])?.first)
         }
     }

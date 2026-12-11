@@ -9,7 +9,7 @@ enum ServingRow: Identifiable, Equatable {
     var id: String {
         switch self {
         case .endpoint(let slot, _, _): "endpoint-\(slot.id.uuidString)"
-        case .server(let server, _): "server-\(server.id)"
+        case .server(let server, let service): "server-\(service?.id ?? server.id)"
         case .service(let service): "service-\(service.id)"
         }
     }
@@ -33,36 +33,23 @@ enum ServingRows {
         return candidates.count == 1 ? candidates.first : nil
     }
 
-    /// Endpoint rows in fleet order, then running-server rows, then the remaining local services in
-    /// snapshot order. A running server or inventory service appears in at most one row.
-    static func build(slots: [EndpointSlot], servers: [ServerInfo], snapshot: ServingInventorySnapshot) -> [ServingRow] {
-        let running = servers.enumerated().filter { $0.element.state?.lowercased() == "running" }
-        var claimedServers = Set<Int>()
+    static func build(slots: [EndpointSlot], snapshot: ServingInventorySnapshot) -> [ServingRow] {
+        let local = snapshot.services.filter(\.isLocal)
         var claimedServices = Set<String>()
-        var rows: [ServingRow] = []
-
-        for slot in slots {
-            let match = running.first {
-                !claimedServers.contains($0.offset) && $0.element.port == slot.port
-                    && $0.element.matchesUnadaptedModel(slot.modelPath)
-            }
-            if let match { claimedServers.insert(match.offset) }
+        let endpoints: [ServingRow] = slots.map { slot in
             let service = ServingInventoryPresentation.service(for: slot, in: snapshot)
             if let service { claimedServices.insert(service.id) }
-            rows.append(.endpoint(slot: slot, server: match?.element, service: service))
+            return .endpoint(slot: slot, server: service?.stale == false ? service?.server : nil, service: service)
         }
-
-        let managed = ServingInventoryPresentation.localServices(snapshot).filter(\.isWorkbenchManaged)
-        for (index, server) in running where !claimedServers.contains(index) {
-            let candidates = managed.filter { !claimedServices.contains($0.id) && server.port != nil && $0.server?.port == server.port }
-            let service = candidates.first { $0.server?.modelIdentity == server.modelIdentity } ?? candidates.first
-            if let service { claimedServices.insert(service.id) }
-            rows.append(.server(server, service: service))
+        var servers: [ServingRow] = []
+        var services: [ServingRow] = []
+        for service in local where !claimedServices.contains(service.id) {
+            if service.isWorkbenchManaged, !service.stale, let server = service.server, server.state == "running" {
+                servers.append(.server(server, service: service))
+            } else {
+                services.append(.service(service))
+            }
         }
-
-        for service in ServingInventoryPresentation.localServices(snapshot) where !claimedServices.contains(service.id) {
-            rows.append(.service(service))
-        }
-        return rows
+        return endpoints + servers + services
     }
 }

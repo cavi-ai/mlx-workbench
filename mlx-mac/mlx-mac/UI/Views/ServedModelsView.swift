@@ -29,10 +29,10 @@ enum ServedModelsSelection {
         return (EndpointConfig.defaultPort...65535).first { !used.contains($0) }
     }
 
-    static func connection(slot: EndpointSlot, state: EndpointState?, servers: [ServerInfo]) -> WireEndpoint? {
+    static func connection(slot: EndpointSlot, state: EndpointState?, server: ServerInfo?) -> WireEndpoint? {
         guard slot.enabled, case .running(let path, let port) = state,
-              path == slot.modelPath, port == slot.port,
-              let server = servers.first(where: { $0.port == slot.port && $0.matchesUnadaptedModel(slot.modelPath) }) else { return nil }
+              path == slot.modelPath, port == slot.port, let server, server.port == slot.port,
+              server.matchesModel(of: slot) else { return nil }
         return WireEndpoint(server: server)
     }
 
@@ -79,9 +79,19 @@ enum ServingInventoryPresentation {
     }
 
     static func service(for slot: EndpointSlot, in snapshot: ServingInventorySnapshot) -> ServingServiceObservation? {
-        localServices(snapshot).first { service in
-            service.isWorkbenchManaged && service.server?.port == slot.port && service.server?.matchesUnadaptedModel(slot.modelPath) == true
+        let candidates = snapshot.services.filter {
+            $0.isLocal && $0.server?.port == slot.port && $0.server?.state?.lowercased() != "stopped"
         }
+        let active = candidates.filter { !$0.stale }
+        let observed = active.isEmpty ? candidates : active
+        guard observed.count == 1, let service = observed.first, service.isWorkbenchManaged,
+              let server = service.server, server.state == "running", server.matchesModel(of: slot) else { return nil }
+        return service
+    }
+
+    static func liveServer(for slot: EndpointSlot, in snapshot: ServingInventorySnapshot) -> ServerInfo? {
+        guard let service = service(for: slot, in: snapshot), !service.stale else { return nil }
+        return service.server
     }
 
     static func additionalServices(_ snapshot: ServingInventorySnapshot, slots: [EndpointSlot]) -> [ServingServiceObservation] {

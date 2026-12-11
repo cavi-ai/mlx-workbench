@@ -46,7 +46,8 @@ final class ServingInventoryPresentationTests: XCTestCase {
             ServerInfo(path: "/models/\(index)", port: 8000 + index, pid: 100 + index,
                        state: "running", modelState: state)
         }
-        let rows = ServingRows.build(slots: [], servers: servers, snapshot: .empty)
+        let snapshot = ServingInventorySnapshot.make(engine: servers, hosts: [], managedReceipts: "/receipts", capturedAt: capturedAt)
+        let rows = ServingRows.build(slots: [], snapshot: snapshot)
         let tally = ServingWorkspacePresentation.tally(rows)
         XCTAssertEqual(tally, ServingTally(attention: 1, loaded: 1, loading: 1, unloading: 1, onRequest: 1, unknown: 1))
         XCTAssertEqual(ServingWorkspacePresentation.status(rows[2]), "Unloading")
@@ -57,7 +58,8 @@ final class ServingInventoryPresentationTests: XCTestCase {
         let a = ServerInfo(path: "/models/a", port: 8001, pid: 1, state: "running", modelState: "loaded")
         let b = ServerInfo(path: "/models/./a", port: 8002, pid: 2, state: "running", modelState: "unloaded")
         let c = ServerInfo(path: "/other/a", port: 8003, pid: 3, state: "running", modelState: "loaded")
-        let rows = ServingRows.build(slots: [], servers: [a, b, c], snapshot: .empty)
+        let snapshot = ServingInventorySnapshot.make(engine: [a, b, c], hosts: [], managedReceipts: "/receipts", capturedAt: capturedAt)
+        let rows = ServingRows.build(slots: [], snapshot: snapshot)
         XCTAssertEqual(ServingWorkspacePresentation.siblingEndpoints(of: rows[0], in: rows).map(\.id), [rows[1].id])
         XCTAssertEqual(ServingWorkspacePresentation.section(rows[0]), .live)
         let saved = EndpointSlot(enabled: false, port: 8004, modelPath: "/models/a")
@@ -77,8 +79,9 @@ final class ServingInventoryPresentationTests: XCTestCase {
             modelState: "unloaded", receiptsDirectory: "/receipts/external")
         let snapshot = ServingInventorySnapshot.make(engine: [external, owned], hosts: [],
             managedReceipts: "/receipts/workbench", capturedAt: capturedAt)
-        XCTAssertEqual(ServingInventoryPresentation.service(for: slot, in: snapshot)?.modelID, slot.modelPath)
-        XCTAssertEqual(ServingInventoryPresentation.additionalServices(snapshot, slots: [slot]).map(\.modelID), ["/models/external"])
+        XCTAssertNil(ServingInventoryPresentation.service(for: slot, in: snapshot))
+        XCTAssertEqual(Set(ServingInventoryPresentation.additionalServices(snapshot, slots: [slot]).map(\.modelID)),
+                       ["/models/external", slot.modelPath])
     }
 
     func testALoadedTaskWorkerShowsItsMLXCacheAndOffersReleaseOnlyWhileIdle() throws {
@@ -140,7 +143,7 @@ final class ServingInventoryPresentationTests: XCTestCase {
             failed,
         ]
         let snapshot = ServingInventorySnapshot.make(engine: servers, hosts: [], managedReceipts: "/receipts", capturedAt: capturedAt)
-        let rows = ServingRows.build(slots: [], servers: servers, snapshot: snapshot)
+        let rows = ServingRows.build(slots: [], snapshot: snapshot)
         let tally = ServingWorkspacePresentation.tally(rows)
         let twelve: Int64 = 12_000_000_000
 

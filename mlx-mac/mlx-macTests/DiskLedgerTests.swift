@@ -438,7 +438,7 @@ final class DiskLedgerTests: XCTestCase {
             ServerInfo(path: "/models/alpha", port: 2, pid: 20, state: "running", modelState: "loaded", receiptsDirectory: "/receipts"),
         ]
         let snapshot = ServingInventorySnapshot.make(engine: servers, hosts: [], managedReceipts: "/receipts", capturedAt: Date())
-        let rows = ServingRows.build(slots: [], servers: servers, snapshot: snapshot)
+        let rows = ServingRows.build(slots: [], snapshot: snapshot)
         let byModel = ModelSourceRow.rows(rows, models: [], sortOrder: [KeyPathComparator(\ModelSourceRow.model)])
         let byState = ModelSourceRow.rows(rows, models: [], sortOrder: [KeyPathComparator(\ModelSourceRow.state)])
         XCTAssertEqual(byModel.map(\.model), byModel.map(\.model).sorted())
