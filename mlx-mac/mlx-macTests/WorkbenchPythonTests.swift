@@ -126,7 +126,7 @@ final class WorkbenchPythonTests: XCTestCase {
         XCTAssertEqual(root?.standardizedFileURL.path, checkout.standardizedFileURL.path)
     }
 
-    func testBuildCheckoutWinsOverAgentPath() throws {
+    func testConfiguredAgentCheckoutWinsOverBuildCheckout() throws {
         let build = try makeCheckout()
         let other = try makeCheckout()
 
@@ -134,7 +134,7 @@ final class WorkbenchPythonTests: XCTestCase {
             agentPath: other.appendingPathComponent("vendor/mlx-agent").path,
             buildRoot: build
         )
-        XCTAssertEqual(root, build)
+        XCTAssertEqual(root, other)
     }
 
     func testAgentPathOutsideACheckoutHasNoRepoRoot() throws {

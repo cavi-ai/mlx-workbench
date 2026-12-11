@@ -921,6 +921,28 @@ final class EndpointSupervisor: ObservableObject {
         return ServingSettings.effective(slot: slot, defaults: defaults, profile: profile)
     }
 
+    func loginItemPlans(api: WorkbenchAPI) async throws -> [LoginItemPlan] {
+        let slots = fleet.slots.filter(\.enabled)
+        guard !slots.isEmpty else { throw WorkflowEvidenceError.invalid("Enable an endpoint before installing its login item.") }
+        let inherited = Set(slots.filter { slot in
+            slot.overrides.map { $0.count < ServingSettingKey.allCases.count } ?? false
+        }.map(\.id))
+        let url = inherited.isEmpty ? nil : modelDefaultsStore?.url
+        let revision = try await WorkbenchIO.perform { Result { try url.map(LoginDefaultsRevision.init) } }.get()
+        var plans: [LoginItemPlan] = []
+        for slot in slots {
+            let plan = try await api.loginItemPlan(slot: effectiveSlot(slot), fleetURL: fleetFileURL, storedSlot: slot,
+                                                  defaultsRevision: inherited.contains(slot.id) ? revision : nil)
+            plans.append(plan)
+        }
+        let after = try await WorkbenchIO.perform { Result { try url.map(LoginDefaultsRevision.init) } }.get()
+        guard revision == after, slots == fleet.slots.filter(\.enabled),
+              plans.allSatisfy({ effectiveSlot($0.slot) == $0.effectiveSlot }) else {
+            throw WorkflowEvidenceError.invalid("Endpoint settings changed. Open the login preview again.")
+        }
+        return plans
+    }
+
     /// Lists slots that follow the model's defaults. `restarting` are running ones whose launch plan changes, each with
     /// its post-change plan hash. Refused when the resulting fleet is not legal.
     func previewModelDefaultsChange(modelPath: String, to defaults: ModelServingDefaults?) async throws -> ModelDefaultsChangePreview {
@@ -1251,17 +1273,8 @@ final class EndpointSupervisor: ObservableObject {
     }
 
     private func unauthenticatedLifecycle(_ slot: EndpointSlot) throws -> ServeLifecycle {
+        _ = try ServeLaunch.saved(slot)
         if let name = slot.splashPresetName {
-            _ = try ServeLaunch.saved(
-                splashPresetName: name,
-                hasServingProfile: slot.servingProfile != nil,
-                jit: slot.usesJIT,
-                accelerationRequested: slot.inferenceOptions.accelerationRequested,
-                thinkingOff: slot.inferenceOptions.thinkingOff,
-                sharedPrefixCacheMiB: slot.inferenceOptions.sharedPrefixCacheMiB,
-                hasAPIKey: slot.apiKeySHA256 != nil,
-                systemPrompt: slot.inferenceOptions.systemPrompt
-            )
             guard let factory = splashLifecycle else { throw WorkflowEvidenceError.invalid("Splash preset is unavailable for this endpoint.") }
             let selected = try factory(name)
             guard slot.inferenceOptions.requested else { return selected }
@@ -1270,11 +1283,6 @@ final class EndpointSupervisor: ObservableObject {
         }
         if let profile = slot.servingProfile {
             guard profile.modelPath == slot.modelPath,
-                  ServeLaunch.profileAllows(
-                      accelerationRequested: slot.inferenceOptions.accelerationRequested,
-                      thinkingOff: slot.inferenceOptions.thinkingOff,
-                      sharedPrefixCacheRequested: slot.inferenceOptions.sharedPrefixCacheRequested
-                  ),
                   let factory = profileLifecycle else { throw WorkflowEvidenceError.invalid("Serving profile is unavailable or changed.") }
             let selected = try factory(profile)
             guard slot.inferenceOptions.requested else { return selected }

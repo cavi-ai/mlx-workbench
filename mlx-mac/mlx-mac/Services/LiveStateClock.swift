@@ -114,6 +114,12 @@ final class LiveStateClock {
 
     func stop() { loop?.cancel(); loop = nil }
 
+    func invalidate() {
+        last = nil
+        inFlight?.task.cancel()
+        inFlight = nil
+    }
+
     private func isFresh(_ at: Date) -> Bool {
         now().timeIntervalSince(at) < Double(interval.components.seconds)
     }
@@ -130,7 +136,11 @@ final class LiveStateClock {
         let fetch = self.fetch
         let task = Task<Outcome, Never> { @MainActor [weak self] in
             let outcome: Outcome
-            do { outcome = .success(try await fetch()) } catch { outcome = .failure(error) }
+            do {
+                let snapshot = try await fetch()
+                try Task.checkCancellation()
+                outcome = .success(snapshot)
+            } catch { outcome = .failure(error) }
             self?.finish(id: id, outcome)
             return outcome
         }
@@ -139,8 +149,9 @@ final class LiveStateClock {
     }
 
     private func finish(id: Int, _ outcome: Outcome) {
+        guard inFlight?.id == id else { return }
         last = (outcome, now())
-        if inFlight?.id == id { inFlight = nil }
+        inFlight = nil
     }
 
     private func notify() async {

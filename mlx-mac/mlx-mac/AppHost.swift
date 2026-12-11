@@ -120,7 +120,8 @@ class AppHost {
     private let now: @Sendable () -> Date
     private let scanOperation: @Sendable ([String], [String], Bool, Int?, Bool, [String]) async throws -> ScanResult
     private let libraryBuildOperation: @Sendable (ScanResult, HardwareProfile, Date) -> LibrarySnapshot
-    private let runtimeProbe: @Sendable () -> RuntimeReport
+    private let runtimeProbe: (@Sendable () -> RuntimeReport)?
+    @ObservationIgnored private var isSavingConfig = false
     private var runtimeCheckGeneration = UUID()
     private var runtimeCheckTask: Task<Void, Never>?
     private let runtimeCheckQueue = DispatchQueue(label: "runtime-checks", qos: .utility)
@@ -171,7 +172,7 @@ class AppHost {
         runtimeProbe: (@Sendable () -> RuntimeReport)? = nil
     ) {
         self.configModule = configModule
-        self.runtimeProbe = runtimeProbe ?? { Self.coalescedRuntimeReport() }
+        self.runtimeProbe = runtimeProbe
         self.cli = cli
         self.managedModels = managedModels ?? ManagedModelInstallStore()
         self.catalogStore = catalogStore
@@ -934,38 +935,39 @@ class AppHost {
         await modelWorkflow.resolveCompletionAfterFreshScan(snapshot: freshSnapshot)
     }
 
-    func saveConfig(_ newConfig: Config) -> Config {
-        do {
-            let normalized = try Self.normalizeAndValidateForSave(newConfig)
-            let saved = try configModule.save(normalized)
-            let runtimeChanged = saved.mlxAgentPath != config.mlxAgentPath
-            config = saved
-            agentHealth = Self.checkAgentHealth(path: saved.mlxAgentPath, cli: cli)
-            if runtimeChanged {
-                let updatedAgentPath = saved.mlxAgentPath
-                Task { [api] in await api.setAgentPath(updatedAgentPath) }
-                refreshRuntimeReport()
-            }
-            lastError = nil
-            applyFeatureToggles()
-            return saved
-        } catch {
-            lastError = Self.render(error)
-            return config
-        }
+    func saveConfig(_ newConfig: Config) async -> Config {
+        _ = await persistConfig(newConfig, preserveConnection: false)
+        return config
     }
 
-    /// Persist settings before changing the execution checkout or publishing the new configuration.
     func saveSettingsConfig(_ newConfig: Config) async -> Bool {
+        await persistConfig(newConfig, preserveConnection: true)
+    }
+
+    private func persistConfig(_ newConfig: Config, preserveConnection: Bool) async -> Bool {
+        guard !isSavingConfig else { return false }
+        isSavingConfig = true
+        defer { isSavingConfig = false }
         do {
             let normalized = try Self.normalizeAndValidateForSave(newConfig)
-            let saved = try configModule.saveSettings(normalized)
-            await api.setAgentPath(saved.mlxAgentPath)
+            let module = configModule
+            let saved = try await WorkbenchIO.perform { Result {
+                try preserveConnection ? module.saveSettings(normalized) : module.save(normalized)
+            } }.get()
+            let changed = saved.mlxAgentPath != config.mlxAgentPath
+            if changed {
+                await api.setAgentPath(saved.mlxAgentPath)
+                liveClock.invalidate()
+                servingInventory.invalidateEngine()
+            }
             config = saved
             agentHealth = Self.checkAgentHealth(path: saved.mlxAgentPath, cli: cli)
-            await refreshRuntimeReport()?.value
             lastError = nil
             applyFeatureToggles()
+            if changed {
+                if liveServicesStarted { Task { [liveClock] in await liveClock.tickNow() } }
+                await refreshRuntimeReport()?.value
+            }
             return true
         } catch {
             lastError = Self.render(error)
@@ -990,12 +992,13 @@ class AppHost {
         isCheckingRuntime = true
         runtimeReport = .checking
         let probe = runtimeProbe
+        let agentPath = config.mlxAgentPath
         let queue = runtimeCheckQueue, cancellation = CLIInvocationCancellation()
         let task = Task { [weak self] in
             let checked: RuntimeReport? = await withTaskCancellationHandler {
                 await WorkbenchIO.perform(on: queue) {
                     guard !cancellation.isRequested else { return nil }
-                    return probe()
+                    return probe?() ?? Self.coalescedRuntimeReport(agentPath: agentPath)
                 }
             } onCancel: { cancellation.cancel() }
             guard let self, let checked, !Task.isCancelled, runtimeCheckGeneration == generation else { return }
@@ -1041,12 +1044,14 @@ class AppHost {
 
     /// Runs one Python probe for both RuntimeChecker capabilities and the WatchCoordinator mlx-lm version.
     private nonisolated static func coalescedRuntimeReport(
+        agentPath: String,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         timeout: TimeInterval = RuntimeChecker.defaultTimeout
     ) -> RuntimeReport {
-        guard let python = WorkbenchPython.preferredExecutable() else {
+        let repo = WorkbenchPython.repoRoot(agentPath: agentPath)
+        guard let python = WorkbenchPython.preferredExecutable(environment: environment, repoRoot: repo) else {
             WatchCoordinator.seedEnvironmentProbe(nil)
-            return RuntimeChecker.report()
+            return RuntimeChecker.report(python: nil, environment: environment)
         }
         var probeEnv = environment
         probeEnv["PATH"] = python.deletingLastPathComponent().path + ":" +
@@ -1205,24 +1210,11 @@ class AppHost {
         }
     }
 
-    /// Recreate the API when the agent path changes, so subcommands run from
-    /// the newly selected checkout.
     func setAgentPath(_ path: String) async -> Config {
-        let previousAgentPath = config.mlxAgentPath
         var updated = config
         updated.mlxAgentPath = Self.normalizeAgentPath(path)
-        do {
-            let saved = try configModule.save(updated)
-            config = saved
-            await api.setAgentPath(saved.mlxAgentPath)
-            agentHealth = Self.checkAgentHealth(path: saved.mlxAgentPath, cli: cli)
-            if saved.mlxAgentPath != previousAgentPath { refreshRuntimeReport() }
-            lastError = nil
-            return saved
-        } catch {
-            lastError = Self.render(error)
-            return config
-        }
+        _ = await persistConfig(updated, preserveConnection: true)
+        return config
     }
 
     static func checkAgentHealth(path: String, cli: CLIProcess) -> AgentHealth {

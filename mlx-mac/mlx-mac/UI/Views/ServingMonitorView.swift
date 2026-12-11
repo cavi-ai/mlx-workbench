@@ -205,8 +205,8 @@ struct ServingMonitorView: View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             headerCard(row)
             performanceCard(row)
+            if let server = ServingWorkspacePresentation.server(row) { reportedSettingsCard(server, row: row) }
             if case .endpoint(let slot, _, _) = row { settingsCard(endpoint.effectiveSlot(slot), row: row) }
-            else if let server = ServingWorkspacePresentation.server(row) { reportedSettingsCard(server, row: row) }
             memoryCard(row)
             connectionCard(row)
             ServingSiblingEndpoints(row: row, rows: rows) { selection = $0 }
@@ -294,7 +294,7 @@ struct ServingMonitorView: View {
     ]
 
     private func settingsCard(_ slot: EndpointSlot, row: ServingRow) -> some View {
-        MonitorCard(title: "Settings") {
+        MonitorCard(title: "Saved launch settings") {
             Button("Edit…") { openSettings(row) }
         } content: {
             ForEach(Self.settingGroups, id: \.title) { group in
@@ -307,12 +307,12 @@ struct ServingMonitorView: View {
                 }
             }
         }
-        .accessibilityIdentifier("monitor-settings")
+        .accessibilityIdentifier("monitor-saved-settings")
     }
 
     private func reportedSettingsCard(_ server: ServerInfo, row: ServingRow) -> some View {
-        MonitorCard(title: "Settings") {
-            Button("View in Serving") { openSettings(row) }
+        MonitorCard(title: "Running settings") {
+            Button(settingsActionTitle(row)) { openSettings(row) }
         } content: {
             Text("Reported by the running server").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {

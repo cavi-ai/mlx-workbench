@@ -133,7 +133,7 @@ struct SetupAssistantView: View {
                     Button("Use these roots") {
                         var next = appHost.config
                         next.ggufRoots = appHost.discoveredRoots
-                        _ = appHost.saveConfig(next)
+                        Task { _ = await appHost.saveConfig(next) }
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)

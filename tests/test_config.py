@@ -58,6 +58,12 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(config.ConfigError):
             config.save({"port": 0}, self.path)
 
+    def test_non_boolean_signatures_uses_the_shared_default(self):
+        for malformed in (0, 1, "false", [], None):
+            self.path.write_text(json.dumps({"signatures": malformed}), encoding="utf-8")
+            self.assertIs(config.load(self.path)["signatures"], True)
+        self.assertIs(config.save({"signatures": False}, self.path)["signatures"], False)
+
     def test_rejects_non_string_roots(self):
         with self.assertRaises(config.ConfigError):
             config.save({"gguf_roots": [1]}, self.path)

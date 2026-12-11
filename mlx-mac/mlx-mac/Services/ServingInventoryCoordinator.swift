@@ -411,5 +411,11 @@ final class ServingInventoryCoordinator: ObservableObject {
             && !snapshot.services.contains { $0.isLocal && ($0.server != nil || $0.residency == .loaded) }
     }
 
+    func invalidateEngine() {
+        engineTask?.cancel()
+        engineError = "The selected engine changed. Waiting for serving discovery."
+        publish()
+    }
+
     func stopMonitoring() { engineTask?.cancel(); hostTask?.cancel() }
 }

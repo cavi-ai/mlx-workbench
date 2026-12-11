@@ -2158,7 +2158,8 @@ struct ServeView: View {
         let slots = endpoint.fleet.slots.filter(\.enabled)
         guard plans.count == slots.count, !plans.isEmpty else { return false }
         return zip(plans, slots).allSatisfy { plan, slot in
-            plan.slot == slot && plan.agentPath == agentRootPath && plan.fleetURL == endpoint.fleetFileURL
+            plan.slot == slot && plan.effectiveSlot == endpoint.effectiveSlot(slot)
+                && plan.agentPath == agentRootPath && plan.fleetURL == endpoint.fleetFileURL
         }
     }
 
@@ -2166,16 +2167,12 @@ struct ServeView: View {
         loginBusy = true; loginItemMessage = nil; loginFitOverride = false
         defer { loginBusy = false }
         do {
-            let slots = endpoint.fleet.slots.filter(\.enabled)
-            guard !slots.isEmpty else { throw WorkflowEvidenceError.invalid("Enable an endpoint before installing its login item.") }
-            var plans: [LoginItemPlan] = []
+            let plans = try await endpoint.loginItemPlans(api: appHost.api)
             var texts: [String] = []
-            for slot in slots {
-                let plan = try await appHost.api.loginItemPlan(slot: slot, fleetURL: endpoint.fleetFileURL)
+            for plan in plans {
                 let plist = try await WorkbenchIO.perform { Result { try LaunchAgentManager().plistPreview(plan: plan) } }.get()
-                let name = URL(fileURLWithPath: slot.modelPath).lastPathComponent
-                plans.append(plan)
-                texts.append("Endpoint \(slot.port) · \(name)\n\(plist)")
+                let name = URL(fileURLWithPath: plan.slot.modelPath).lastPathComponent
+                texts.append("Endpoint \(plan.slot.port) · \(name)\n\(plist)")
             }
             try Task.checkCancellation()
             guard loginPlansAreCurrent(plans) else {
@@ -2198,15 +2195,29 @@ struct ServeView: View {
             return
         }
         loginBusy = true
+        let reviewedPlist = loginPlist
         Task {
-            let result = await WorkbenchIO.perform { Result { try LaunchAgentManager().install(plans: plans) } }
+            defer { loginBusy = false }
             do {
-                try result.get()
+                let current = try await endpoint.loginItemPlans(api: appHost.api)
+                guard current == plans, loginPlansAreCurrent(plans) else {
+                    throw WorkflowEvidenceError.invalid("Endpoint settings changed. Open the login preview again.")
+                }
+                try await WorkbenchIO.perform { Result {
+                    let manager = LaunchAgentManager()
+                    let texts = try current.map { plan in
+                        let name = URL(fileURLWithPath: plan.slot.modelPath).lastPathComponent
+                        return "Endpoint \(plan.slot.port) · \(name)\n" + (try manager.plistPreview(plan: plan))
+                    }
+                    guard texts.joined(separator: "\n\n") == reviewedPlist else {
+                        throw WorkflowEvidenceError.invalid("The launch context changed. Open the login preview again.")
+                    }
+                    try manager.install(plans: current)
+                } }.get()
                 endpoint.markLoginItemInstalled(true)
                 loginItemMessageIsError = false; loginItemMessage = "Login item installed."
                 showLoginItemPreview = false
             } catch { loginItemMessageIsError = true; loginItemMessage = AppHost.render(error) }
-            loginBusy = false
         }
     }
 }
