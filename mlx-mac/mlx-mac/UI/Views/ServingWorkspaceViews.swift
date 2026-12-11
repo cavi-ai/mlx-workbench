@@ -427,9 +427,8 @@ struct ServingModelList: View {
         rows.filter { query.isEmpty || (ServingWorkspacePresentation.name($0, models: models) + " " + ServingWorkspacePresentation.provider($0)).localizedCaseInsensitiveContains(query) }
     }
 
-    private func modelMenu(_ title: String, role: ServingRole, assigned: Bool, pick: @escaping (LibraryModel) -> Void) -> some View {
-        let candidates = ServingRolesPresentation.candidates(for: role, models: models, slots: slots)
-        return Menu(title) {
+    private func roleModelMenu(_ title: String, role: ServingRole, assigned: Bool, candidates: [LibraryModel], pick: @escaping (LibraryModel) -> Void) -> some View {
+        Menu(title) {
             ForEach(candidates, id: \.item.path) { model in
                 Button(model.displayName) { pick(model) }
             }
@@ -448,7 +447,8 @@ struct ServingModelList: View {
     }
 
     @ViewBuilder
-    private func roleRow(_ entry: ServingRolesPresentation.RoleRow) -> some View {
+    private func roleRow(_ entry: ServingRolesPresentation.RoleRow, baseCandidates: [LibraryModel]) -> some View {
+        let candidates = baseCandidates.filter { ServingRolesPresentation.accepts(entry.role, $0) }
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
             HStack {
                 Label(entry.title, systemImage: entry.role.symbolName).font(WorkbenchTypography.emphasis)
@@ -463,11 +463,11 @@ struct ServingModelList: View {
                 HStack {
                     Button(slot.enabled ? "Stop" : "Start…") { toggle(slot) }.buttonStyle(.borderless)
                         .accessibilityIdentifier("serving-role-\(entry.role.rawValue)-toggle")
-                    modelMenu("Change model…", role: entry.role, assigned: true) { change(slot, $0) }
+                    roleModelMenu("Change model…", role: entry.role, assigned: true, candidates: candidates) { change(slot, $0) }
                 }
             } else {
                 Text(entry.unassignedText).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
-                modelMenu("Choose model…", role: entry.role, assigned: false) { choose(entry.role, $0) }
+                roleModelMenu("Choose model…", role: entry.role, assigned: false, candidates: candidates) { choose(entry.role, $0) }
             }
         }
         .padding(.vertical, WorkbenchSpacing.xs)
@@ -494,14 +494,15 @@ struct ServingModelList: View {
             .accessibilityIdentifier("serving-add-model")
             TextField("Filter", text: $query).textFieldStyle(.roundedBorder).padding(.horizontal, WorkbenchSpacing.md)
                 .accessibilityIdentifier("serving-model-filter")
+            let visibleEndpoints = visible(endpointRows)
             List(selection: $selectedID) {
                 Section {
-                    if visible(endpointRows).isEmpty {
+                    if visibleEndpoints.isEmpty {
                         Text(endpointRows.isEmpty ? "No endpoints yet. Load a model to get an address." : "No endpoints match the filter.")
                             .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    ForEach(visible(endpointRows)) { row in
+                    ForEach(visibleEndpoints) { row in
                         ServingModelRow(row: row, models: models, states: states)
                             .padding(.vertical, WorkbenchSpacing.xs).tag(row.id)
                             .accessibilityIdentifier("serving-model-\(row.id)")
@@ -511,19 +512,25 @@ struct ServingModelList: View {
                     }
                 }
                 if !otherRows.isEmpty {
+                    let visibleOthers = othersExpanded ? visible(otherRows) : []
                     Section {
                         DisclosureGroup(ServingRolesPresentation.othersTitle(count: otherRows.count), isExpanded: $othersExpanded) {
-                            ForEach(visible(otherRows)) { row in
-                                ServingModelRow(row: row, models: models, states: states)
-                                    .padding(.vertical, WorkbenchSpacing.xs).tag(row.id)
-                                    .accessibilityIdentifier("serving-model-\(row.id)")
+                            if othersExpanded {
+                                ForEach(visibleOthers) { row in
+                                    ServingModelRow(row: row, models: models, states: states)
+                                        .padding(.vertical, WorkbenchSpacing.xs).tag(row.id)
+                                        .accessibilityIdentifier("serving-model-\(row.id)")
+                                }
                             }
                         }.accessibilityIdentifier("serving-other-servers")
                     }
                 }
                 Section {
                     DisclosureGroup(ServingRolesPresentation.rolesTitle(roleRows), isExpanded: $rolesExpanded) {
-                        ForEach(roleRows) { roleRow($0) }
+                        if rolesExpanded {
+                            let baseCandidates = ServedModelsSelection.candidates(models: models, slots: slots, query: "")
+                            ForEach(roleRows) { roleRow($0, baseCandidates: baseCandidates) }
+                        }
                     }.accessibilityIdentifier("serving-roles")
                 }
                 Section {

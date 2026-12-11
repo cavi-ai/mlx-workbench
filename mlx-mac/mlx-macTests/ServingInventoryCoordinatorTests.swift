@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import Observation
 import XCTest
 
 @testable import mlx_workbench
@@ -638,6 +639,48 @@ final class ServingInventoryCoordinatorTests: XCTestCase {
         XCTAssertEqual(memoryTimestampPublications, 1)
         XCTAssertEqual(coordinator.processMemory[10], 150)
         XCTAssertEqual(coordinator.processMemoryCapturedAt, instant)
+    }
+
+    func testStructuralStateIgnoresProcessMemoryTicksButTracksStructuralChanges() async {
+        var instant = Date(timeIntervalSince1970: 100)
+        var engineServers = [server(pid: 10)]
+        let inventory = hostInventory()
+        var memoryReading = [10: UInt64(100), 110: 200, 99: 300]
+        let coordinator = ServingInventoryCoordinator(
+            managedReceipts: managedReceipts,
+            now: { instant },
+            fetchEngine: { ServingEngineSnapshot(servers: engineServers) },
+            fetchHosts: { _ in ServingHostSnapshot(inventories: [inventory], processIDs: [inventory.host.id: 99]) },
+            readMemory: { _ in memoryReading }
+        )
+
+        await coordinator.refreshForTick(elapsed: .seconds(10))
+
+        var structuralInvalidations = 0
+        withObservationTracking {
+            _ = coordinator.structural.snapshot
+            _ = coordinator.structural.isRefreshing
+            _ = coordinator.structural.isChanging
+            _ = coordinator.structural.actionError(for: .window)
+        } onChange: {
+            structuralInvalidations += 1
+        }
+
+        memoryReading[10] = 250
+        instant = Date(timeIntervalSince1970: 120)
+        await coordinator.refreshForTick(elapsed: .seconds(10))
+
+        XCTAssertEqual(coordinator.processMemory[10], 250)
+        XCTAssertEqual(coordinator.processMemoryCapturedAt, instant)
+        XCTAssertEqual(structuralInvalidations, 0)
+        XCTAssertEqual(coordinator.structural.snapshot, coordinator.snapshot)
+
+        engineServers = [server(pid: 11)]
+        instant = Date(timeIntervalSince1970: 130)
+        await coordinator.refreshForTick(elapsed: .seconds(10))
+
+        XCTAssertGreaterThanOrEqual(structuralInvalidations, 1)
+        XCTAssertEqual(coordinator.structural.snapshot, coordinator.snapshot)
     }
 }
 

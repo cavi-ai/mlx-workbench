@@ -32,15 +32,9 @@ struct ServeView: View {
     let appHost: AppHost
     @ObservedObject private var modelWorkflow: ModelWorkflowCoordinator
     @ObservedObject private var endpoint: EndpointSupervisor
-    @ObservedObject private var profiles: ServingProfileCoordinator
     @ObservedObject private var trainedAdapters: TrainedAdapterServingCoordinator
-    @ObservedObject private var endpointTest: EndpointTestCoordinator
-    @ObservedObject private var servedTasks: ServedTaskSessions
-    @ObservedObject private var inventory: ServingInventoryCoordinator
-    @ObservedObject private var comparison: ComparisonCoordinator
-    @ObservedObject private var tailnet: TailnetSharingCoordinator
-    @ObservedObject private var frontDoor: FrontDoorCoordinator
     @Environment(\.isRouteActive) private var isRouteActive
+    @Environment(\.workbenchViewport) private var viewport
     @State private var tailnetServer: ServerInfo?
     @State private var mode = ServeMode.saveEndpoint
     @State private var action: EndpointChangeReview?
@@ -52,13 +46,14 @@ struct ServeView: View {
     @State private var includesAvailable = false
     @State private var showsServerSetup = false
     @State private var showsSourceIssues = false
-    @State private var connectionPort = ""
     @State private var portReview: ServingPortReview?
     @State private var actionError: String?
     @State private var openingExistingEndpoint = false
     @State private var keepModelLoaded = false
     @State private var requireAPIKey = false
     @State private var splashPresets: [SplashPreset] = []
+    @State private var loadedSplashPresets = false
+    @State private var modelIndexCache = ServeModelIndexCache()
     @State private var agentMemoryBudget: AgentMemoryBudget?
     @State private var selectedSplashPresetName = ""
     @State private var showingSplashEditor = false
@@ -91,7 +86,6 @@ struct ServeView: View {
     @State private var memoryReviewSlot: EndpointSlot?
     @State private var loginPlist = ""
     @State private var loginBusy = false
-    @State private var viewportWidth = WorkbenchSize.assumedContentWidth + WorkbenchSpacing.pageInset * 2
     @State private var loginItemMessage: String?
     @State private var loginItemMessageIsError = false
     @State private var roleSplashPresetName = ""
@@ -106,18 +100,11 @@ struct ServeView: View {
          onEndpointSelection: @escaping (String?) -> Void = { _ in },
          onRouteSelection: @escaping (AppRoute) -> Void = { _ in }) {
         self.appHost = appHost
-        _servedTasks = ObservedObject(wrappedValue: appHost.servedTasks)
         _action = State(initialValue: initialReview)
         _fleetHold = StateObject(wrappedValue: fleetHold ?? FleetOverrideHold())
         _modelWorkflow = ObservedObject(wrappedValue: appHost.modelWorkflow)
         _endpoint = ObservedObject(wrappedValue: appHost.endpoint)
-        _profiles = ObservedObject(wrappedValue: appHost.servingProfiles)
         _trainedAdapters = ObservedObject(wrappedValue: appHost.trainedAdapters)
-        _endpointTest = ObservedObject(wrappedValue: appHost.endpointTest)
-        _inventory = ObservedObject(wrappedValue: appHost.servingInventory)
-        _comparison = ObservedObject(wrappedValue: appHost.comparison)
-        _tailnet = ObservedObject(wrappedValue: appHost.tailnetSharing)
-        _frontDoor = ObservedObject(wrappedValue: appHost.frontDoor)
         self.onRouteSelection = onRouteSelection
         self.onEndpointSelection = onEndpointSelection
     }
@@ -140,7 +127,12 @@ struct ServeView: View {
         )
     }
 
-    private var layout: RunLayout { RunLayout(viewportWidth: viewportWidth) }
+    private var effectiveViewportWidth: CGFloat {
+        let width = viewport.width > 0 ? viewport.width : (WorkbenchSize.assumedContentWidth + WorkbenchSpacing.pageInset * 2)
+        return width - (width >= WorkbenchSize.Serving.splitMinimum ? WorkbenchSize.Serving.sidebar : 0)
+    }
+
+    private var layout: RunLayout { RunLayout(viewportWidth: effectiveViewportWidth) }
     private var portInput: RunPortInput { RunPortInput(portText) }
     private var innerWidth: CGFloat { layout.innerWidth }
     private var isCompact: Bool { layout.isCompact }
@@ -149,58 +141,60 @@ struct ServeView: View {
 
     var body: some View {
         let presentation = presentation
-        GeometryReader { viewport in
-            Group {
-                if viewport.size.width >= WorkbenchSize.Serving.splitMinimum {
-                    HStack(spacing: 0) {
-                        ServingModelList(appHost: appHost, roleRows: ServingRolesPresentation.roleRows(slots: endpoint.fleet.slots, rows: workspaceRows),
-                            endpointRows: ServingRolesPresentation.endpointRows(workspaceRows),
-                            otherRows: ServingRolesPresentation.otherRows(workspaceRows),
-                            slots: endpoint.fleet.slots, models: models, states: endpoint.slotStates,
-                            sourceIssueCount: inventory.snapshot.sourceErrors.count,
-                            selectedID: $workspaceSelection, includesAvailable: $includesAvailable,
-                            choose: chooseModel, change: changeModel, toggle: toggleEndpoint,
-                            removalAvailable: !endpoint.isChanging, remove: reviewServerRemoval,
-                            add: openServerSetup, monitor: { onRouteSelection(.monitor) },
-                            refresh: { Task { await refreshServing() } }, showSources: { showsSourceIssues = true })
-                        Divider()
-                        workspaceDetail
-                    }
-                } else {
-                    VStack(spacing: 0) {
-                        WorkbenchAPIRowView(appHost: appHost, coordinator: appHost.frontDoor, endpoint: appHost.endpoint)
-                            .padding(.horizontal, WorkbenchSpacing.md).padding(.top, WorkbenchSpacing.xs)
-                        HStack {
-                            Menu(selectedWorkspaceRow.map { ServingWorkspacePresentation.name($0, models: models) } ?? "Choose endpoint") {
-                                ForEach(workspaceRows) { row in
-                                    Button(ServingWorkspacePresentation.name(row, models: models)) { workspaceSelection = row.id; showsServerSetup = false }
-                                }
-                                Divider()
-                                Toggle("Include available models", isOn: $includesAvailable)
-                            }
-                            Spacer()
-                            Button("Serve a model", action: openServerSetup).accessibilityIdentifier("serving-add-model")
-                            Button("Monitor") { onRouteSelection(.monitor) }
-                            Button(inventory.snapshot.sourceErrors.isEmpty ? "Serving Doctor" : "Serving Doctor (\(inventory.snapshot.sourceErrors.count))") { showsSourceIssues = true }
-                                .help(inventory.snapshot.sourceErrors.isEmpty ? "Check serving connections and endpoints that need attention."
-                                      : ServingWorkspacePresentation.sourceIssueTitle(inventory.snapshot.sourceErrors.count))
-                        }.padding(WorkbenchSpacing.md)
-                        Divider()
-                        workspaceDetail
-                    }
+        let structural = appHost.servingInventory.structural
+        let allModels = models
+        let modelIndex = modelIndexCache.index(for: allModels)
+        let allRows = ServingRows.build(slots: endpoint.fleet.slots, servers: modelWorkflow.servers, snapshot: structural.snapshot)
+        let rows = ServingWorkspacePresentation.rows(allRows, includeAvailable: includesAvailable)
+        let activeRow = resolvedSelectedRow(in: rows)
+        let isWideSplit = viewport.width >= WorkbenchSize.Serving.splitMinimum
+        Group {
+            if isWideSplit {
+                HStack(spacing: 0) {
+                    ServingModelList(appHost: appHost, roleRows: ServingRolesPresentation.roleRows(slots: endpoint.fleet.slots, rows: rows),
+                        endpointRows: ServingRolesPresentation.endpointRows(rows),
+                        otherRows: ServingRolesPresentation.otherRows(rows),
+                        slots: endpoint.fleet.slots, models: allModels, states: endpoint.slotStates,
+                        sourceIssueCount: structural.snapshot.sourceErrors.count,
+                        selectedID: $workspaceSelection, includesAvailable: $includesAvailable,
+                        choose: chooseModel, change: changeModel, toggle: toggleEndpoint,
+                        removalAvailable: !endpoint.isChanging, remove: reviewServerRemoval,
+                        add: openServerSetup, monitor: { onRouteSelection(.monitor) },
+                        refresh: { Task { await refreshServing() } }, showSources: { showsSourceIssues = true })
+                    Divider()
+                    workspaceDetail(rows: rows, selectedRow: activeRow, structural: structural, modelIndex: modelIndex)
                 }
-            }
-            .onChange(of: viewport.size.width, initial: true) { _, width in
-                viewportWidth = width - (width >= WorkbenchSize.Serving.splitMinimum ? WorkbenchSize.Serving.sidebar : 0)
+            } else {
+                VStack(spacing: 0) {
+                    WorkbenchAPIRowView(appHost: appHost, coordinator: appHost.frontDoor, endpoint: appHost.endpoint)
+                        .padding(.horizontal, WorkbenchSpacing.md).padding(.top, WorkbenchSpacing.xs)
+                    HStack {
+                        Menu(activeRow.map { ServingWorkspacePresentation.name($0, models: allModels) } ?? "Choose endpoint") {
+                            ForEach(rows) { row in
+                                Button(ServingWorkspacePresentation.name(row, models: allModels)) { workspaceSelection = row.id; showsServerSetup = false }
+                            }
+                            Divider()
+                            Toggle("Include available models", isOn: $includesAvailable)
+                        }
+                        Spacer()
+                        Button("Serve a model", action: openServerSetup).accessibilityIdentifier("serving-add-model")
+                        Button("Monitor") { onRouteSelection(.monitor) }
+                        Button(structural.snapshot.sourceErrors.isEmpty ? "Serving Doctor" : "Serving Doctor (\(structural.snapshot.sourceErrors.count))") { showsSourceIssues = true }
+                            .help(structural.snapshot.sourceErrors.isEmpty ? "Check serving connections and endpoints that need attention."
+                                  : ServingWorkspacePresentation.sourceIssueTitle(structural.snapshot.sourceErrors.count))
+                    }.padding(WorkbenchSpacing.md)
+                    Divider()
+                    workspaceDetail(rows: rows, selectedRow: activeRow, structural: structural, modelIndex: modelIndex)
+                }
             }
         }
         .onChange(of: workspaceSelection) { _, new in
-            if new != nil { showsServerSetup = false; synchronizeConnectionPort() }
+            if new != nil { showsServerSetup = false }
         }
-        .onChange(of: selectedWorkspaceRow.map { ServingWorkspacePresentation.name($0, models: models) }, initial: true) { _, name in
+        .onChange(of: activeRow.map { ServingWorkspacePresentation.name($0, models: allModels) }, initial: true) { _, name in
             onEndpointSelection(name)
         }
-        .onChange(of: workspaceRows.map(\.id), initial: true) { _, ids in
+        .onChange(of: rows.map(\.id), initial: true) { _, ids in
             if isRouteActive, shownPath != revealedModelPath { focusShownModel() }
             if let selection = workspaceSelection, !ids.contains(selection) { workspaceSelection = ids.first }
             else if workspaceSelection == nil && !showsServerSetup { workspaceSelection = ids.first }
@@ -220,14 +214,14 @@ struct ServeView: View {
         .sheet(item: $tailnetServer) { server in
             TailnetSharingWizard(server: server, coordinator: appHost.tailnetSharing)
         }
-        .sheet(isPresented: $showsSourceIssues) { sourceIssuesSheet }
+        .sheet(isPresented: $showsSourceIssues) { sourceIssuesSheet(rows: allRows, structural: structural) }
         .sheet(item: $portReview) { review in portReviewSheet(review) }
         .sheet(item: gated($action)) { pending in confirmation(pending) }
         .sheet(item: gated($authenticationReview)) { review in authenticationConfirmation(review) }
         .sheet(item: gated($keyResetReview)) { review in keyResetConfirmation(review) }
         .sheet(isPresented: $showsKeyWizard) { WorkbenchKeyWizard(appHost: appHost) }
         .sheet(item: $promptPresentation) { presentation in
-            EndpointTestSheet(presentation: presentation, coordinator: endpointTest, showActivity: { id in
+            EndpointTestSheet(presentation: presentation, coordinator: appHost.endpointTest, showActivity: { id in
                 promptPresentation = nil
                 appHost.handoffs.send(ActivityInferenceRequest(target: .prompt(id)), as: .revealInference)
                 onRouteSelection(.activity)
@@ -244,11 +238,11 @@ struct ServeView: View {
             EndpointMemoryReviewSheet(slot: slot, endpoint: endpoint, api: appHost.api)
         }
         .sheet(item: $profileSlot) { slot in
-            EndpointProfileSheet(slot: slot, endpoint: endpoint, profiles: profiles)
+            EndpointProfileSheet(slot: slot, endpoint: endpoint, profiles: appHost.servingProfiles)
         }
         .sheet(isPresented: $showingSplashEditor) {
             SplashPresetEditor(api: appHost.api) { preset in
-                await loadSplashPresets()
+                await loadSplashPresets(force: true)
                 selectedSplashPresetName = preset.name
             }
         }
@@ -336,12 +330,21 @@ struct ServeView: View {
         ServingWorkspacePresentation.rows(servingRows, includeAvailable: includesAvailable)
     }
 
-    private var selectedWorkspaceRow: ServingRow? {
+    private func resolvedSelectedRow(in rows: [ServingRow]) -> ServingRow? {
         guard !showsServerSetup, trainedAdapters.selectedJob == nil else { return nil }
-        return workspaceRows.first { $0.id == workspaceSelection } ?? workspaceRows.first
+        return rows.first { $0.id == workspaceSelection } ?? rows.first
     }
 
-    private var workspaceDetail: some View {
+    private var selectedWorkspaceRow: ServingRow? {
+        resolvedSelectedRow(in: workspaceRows)
+    }
+
+    private func workspaceDetail(
+        rows: [ServingRow],
+        selectedRow: ServingRow?,
+        structural: ServingInventoryCoordinator.StructuralState,
+        modelIndex: ServeModelIndex
+    ) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 if let pending = pendingFleetAction {
@@ -355,28 +358,39 @@ struct ServeView: View {
                         }
                     }.padding(WorkbenchSpacing.md).accessibilityIdentifier("serving-memory-override")
                 }
-                if let row = selectedWorkspaceRow { connectionBar(row) }
-                if let error = visibleActionError {
+                if let row = selectedRow { connectionBar(row, structural: structural) }
+                if let error = visibleActionError(structural: structural) {
                     InlineMessage(kind: .error, text: error).lineLimit(nil).fixedSize(horizontal: false, vertical: true).padding(WorkbenchSpacing.md)
                 }
-                workspaceScroll
+                workspaceScroll(rows: rows, selectedRow: selectedRow, structural: structural, modelIndex: modelIndex)
             }
             .accessibilityIdentifier("serving-model-workspace")
         }
         .sheet(isPresented: $showFleetRouter) { FleetRouterSheet(appHost: appHost) }
     }
 
-    private var workspaceScroll: some View {
-        ScrollViewReader { proxy in workspaceContent
-            .onChange(of: inspectorScroll) { _, target in
-                guard let target else { return }
-                withAnimation { proxy.scrollTo(target, anchor: .top) }
-                inspectorScroll = nil
-            }
+    private func workspaceScroll(
+        rows: [ServingRow],
+        selectedRow: ServingRow?,
+        structural: ServingInventoryCoordinator.StructuralState,
+        modelIndex: ServeModelIndex
+    ) -> some View {
+        ScrollViewReader { proxy in
+            workspaceContent(rows: rows, selectedRow: selectedRow, structural: structural, modelIndex: modelIndex)
+                .onChange(of: inspectorScroll) { _, target in
+                    guard let target else { return }
+                    withAnimation { proxy.scrollTo(target, anchor: .top) }
+                    inspectorScroll = nil
+                }
         }
     }
 
-    private var workspaceContent: some View {
+    private func workspaceContent(
+        rows: [ServingRow],
+        selectedRow: ServingRow?,
+        structural: ServingInventoryCoordinator.StructuralState,
+        modelIndex: ServeModelIndex
+    ) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
                 if let request = appHost.handoffs[.returnToUse] {
@@ -403,10 +417,10 @@ struct ServeView: View {
                         await modelWorkflow.refreshServers()
                         return endpoint.lastError
                     }) { await modelWorkflow.refreshServers() }
-                } else if let row = selectedWorkspaceRow {
-                    selectedWorkspace(row)
+                } else if let row = selectedRow {
+                    selectedWorkspace(row, rows: rows, structural: structural, modelIndex: modelIndex)
                 } else {
-                    newServerWorkspace
+                    newServerWorkspace(hasRows: !rows.isEmpty, readyModels: modelIndex.readyEndpointModels)
                 }
                 if !endpoint.pendingStops.isEmpty {
                     Button("Retry stopping servers") { Task { await endpoint.retryPendingStops() } }.disabled(endpoint.isChanging)
@@ -416,24 +430,24 @@ struct ServeView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .accessibilityIdentifier("run-content-scroll")
-        .id(selectedWorkspaceRow?.id ?? "serving-new-model")
     }
 
-    private var newServerWorkspace: some View {
+    private func newServerWorkspace(hasRows: Bool, readyModels: [LibraryModel]) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             HStack {
                 Text("Serve a model").font(WorkbenchTypography.pageTitle)
                 Spacer()
-                if !workspaceRows.isEmpty { Button("Back to endpoints") { showsServerSetup = false } }
+                if hasRows { Button("Back to endpoints") { showsServerSetup = false } }
             }
             Picker("Model", selection: Binding(get: { selectedModel?.item.path ?? "" }, set: { path in
-                guard let model = models.first(where: { $0.item.path == path }) else { return }
+                guard let model = readyModels.first(where: { $0.item.path == path })
+                        ?? models.first(where: { $0.item.path == path }) else { return }
                 appHost.selectedModelPath = path
                 modelWorkflow.prepareServe(model: model)
                 showsServerSetup = true
             })) {
                 Text("Choose a ready model").tag("")
-                ForEach(models.filter { $0.readiness == .ready && ModelTaskPresentation.supportsEndpoint($0) }, id: \.item.path) { model in
+                ForEach(readyModels, id: \.item.path) { model in
                     Text(model.displayName).tag(model.item.path)
                 }
             }.accessibilityIdentifier("serving-model-picker")
@@ -448,36 +462,40 @@ struct ServeView: View {
     }
 
     /// The selected row's runtime: the running server's, else the endpoint's model and profile.
-    private func workspaceContext(_ row: ServingRow) -> ServingInferenceContext {
+    private func workspaceContext(_ row: ServingRow, modelIndex: ServeModelIndex) -> ServingInferenceContext {
         let server = ServingWorkspacePresentation.server(row)
         if case .endpoint(let slot, _, _) = row {
-            return ServingInferenceContext.resolve(model: RunModels.model(for: slot.modelPath, in: models),
+            return ServingInferenceContext.resolve(model: modelIndex.model(for: slot.modelPath),
                 override: server?.runtime ?? "auto", profile: slot.servingProfile, chip: appHost.hardwareProfile.chip)
         }
         return ServingInferenceContext(runtime: server?.runtime ?? "auto", chip: appHost.hardwareProfile.chip)
     }
 
     /// Pinned above the scrolling inspector: state, address, port, key and Start or Stop.
-    private func connectionBar(_ row: ServingRow) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: WorkbenchSpacing.md) {
-                connectionIdentity(row).fixedSize(horizontal: true, vertical: false)
-                Spacer(minLength: 0)
-                connectionAddress(row)
-                connectionControls(row)
-            }
-            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                connectionIdentity(row)
-                ViewThatFits(in: .horizontal) {
+    @ViewBuilder
+    private func connectionBar(_ row: ServingRow, structural: ServingInventoryCoordinator.StructuralState) -> some View {
+        Group {
+            if effectiveViewportWidth >= 920 {
+                HStack(spacing: WorkbenchSpacing.md) {
+                    connectionIdentity(row).fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 0)
+                    connectionAddress(row)
+                    connectionControls(row, structural: structural)
+                }
+            } else if effectiveViewportWidth >= 560 {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                    connectionIdentity(row)
                     HStack(spacing: WorkbenchSpacing.sm) {
                         connectionAddress(row)
                         Spacer(minLength: 0)
-                        connectionControls(row)
+                        connectionControls(row, structural: structural)
                     }
-                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                        connectionAddress(row)
-                        connectionControls(row)
-                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                    connectionIdentity(row)
+                    connectionAddress(row)
+                    connectionControls(row, structural: structural)
                 }
             }
         }
@@ -487,7 +505,6 @@ struct ServeView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(WorkbenchColor.surface)
         .overlay(alignment: .bottom) { Divider() }
-        .onAppear(perform: synchronizeConnectionPort)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("serving-connection-bar")
     }
@@ -523,7 +540,7 @@ struct ServeView: View {
         }
     }
 
-    private func connectionControls(_ row: ServingRow) -> some View {
+    private func connectionControls(_ row: ServingRow, structural: ServingInventoryCoordinator.StructuralState) -> some View {
         let server = ServingWorkspacePresentation.server(row)
         return HStack(spacing: WorkbenchSpacing.sm) {
             if case .endpoint(let slot, _, _) = row {
@@ -533,14 +550,13 @@ struct ServeView: View {
                         changeModel(of: slot, to: model)
                     }
                 }
-                HStack(spacing: WorkbenchSpacing.xxs) {
-                    TextField("Port", text: $connectionPort).labelsHidden().textFieldStyle(.roundedBorder)
-                        .multilineTextAlignment(.trailing).monospacedDigit().frame(width: 64)
-                        .accessibilityLabel("Port").accessibilityIdentifier("serving-endpoint-port")
-                    Button("Change…") { reviewConnectionPort(slot) }
-                        .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil || Int(connectionPort) == slot.port || slot.splashPresetName != nil)
+                ServingPortControl(
+                    slot: slot,
+                    isDisabled: endpoint.isChanging || endpoint.pendingStops[slot.id] != nil || slot.splashPresetName != nil
+                ) { portText in
+                    reviewConnectionPort(slot, portText: portText)
                 }
-                .help(ServingInspectorPresentation.caption(.port))
+                .id(slot.id)
                 Toggle(isOn: Binding(get: { slot.apiKeySHA256 != nil }, set: { value in
                     if value != (slot.apiKeySHA256 != nil) { prepareAuthentication(slot, required: value) }
                 })) {
@@ -552,13 +568,14 @@ struct ServeView: View {
                 .accessibilityIdentifier("serving-require-api-key")
                 .help((slot.apiKeySHA256 != nil ? "Protected: clients need the API key. " : "Open: any local client can connect. ")
                       + ServingInspectorPresentation.caption(.requireKey))
-                Button(slot.enabled ? "Stop server" : "Start server…") {
-                    if slot.enabled { Task { if let error = await changes.stop(slot) { actionError = error } } }
-                    else { prepare(slot: slot, remove: false) }
-                }
-                .buttonStyle(.workbenchPrimary)
-                .disabled(slot.enabled ? !changes.mayStop(slot) : (endpoint.isChanging || !comparison.hasLoadedHistory))
-                .accessibilityIdentifier("serving-toggle-server")
+                ServeEndpointToggleButton(
+                    slot: slot,
+                    endpoint: endpoint,
+                    comparison: appHost.comparison,
+                    mayStop: changes.mayStop(slot),
+                    onStop: { Task { if let error = await changes.stop(slot) { actionError = error } } },
+                    onStart: { prepare(slot: slot, remove: false) }
+                )
             } else {
                 if let server {
                     Image(systemName: server.apiKeySHA256 == nil ? "lock.open" : "lock.fill")
@@ -567,19 +584,24 @@ struct ServeView: View {
                         .accessibilityLabel(server.apiKeySHA256 == nil ? "No API key required" : "API key required")
                 }
                 if let service = ServingWorkspacePresentation.service(row), service.canStop {
-                    Button("Stop server…") { Task { await inventory.prepare(.stop, service: service) } }
+                    Button("Stop server…") { Task { await appHost.servingInventory.prepare(.stop, service: service) } }
                         .buttonStyle(.workbenchPrimary)
-                        .disabled(!inventory.mayChange(service) || inventory.isChanging)
+                        .disabled(!appHost.servingInventory.mayChange(service) || structural.isChanging)
                 }
             }
         }
     }
 
-    private func selectedWorkspace(_ row: ServingRow) -> some View {
+    private func selectedWorkspace(
+        _ row: ServingRow,
+        rows: [ServingRow],
+        structural: ServingInventoryCoordinator.StructuralState,
+        modelIndex: ServeModelIndex
+    ) -> some View {
         var slot: EndpointSlot?
         if case .endpoint(let value, _, _) = row { slot = value }
         let server = ServingWorkspacePresentation.server(row)
-        let context = workspaceContext(row)
+        let context = workspaceContext(row, modelIndex: modelIndex)
         let sections = ServingInspectorPresentation.sections(for: slot?.role, typedTasks: server?.runtime == "tasks")
             .filter { $0 != .acceleration || slot != nil || !unmanagedAcceleration(server).isEmpty }
         return ServingInspector(
@@ -596,18 +618,23 @@ struct ServeView: View {
             }
         ) { section in
             switch section {
-            case .status: statusSection(row)
-            case .load: loadSection(row)
+            case .status: statusSection(row, rows: rows, structural: structural, modelIndex: modelIndex)
+            case .load: loadSection(row, structural: structural, modelIndex: modelIndex)
             case .inference: unmanagedInferenceSection(row)
             case .acceleration: ServingInferenceEvidenceView(rows: unmanagedAcceleration(server))
             case .access: accessSection(row)
-            case .tasks: tasksSection(row)
+            case .tasks: tasksSection(row, modelIndex: modelIndex)
             }
         }
         .id(row.id)
     }
 
-    private func statusSection(_ row: ServingRow) -> some View {
+    private func statusSection(
+        _ row: ServingRow,
+        rows: [ServingRow],
+        structural: ServingInventoryCoordinator.StructuralState,
+        modelIndex: ServeModelIndex
+    ) -> some View {
         let server = ServingWorkspacePresentation.server(row)
         let name = ServingWorkspacePresentation.name(row, models: models)
         var role = ServingWorkspacePresentation.provider(row)
@@ -632,8 +659,8 @@ struct ServeView: View {
                     Spacer()
                     if case .endpoint(let slot, _, let service) = row {
                         if slot.usesJIT, slot.enabled, let service, service.canUnload {
-                            Button("Unload model…") { Task { await inventory.prepare(.unload, service: service) } }
-                                .disabled(inventory.isChanging || !inventory.mayChange(service))
+                            Button("Unload model…") { Task { await appHost.servingInventory.prepare(.unload, service: service) } }
+                                .disabled(structural.isChanging || !appHost.servingInventory.mayChange(service))
                                 .accessibilityIdentifier("serving-unload-model")
                         }
                         if slot.removalStopPending == true {
@@ -641,7 +668,7 @@ struct ServeView: View {
                                 .disabled(endpoint.isChanging)
                                 .accessibilityIdentifier("serving-retry-removal")
                         } else {
-                            slotMenu(slot, server: server, service: service, name: name)
+                            slotMenu(slot, server: server, service: service, name: name, structural: structural)
                             Button(role: .destructive) { reviewServerRemoval(slot) } label: {
                                 Image(systemName: "trash")
                                     .foregroundStyle(WorkbenchColor.failure)
@@ -655,10 +682,10 @@ struct ServeView: View {
                     }
                 }
                 if let server, !ServingWorkspacePresentation.removalPending(row) {
-                    HStack(spacing: WorkbenchSpacing.sm) { promptButtons(server, name: name) }
+                    HStack(spacing: WorkbenchSpacing.sm) { promptButtons(server, name: name, modelIndex: modelIndex) }
                 }
             }
-            ServingSiblingEndpoints(row: row, rows: workspaceRows) { workspaceSelection = $0 }
+            ServingSiblingEndpoints(row: row, rows: rows) { workspaceSelection = $0 }
             statusConnection(row)
         }
     }
@@ -732,9 +759,7 @@ struct ServeView: View {
                 }
             }
             if let server, server.jit == true, UseChatClient.supports(server) {
-                if let address = tailnet.sharedAddress(port: server.port) {
-                    ServingConnectionField(title: "Tailscale URL", value: address, identifier: "serving-copy-tailnet-url", compact: true)
-                }
+                ServeTailnetAddressField(tailnet: appHost.tailnetSharing, port: server.port)
                 Button("Share via Tailscale…") { tailnetServer = server }
                     .accessibilityIdentifier("serving-share-tailnet")
             }
@@ -746,11 +771,11 @@ struct ServeView: View {
                     .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             }
             if let quickTarget = quickConnectTarget(for: row) {
-                DisclosureGroup("Connection examples") {
-                    QuickConnectStrip(target: quickTarget, frontDoorTarget: quickConnectFrontDoorTarget(for: row))
-                        .padding(.top, WorkbenchSpacing.sm)
-                }
-                .accessibilityIdentifier("serving-connection-examples")
+                ServeQuickConnectDisclosure(
+                    frontDoor: appHost.frontDoor,
+                    target: quickTarget,
+                    server: ServingWorkspacePresentation.server(row)
+                )
             }
         }
     }
@@ -778,14 +803,6 @@ struct ServeView: View {
         return nil
     }
 
-    private func quickConnectFrontDoorTarget(for row: ServingRow) -> QuickConnectTarget? {
-        guard let server = ServingWorkspacePresentation.server(row),
-              let listener = frontDoor.listening,
-              let target = QuickConnectTarget.frontDoor(listener, server: server),
-              !frontDoor.collisions.contains(where: { $0.modelName == target.modelID }) else { return nil }
-        return target
-    }
-
     private func unmanagedAcceleration(_ server: ServerInfo?) -> [InferenceOptionEvidence] {
         InferenceOptionEvidence.rows(prefill: server?.prefillKernel, lookup: server?.decodeProfile, vision: server?.visionProfile)
     }
@@ -799,9 +816,9 @@ struct ServeView: View {
     }
 
     @ViewBuilder
-    private func tasksSection(_ row: ServingRow) -> some View {
+    private func tasksSection(_ row: ServingRow, modelIndex: ServeModelIndex) -> some View {
         if let server = ServingWorkspacePresentation.server(row), server.runtime == "tasks",
-           let model = RunModels.model(for: server.modelIdentity, in: models), let origin = try? ServedTaskOrigin(server: server) {
+           let model = modelIndex.model(for: server.modelIdentity), let origin = try? ServedTaskOrigin(server: server) {
             TaskDestinationPanel(appHost: appHost, model: model, initialOrigin: origin)
         } else {
             ServingCaption("Start this endpoint to run a task. Generation settings belong to each task request.")
@@ -810,9 +827,13 @@ struct ServeView: View {
 
     /// Runtime and headroom, loading, residency, memory check and execution wait; fleet actions share one footer row.
     @ViewBuilder
-    private func loadSection(_ row: ServingRow) -> some View {
+    private func loadSection(
+        _ row: ServingRow,
+        structural: ServingInventoryCoordinator.StructuralState,
+        modelIndex: ServeModelIndex
+    ) -> some View {
         let server = ServingWorkspacePresentation.server(row)
-        let context = workspaceContext(row)
+        let context = workspaceContext(row, modelIndex: modelIndex)
         HStack(alignment: .firstTextBaseline, spacing: WorkbenchSpacing.md) {
             LabeledContent("Runtime") { Text(ServingWorkspacePresentation.runtimeTitle(context.runtime) ?? "Chosen at start") }
                 .help(ServingInspectorPresentation.caption(.runtime)
@@ -846,12 +867,12 @@ struct ServeView: View {
             .help(ServingInspectorPresentation.caption(.loadOnRequest))
             if slot.usesJIT { residencyRows(slot) }
         }
-        fleetCoResidencyBudgetBar
+        fleetCoResidencyBudgetBar(modelIndex: modelIndex)
         if let service = ServingWorkspacePresentation.service(row) {
-            ServingServiceDetails(service: service, inventory: inventory)
+            ServingServiceDetails(service: service, inventory: appHost.servingInventory)
             if service.canUnload {
-                Button(ServingInventoryPresentation.unloadTitle(for: service)) { Task { await inventory.prepare(.unload, service: service) } }
-                    .disabled(inventory.isChanging || !inventory.mayChange(service))
+                Button(ServingInventoryPresentation.unloadTitle(for: service)) { Task { await appHost.servingInventory.prepare(.unload, service: service) } }
+                    .disabled(structural.isChanging || !appHost.servingInventory.mayChange(service))
             }
         }
         Divider()
@@ -900,12 +921,8 @@ struct ServeView: View {
         appHost.handoffs.finish(request, as: .openServing)
     }
 
-    private func synchronizeConnectionPort() {
-        if let row = selectedWorkspaceRow, case .endpoint(let slot, _, _) = row { connectionPort = String(slot.port) }
-    }
-
-    private func reviewConnectionPort(_ slot: EndpointSlot) {
-        guard let port = Int(connectionPort), ServingPortBounds.range.contains(port),
+    private func reviewConnectionPort(_ slot: EndpointSlot, portText: String) {
+        guard let port = Int(portText), ServingPortBounds.range.contains(port),
               !endpoint.fleet.slots.contains(where: { $0.id != slot.id && $0.port == port }) else {
             actionError = "Choose an unused endpoint port from \(ServingPortBounds.range.lowerBound) to \(ServingPortBounds.range.upperBound)."; return
         }
@@ -940,15 +957,19 @@ struct ServeView: View {
                             }
                             await endpoint.updateSlot(id: review.slot.id, modelPath: review.slot.modelPath, port: review.port, role: review.slot.role)
                         }
-                        synchronizeConnectionPort(); portReview = nil
+                        portReview = nil
                     }
                 }.buttonStyle(.workbenchPrimary).disabled(endpoint.isChanging)
             }
         }.padding(WorkbenchSpacing.lg).frame(width: WorkbenchSize.MediaReuse.reviewWidth)
     }
 
-    private var sourceIssuesSheet: some View {
-        let endpoints = servingRows.compactMap { row -> ServingDoctorSheet.Finding? in
+    private func sourceIssuesSheet(
+        rows: [ServingRow],
+        structural: ServingInventoryCoordinator.StructuralState
+    ) -> some View {
+        let inventory = appHost.servingInventory
+        let endpoints = rows.compactMap { row -> ServingDoctorSheet.Finding? in
             guard let reason = ServingWorkspacePresentation.attentionReason(row) else { return nil }
             return .init(id: row.id, title: ServingWorkspacePresentation.name(row, models: models), detail: reason) {
                 workspaceSelection = row.id
@@ -962,9 +983,9 @@ struct ServeView: View {
             }
         }
         return ServingDoctorSheet(
-            issues: endpoints + findings(inventory.snapshot.sourceErrors),
-            detectedServers: findings(inventory.snapshot.protectedDiscoveries),
-            isRefreshing: inventory.isRefreshing,
+            issues: endpoints + findings(structural.snapshot.sourceErrors),
+            detectedServers: findings(structural.snapshot.protectedDiscoveries),
+            isRefreshing: structural.isRefreshing,
             recheck: { Task { await inventory.refresh(refreshHosts: true) } },
             openSources: { showsSourceIssues = false; onRouteSelection(.sources) },
             openHealth: { showsSourceIssues = false; onRouteSelection(.health) },
@@ -976,7 +997,9 @@ struct ServeView: View {
         RunPresentation.shownModelPath(workflow: modelWorkflow.workflow, selectedModelPath: appHost.selectedModelPath)
     }
 
-    private var visibleActionError: String? { actionError ?? inventory.actionError(for: .window) ?? endpoint.lastError }
+    private func visibleActionError(structural: ServingInventoryCoordinator.StructuralState) -> String? {
+        actionError ?? structural.actionError(for: .window) ?? endpoint.lastError
+    }
 
     /// A sheet binding that stays empty while this route is hidden, so a retained page never presents.
     private func gated<Value>(_ binding: Binding<Value?>) -> Binding<Value?> {
@@ -985,14 +1008,14 @@ struct ServeView: View {
 
     private func closePrompt() {
         guard let presentation = promptPresentation else { return }
-        endpointTest.close(presentationID: presentation.id)
+        appHost.endpointTest.close(presentationID: presentation.id)
         promptPresentation = nil
     }
 
     private func reopenPrompt() {
         guard isRouteActive, promptPresentation == nil,
               let request = appHost.handoffs.take(.reopenPromptTest) else { return }
-        promptPresentation = endpointTest.reopenActivity(id: request.activityID)
+        promptPresentation = appHost.endpointTest.reopenActivity(id: request.activityID)
     }
 
     private func designedState(symbol: String, text: String) -> some View {
@@ -1032,8 +1055,9 @@ struct ServeView: View {
 
     private var modePicker: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-            ViewThatFits(in: .horizontal) {
+            if effectiveViewportWidth >= 560 {
                 HStack(spacing: WorkbenchSpacing.sm) { modeSelector; modeCaption }
+            } else {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) { modeSelector; modeCaption }
             }
         }
@@ -1125,13 +1149,14 @@ struct ServeView: View {
             Spacer()
             Button("Open Health") { onRouteSelection(.health) }.buttonStyle(.bordered)
         }
-        ViewThatFits(in: .horizontal) {
+        if effectiveViewportWidth >= 720 {
             HStack(alignment: .firstTextBaseline, spacing: WorkbenchSpacing.sm) {
                 launchFields
                 Spacer(minLength: WorkbenchSpacing.xs)
                 stateWords(presentation)
                 serveActions(presentation)
             }.fixedSize(horizontal: true, vertical: false)
+        } else {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
                 HStack(spacing: WorkbenchSpacing.sm) {
                     serveActions(presentation)
@@ -1164,9 +1189,15 @@ struct ServeView: View {
         }
     }
 
-    private func loadSplashPresets() async {
-        do { splashPresets = try await appHost.api.splashPresets(); splashPresetError = nil }
-        catch { splashPresetError = AppHost.render(error) }
+    private func loadSplashPresets(force: Bool = false) async {
+        guard force || !loadedSplashPresets else { return }
+        do {
+            splashPresets = try await appHost.api.splashPresets()
+            loadedSplashPresets = true
+            splashPresetError = nil
+        } catch {
+            splashPresetError = AppHost.render(error)
+        }
     }
 
     private var selectedSplashPreset: SplashPreset? {
@@ -1235,7 +1266,7 @@ struct ServeView: View {
     private var inferenceSettings: some View {
         ServingInferenceControls(options: $inferenceOptions, context: inferenceContext, allowRequestDefaults: mode == .saveEndpoint && newSlotLoadOnRequest,
                                  showsAcceleration: mode != .saveEndpoint)
-            .disabled(modelWorkflow.isServeSubmissionInFlight || profiles.activeID != nil)
+            .modifier(ServeProfileActivityGate(profiles: appHost.servingProfiles, serveInFlight: modelWorkflow.isServeSubmissionInFlight))
         if mode == .saveEndpoint && newSlotLoadOnRequest && requireAPIKey && selectedSplashPreset == nil && modelWorkflow.servingProfile == nil && !inferenceContext.isStrata && !inferenceContext.isSplash {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
                 HStack(spacing: WorkbenchSpacing.sm) {
@@ -1401,7 +1432,7 @@ struct ServeView: View {
     }
 
     private var servingRows: [ServingRow] {
-        ServingRows.build(slots: endpoint.fleet.slots, servers: modelWorkflow.servers, snapshot: inventory.snapshot)
+        ServingRows.build(slots: endpoint.fleet.slots, servers: modelWorkflow.servers, snapshot: appHost.servingInventory.structural.snapshot)
     }
 
     private func openExistingEndpoint(_ expected: ServerInfo) async {
@@ -1410,7 +1441,7 @@ struct ServeView: View {
         defer { openingExistingEndpoint = false }
         let workflowID = modelWorkflow.workflow.id
         let modelPath = modelWorkflow.workflow.completedModelPath
-        await inventory.refresh()
+        await appHost.servingInventory.refresh()
         guard isRouteActive, modelWorkflow.workflow.id == workflowID,
               modelWorkflow.workflow.completedModelPath == modelPath else { return }
         guard let row = ServingRows.existingEndpoint(expected, in: servingRows) else {
@@ -1421,7 +1452,7 @@ struct ServeView: View {
 
     private func refreshServing() async {
         await modelWorkflow.refreshServers()
-        await inventory.refresh(refreshHosts: true)
+        await appHost.servingInventory.refresh(refreshHosts: true)
         await refreshAgentMemoryBudget()
     }
 
@@ -1429,11 +1460,11 @@ struct ServeView: View {
         agentMemoryBudget = try? await appHost.api.agentMemoryBudget()
     }
 
-    private var fleetBudgetSummary: FleetFitAdvisor.BudgetSummary? {
+    private func fleetBudgetSummary(modelIndex: ServeModelIndex) -> FleetFitAdvisor.BudgetSummary? {
         let enabledSlots = endpoint.fleet.slots.filter { $0.enabled && !$0.modelPath.isEmpty }
         guard !enabledSlots.isEmpty, let memory = appHost.resources.memory else { return nil }
         let estimates = enabledSlots.map { slot -> FleetFitAdvisor.Estimate in
-            let model = RunModels.model(for: slot.modelPath, in: models)
+            let model = modelIndex.model(for: slot.modelPath)
             let server = modelWorkflow.servers.first(where: { $0.port == slot.port })
             let modality = FleetFitAdvisor.modality(for: model, server: server, role: slot.role)
             let residency: FleetFitAdvisor.Residency
@@ -1466,8 +1497,8 @@ struct ServeView: View {
     }
 
     @ViewBuilder
-    private var fleetCoResidencyBudgetBar: some View {
-        if let summary = fleetBudgetSummary {
+    private func fleetCoResidencyBudgetBar(modelIndex: ServeModelIndex) -> some View {
+        if let summary = fleetBudgetSummary(modelIndex: modelIndex) {
             let tint: Color = {
                 switch summary.verdict {
                 case .fits: return WorkbenchColor.success
@@ -1515,7 +1546,7 @@ struct ServeView: View {
     }
 
     private func refreshDiscovery() async {
-        if appHost.liveServicesStarted { await inventory.refresh(refreshHosts: true) }
+        if appHost.liveServicesStarted { await appHost.servingInventory.refresh(refreshHosts: false) }
     }
 
     @ViewBuilder
@@ -1532,9 +1563,9 @@ struct ServeView: View {
     }
 
     @ViewBuilder
-    private func taskButton(_ server: ServerInfo) -> some View {
+    private func taskButton(_ server: ServerInfo, modelIndex: ServeModelIndex) -> some View {
         if (try? ServedTaskOrigin(server: server)) != nil,
-           models.contains(where: { $0.readiness == .ready && Quarantine.resolve($0.item.path) == Quarantine.resolve(server.path!) }) {
+           modelIndex.containsReadyResolvedPath(server.path) {
             Button("Run a task…") { inspectorScroll = .tasks }
                 .buttonStyle(.bordered).controlSize(.small)
                 .disabled(modelWorkflow.serversError != nil)
@@ -1563,17 +1594,18 @@ struct ServeView: View {
     }
 
     @ViewBuilder
-    private func promptButtons(_ server: ServerInfo, name: String) -> some View {
+    private func promptButtons(_ server: ServerInfo, name: String, modelIndex: ServeModelIndex) -> some View {
         useButton(server)
-        taskButton(server)
+        taskButton(server, modelIndex: modelIndex)
         if EndpointTestCoordinator.supports(server) {
-        Button("Try a prompt…") { promptPresentation = endpointTest.open(server) }
-            .buttonStyle(.bordered).controlSize(.small)
-            .disabled(!EndpointTestCoordinator.supports(server) || modelWorkflow.serversError != nil
-                      || appHost.occupancy.blocksStop(server) || endpointTest.isSending || endpointTest.presentationID != nil)
-            .accessibilityIdentifier("run-try-prompt-\(server.port ?? 0)")
-            .accessibilityLabel("Try a prompt with \(name) on port \(String(server.port ?? 0))")
-            .help("Send one prompt to this endpoint. Load-on-request endpoints may load the model.")
+            ServeTryPromptButton(
+                endpointTest: appHost.endpointTest,
+                server: server,
+                name: name,
+                blocked: modelWorkflow.serversError != nil || appHost.occupancy.blocksStop(server)
+            ) { presentation in
+                promptPresentation = presentation
+            }
         }
         if WireEndpoint(server: server) != nil {
             Button("Connect app…") {
@@ -1586,9 +1618,15 @@ struct ServeView: View {
         }
     }
 
-    private func slotMenu(_ slot: EndpointSlot, server: ServerInfo?, service: ServingServiceObservation?, name: String) -> some View {
+    private func slotMenu(
+        _ slot: EndpointSlot,
+        server: ServerInfo?,
+        service: ServingServiceObservation?,
+        name: String,
+        structural: ServingInventoryCoordinator.StructuralState
+    ) -> some View {
         Menu {
-            slotMenuItems(slot, server: server, service: service, includeCopyURL: isCompact)
+            slotMenuItems(slot, server: server, service: service, structural: structural, includeCopyURL: isCompact)
         } label: {
             Image(systemName: "ellipsis.circle")
         }
@@ -1602,7 +1640,13 @@ struct ServeView: View {
 
     /// The endpoint's commands, shared by the overflow menu and the row's context menu.
     @ViewBuilder
-    private func slotMenuItems(_ slot: EndpointSlot, server: ServerInfo?, service: ServingServiceObservation?, includeCopyURL: Bool) -> some View {
+    private func slotMenuItems(
+        _ slot: EndpointSlot,
+        server: ServerInfo?,
+        service: ServingServiceObservation?,
+        structural: ServingInventoryCoordinator.StructuralState,
+        includeCopyURL: Bool
+    ) -> some View {
         let connection = ServedModelsSelection.connection(slot: slot, state: endpoint.slotStates[slot.id], servers: modelWorkflow.servers)
         Group {
             if includeCopyURL {
@@ -1646,8 +1690,8 @@ struct ServeView: View {
                 Button("Copy jobs URL") { ServedModelsSelection.copy("http://127.0.0.1:\(slot.port)/v1/tasks") }
             }
             if let service, service.canUnload {
-                Button("Unload model…") { Task { await inventory.prepare(.unload, service: service) } }
-                    .disabled(inventory.isChanging || !inventory.mayChange(service))
+                Button("Unload model…") { Task { await appHost.servingInventory.prepare(.unload, service: service) } }
+                    .disabled(structural.isChanging || !appHost.servingInventory.mayChange(service))
             }
             if models.contains(where: { $0.item.path == slot.modelPath || $0.outputPaths.contains(slot.modelPath) }) {
                 Button("Show in Library") { revealModel(slot.modelPath) }
@@ -1670,8 +1714,9 @@ struct ServeView: View {
                     .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
             }
             LabeledContent("Residency") {
-                ViewThatFits(in: .horizontal) {
+                if effectiveViewportWidth >= 600 {
                     HStack(spacing: WorkbenchSpacing.xs) { residencyPickers(slot, policy: policy, residency: residency) }
+                } else {
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) { residencyPickers(slot, policy: policy, residency: residency) }
                 }
             }
@@ -1756,12 +1801,13 @@ struct ServeView: View {
             designedState(symbol: "square.stack.3d.up.slash", text: "Endpoint cap reached (\(EndpointFleetConfig.maxSlots)). Remove one to add another.")
         } else {
             let unverified = selectedModel.map { !appHost.isModelVerified($0.item.path) } ?? false
-            ViewThatFits(in: .horizontal) {
+            if effectiveViewportWidth >= 780 {
                 HStack(alignment: .top, spacing: WorkbenchSpacing.lg) {
                     addEndpointLoadColumn.frame(width: 320, alignment: .topLeading)
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) { inferenceSettings }
                         .frame(minWidth: 420, maxWidth: 620, alignment: .topLeading)
                 }
+            } else {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
                     addEndpointLoadColumn
                     inferenceSettings
@@ -1772,10 +1818,14 @@ struct ServeView: View {
             }
             HStack(spacing: WorkbenchSpacing.xs) {
                 Spacer(minLength: WorkbenchSpacing.xs)
-                Button(unverified ? "Add unverified endpoint…" : "Add endpoint…") { prepareAddEndpoint() }
-                    .buttonStyle(.workbenchPrimary)
-                    .disabled(!presentation.canAddEndpoint || endpoint.isChanging || !comparison.hasLoadedHistory || inferenceOptions.validationError != nil || (modelWorkflow.servingProfile.map { !$0.hasPassedVerification } ?? false))
-                    .help(presentation.addEndpointBlockedReason ?? "Review and add the model shown above as a saved endpoint.")
+                ServeAddEndpointButton(
+                    title: unverified ? "Add unverified endpoint…" : "Add endpoint…",
+                    helpText: presentation.addEndpointBlockedReason ?? "Review and add the model shown above as a saved endpoint.",
+                    comparison: appHost.comparison,
+                    baseDisabled: !presentation.canAddEndpoint || endpoint.isChanging || inferenceOptions.validationError != nil || (modelWorkflow.servingProfile.map { !$0.hasPassedVerification } ?? false)
+                ) {
+                    prepareAddEndpoint()
+                }
             }
         }
     }
@@ -1785,7 +1835,7 @@ struct ServeView: View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             addEndpointLoadCard
             ServingExperimentalCard(options: $inferenceOptions, context: inferenceContext)
-                .disabled(modelWorkflow.isServeSubmissionInFlight || profiles.activeID != nil)
+                .modifier(ServeProfileActivityGate(profiles: appHost.servingProfiles, serveInFlight: modelWorkflow.isServeSubmissionInFlight))
         }
     }
 
@@ -2671,5 +2721,209 @@ private struct ServeViewFormSyncModifier<Runtime: Equatable, Mode: Equatable>: V
             .onChange(of: mode) { _, value in onModeChanged(value) }
             .onChange(of: servingProfile) { _, _ in onServingProfileChanged() }
             .onChange(of: portText) { _, _ in onPortChanged() }
+    }
+}
+
+private struct ServingPortControl: View {
+    let slot: EndpointSlot
+    let isDisabled: Bool
+    let onReview: (String) -> Void
+    @State private var portText: String
+
+    init(slot: EndpointSlot, isDisabled: Bool, onReview: @escaping (String) -> Void) {
+        self.slot = slot
+        self.isDisabled = isDisabled
+        self.onReview = onReview
+        _portText = State(initialValue: String(slot.port))
+    }
+
+    var body: some View {
+        HStack(spacing: WorkbenchSpacing.xxs) {
+            TextField("Port", text: $portText).labelsHidden().textFieldStyle(.roundedBorder)
+                .multilineTextAlignment(.trailing).monospacedDigit().frame(width: 64)
+                .accessibilityLabel("Port").accessibilityIdentifier("serving-endpoint-port")
+            Button("Change…") { onReview(portText) }
+                .disabled(isDisabled || Int(portText) == slot.port)
+        }
+        .help(ServingInspectorPresentation.caption(.port))
+        .onChange(of: slot.port) { _, port in
+            portText = String(port)
+        }
+    }
+}
+
+private struct ServeEndpointToggleButton: View {
+    let slot: EndpointSlot
+    @ObservedObject var endpoint: EndpointSupervisor
+    @ObservedObject var comparison: ComparisonCoordinator
+    let mayStop: Bool
+    let onStop: () -> Void
+    let onStart: () -> Void
+
+    var body: some View {
+        Button(slot.enabled ? "Stop server" : "Start server…") {
+            if slot.enabled { onStop() }
+            else { onStart() }
+        }
+        .buttonStyle(.workbenchPrimary)
+        .disabled(slot.enabled ? !mayStop : (endpoint.isChanging || !comparison.hasLoadedHistory))
+        .accessibilityIdentifier("serving-toggle-server")
+    }
+}
+
+private struct ServeAddEndpointButton: View {
+    let title: String
+    let helpText: String
+    @ObservedObject var comparison: ComparisonCoordinator
+    let baseDisabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(title, action: action)
+            .buttonStyle(.workbenchPrimary)
+            .disabled(baseDisabled || !comparison.hasLoadedHistory)
+            .help(helpText)
+    }
+}
+
+private struct ServeProfileActivityGate: ViewModifier {
+    @ObservedObject var profiles: ServingProfileCoordinator
+    let serveInFlight: Bool
+
+    func body(content: Content) -> some View {
+        content.disabled(serveInFlight || profiles.activeID != nil)
+    }
+}
+
+private struct ServeTryPromptButton: View {
+    @ObservedObject var endpointTest: EndpointTestCoordinator
+    let server: ServerInfo
+    let name: String
+    let blocked: Bool
+    let onOpen: (EndpointTestPresentation?) -> Void
+
+    var body: some View {
+        Button("Try a prompt…") { onOpen(endpointTest.open(server)) }
+            .buttonStyle(.bordered).controlSize(.small)
+            .disabled(!EndpointTestCoordinator.supports(server) || blocked || endpointTest.isSending || endpointTest.presentationID != nil)
+            .accessibilityIdentifier("run-try-prompt-\(server.port ?? 0)")
+            .accessibilityLabel("Try a prompt with \(name) on port \(String(server.port ?? 0))")
+            .help("Send one prompt to this endpoint. Load-on-request endpoints may load the model.")
+    }
+}
+
+private struct ServeTailnetAddressField: View {
+    @ObservedObject var tailnet: TailnetSharingCoordinator
+    let port: Int?
+
+    var body: some View {
+        if let address = tailnet.sharedAddress(port: port) {
+            ServingConnectionField(title: "Tailscale URL", value: address, identifier: "serving-copy-tailnet-url", compact: true)
+        }
+    }
+}
+
+private struct ServeQuickConnectDisclosure: View {
+    @ObservedObject var frontDoor: FrontDoorCoordinator
+    let target: QuickConnectTarget
+    let server: ServerInfo?
+    @State private var isExpanded = false
+
+    private var frontDoorTarget: QuickConnectTarget? {
+        guard let server,
+              let listener = frontDoor.listening,
+              let target = QuickConnectTarget.frontDoor(listener, server: server),
+              !frontDoor.collisions.contains(where: { $0.modelName == target.modelID }) else { return nil }
+        return target
+    }
+
+    var body: some View {
+        DisclosureGroup("Connection examples", isExpanded: $isExpanded) {
+            if isExpanded {
+                QuickConnectStrip(target: target, frontDoorTarget: frontDoorTarget)
+                    .padding(.top, WorkbenchSpacing.sm)
+            }
+        }
+        .accessibilityIdentifier("serving-connection-examples")
+    }
+}
+
+private struct ServeModelIndex {
+    private struct Key: Equatable {
+        let path: String
+        let readiness: ModelReadiness
+        let outputPaths: [String]
+    }
+
+    private let signature: [Key]
+    private let models: [LibraryModel]
+    private let exactLookup: [String: LibraryModel]
+    private let readyResolvedPaths: Set<String>
+    let readyEndpointModels: [LibraryModel]
+
+    init(models: [LibraryModel] = []) {
+        self.models = models
+        self.signature = models.map { Key(path: $0.item.path, readiness: $0.readiness, outputPaths: $0.outputPaths) }
+        var lookup: [String: LibraryModel] = [:]
+        var resolvedReady = Set<String>()
+        var endpointReady: [LibraryModel] = []
+        for model in models {
+            lookup[model.item.path] = lookup[model.item.path] ?? model
+            if let repo = HFRepoID.forPath(model.item.path) {
+                lookup[repo] = lookup[repo] ?? model
+            }
+            for output in model.outputPaths {
+                lookup[output] = lookup[output] ?? model
+                if let repo = HFRepoID.forPath(output) {
+                    lookup[repo] = lookup[repo] ?? model
+                }
+            }
+            if model.readiness == .ready {
+                resolvedReady.insert(Quarantine.resolve(model.item.path))
+                if ModelTaskPresentation.supportsEndpoint(model) {
+                    endpointReady.append(model)
+                }
+            }
+        }
+        self.exactLookup = lookup
+        self.readyResolvedPaths = resolvedReady
+        self.readyEndpointModels = endpointReady
+    }
+
+    func matches(models other: [LibraryModel]) -> Bool {
+        guard signature.count == other.count else { return false }
+        for (lhs, rhs) in zip(signature, other) {
+            if lhs.path != rhs.item.path || lhs.readiness != rhs.readiness || lhs.outputPaths != rhs.outputPaths {
+                return false
+            }
+        }
+        return true
+    }
+
+    func model(for identity: String) -> LibraryModel? {
+        guard !identity.isEmpty else { return nil }
+        if let direct = exactLookup[identity] { return direct }
+        if let repo = HFRepoID.forPath(identity), let matched = exactLookup[repo] { return matched }
+        return RunModels.model(for: identity, in: models)
+    }
+
+    func containsReadyResolvedPath(_ path: String?) -> Bool {
+        guard let path else { return false }
+        return readyResolvedPaths.contains(Quarantine.resolve(path))
+    }
+}
+
+private final class ServeModelIndexCache {
+    private var cached = ServeModelIndex()
+    private var initialized = false
+
+    func index(for models: [LibraryModel]) -> ServeModelIndex {
+        if initialized && cached.matches(models: models) {
+            return cached
+        }
+        let rebuilt = ServeModelIndex(models: models)
+        cached = rebuilt
+        initialized = true
+        return rebuilt
     }
 }
