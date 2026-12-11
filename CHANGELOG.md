@@ -12,6 +12,21 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-11
+### Changed
+
+- Library, Serving, Compare and Activity lead navigation.
+- Compare reviews and confirms a switch for a specific chat role before saving its preference.
+- Library search and recommendations run off the UI thread; overlapping rescans coalesce.
+- Stable release uploads require candidate-bound pinned-engine and real-model acceptance evidence.
+
+### Fixed
+
+- An incomplete discovery cannot restart an endpoint from an affected receipt location. Serving, Monitor and the menu bar share one observation.
+- Probe cleanup verifies process identity, including when a port has been reused.
+- Login startup uses inherited model defaults. Monitor distinguishes saved and reported settings.
+- Same-size model file edits invalidate prior evidence on rescan.
+
 ## [0.15.0] - 2026-12-10
 ### Added
 
@@ -678,7 +693,8 @@ the same agent boundary.
 - Quarantine operations are constrained to configured model roots and
   `.gguf` files; nothing is deleted.
 
-[Unreleased]: https://github.com/cavi-ai/mlx-workbench/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/cavi-ai/mlx-workbench/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.16.0
 [0.15.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.15.0
 [0.14.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.14.0
 [0.13.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.13.0
