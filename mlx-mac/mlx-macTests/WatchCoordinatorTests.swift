@@ -115,6 +115,45 @@ final class WatchCoordinatorTests: XCTestCase {
         XCTAssertEqual(calls.total, 2)
     }
 
+    func testSeededVersionProbeReusesRuntimeVersionWithoutSpawningProbe() async throws {
+        let calls = ProbeCalls()
+        let probe = EnvironmentVersionProbe { _ in
+            _ = calls.next()
+            return "0.99.9"
+        }
+        probe.seed("0.25.1")
+        XCTAssertTrue(probe.isProbed)
+        XCTAssertEqual(probe.valueIfProbed ?? nil, "0.25.1")
+        let seededValue = await probe.value()
+        XCTAssertEqual(seededValue, "0.25.1")
+        XCTAssertEqual(calls.total, 0, "Seeded version must avoid running a second probe")
+
+        probe.invalidate()
+        let freshValue = await probe.value()
+        XCTAssertEqual(freshValue, "0.99.9")
+        XCTAssertEqual(calls.total, 1)
+
+        WatchCoordinator.invalidateEnvironmentProbe(prewarm: false)
+        defer { WatchCoordinator.invalidateEnvironmentProbe(prewarm: false) }
+
+        let payload = Data(#"""
+        {
+          "modules": {"torch": true, "transformers": true, "gguf": true, "accelerate": true},
+          "executables": {"mlx_lm.convert": true, "mlx_lm.server": true},
+          "mlx_lm_version": "0.26.0"
+        }
+        """#.utf8)
+        let parsed = try XCTUnwrap(AppHost.parseCoalescedRuntimeProbe(payload, python: URL(fileURLWithPath: "/usr/bin/python3")))
+        XCTAssertTrue(parsed.report.ok)
+        XCTAssertEqual(parsed.mlxLMVersion, "0.26.0")
+
+        WatchCoordinator.seedEnvironmentProbe(parsed.mlxLMVersion)
+        XCTAssertTrue(WatchCoordinator.hasProbedEnvironmentVersion)
+        XCTAssertEqual(WatchCoordinator.probeMLXLVersion(), "0.26.0")
+        WatchCoordinator.prewarmEnvironmentProbe()
+        XCTAssertEqual(WatchCoordinator.probeMLXLVersion(), "0.26.0")
+    }
+
     private let now = Date(timeIntervalSinceReferenceDate: 1_000_000_000)
     private let fingerprintA = EnvironmentFingerprint(macOSVersion: "26.5", chip: "M4", mlxLMVersion: "0.24.0")
     private let fingerprintB = EnvironmentFingerprint(macOSVersion: "26.6", chip: "M4", mlxLMVersion: "0.24.0")

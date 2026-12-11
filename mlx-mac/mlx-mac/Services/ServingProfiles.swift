@@ -242,10 +242,15 @@ final class ServingProfileCoordinator: ObservableObject {
     var memoryPreview: ((ServingProfile) async throws -> [String: Any])?
     private let store: JSONStore<ServingProfile>
     private let probe: @Sendable (StrataComparisonOptions) -> ServeProbe
+    private let runtimeProbe: (@Sendable (ServingProfile) -> ServeProbe)?
     private var creatingUpdateReplacements = false
 
-    init(store: JSONStore<ServingProfile>, probe: @escaping @Sendable (StrataComparisonOptions) -> ServeProbe) {
-        self.store = store; self.probe = probe
+    init(
+        store: JSONStore<ServingProfile>,
+        probe: @escaping @Sendable (StrataComparisonOptions) -> ServeProbe,
+        runtimeProbe: (@Sendable (ServingProfile) -> ServeProbe)? = nil
+    ) {
+        self.store = store; self.probe = probe; self.runtimeProbe = runtimeProbe
         do { profiles = try store.load() }
         catch { lastError = "Serving profiles could not be loaded: \(AppHost.render(error))" }
     }
@@ -598,7 +603,7 @@ final class ServingProfileCoordinator: ObservableObject {
                 original = cleared; profiles = try store.load()
             }
             let prompts = CanarySuite.cases.map { ProbePrompt(id: $0.id, prompt: $0.prompt, maxTokens: max(1024, $0.maxTokens)) }
-            var selectedProbe = probe(original.options)
+            var selectedProbe = runtimeProbe?(original) ?? probe(original.options)
             selectedProbe.expectedServingEvidence = expectedEvidence
             let outcome = try await selectedProbe.run(modelPath: original.modelPath, prompts: prompts)
             guard let evidence = outcome.servingEvidence, evidence.runtime == original.effectiveRuntime,

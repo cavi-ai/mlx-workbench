@@ -10,11 +10,21 @@ final class UseSessionStore: @unchecked Sendable {
     private let archive: RecordArchive<UseSession>
     private let preferences: JSONStore<UseWorkspacePreferences>
     private let io = DispatchQueue(label: "mlx-workbench.use-history")
+    private let encoder = JSONEncoder()
     init(url: URL = JSONStore<UseSession>.defaultFileURL("use-sessions.json")) {
-        archive = RecordArchive(legacyURL: url, descending: true, project: { data in
-            let session = try JSONDecoder().decode(UseSession.self, from: data)
-            return try JSONEncoder().encode(session.summary)
-        })
+        let summaryEncoder = JSONEncoder()
+        let legacyDecoder = JSONDecoder()
+        archive = RecordArchive(
+            legacyURL: url,
+            descending: true,
+            project: { data in
+                let session = try legacyDecoder.decode(UseSession.self, from: data)
+                return try summaryEncoder.encode(session.summary)
+            },
+            projectValue: { session in
+                try summaryEncoder.encode(session.summary)
+            }
+        )
         preferences = JSONStore(fileURL: url.deletingLastPathComponent().appendingPathComponent("use-defaults.json"))
     }
     func list() async throws -> [UseSession] {
@@ -32,7 +42,19 @@ final class UseSessionStore: @unchecked Sendable {
             var value = session
             value.imageHashes = Set(value.allImages.map(\.sha256))
             try value.validate()
-            try self.archive.upsert(value)
+            let summaryData = try self.encoder.encode(value.summary)
+            try self.archive.upsert(value, summaryData: summaryData)
+        }
+    }
+    func checkpoint() async throws {
+        try await perform { try self.archive.checkpoint() }
+    }
+    func close() async {
+        await withCheckedContinuation { continuation in
+            io.async {
+                self.archive.close()
+                continuation.resume()
+            }
         }
     }
     func defaults() async throws -> UseRequestDefaults {

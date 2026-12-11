@@ -105,7 +105,7 @@ final class HomeNextActionTests: XCTestCase {
         let source = makeModel(path: "/models/source.gguf", readiness: .needsConversion)
         let action = derive(snapshot: snapshot(with: [source]), convertRuntimeReady: false)
         XCTAssertEqual(action.kind, .configure)
-        XCTAssertEqual(action.title, "Repair the Prepare runtime")
+        XCTAssertEqual(action.title, "Repair the Convert runtime")
     }
 
     func testIdleReadyInventoryOpensLibraryWithoutClaimingModelsAreUnavailable() {

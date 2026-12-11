@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import SwiftUI
 
 // MARK: - Eligibility
 
@@ -424,5 +425,133 @@ struct RunLayout: Equatable {
         innerWidth = page - WorkbenchSize.Run.surfaceChrome
         isCompact = innerWidth < WorkbenchSize.Run.compactThreshold
         isTwoLine = innerWidth < WorkbenchSize.Run.rowThreshold
+    }
+}
+
+// MARK: - Memory presentation
+
+extension FitVerdict {
+    var runTone: ModelBudgetPresentation.Tone {
+        switch self {
+        case .fits: return .fits
+        case .tight: return .tight
+        case .wontFit: return .wontFit
+        case .unknown: return .neutral
+        }
+    }
+
+    var runWord: String {
+        switch self {
+        case .fits: return "Fits"
+        case .tight: return "Tight"
+        case .wontFit: return "Won't fit"
+        case .unknown: return "Unknown"
+        }
+    }
+
+    var runSymbol: String {
+        switch self {
+        case .fits: return "checkmark.circle"
+        case .tight: return "exclamationmark.triangle"
+        case .wontFit: return "xmark.octagon"
+        case .unknown: return "questionmark.circle"
+        }
+    }
+}
+
+extension AppHost {
+    /// Fleet verdict for the enabled, not-yet-resident slots plus an optional candidate,
+    /// read from the shared monitor at the moment of an action.
+    func runFleetVerdict(adding: String?) -> FitVerdict? {
+        RunFleet.verdict(
+            slots: endpoint.fleet.slots,
+            servers: modelWorkflow.servers,
+            models: librarySnapshot?.models ?? [],
+            adding: adding,
+            memory: resources.memory,
+            contextTokens: resources.contextTokens,
+            reserveGB: config.fitReserveGB
+        )
+    }
+
+    /// Fit of every enabled endpoint as it will start at login, when nothing is already resident.
+    func loginFleetVerdict() -> FitVerdict? {
+        RunFleet.verdict(
+            slots: endpoint.fleet.slots,
+            servers: [],
+            models: librarySnapshot?.models ?? [],
+            adding: nil,
+            memory: resources.memory,
+            contextTokens: resources.contextTokens,
+            reserveGB: config.fitReserveGB
+        )
+    }
+}
+
+/// Tiles its children cleanly across the offered width and shrinks proportionally when overflowing.
+struct RunSegmentsLayout: Layout {
+    let widths: (CGFloat) -> [CGFloat]
+
+    static func spans(width: CGFloat, widths: (CGFloat) -> [CGFloat]) -> [(x: CGFloat, width: CGFloat)] {
+        let total = max(width, 0)
+        let raw = widths(total).map { max($0, 0) }
+        let sum = raw.reduce(0, +)
+        let scale = sum > total && sum > 0 ? total / sum : 1
+        var x: CGFloat = 0
+        return raw.map { value in
+            defer { x += value * scale }
+            return (x, value * scale)
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 0
+        let height = proposal.height ?? subviews.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let spans = Self.spans(width: bounds.width, widths: widths)
+        for (subview, span) in zip(subviews, spans) {
+            subview.place(
+                at: CGPoint(x: bounds.minX + span.x, y: bounds.minY),
+                proposal: ProposedViewSize(width: span.width, height: bounds.height)
+            )
+        }
+    }
+}
+
+/// Fit-only context, bound to the toolbar's shared value; it is never passed to serve.
+struct RunContextControl: View {
+    @ObservedObject var resources: SystemResourceMonitor
+    let model: LibraryModel?
+    let hardware: HardwareProfile
+    let reserveGB: Double
+
+    private var verdict: FitVerdict? {
+        guard let model, ModelTaskPresentation.isServable(model) else { return nil }
+        return ComparisonInsights.fitEstimate(
+            model: model, hardware: hardware, memory: resources.memory,
+            contextTokens: resources.contextTokens, reserveGB: reserveGB
+        )
+    }
+
+    var body: some View {
+        HStack(spacing: WorkbenchSpacing.xs) {
+            Picker("Context for fit", selection: $resources.contextTokens) {
+                ForEach(SystemResourceMonitor.contextOptions, id: \.self) { tokens in
+                    Text(RunContext.title(tokens)).tag(tokens)
+                }
+            }
+            .frame(width: WorkbenchSize.Run.contextWidth)
+            .help("Fit estimates only; the server's own context limit is not changed.")
+            if let suggestion = RunContext.suggestion(from: verdict) {
+                Button("Use \(RunContext.title(suggestion)) instead") {
+                    resources.contextTokens = suggestion
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
     }
 }

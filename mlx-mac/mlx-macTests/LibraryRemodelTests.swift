@@ -316,11 +316,11 @@ final class LibraryRemodelTests: XCTestCase {
             .filter { !(["Type", "Quantization", "Size"].contains($0.label) && headerFacts.contains($0.value)) }
             .map { $0.label }
         XCTAssertEqual(display.map { $0.label }, expectedLabels)
-        XCTAssertTrue(display.contains { $0.label == "Prepare destination" })
+        XCTAssertTrue(display.contains { $0.label == "Convert destination" })
         XCTAssertTrue(display.contains { $0.label == "Readiness" })
         XCTAssertFalse(display.contains { $0.value == "Unknown" })
         XCTAssertEqual(display.first { $0.label == "Path" }?.prose, false)
-        XCTAssertEqual(display.first { $0.label == "Prepare destination" }?.prose, false)
+        XCTAssertEqual(display.first { $0.label == "Convert destination" }?.prose, false)
         XCTAssertEqual(display.first { $0.label == "Readiness" }?.prose, true)
     }
 

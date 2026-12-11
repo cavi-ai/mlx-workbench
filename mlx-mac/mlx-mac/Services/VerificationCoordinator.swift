@@ -16,7 +16,10 @@ protocol ConversionCompletionVerifying: AnyObject {
 
 @MainActor
 final class VerificationCoordinator: ObservableObject {
-    @Published private(set) var reports: [VerificationReport] = []
+    @Published private(set) var reports: [VerificationReport] = [] {
+        didSet { rebuildReportIndex() }
+    }
+    private var reportsByCanonicalPath: [String: VerificationReport] = [:]
     @Published private(set) var activeModelPath: String?
     @Published private(set) var progressMessage: String?
     @Published private(set) var lastError: String?
@@ -109,7 +112,7 @@ final class VerificationCoordinator: ObservableObject {
     }
 
     func status(for path: String, signature: String?) -> VerificationStatus {
-        if activeModelPath == canonical(path) { return .inProgress }
+        if let activeModelPath, activeModelPath == canonical(path) { return .inProgress }
         guard let report = latestReport(for: path) else { return .unverified }
         if let signature, let reportSignature = report.modelSignature, signature != reportSignature {
             return .stale(report)
@@ -142,16 +145,36 @@ final class VerificationCoordinator: ObservableObject {
 
     /// Why the latest verification of this model could not produce a verdict, if it could not.
     func runError(for path: String) -> String? {
-        lastErrorModelPath == canonical(path) ? lastError : nil
+        guard let lastErrorModelPath else { return nil }
+        return lastErrorModelPath == canonical(path) ? lastError : nil
     }
 
-    private func latestReport(for path: String) -> VerificationReport? {
-        let target = canonical(path)
-        return reports.first(where: { canonical($0.modelPath) == target })
+    func latestReport(for path: String) -> VerificationReport? {
+        guard !reportsByCanonicalPath.isEmpty else { return nil }
+        return reportsByCanonicalPath[canonical(path)]
+    }
+
+    private func rebuildReportIndex() {
+        var indexed: [String: VerificationReport] = [:]
+        indexed.reserveCapacity(reports.count)
+        for report in reports {
+            let key = canonical(report.modelPath)
+            if let existing = indexed[key] {
+                if report.finishedAt > existing.finishedAt {
+                    indexed[key] = report
+                }
+            } else {
+                indexed[key] = report
+            }
+        }
+        reportsByCanonicalPath = indexed
     }
 
     private func canonical(_ path: String) -> String {
-        URL(fileURLWithPath: NSString(string: path).expandingTildeInPath)
+        if path.hasPrefix("/") || path.hasPrefix("~") {
+            return HFRepoID.serveIdentity(for: path)
+        }
+        return URL(fileURLWithPath: NSString(string: path).expandingTildeInPath)
             .standardizedFileURL
             .resolvingSymlinksInPath()
             .path

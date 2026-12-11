@@ -6,9 +6,9 @@
 
 **Health** leads with checks of the engine checkout, base Python environment, conversion tools and mlx-lm server (**Base runtime checks passed**, **Base conversion needs setup**, **Base serving needs setup**). It names missing components, with a command to copy or a link to the right setting. **Install Runtime…** runs `make install` in the engine checkout to install the base dependencies.
 
-These checks do not establish readiness of isolated optional backends, Strata or Splash. **Model-specific runtimes → Open Run** leads to serving preview, which checks the selected model's runtime before confirmation. A successful base check does not prove that every model can run, and a missing base component does not establish that an isolated runtime is unavailable.
+These checks do not establish readiness of isolated optional backends, Strata or Splash. **Model-specific runtimes → Open Serving** leads to serving preview, which checks the selected model's runtime before confirmation. A successful base check does not prove that every model can run, and a missing base component does not establish that an isolated runtime is unavailable.
 
-Base checks use the selected Python interpreter and the same PATH order as model operations. A missing or stalled interpreter, malformed response or excessive output leaves the checks unavailable with a reason. Checks stop their processes after a five-second probe deadline; they do not load a model.
+Base checks use the selected Python interpreter and the same PATH order as model operations. A missing or stalled interpreter, malformed response or excessive output leaves the checks unavailable with a reason. Checks stop their processes after a 15-second probe deadline; they do not load a model.
 
 Before a base installation, read-only prerequisite checks identify missing Command Line Tools, Python or uv. **Recheck prerequisites** refreshes them after setup. Install stays disabled until those checks pass, and confirmation rechecks them before starting `make`. Existing environment files are kept when repair is needed.
 
@@ -40,7 +40,7 @@ It also counts verified models whose verification still matches this environment
 
 | Finding | Meaning |
 |---|---|
-| Incomplete download | A Hugging Face cache entry that never finished; reclaim it in [Reclaim](reclaim.md) |
+| Incomplete download | A Hugging Face cache entry that never finished; reclaim it in [Disk space](reclaim.md) |
 | Client config names a missing model | A wired client points at a model that is gone |
 | Wired file changed after wiring | A client config differs from what the wiring wrote |
 | Wired file missing | A client config the wiring wrote no longer exists |

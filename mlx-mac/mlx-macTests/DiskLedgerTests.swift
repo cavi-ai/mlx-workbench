@@ -447,6 +447,165 @@ final class DiskLedgerTests: XCTestCase {
         XCTAssertNotEqual(byModel.map(\.id), byState.map(\.id))
     }
 
+    func testHolderIndexMatchesFreedBytesAcross100ModelsBy50Files() {
+        var items: [StoredModel] = []
+        var families: [ModelFamily] = []
+        items.reserveCapacity(100)
+
+        for modelIndex in 0..<100 {
+            let groupIndex = modelIndex / 2
+            let isSecond = modelIndex % 2 == 1
+            let isHF = groupIndex % 5 == 0
+            let isGGUF = groupIndex % 5 == 1
+            let basePath = isHF
+                ? "/m/hub/models--org--model-\(groupIndex)/snapshots/snap-\(modelIndex)"
+                : (isGGUF ? "/m/gguf/model-\(groupIndex)-\(modelIndex).gguf" : "/m/mlx/model-\(groupIndex)-\(modelIndex)")
+            let store = isHF ? "huggingface" : "folder"
+            let kind = isGGUF ? "gguf" : "folder"
+
+            var files: [StoredFile] = []
+            files.reserveCapacity(50)
+            var totalBytes: Int64 = 0
+            for fileIndex in 0..<50 {
+                let sharedWithPair = fileIndex < 10
+                let fileID = sharedWithPair ? "shared:\(groupIndex):\(fileIndex)" : "uniq:\(modelIndex):\(fileIndex)"
+                let filePath: String
+                if isGGUF {
+                    filePath = fileIndex == 0 ? basePath : (fileIndex == 1 ? "/m/gguf/README-\(modelIndex).md" : "\(basePath).part\(fileIndex).gguf")
+                } else {
+                    filePath = "\(basePath)/shard-\(fileIndex).safetensors"
+                }
+                let size = Int64((fileIndex + 1) * 1024 + modelIndex)
+                totalBytes += size
+                files.append(StoredFile(id: fileID, path: filePath, bytes: size))
+            }
+
+            let item = StoredModel(
+                path: basePath,
+                kind: kind,
+                format: isGGUF ? "gguf" : "mlx",
+                name: "model-\(groupIndex)-\(modelIndex)",
+                modelKey: "key-\(groupIndex)",
+                root: "/m",
+                store: store,
+                bytes: totalBytes,
+                files: files
+            )
+            items.append(item)
+            if isSecond {
+                families.append(ModelFamily(
+                    familyID: "shape:\(groupIndex)",
+                    name: "Model \(groupIndex)",
+                    members: [items[modelIndex - 1].path, item.path],
+                    bytes: totalBytes
+                ))
+            }
+        }
+
+        let storage = ScanStorage(diskBytes: 0, roots: [], stores: [], items: items)
+        let index = DiskLedger.HolderIndex(items: items)
+
+        // Compare individual and pair removals across all 100 models x 50 files.
+        for offset in stride(from: 0, to: items.count, by: 5) {
+            let single = Set([items[offset].path])
+            XCTAssertEqual(index.freedBytes(removing: single), DiskLedger.freedBytes(removing: single, items: items))
+            if offset + 1 < items.count {
+                let pair = Set([items[offset].path, items[offset + 1].path])
+                XCTAssertEqual(index.freedBytes(removing: pair), DiskLedger.freedBytes(removing: pair, items: items))
+            }
+        }
+
+        let baselineModels = DiskLedger.models(storage: storage, families: families)
+        let indexedModels = DiskLedger.models(storage: storage, families: families, holderIndex: index)
+        XCTAssertEqual(indexedModels, baselineModels)
+
+        let baselineRows = DiskRow.rows(baselineModels, items: items, sortOrder: DiskRow.defaultSortOrder)
+        let indexedRows = DiskRow.rows(indexedModels, items: items, sortOrder: DiskRow.defaultSortOrder, holderIndex: index)
+        XCTAssertEqual(indexedRows, baselineRows)
+    }
+
+    func testReclaimDiskLedgerCacheSkipsRecomputationOnSelectionChanges() {
+        let storage = ScanStorage(diskBytes: 1_000, roots: [], stores: [], items: Self.items)
+        let family = ModelFamily(
+            familyID: "shape:tiny",
+            name: "tiny",
+            members: ["/m/ollama/manifests/r/library/tiny/a", "/m/ollama/manifests/r/library/tiny/b"],
+            bytes: 182
+        )
+        let cache = ReclaimDiskLedgerCache()
+
+        let initial = cache.resolve(
+            storage: storage,
+            families: [family],
+            duplicates: [],
+            lastUsedByPath: [:],
+            protectedPaths: [],
+            ownershipReady: true,
+            keep: [:],
+            staleDays: 30,
+            librarySnapshot: nil,
+            filter: .all,
+            sortOrder: DiskRow.defaultSortOrder,
+            selected: []
+        )
+        XCTAssertEqual(cache.baseBuildCount, 1)
+        XCTAssertEqual(cache.rowsBuildCount, 1)
+        XCTAssertEqual(initial.freedBytes, 0)
+
+        let selectedOne = cache.resolve(
+            storage: storage,
+            families: [family],
+            duplicates: [],
+            lastUsedByPath: [:],
+            protectedPaths: [],
+            ownershipReady: true,
+            keep: [:],
+            staleDays: 30,
+            librarySnapshot: nil,
+            filter: .all,
+            sortOrder: DiskRow.defaultSortOrder,
+            selected: ["/m/ollama/manifests/r/library/tiny/b"]
+        )
+        XCTAssertEqual(cache.baseBuildCount, 1, "Checkbox selection must not rebuild DiskLedger")
+        XCTAssertEqual(cache.rowsBuildCount, 1, "Checkbox selection must not rebuild DiskRow")
+        XCTAssertEqual(selectedOne.freedBytes, 60)
+
+        _ = cache.resolve(
+            storage: storage,
+            families: [family],
+            duplicates: [],
+            lastUsedByPath: [:],
+            protectedPaths: [],
+            ownershipReady: true,
+            keep: [:],
+            staleDays: 30,
+            librarySnapshot: nil,
+            filter: .redundant,
+            sortOrder: DiskRow.defaultSortOrder,
+            selected: ["/m/ollama/manifests/r/library/tiny/b"]
+        )
+        XCTAssertEqual(cache.baseBuildCount, 1, "Changing filter must reuse DiskLedger models")
+        XCTAssertEqual(cache.rowsBuildCount, 2, "Changing filter must rebuild DiskRow")
+
+        let modelID = initial.models.first { $0.copies.count == 2 }?.id ?? ""
+        _ = cache.resolve(
+            storage: storage,
+            families: [family],
+            duplicates: [],
+            lastUsedByPath: ["/m/ollama/manifests/r/library/tiny/a": Date()],
+            protectedPaths: [],
+            ownershipReady: true,
+            keep: [modelID: "/m/ollama/manifests/r/library/tiny/a"],
+            staleDays: 30,
+            librarySnapshot: nil,
+            filter: .redundant,
+            sortOrder: DiskRow.defaultSortOrder,
+            selected: []
+        )
+        XCTAssertEqual(cache.baseBuildCount, 2, "Keep and usage updates must invalidate the cache immediately")
+        XCTAssertEqual(cache.rowsBuildCount, 3)
+    }
+
     // MARK: Fixtures
 
     private func makeRoot() throws -> URL {

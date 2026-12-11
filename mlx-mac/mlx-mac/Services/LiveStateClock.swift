@@ -55,10 +55,10 @@ final class LiveStateClock {
         return try await fetchNow(force: false).get()
     }
 
-    /// The latest discovery's servers; throws when any discovery source reported an error.
+    /// The latest discovery's servers; throws only when discovery is unavailable with no usable servers.
     func servers() async throws -> [ServerInfo] {
         let current = try await snapshot()
-        if !current.errors.isEmpty {
+        if current.servers.isEmpty, !current.errors.isEmpty {
             throw LiveStateClockError.partialInventory(current.errors.keys.sorted().joined(separator: ", "))
         }
         return current.servers

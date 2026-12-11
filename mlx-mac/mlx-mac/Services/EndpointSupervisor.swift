@@ -257,7 +257,7 @@ final class EndpointSupervisor: ObservableObject {
         guard commit(replacing: slot) else { return }
         pendingUserServeBySlot.removeValue(forKey: slot.id)
         guard await stopServing(slot) else { syncShim(); return }
-        slotStates[slot.id] = .disabled
+        setSlotState(.disabled, for: slot.id)
         syncShim()
     }
 
@@ -426,6 +426,8 @@ final class EndpointSupervisor: ObservableObject {
         if candidate.modelPath != modelPath {
             candidate.servingProfile = nil; candidate.splashPresetName = nil; candidate.profilePreviewHash = nil
             candidate.acceleration = nil; candidate.accelerationPreviewHash = nil
+        } else if candidate.port != port {
+            candidate.profilePreviewHash = nil; candidate.accelerationPreviewHash = nil
         }
         candidate.modelPath = modelPath; candidate.port = port; candidate.role = role
         let selectionChanged = candidate.enabled && (old.modelPath != modelPath || old.port != port)
@@ -435,6 +437,61 @@ final class EndpointSupervisor: ObservableObject {
             guard await stopServing(old) else { syncShim(); return }
         }
         await reconcile(userRequestedSlotID: selectionChanged ? id : nil)
+    }
+
+    /// Stops any live idle server matching an enabled endpoint (via occupancy and idle checks), verifies the destination port
+    /// is unused, saves the new port while clearing port-dependent preview hashes, and reconciles the endpoint back up.
+    func changeSlotPortRestart(id: UUID, to port: Int) async -> Bool {
+        guard beginUserOperation() else { return false }
+        defer { activeUserOperations -= 1 }
+        do {
+            guard let old = fleet.slots.first(where: { $0.id == id }) else {
+                throw WorkflowEvidenceError.invalid("Endpoint no longer exists.")
+            }
+            guard old.splashPresetName == nil else {
+                throw WorkflowEvidenceError.invalid("Review the Splash preset again before changing this endpoint port.")
+            }
+            guard old.port != port else { return true }
+            var candidate = old
+            candidate.port = port
+            candidate.profilePreviewHash = nil
+            candidate.accelerationPreviewHash = nil
+            guard validate(candidate, isNew: false) else {
+                throw WorkflowEvidenceError.invalid(lastError ?? "Endpoint port is invalid.")
+            }
+            let liveBefore = try await statusProvider()
+            guard !liveBefore.contains(where: { $0.port == port && $0.state?.lowercased() == "running" }) else {
+                throw WorkflowEvidenceError.invalid("Port \(port) is already running another server. Stop it or choose another port.")
+            }
+            let wasRunning = liveBefore.contains { $0.port == old.port && $0.state?.lowercased() == "running" }
+            do {
+                if wasRunning {
+                    try await stopIdleRunning([old], purpose: "changing endpoint port")
+                } else if let mayStopSlot, !mayStopSlot(old) {
+                    throw WorkflowEvidenceError.invalid("Finish the operation using :\(old.port) before changing endpoint port.")
+                }
+                guard commit(replacing: candidate) else {
+                    throw WorkflowEvidenceError.invalid(lastError ?? "Endpoint settings could not be saved.")
+                }
+            } catch {
+                if wasRunning { await restartSavedSlots([old]) }
+                throw error
+            }
+            if candidate.enabled {
+                pendingUserServeBySlot.removeValue(forKey: candidate.id)
+                slotAttemptTimestamps[candidate.id] = []
+                await reconcile(userRequestedSlotID: candidate.id)
+                let liveAfter = (try? await statusProvider()) ?? []
+                guard liveAfter.contains(where: { $0.port == candidate.port && $0.state?.lowercased() == "running" }) else {
+                    throw WorkflowEvidenceError.invalid("Endpoint port updated, but :\(candidate.port) did not restart.")
+                }
+            }
+            lastError = nil
+            return true
+        } catch {
+            lastError = AppHost.render(error)
+            return false
+        }
     }
 
     @discardableResult
@@ -450,7 +507,7 @@ final class EndpointSupervisor: ObservableObject {
             await reconcile(userRequestedSlotID: id)
         } else {
             guard await stopServing(slot) else { syncShim(); return false }
-            slotStates[id] = .disabled
+            setSlotState(.disabled, for: id)
             syncShim()
         }
         return true
@@ -824,6 +881,28 @@ final class EndpointSupervisor: ObservableObject {
         return EndpointInferencePreview(slot: slot, options: options, hash: hash, overrides: candidate.overrides)
     }
 
+    /// Previews inference settings on an enabled endpoint whose running server will be restarted on confirmation.
+    func previewSlotInferenceRestart(id: UUID, options: LocalInferenceOptions) async throws -> EndpointInferencePreview {
+        guard beginUserOperation() else { throw WorkflowEvidenceError.invalid("Wait for the endpoint operation to finish.") }
+        defer { activeUserOperations -= 1 }
+        guard let slot = fleet.slots.first(where: { $0.id == id }) else {
+            throw WorkflowEvidenceError.invalid("Endpoint no longer exists.")
+        }
+        var candidate = slot
+        candidate.acceleration = options.requested ? options : nil
+        if let current = slot.overrides {
+            candidate.overrides = current.union(ServingSettings.changedKeys(from: effectiveSlot(slot).inferenceOptions, to: options))
+        }
+        let hash = try await accelerationPreviewHash(effectiveSlot(candidate))
+        guard !hash.isEmpty, fleet.slots.contains(slot) else {
+            throw WorkflowEvidenceError.invalid("Endpoint settings changed. Preview inference settings again.")
+        }
+        return EndpointInferencePreview(
+            slot: slot, options: options, hash: hash, overrides: candidate.overrides,
+            restartsRunningEndpoint: slot.enabled
+        )
+    }
+
     // MARK: - Model defaults
 
     /// Looks up a model's saved defaults; nil without a store.
@@ -1051,6 +1130,77 @@ final class EndpointSupervisor: ObservableObject {
             throw WorkflowEvidenceError.invalid("Endpoint settings changed. Preview again.")
         }
         return EndpointInferencePreview(slot: slot, options: resolved.inferenceOptions, hash: hash, overrides: candidate.overrides)
+    }
+
+    /// Previews resetting override keys to model defaults on an enabled endpoint that will restart on confirmation.
+    func previewResettingOverridesRestart(id: UUID, keys: Set<ServingSettingKey>) async throws -> EndpointInferencePreview {
+        guard beginUserOperation() else { throw WorkflowEvidenceError.invalid("Wait for the endpoint operation to finish.") }
+        defer { activeUserOperations -= 1 }
+        guard let slot = fleet.slots.first(where: { $0.id == id }), let current = slot.overrides else {
+            throw WorkflowEvidenceError.invalid("Endpoint no longer exists.")
+        }
+        var candidate = slot
+        candidate.overrides = current.subtracting(keys)
+        let resolved = effectiveSlot(candidate)
+        candidate.acceleration = resolved.acceleration
+        let hash = try await accelerationPreviewHash(resolved)
+        guard !hash.isEmpty, fleet.slots.contains(slot) else {
+            throw WorkflowEvidenceError.invalid("Endpoint settings changed. Preview again.")
+        }
+        return EndpointInferencePreview(
+            slot: slot, options: resolved.inferenceOptions, hash: hash, overrides: candidate.overrides,
+            restartsRunningEndpoint: slot.enabled
+        )
+    }
+
+    /// Stops any live idle server matching `preview.slot` (via occupancy and idle checks), saves the updated inference settings,
+    /// and reconciles the endpoint back up when `preview.slot.enabled`.
+    func confirmSlotInferenceRestart(_ preview: EndpointInferencePreview) async -> Bool {
+        guard beginUserOperation() else { return false }
+        defer { activeUserOperations -= 1 }
+        do {
+            guard fleet.slots.contains(preview.slot) else {
+                throw WorkflowEvidenceError.invalid("Endpoint settings changed. Preview inference settings again.")
+            }
+            var candidate = preview.slot
+            candidate.acceleration = preview.options.requested ? preview.options : nil
+            candidate.overrides = preview.overrides
+            candidate.accelerationPreviewHash = nil
+            let hash = try await accelerationPreviewHash(effectiveSlot(candidate))
+            guard hash == preview.hash, fleet.slots.contains(preview.slot) else {
+                throw WorkflowEvidenceError.invalid("Launch plan changed. Preview inference settings again.")
+            }
+            if candidate.splashPresetName != nil { candidate.profilePreviewHash = hash }
+            let liveBefore = try await statusProvider()
+            let wasRunning = liveBefore.contains { $0.port == preview.slot.port && $0.state?.lowercased() == "running" }
+            do {
+                if wasRunning {
+                    try await stopIdleRunning([preview.slot], purpose: "changing inference settings")
+                } else if let mayStopSlot, !mayStopSlot(preview.slot) {
+                    throw WorkflowEvidenceError.invalid("Finish the operation using :\(preview.slot.port) before changing inference settings.")
+                }
+                guard commit(replacing: candidate) else {
+                    throw WorkflowEvidenceError.invalid(lastError ?? "Endpoint settings could not be saved.")
+                }
+            } catch {
+                if wasRunning { await restartSavedSlots([preview.slot]) }
+                throw error
+            }
+            if candidate.enabled {
+                pendingUserServeBySlot.removeValue(forKey: candidate.id)
+                slotAttemptTimestamps[candidate.id] = []
+                await reconcile(userRequestedSlotID: candidate.id)
+                let liveAfter = (try? await statusProvider()) ?? []
+                guard liveAfter.contains(where: { $0.port == candidate.port && $0.state?.lowercased() == "running" }) else {
+                    throw WorkflowEvidenceError.invalid("Inference settings saved, but :\(candidate.port) did not restart.")
+                }
+            }
+            lastError = nil
+            return true
+        } catch {
+            lastError = AppHost.render(error)
+            return false
+        }
     }
 
     func confirmSlotInference(_ preview: EndpointInferencePreview) async -> Bool {
@@ -1420,10 +1570,12 @@ final class EndpointSupervisor: ObservableObject {
     }
 
     /// Protecting an endpoint uses the Workbench key digest; no per-endpoint key is created.
-    func previewAuthentication(slot: EndpointSlot, required: Bool) async throws -> EndpointAuthenticationReview {
+    func previewAuthentication(slot: EndpointSlot, required: Bool, allowRunning: Bool = false) async throws -> EndpointAuthenticationReview {
         guard beginUserOperation() else { throw WorkflowEvidenceError.invalid("Wait for the endpoint operation to finish.") }
         defer { activeUserOperations -= 1 }
-        try await requireStoppedForAuthentication(slot)
+        if !allowRunning {
+            try await requireStoppedForAuthentication(slot)
+        }
         var digest: String?
         if required {
             guard let door = fleet.frontDoor else { throw WorkflowEvidenceError.invalid("Create the Workbench key first.") }
@@ -1432,7 +1584,10 @@ final class EndpointSupervisor: ObservableObject {
         let candidate = authenticationCandidate(slot, digest: digest)
         let hash = try await authenticationPreviewHash(candidate)
         guard fleet.slots.contains(slot), !hash.isEmpty else { throw WorkflowEvidenceError.invalid("Endpoint settings changed. Review authentication again.") }
-        return EndpointAuthenticationReview(slot: slot, keySHA256: candidate.apiKeySHA256, previewHash: hash)
+        return EndpointAuthenticationReview(
+            slot: slot, keySHA256: candidate.apiKeySHA256, previewHash: hash,
+            restartsRunningEndpoint: allowRunning && slot.enabled
+        )
     }
 
     /// The candidate carrying its reviewed plan hash, or nil (with `lastError`) when it does not validate.
@@ -1448,18 +1603,45 @@ final class EndpointSupervisor: ObservableObject {
         guard beginUserOperation() else { return false }
         defer { activeUserOperations -= 1 }
         do {
-            try await requireStoppedForAuthentication(review.slot)
+            if !review.restartsRunningEndpoint {
+                try await requireStoppedForAuthentication(review.slot)
+            }
             let candidate = authenticationCandidate(review.slot, digest: review.keySHA256)
             let hash = try await authenticationPreviewHash(candidate)
             guard hash == review.previewHash, fleet.slots.contains(review.slot) else {
                 throw WorkflowEvidenceError.invalid("Launch plan changed. Review authentication again.")
             }
-            try await requireStoppedForAuthentication(review.slot)
+            if !review.restartsRunningEndpoint {
+                try await requireStoppedForAuthentication(review.slot)
+            }
             if let shared = review.keySHA256, fleet.frontDoor?.apiKeySHA256 != shared {
                 throw WorkflowEvidenceError.invalid("The Workbench API key changed. Review authentication again.")
             }
-            guard let stamped = stampedCandidate(candidate, hash: hash),
-                  try commit(adding: stamped, key: nil) else { return false }
+            guard let stamped = stampedCandidate(candidate, hash: hash) else { return false }
+            if review.restartsRunningEndpoint {
+                let liveBefore = try await statusProvider()
+                let wasRunning = liveBefore.contains { $0.port == review.slot.port && $0.state?.lowercased() == "running" }
+                do {
+                    if wasRunning {
+                        try await stopIdleRunning([review.slot], purpose: "updating authentication")
+                    } else if let mayStopSlot, !mayStopSlot(review.slot) {
+                        throw WorkflowEvidenceError.invalid("Finish the operation using :\(review.slot.port) before updating authentication.")
+                    }
+                    guard try commit(adding: stamped, key: nil) else { return false }
+                } catch {
+                    if wasRunning { await restartSavedSlots([review.slot]) }
+                    throw error
+                }
+                pendingUserServeBySlot.removeValue(forKey: stamped.id)
+                slotAttemptTimestamps[stamped.id] = []
+                await reconcile(userRequestedSlotID: stamped.id)
+                let liveAfter = (try? await statusProvider()) ?? []
+                guard liveAfter.contains(where: { $0.port == stamped.port && $0.state?.lowercased() == "running" }) else {
+                    throw WorkflowEvidenceError.invalid("Authentication was saved, but :\(stamped.port) did not restart.")
+                }
+            } else {
+                guard try commit(adding: stamped, key: nil) else { return false }
+            }
             if let old = review.slot.apiKeySHA256, !keyInUse(old) {
                 do { try removeAPIKey(old) }
                 catch {
@@ -1671,7 +1853,7 @@ final class EndpointSupervisor: ObservableObject {
             if disabled != fleet, !commit(disabled) { return false }
             for slot in disabled.slots where slot.port == port {
                 pendingUserServeBySlot.removeValue(forKey: slot.id)
-                slotStates[slot.id] = .disabled
+                setSlotState(.disabled, for: slot.id)
             }
             syncShim()
             try await stop(expected)
@@ -1753,7 +1935,7 @@ final class EndpointSupervisor: ObservableObject {
             }
             for slot in disabled.slots where slot.port == port {
                 pendingUserServeBySlot.removeValue(forKey: slot.id)
-                slotStates[slot.id] = .disabled
+                setSlotState(.disabled, for: slot.id)
             }
             syncShim()
             try await lifecycle.stop(port)
@@ -1790,8 +1972,13 @@ final class EndpointSupervisor: ObservableObject {
             }
             return
         }
+        if userRequestedSlotID == nil,
+           !fleet.slots.contains(where: { $0.enabled && !$0.modelPath.isEmpty }),
+           !needsIdleSlotOrShimUpdate {
+            return
+        }
         isReconciling = true
-        defer { isReconciling = false }
+        defer { if isReconciling { isReconciling = false } }
 
         var nextTarget: UUID? = userRequestedSlotID
         while true {
@@ -1802,22 +1989,56 @@ final class EndpointSupervisor: ObservableObject {
         if userRequestedSlotID != nil { servingChanged?() }
     }
 
+    private var needsIdleSlotOrShimUpdate: Bool {
+        for slot in fleet.slots where pendingStops[slot.id] == nil {
+            if slotStates[slot.id] != .disabled { return true }
+        }
+        if let pending = pendingStops.values.sorted(by: { $0.port < $1.port }).first {
+            let expected = slotStates[pending.id] ?? .degraded(reason: "Server stop has not been confirmed.")
+            if state != expected { return true }
+        } else if state != .disabled || restartAttempts != 0 {
+            return true
+        }
+        return false
+    }
+
+    private func setSlotState(_ next: EndpointState, for id: UUID) {
+        if slotStates[id] != next { slotStates[id] = next }
+    }
+
+    private func setSlotResidency(_ next: String?, for id: UUID) {
+        if slotResidencies[id] != next { slotResidencies[id] = next }
+    }
+
+    private func setSlotMemoryPolicy(_ next: EndpointMemoryPolicy?, for id: UUID) {
+        if slotMemoryPolicies[id] != next { slotMemoryPolicies[id] = next }
+    }
+
+    private func setSlotLoadBlockedReason(_ next: String?, for id: UUID) {
+        if slotLoadBlockedReasons[id] != next { slotLoadBlockedReasons[id] = next }
+    }
+
+    private func setSlotRestartAttempts(_ next: Int?, for id: UUID) {
+        if slotRestartAttempts[id] != next { slotRestartAttempts[id] = next }
+    }
+
     private func performReconcilePass(userRequestedSlotID: UUID?) async {
         let enabledSlots = fleet.slots.filter { $0.enabled && !$0.modelPath.isEmpty }
         guard !enabledSlots.isEmpty else {
-            for slot in fleet.slots where pendingStops[slot.id] == nil { slotStates[slot.id] = .disabled }
+            for slot in fleet.slots where pendingStops[slot.id] == nil { setSlotState(.disabled, for: slot.id) }
             syncShim()
             return
         }
         let servers: [ServerInfo]
         do {
             servers = try await (userRequestedSlotID == nil ? reconcileStatus ?? statusProvider : statusProvider)()
-            if pendingStops.isEmpty { lastError = nil }
+            if pendingStops.isEmpty && lastError != nil { lastError = nil }
         } catch {
             // Status is the authority; when it is unavailable, preserve the
             // last known state instead of guessing (mirrors the workflow
             // coordinator's rule).
-            lastError = "Serve status unavailable: \(AppHost.render(error))"
+            let message = "Serve status unavailable: \(AppHost.render(error))"
+            if lastError != message { lastError = message }
             if let userRequestedSlotID {
                 pendingUserServeBySlot.removeValue(forKey: userRequestedSlotID)
             } else {
@@ -1864,25 +2085,25 @@ final class EndpointSupervisor: ObservableObject {
         guard pendingStops[stored.id] == nil, fleet.slots.contains(stored) else { return }
         let slot = effectiveSlot(stored)
         if let profile = slot.servingProfile, !profile.isValid || profile.modelPath != slot.modelPath || !ServeLaunch.profileAllows(accelerationRequested: slot.inferenceOptions.accelerationRequested, thinkingOff: slot.inferenceOptions.thinkingOff, sharedPrefixCacheRequested: slot.inferenceOptions.sharedPrefixCacheRequested) {
-            slotStates[slot.id] = .degraded(reason: "The endpoint serving profile is invalid."); return
+            setSlotState(.degraded(reason: "The endpoint serving profile is invalid."), for: slot.id); return
         }
         if let ours = running.first(where: { $0.port == slot.port }) {
             guard ours.apiKeySHA256 == slot.apiKeySHA256 else {
-                slotStates[slot.id] = .degraded(reason: "Endpoint authentication differs from its configuration. Stop it and review authentication before restarting.")
+                setSlotState(.degraded(reason: "Endpoint authentication differs from its configuration. Stop it and review authentication before restarting."), for: slot.id)
                 return
             }
             if slot.isTrainedAdapter {
                 guard matchesTrainedAdapter(ours, slot: slot) else {
                     pendingUserServeBySlot.removeValue(forKey: slot.id)
                     let name = ours.modelIdentity.isEmpty ? "unknown" : URL(fileURLWithPath: ours.modelIdentity).lastPathComponent
-                    slotStates[slot.id] = .modelMismatch(servedModel: ours.adapterSummary.map { name + " · " + $0 } ?? name, port: slot.port)
+                    setSlotState(.modelMismatch(servedModel: ours.adapterSummary.map { name + " · " + $0 } ?? name, port: slot.port), for: slot.id)
                     return
                 }
-                slotResidencies[slot.id] = ours.residencySummary
-                slotMemoryPolicies[slot.id] = ours.memoryPolicy
-                slotLoadBlockedReasons[slot.id] = ours.loadBlockedReason
+                setSlotResidency(ours.residencySummary, for: slot.id)
+                setSlotMemoryPolicy(ours.memoryPolicy, for: slot.id)
+                setSlotLoadBlockedReason(ours.loadBlockedReason, for: slot.id)
                 guard (ours.jit == true) == slot.usesJIT else {
-                    slotStates[slot.id] = .degraded(reason: "Endpoint load mode differs. Disable and enable it to apply the selected mode.")
+                    setSlotState(.degraded(reason: "Endpoint load mode differs. Disable and enable it to apply the selected mode."), for: slot.id)
                     return
                 }
                 if slot.usesJIT, let policy = slot.memoryPolicy, ours.memoryPolicy != policy {
@@ -1891,13 +2112,13 @@ final class EndpointSupervisor: ObservableObject {
                             throw WorkflowEvidenceError.invalid("Memory management is unavailable in this runtime.")
                         }
                         try await configure(slot.port, pid, policy)
-                        slotMemoryPolicies[slot.id] = policy
+                        setSlotMemoryPolicy(policy, for: slot.id)
                     } catch {
-                        slotStates[slot.id] = .degraded(reason: "Could not apply memory policy: \(AppHost.render(error))")
+                        setSlotState(.degraded(reason: "Could not apply memory policy: \(AppHost.render(error))"), for: slot.id)
                         return
                     }
                 }
-                slotStates[slot.id] = .running(modelPath: slot.modelPath, port: slot.port)
+                setSlotState(.running(modelPath: slot.modelPath, port: slot.port), for: slot.id)
                 recordIntentionalServe(slot)
                 return
             }
@@ -1912,17 +2133,17 @@ final class EndpointSupervisor: ObservableObject {
                         }
                     }
                 } catch {
-                    slotStates[slot.id] = .degraded(reason: AppHost.render(error))
+                    setSlotState(.degraded(reason: AppHost.render(error)), for: slot.id)
                     return
                 }
                 if (slot.servingProfile != nil || slot.splashPresetName != nil) && !ServingProfile.matchesReceipt(ours, previewHash: slot.profilePreviewHash) {
-                    slotStates[slot.id] = .degraded(reason: "The running endpoint does not match the confirmed serving profile. Re-enable the profile."); return
+                    setSlotState(.degraded(reason: "The running endpoint does not match the confirmed serving profile. Re-enable the profile."), for: slot.id); return
                 }
-                slotResidencies[slot.id] = ours.residencySummary
-                slotMemoryPolicies[slot.id] = ours.memoryPolicy
-                slotLoadBlockedReasons[slot.id] = ours.loadBlockedReason
+                setSlotResidency(ours.residencySummary, for: slot.id)
+                setSlotMemoryPolicy(ours.memoryPolicy, for: slot.id)
+                setSlotLoadBlockedReason(ours.loadBlockedReason, for: slot.id)
                 guard (ours.jit == true) == slot.usesJIT else {
-                    slotStates[slot.id] = .degraded(reason: "Endpoint load mode differs. Disable and enable it to apply the selected mode.")
+                    setSlotState(.degraded(reason: "Endpoint load mode differs. Disable and enable it to apply the selected mode."), for: slot.id)
                     return
                 }
                 if slot.usesJIT, let policy = slot.memoryPolicy, ours.memoryPolicy != policy {
@@ -1931,21 +2152,21 @@ final class EndpointSupervisor: ObservableObject {
                             throw WorkflowEvidenceError.invalid("Memory management is unavailable in this runtime.")
                         }
                         try await configure(slot.port, pid, policy)
-                        slotMemoryPolicies[slot.id] = policy
+                        setSlotMemoryPolicy(policy, for: slot.id)
                     } catch {
-                        slotStates[slot.id] = .degraded(reason: "Could not apply memory policy: \(AppHost.render(error))")
+                        setSlotState(.degraded(reason: "Could not apply memory policy: \(AppHost.render(error))"), for: slot.id)
                         return
                     }
                 }
-                slotStates[slot.id] = .running(modelPath: slot.modelPath, port: slot.port)
+                setSlotState(.running(modelPath: slot.modelPath, port: slot.port), for: slot.id)
                 recordIntentionalServe(slot)
             } else {
                 pendingUserServeBySlot.removeValue(forKey: slot.id)
                 let name = ours.modelIdentity.isEmpty ? "unknown" : URL(fileURLWithPath: ours.modelIdentity).lastPathComponent
-                slotStates[slot.id] = .modelMismatch(
+                setSlotState(.modelMismatch(
                     servedModel: ours.adapterSummary.map { name + " · " + $0 } ?? name,
                     port: slot.port
-                )
+                ), for: slot.id)
             }
             return
         }
@@ -1958,17 +2179,17 @@ final class EndpointSupervisor: ObservableObject {
         guard attempts.count < maxRestarts else {
             pendingUserServeBySlot.removeValue(forKey: slot.id)
             slotAttemptTimestamps[slot.id] = attempts
-            slotStates[slot.id] = .degraded(reason: "server failed to stay up (\(maxRestarts) restarts in \(Int(restartWindow / 60)) min)")
+            setSlotState(.degraded(reason: "server failed to stay up (\(maxRestarts) restarts in \(Int(restartWindow / 60)) min)"), for: slot.id)
             return
         }
 
-        slotStates[slot.id] = .starting
-        slotResidencies.removeValue(forKey: slot.id)
-        slotMemoryPolicies.removeValue(forKey: slot.id)
-        slotLoadBlockedReasons.removeValue(forKey: slot.id)
+        setSlotState(.starting, for: slot.id)
+        setSlotResidency(nil, for: slot.id)
+        setSlotMemoryPolicy(nil, for: slot.id)
+        setSlotLoadBlockedReason(nil, for: slot.id)
         attempts.append(now())
         slotAttemptTimestamps[slot.id] = attempts
-        slotRestartAttempts[slot.id] = attempts.count
+        setSlotRestartAttempts(attempts.count, for: slot.id)
         do {
             if slot.isTrainedAdapter {
                 guard let receipt = slot.trainingReceipt, let launch = adapterLaunch else {
@@ -1986,7 +2207,7 @@ final class EndpointSupervisor: ObservableObject {
                 } else {
                     try await launch.start(receipt, slot.port, reviewed.hash)
                 }
-                slotStates[slot.id] = .waitingForServer
+                setSlotState(.waitingForServer, for: slot.id)
                 return
             }
             if stored.overrides != nil { try EndpointFleetConfig(slots: [slot], installedAtLogin: false).validated() }
@@ -2013,7 +2234,7 @@ final class EndpointSupervisor: ObservableObject {
                 var candidate = fleet
                 candidate.slots[index].profilePreviewHash = hash
                 guard commit(candidate) else {
-                    slotStates[slot.id] = .degraded(reason: persistenceError ?? "Endpoint settings could not be saved.")
+                    setSlotState(.degraded(reason: persistenceError ?? "Endpoint settings could not be saved."), for: slot.id)
                     return
                 }
             }
@@ -2021,15 +2242,15 @@ final class EndpointSupervisor: ObservableObject {
                 var candidate = fleet
                 candidate.slots[index].accelerationPreviewHash = hash
                 guard commit(candidate) else {
-                    slotStates[slot.id] = .degraded(reason: persistenceError ?? "Endpoint settings could not be saved.")
+                    setSlotState(.degraded(reason: persistenceError ?? "Endpoint settings could not be saved."), for: slot.id)
                     return
                 }
             }
             try await start(slot.modelPath, slot.port, hash)
-            slotStates[slot.id] = .waitingForServer
+            setSlotState(.waitingForServer, for: slot.id)
         } catch {
             pendingUserServeBySlot.removeValue(forKey: slot.id)
-            slotStates[slot.id] = .degraded(reason: AppHost.render(error))
+            setSlotState(.degraded(reason: AppHost.render(error)), for: slot.id)
         }
     }
 
@@ -2164,17 +2385,20 @@ final class EndpointSupervisor: ObservableObject {
 
     /// Keep the legacy single-slot published surface in sync with slot 0.
     private func syncShim() {
+        let nextState: EndpointState
+        let nextRestartAttempts: Int
         if let pending = pendingStops.values.sorted(by: { $0.port < $1.port }).first {
-            state = slotStates[pending.id] ?? .degraded(reason: "Server stop has not been confirmed.")
-            return
+            nextState = slotStates[pending.id] ?? .degraded(reason: "Server stop has not been confirmed.")
+            nextRestartAttempts = restartAttempts
+        } else if let first = fleet.slots.first, first.enabled, !first.modelPath.isEmpty {
+            nextState = slotStates[first.id] ?? state
+            nextRestartAttempts = slotRestartAttempts[first.id] ?? 0
+        } else {
+            nextState = .disabled
+            nextRestartAttempts = 0
         }
-        guard let first = fleet.slots.first, first.enabled, !first.modelPath.isEmpty else {
-            state = .disabled
-            restartAttempts = 0
-            return
-        }
-        state = slotStates[first.id] ?? state
-        restartAttempts = slotRestartAttempts[first.id] ?? 0
+        if state != nextState { state = nextState }
+        if restartAttempts != nextRestartAttempts { restartAttempts = nextRestartAttempts }
     }
 
     private func stopServing(_ slot: EndpointSlot) async -> Bool {
@@ -2201,12 +2425,12 @@ final class EndpointSupervisor: ObservableObject {
                 }
             }
             pendingStops.removeValue(forKey: slot.id)
-            slotStates[slot.id] = .disabled
+            setSlotState(.disabled, for: slot.id)
             return true
         } catch {
             pendingStops[slot.id] = slot
             let reason = "Server stop could not be confirmed on port \(slot.port): \(AppHost.render(error))"
-            slotStates[slot.id] = .degraded(reason: reason)
+            setSlotState(.degraded(reason: reason), for: slot.id)
             lastError = reason
             return false
         }

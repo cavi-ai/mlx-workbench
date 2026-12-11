@@ -19,10 +19,17 @@ struct DiskRow: Identifiable, Hashable {
 
     static let defaultSortOrder = [KeyPathComparator(\DiskRow.bytes, order: .reverse)]
 
-    static func rows(_ models: [DiskModel], items: [StoredModel], sortOrder: [KeyPathComparator<DiskRow>]) -> [DiskRow] {
+    static func rows(
+        _ models: [DiskModel],
+        items: [StoredModel],
+        sortOrder: [KeyPathComparator<DiskRow>],
+        holderIndex: DiskLedger.HolderIndex? = nil
+    ) -> [DiskRow] {
+        let index = holderIndex ?? DiskLedger.HolderIndex(items: items)
         let order = sortOrder.isEmpty ? defaultSortOrder : sortOrder
         return models.map { model in
             let single = model.copies.count == 1 ? model.copies.first : nil
+            let extraIDs = single != nil ? Set<String>() : Set(model.extras.map(\.id))
             return DiskRow(
                 id: model.id, name: model.name, versions: model.copies.count, bytes: model.bytes,
                 couldFree: model.couldFree, lastUsedKey: model.lastUsed?.timeIntervalSince1970 ?? -1,
@@ -30,7 +37,7 @@ struct DiskRow: Identifiable, Hashable {
                 children: single != nil ? nil : model.copies.map { copy in
                     DiskRow(
                         id: copy.id, name: copy.item.name, versions: 1, bytes: copy.item.bytes,
-                        couldFree: model.extras.contains(copy) ? DiskLedger.freedBytes(removing: [copy.id], items: items) : 0,
+                        couldFree: extraIDs.contains(copy.id) ? index.freedBytes(removing: [copy.id]) : 0,
                         lastUsedKey: copy.lastUsed?.timeIntervalSince1970 ?? -1, storesText: storeTitle(copy.item.store),
                         modelID: model.id, copy: copy, children: nil)
                 })
@@ -65,6 +72,7 @@ struct ReclaimDiskPanel: View {
     @State private var allSuggestions = false
     @State private var compareTask: Task<Void, Never>?
     @State private var comparisonCancelled = false
+    @State private var ledgerCache = ReclaimDiskLedgerCache()
 
     private var removalNeedsServingCheck: Bool {
         if case .serving = reclaim.copyError { return true }
@@ -92,21 +100,21 @@ struct ReclaimDiskPanel: View {
 
     private func content(_ storage: ScanStorage) -> some View {
         let ownership = appHost.reclaimOwnership()
-        let protected = ownership.paths
-        let duplicates = appHost.scanResult?.duplicates ?? []
-        let all = DiskLedger.models(storage: storage, families: appHost.scanResult?.families ?? [], duplicates: duplicates,
-                                    lastUsedByPath: usage.lastUsedByPath, protectedPaths: protected, keep: keep)
         let staleDays = appHost.config.reclaimStaleDays
-        let staleBefore = Date().addingTimeInterval(-Double(staleDays) * 86_400)
-        let modified = Dictionary((appHost.librarySnapshot?.models ?? []).compactMap { model in
-            model.item.modifiedAt.map { (model.item.path, Date(timeIntervalSince1970: TimeInterval($0))) }
-        }, uniquingKeysWith: { first, _ in first })
-        let suggestions = ownership.ready ? DiskLedger.suggestions(models: all, items: storage.items, duplicates: duplicates,
-                                                 staleBefore: staleBefore, modifiedByPath: modified) : []
-        let shown = DiskLedger.filter(all, by: filter, staleBefore: staleBefore)
-        let removable = ownership.ready ? Set(all.flatMap(\.removable).map(\.id)) : []
-        let selection = selected.intersection(removable)
-        let freed = DiskLedger.freedBytes(removing: selection, items: storage.items)
+        let snapshot = ledgerCache.resolve(
+            storage: storage,
+            families: appHost.scanResult?.families ?? [],
+            duplicates: appHost.scanResult?.duplicates ?? [],
+            lastUsedByPath: usage.lastUsedByPath,
+            protectedPaths: ownership.paths,
+            ownershipReady: ownership.ready,
+            keep: keep,
+            staleDays: staleDays,
+            librarySnapshot: appHost.librarySnapshot,
+            filter: filter,
+            sortOrder: sortOrder,
+            selected: selected
+        )
         return VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
             if let refusal = ownership.refusal { ErrorBanner(text: refusal) }
             switch reclaim.copyError {
@@ -117,7 +125,7 @@ struct ReclaimDiskPanel: View {
             case nil:
                 EmptyView()
             }
-            suggestionList(suggestions, items: storage.items, staleDays: staleDays)
+            suggestionList(snapshot.suggestions, items: storage.items, staleDays: staleDays)
             DiskSummaryView(storage: storage)
             VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
                 HStack(spacing: WorkbenchSpacing.sm) {
@@ -137,22 +145,22 @@ struct ReclaimDiskPanel: View {
                     }
                     Picker("Show", selection: $filter) {
                         ForEach(DiskFilter.allCases) { option in
-                            Text("\(option.title) (\(DiskLedger.filter(all, by: option, staleBefore: staleBefore).count))").tag(option)
+                            Text("\(option.title) (\(snapshot.filterCounts[option] ?? 0))").tag(option)
                         }
                     }
                     .pickerStyle(.menu).fixedSize()
                     Spacer()
-                    if shown.contains(where: { !$0.extras.isEmpty }) {
-                        Button("Select extra versions") { selected.formUnion(shown.flatMap(\.extras).map(\.id)) }
+                    if snapshot.shown.contains(where: { !$0.extras.isEmpty }) {
+                        Button("Select extra versions") { selected.formUnion(snapshot.shown.flatMap(\.extras).map(\.id)) }
                             .controlSize(.small)
                             .help("Every version except the kept one, or the largest when none is kept")
                     }
                 }
                 Text(assetStatus).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                 Text(filterNote(staleDays: staleDays)).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
-                table(DiskRow.rows(shown, items: storage.items, sortOrder: sortOrder), models: all)
+                table(snapshot)
                     .frame(height: WorkbenchSize.Reclaim.modelTableHeight)
-                actionBar(selection: selection, freed: freed, items: storage.items)
+                actionBar(selection: snapshot.selection, freed: snapshot.freedBytes, items: storage.items)
                 if !reclaim.copyMoves.isEmpty { moveResults }
             }
         }
@@ -251,9 +259,9 @@ struct ReclaimDiskPanel: View {
 
     // MARK: Table
 
-    private func table(_ rows: [DiskRow], models: [DiskModel]) -> some View {
+    private func table(_ snapshot: ReclaimDiskLedgerSnapshot) -> some View {
         Table(of: DiskRow.self, selection: $focused, sortOrder: $sortOrder) {
-            TableColumn("Model", value: \.name) { row in nameCell(row, models: models) }
+            TableColumn("Model", value: \.name) { row in nameCell(row, modelsByID: snapshot.modelsByID) }
                 .width(min: 260, ideal: 420)
             TableColumn("Versions", value: \.versions) { row in
                 Text(row.children != nil || row.copy == nil || row.versions > 1 || row.id == row.modelID
@@ -279,7 +287,7 @@ struct ReclaimDiskPanel: View {
                 Text(row.storesText).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted).lineLimit(1)
             }.width(min: 90, ideal: 150)
         } rows: {
-            ForEach(rows) { row in
+            ForEach(snapshot.rows) { row in
                 if let children = row.children {
                     DisclosureTableRow(row, isExpanded: expansion(row.id)) {
                         ForEach(children) { TableRow($0) }
@@ -292,8 +300,8 @@ struct ReclaimDiskPanel: View {
         .tableStyle(.inset(alternatesRowBackgrounds: false))
         .scrollContentBackground(.hidden)
         .contextMenu(forSelectionType: DiskRow.ID.self) { ids in
-            if let id = ids.first, let row = rows.flatMap({ [$0] + ($0.children ?? []) }).first(where: { $0.id == id }),
-               let model = models.first(where: { $0.id == row.modelID }) {
+            if let id = ids.first, let row = snapshot.rowsByID[id],
+               let model = snapshot.modelsByID[row.modelID] {
                 if let copy = row.copy {
                     if model.copies.count > 1 { Button("Keep this version") { keep[model.id] = copy.id; selected.remove(copy.id) } }
                     Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: copy.id)]) }
@@ -311,8 +319,8 @@ struct ReclaimDiskPanel: View {
     }
 
     @ViewBuilder
-    private func nameCell(_ row: DiskRow, models: [DiskModel]) -> some View {
-        let model = models.first { $0.id == row.modelID }
+    private func nameCell(_ row: DiskRow, modelsByID: [String: DiskModel]) -> some View {
+        let model = modelsByID[row.modelID]
         if let copy = row.copy, let model {
             let isKept = model.keep == copy.id
             let several = model.copies.count > 1
@@ -696,5 +704,175 @@ struct CopyRemovalSheet: View {
         .onChange(of: plan) { _, _ in checkedOtherApps = false }
         .padding(WorkbenchSpacing.lg).frame(width: 520)
         .interactiveDismissDisabled(reclaim.isApplying)
+    }
+}
+
+struct ReclaimDiskLedgerSnapshot {
+    let models: [DiskModel]
+    let modelsByID: [String: DiskModel]
+    let suggestions: [DiskSuggestion]
+    let shown: [DiskModel]
+    let filterCounts: [DiskFilter: Int]
+    let rows: [DiskRow]
+    let rowsByID: [String: DiskRow]
+    let selection: Set<String>
+    let freedBytes: Int64
+}
+
+final class ReclaimDiskLedgerCache {
+    private struct BaseKey: Equatable {
+        let storage: ScanStorage
+        let families: [ModelFamily]
+        let duplicates: [DuplicateGroup]
+        let lastUsedByPath: [String: Date]
+        let protectedPaths: Set<String>
+        let ownershipReady: Bool
+        let keep: [String: String]
+        let staleDays: Int
+        let libraryGeneratedAt: Date?
+        let libraryModelCount: Int
+    }
+
+    private struct RowsKey: Equatable {
+        let baseRevision: UInt64
+        let filter: DiskFilter
+        let sortOrder: [KeyPathComparator<DiskRow>]
+    }
+
+    private struct SelectionKey: Equatable {
+        let baseRevision: UInt64
+        let selection: Set<String>
+    }
+
+    private var baseKey: BaseKey?
+    private var baseRevision: UInt64 = 0
+    private var holderIndex = DiskLedger.HolderIndex(items: [])
+    private var models: [DiskModel] = []
+    private var modelsByID: [String: DiskModel] = [:]
+    private var suggestions: [DiskSuggestion] = []
+    private var filteredModels: [DiskFilter: [DiskModel]] = [:]
+    private var filterCounts: [DiskFilter: Int] = [:]
+    private var removable: Set<String> = []
+
+    private var rowsKey: RowsKey?
+    private var rows: [DiskRow] = []
+    private var rowsByID: [String: DiskRow] = [:]
+
+    private var selectionKey: SelectionKey?
+    private var freedBytes: Int64 = 0
+
+    private(set) var baseBuildCount = 0
+    private(set) var rowsBuildCount = 0
+
+    func resolve(
+        storage: ScanStorage,
+        families: [ModelFamily],
+        duplicates: [DuplicateGroup],
+        lastUsedByPath: [String: Date],
+        protectedPaths: Set<String>,
+        ownershipReady: Bool,
+        keep: [String: String],
+        staleDays: Int,
+        librarySnapshot: LibrarySnapshot?,
+        filter: DiskFilter,
+        sortOrder: [KeyPathComparator<DiskRow>],
+        selected: Set<String>,
+        now: Date = Date()
+    ) -> ReclaimDiskLedgerSnapshot {
+        let nextBase = BaseKey(
+            storage: storage,
+            families: families,
+            duplicates: duplicates,
+            lastUsedByPath: lastUsedByPath,
+            protectedPaths: protectedPaths,
+            ownershipReady: ownershipReady,
+            keep: keep,
+            staleDays: staleDays,
+            libraryGeneratedAt: librarySnapshot?.generatedAt,
+            libraryModelCount: librarySnapshot?.models.count ?? 0
+        )
+        if baseKey != nextBase {
+            baseKey = nextBase
+            baseRevision &+= 1
+            baseBuildCount += 1
+
+            let index = DiskLedger.HolderIndex(items: storage.items)
+            let computedModels = DiskLedger.models(
+                storage: storage,
+                families: families,
+                duplicates: duplicates,
+                lastUsedByPath: lastUsedByPath,
+                protectedPaths: protectedPaths,
+                keep: keep,
+                holderIndex: index
+            )
+            let staleBefore = now.addingTimeInterval(-Double(staleDays) * 86_400)
+            let modified = Dictionary((librarySnapshot?.models ?? []).compactMap { model in
+                model.item.modifiedAt.map { (model.item.path, Date(timeIntervalSince1970: TimeInterval($0))) }
+            }, uniquingKeysWith: { first, _ in first })
+            let computedSuggestions = ownershipReady
+                ? DiskLedger.suggestions(
+                    models: computedModels,
+                    items: storage.items,
+                    duplicates: duplicates,
+                    staleBefore: staleBefore,
+                    modifiedByPath: modified,
+                    now: now,
+                    holderIndex: index
+                )
+                : []
+            var filtered: [DiskFilter: [DiskModel]] = [:]
+            var counts: [DiskFilter: Int] = [:]
+            for option in DiskFilter.allCases {
+                let matching = DiskLedger.filter(computedModels, by: option, staleBefore: staleBefore)
+                filtered[option] = matching
+                counts[option] = matching.count
+            }
+
+            holderIndex = index
+            models = computedModels
+            modelsByID = Dictionary(computedModels.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            suggestions = computedSuggestions
+            filteredModels = filtered
+            filterCounts = counts
+            removable = ownershipReady ? Set(computedModels.flatMap(\.removable).map(\.id)) : []
+        }
+
+        let shown = filteredModels[filter] ?? []
+        let nextRows = RowsKey(baseRevision: baseRevision, filter: filter, sortOrder: sortOrder)
+        if rowsKey != nextRows {
+            rowsKey = nextRows
+            rowsBuildCount += 1
+            let built = DiskRow.rows(shown, items: storage.items, sortOrder: sortOrder, holderIndex: holderIndex)
+            var lookup: [String: DiskRow] = [:]
+            lookup.reserveCapacity(built.count)
+            for row in built {
+                lookup[row.id] = row
+                if let children = row.children {
+                    for child in children { lookup[child.id] = child }
+                }
+            }
+            rows = built
+            rowsByID = lookup
+        }
+
+        let validSelection = selected.intersection(removable)
+        let nextSelection = SelectionKey(baseRevision: baseRevision, selection: validSelection)
+        if selectionKey != nextSelection {
+            selectionKey = nextSelection
+            freedBytes = holderIndex.freedBytes(removing: validSelection)
+        }
+
+        return ReclaimDiskLedgerSnapshot(
+            models: models,
+            modelsByID: modelsByID,
+            suggestions: suggestions,
+            shown: shown,
+            filterCounts: filterCounts,
+            rows: rows,
+            rowsByID: rowsByID,
+            selection: validSelection,
+            freedBytes: freedBytes
+        )
     }
 }

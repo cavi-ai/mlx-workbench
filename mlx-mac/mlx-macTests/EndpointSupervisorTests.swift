@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import os
 import XCTest
@@ -1220,6 +1221,65 @@ final class EndpointSupervisorTests: XCTestCase {
         let malformed = try XCTUnwrap(WorkbenchAPI.servers(from: ["servers": [["repo": "/Models/a", "decode_profile": "invalid"]]])?.first)
         XCTAssertFalse(malformed.matchesAcceleration(.init()))
         XCTAssertFalse(malformed.matchesAcceleration(.init(promptLookup: true)))
+    }
+
+    func testRunningEndpointSupportsSaveAndRestartForInferenceAndAuthentication() async throws {
+        let world = FakeServeWorld()
+        var lifecycle = world.lifecycle
+        lifecycle.preview = { _, port in "hash-for-\(port)" }
+        if lifecycle.jitPreview != nil { lifecycle.jitPreview = { _, port, _ in "hash-for-\(port)" } }
+        lifecycle.stopObservedIfIdle = { server in world.kill(port: server.port ?? -1) }
+        let supervisor = EndpointSupervisor(
+            lifecycle: lifecycle,
+            statusProvider: { try world.status() },
+            store: JSONStore<EndpointConfig>(fileURL: storeURL)
+        )
+        supervisor.inferenceLifecycle = { _ in lifecycle }
+        await supervisor.enable(modelPath: "/Models/a", port: 8766)
+        let id = try XCTUnwrap(supervisor.fleet.slots.first?.id)
+
+        let options = LocalInferenceOptions(m5Prefill: true, promptLookup: true)
+        let preview = try await supervisor.previewSlotInferenceRestart(id: id, options: options)
+        XCTAssertTrue(preview.restartsRunningEndpoint)
+
+        supervisor.mayStopSlot = { _ in false }
+        let blocked = await supervisor.confirmSlotInferenceRestart(preview)
+        XCTAssertFalse(blocked)
+        XCTAssertNil(supervisor.fleet.slots.first?.acceleration)
+
+        supervisor.mayStopSlot = { _ in true }
+        let saved = await supervisor.confirmSlotInferenceRestart(preview)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(supervisor.fleet.slots.first?.acceleration, options)
+        XCTAssertTrue(try world.status().contains(where: { $0.port == 8766 && $0.state == "running" }))
+
+        let slot = try XCTUnwrap(supervisor.fleet.slots.first)
+        let authPreview = try await supervisor.previewAuthentication(slot: slot, required: false, allowRunning: true)
+        XCTAssertTrue(authPreview.restartsRunningEndpoint)
+        let authSaved = await supervisor.confirmAuthentication(authPreview)
+        XCTAssertTrue(authSaved)
+        XCTAssertTrue(try world.status().contains(where: { $0.port == 8766 && $0.state == "running" }))
+
+        world.preload(repo: "/Models/external", port: 8799)
+        let occupiedRejected = await supervisor.changeSlotPortRestart(id: id, to: 8799)
+        XCTAssertFalse(occupiedRejected)
+        XCTAssertEqual(supervisor.fleet.slots.first?.port, 8766)
+
+        supervisor.mayStopSlot = { _ in false }
+        let busyRejected = await supervisor.changeSlotPortRestart(id: id, to: 8798)
+        XCTAssertFalse(busyRejected)
+        XCTAssertEqual(supervisor.fleet.slots.first?.port, 8766)
+
+        supervisor.mayStopSlot = { _ in true }
+        let hashBeforePortChange = supervisor.fleet.slots.first?.accelerationPreviewHash
+        XCTAssertEqual(hashBeforePortChange, "hash-for-8766")
+        let portChanged = await supervisor.changeSlotPortRestart(id: id, to: 8798)
+        XCTAssertTrue(portChanged)
+        XCTAssertEqual(supervisor.fleet.slots.first?.port, 8798)
+        XCTAssertNil(supervisor.fleet.slots.first?.profilePreviewHash)
+        XCTAssertEqual(supervisor.fleet.slots.first?.accelerationPreviewHash, "hash-for-8798")
+        XCTAssertFalse(try world.status().contains(where: { $0.port == 8766 && $0.state == "running" }))
+        XCTAssertTrue(try world.status().contains(where: { $0.port == 8798 && $0.state == "running" }))
     }
 
     func testRetriedModelSwapRecordsTheSelectedModelAsUsed() async throws {
@@ -2619,6 +2679,77 @@ final class EndpointSupervisorTests: XCTestCase {
     }
 
     private enum StubError: Error { case offline }
+
+    func testIdleReconcileTicksWithZeroEnabledSlotsEmitZeroRedundantPublications() async throws {
+        let root = try makeHome()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let disabledSlot = EndpointSlot(enabled: false, port: 8940, modelPath: "/Models/idle", loadOnRequest: true)
+        let fleetURL = root.appendingPathComponent("fleet.json")
+        try JSONStore<EndpointFleetConfig>(fileURL: fleetURL).replaceAll([
+            EndpointFleetConfig(slots: [disabledSlot], installedAtLogin: false)
+        ])
+        var statusCalls = 0
+        let supervisor = EndpointSupervisor(
+            lifecycle: FakeServeWorld().lifecycle,
+            statusProvider: {
+                statusCalls += 1
+                return []
+            },
+            store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")),
+            fleetStore: JSONStore(fileURL: fleetURL)
+        )
+
+        await supervisor.reconcile()
+        XCTAssertEqual(supervisor.slotStates[disabledSlot.id], .disabled)
+        XCTAssertEqual(supervisor.state, .disabled)
+        XCTAssertEqual(statusCalls, 0)
+
+        var objectChanges = 0
+        var slotStatePublications = 0
+        var statePublications = 0
+        let subscriptions = [
+            supervisor.objectWillChange.sink { _ in objectChanges += 1 },
+            supervisor.$slotStates.dropFirst().sink { _ in slotStatePublications += 1 },
+            supervisor.$state.dropFirst().sink { _ in statePublications += 1 }
+        ]
+        defer { subscriptions.forEach { $0.cancel() } }
+
+        for _ in 0..<3 {
+            await supervisor.reconcile()
+        }
+
+        XCTAssertEqual(objectChanges, 0)
+        XCTAssertEqual(slotStatePublications, 0)
+        XCTAssertEqual(statePublications, 0)
+        XCTAssertEqual(statusCalls, 0)
+    }
+
+    func testSteadyRunningReconcileTicksEmitZeroSlotStatePublications() async throws {
+        let (supervisor, world) = makeSupervisor()
+        let addedSlotID = await supervisor.addSlot(modelPath: "/Models/steady", port: 8941, loadOnRequest: false)
+        let slotID = try XCTUnwrap(addedSlotID)
+        await supervisor.reconcile()
+        XCTAssertEqual(supervisor.slotStates[slotID], .running(modelPath: "/Models/steady", port: 8941))
+        XCTAssertEqual(try world.status().count, 1)
+
+        var slotStatePublications = 0
+        var slotResidencyPublications = 0
+        var statePublications = 0
+        let subscriptions = [
+            supervisor.$slotStates.dropFirst().sink { _ in slotStatePublications += 1 },
+            supervisor.$slotResidencies.dropFirst().sink { _ in slotResidencyPublications += 1 },
+            supervisor.$state.dropFirst().sink { _ in statePublications += 1 }
+        ]
+        defer { subscriptions.forEach { $0.cancel() } }
+
+        for _ in 0..<3 {
+            await supervisor.reconcile()
+        }
+
+        XCTAssertEqual(slotStatePublications, 0)
+        XCTAssertEqual(slotResidencyPublications, 0)
+        XCTAssertEqual(statePublications, 0)
+    }
 }
 
 private actor EndpointStopGate {

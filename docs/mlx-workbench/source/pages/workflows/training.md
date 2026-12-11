@@ -68,8 +68,8 @@ Failed rows explain the next steps: review the log, correct the inputs and use
 offers **Retry status** and **Open Health**; retry only reads status and retains
 the last known jobs until the read succeeds. These actions never resubmit a job.
 
-**Use in Run** stages a completed job's recorded base and adapter in
-[Run](run.md#serve-a-trained-adapter). It does not start inference. Preview and
+**Use in Serving** stages a completed job's recorded base and adapter in
+[Serving](run.md#serve-a-trained-adapter). It does not start inference. Preview and
 confirmation recheck the artifacts before starting an explicit MLX-LM adapter
 server. **Save as endpoint…** on that preview saves an unverified always-on
 endpoint (eager serving by default) and does not inherit the base model's

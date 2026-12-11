@@ -6,34 +6,70 @@ final class AgentWorker: Sendable {
     static let shared = AgentWorker()
 
     struct Reply: Sendable {
+        let exitCode: Int
         let stdout: Data
         let stderr: Data
     }
 
-    private static let handledCommands: Set<[String]> = [
+    enum Lane: CaseIterable, Sendable {
+        case status
+        case general
+    }
+
+    private static let statusCommands: Set<[String]> = [
         ["serve", "status"],
+        ["convert", "status"],
+        ["task", "list"],
+    ]
+
+    private static let generalPairCommands: Set<[String]> = [
         ["serve", "discover"],
         ["serve", "duplication-policy"],
-        ["convert", "status"],
+        ["convert", "scan"],
+        ["intake", "inspect"],
+    ]
+
+    private static let generalSingleCommands: Set<String> = [
+        "doctor",
     ]
 
     private static let mutatingFlags: Set<String> = [
         "--confirm",
         "--clear",
         "--allow-model",
+        "--prune",
+        "--write",
     ]
 
-    static func handles(_ argv: [String]) -> Bool {
-        guard argv.count >= 2 else { return false }
-        let pair = Array(argv.prefix(2))
-        guard handledCommands.contains(pair) else { return false }
-        let trailing = argv.dropFirst(2)
+    static func lane(for argv: [String]) -> Lane? {
+        guard let first = argv.first else { return nil }
+        let lane: Lane
+        let trailing: ArraySlice<String>
+        if generalSingleCommands.contains(first) {
+            lane = .general
+            trailing = argv.dropFirst(1)
+        } else {
+            guard argv.count >= 2 else { return nil }
+            let pair = Array(argv.prefix(2))
+            if statusCommands.contains(pair) {
+                lane = .status
+            } else if generalPairCommands.contains(pair) {
+                lane = .general
+            } else {
+                return nil
+            }
+            trailing = argv.dropFirst(2)
+        }
         if trailing.contains(where: { arg in
             mutatingFlags.contains(arg) || mutatingFlags.contains(where: { arg.hasPrefix($0 + "=") })
         }) {
-            return false
+            return nil
         }
-        return true
+        return lane
+    }
+
+    static func handles(_ argv: [String]) -> Bool {
+        lane(for: argv) != nil
     }
 
     /// Non-blocking bounded drain for worker stderr so noisy warnings can never
@@ -111,21 +147,160 @@ final class AgentWorker: Sendable {
         var running: Running?
         var unavailableUntil: [String: TimeInterval] = [:]
         var failureCounts: [String: Int] = [:]
-        var lastStartupStderr: String?
+    }
+
+    private final class LaneWorker: Sendable {
+        private let script: URL?
+        private let replyTimeout: TimeInterval
+        private let initialCooldown: TimeInterval
+        private let maxCooldown: TimeInterval
+        private let now: @Sendable () -> TimeInterval
+        private let onStartupStderr: @Sendable (String) -> Void
+        private let state = OSAllocatedUnfairLock(initialState: State())
+        private let invocation = DispatchSemaphore(value: 1)
+
+        init(
+            script: URL?,
+            replyTimeout: TimeInterval,
+            initialCooldown: TimeInterval,
+            maxCooldown: TimeInterval,
+            now: @escaping @Sendable () -> TimeInterval,
+            onStartupStderr: @escaping @Sendable (String) -> Void
+        ) {
+            self.script = script
+            self.replyTimeout = replyTimeout
+            self.initialCooldown = initialCooldown
+            self.maxCooldown = maxCooldown
+            self.now = now
+            self.onStartupStderr = onStartupStderr
+        }
+
+        var processIdentifier: pid_t? {
+            state.withLock { $0.running?.process.processIdentifier }
+        }
+
+        func run(python: URL, agentRoot: URL, argv: [String], environment: [String: String],
+                 deadline: TimeInterval, cancellation: CLIInvocationCancellation?, registry: CLIProcessRegistry) throws -> Reply? {
+            guard let script else { return nil }
+            let cooldownKey = python.path + "\n" + agentRoot.standardizedFileURL.path
+            let workerKey = cooldownKey + "\n" + AgentWorker.engineRevisionStamp(agentRoot: agentRoot)
+            try acquire(deadline: deadline, cancellation: cancellation)
+            defer { invocation.signal() }
+            let currentTime = now()
+            let coolingDown = state.withLock { state -> Bool in
+                guard let retryAfter = state.unavailableUntil[cooldownKey] else { return false }
+                return currentTime < retryAfter
+            }
+            guard !coolingDown else { return nil }
+            if state.withLock({ $0.running?.key }) != workerKey { stopRunning() }
+            if state.withLock({ $0.running == nil }) {
+                switch try AgentWorker.start(script: script, python: python, agentRoot: agentRoot, key: workerKey,
+                                             environment: environment, deadline: deadline, cancellation: cancellation, registry: registry) {
+                case .started(let started):
+                    state.withLock { state in
+                        state.running = started
+                        state.unavailableUntil.removeValue(forKey: cooldownKey)
+                        state.failureCounts.removeValue(forKey: cooldownKey)
+                    }
+                case .failed(let startupStderr):
+                    let retryTime = now()
+                    state.withLock { state in
+                        let failures = (state.failureCounts[cooldownKey] ?? 0) + 1
+                        state.failureCounts[cooldownKey] = failures
+                        let exponent = min(failures - 1, 10)
+                        let delay = min(maxCooldown, initialCooldown * pow(2.0, Double(exponent)))
+                        state.unavailableUntil[cooldownKey] = retryTime + delay
+                    }
+                    if !startupStderr.isEmpty {
+                        onStartupStderr(startupStderr)
+                        AgentWorker.logger.warning("AgentWorker startup failed: \(startupStderr, privacy: .public)")
+                    }
+                    return nil
+                }
+            }
+            do {
+                guard var current = state.withLock({ $0.running }),
+                      let request = try? JSONSerialization.data(withJSONObject: ["argv": argv]),
+                      try AgentWorker.write(request + Data([0x0A]), to: current.input, deadline: deadline, cancellation: cancellation),
+                      let line = try AgentWorker.readLine(current.output, buffer: &current.buffer,
+                          deadline: min(deadline, ProcessInfo.processInfo.systemUptime + replyTimeout), cancellation: cancellation),
+                      let reply = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                      let exitCode = reply["exit"] as? Int,
+                      let stdout = reply["stdout"] as? String, let stderr = reply["stderr"] as? String else {
+                    stopRunning()
+                    return nil
+                }
+                try AgentWorker.check(deadline: deadline, cancellation: cancellation)
+                let stdoutData = Data(stdout.utf8)
+                if exitCode != 0 {
+                    let envelope = CLIProcess.extractEnvelope(from: stdoutData)
+                    let hasErrorEnvelope = (envelope?["status"] as? String) == "error" && (envelope?["error"] as? [String: Any]) != nil
+                    let isUnsupportedTaskActiveList = argv.starts(with: ["task", "list", "--active"])
+                        && exitCode == 2
+                        && stdoutData.isEmpty
+                        && stderr.hasPrefix("usage: ")
+                        && stderr.split(whereSeparator: \.isNewline).last?.hasSuffix(": error: unrecognized arguments: --active") == true
+                    if !hasErrorEnvelope && !isUnsupportedTaskActiveList {
+                        stopRunning()
+                        throw CLIProcess.nonZeroExitError(
+                            exitReason: .exit,
+                            exitStatus: Int32(exitCode),
+                            stdoutData: stdoutData,
+                            stderrText: stderr,
+                            parsedEnvelope: envelope
+                        )
+                    }
+                }
+                state.withLock { $0.running = current }
+                return Reply(exitCode: exitCode, stdout: stdoutData, stderr: Data(stderr.utf8))
+            } catch {
+                stopRunning()
+                throw error
+            }
+        }
+
+        func stop() {
+            invocation.wait()
+            defer { invocation.signal() }
+            stopRunning()
+        }
+
+        private func acquire(deadline: TimeInterval, cancellation: CLIInvocationCancellation?) throws {
+            while true {
+                try AgentWorker.check(deadline: deadline, cancellation: cancellation)
+                let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                if invocation.wait(timeout: .now() + min(remaining, 0.05)) == .success {
+                    do { try AgentWorker.check(deadline: deadline, cancellation: cancellation) }
+                    catch { invocation.signal(); throw error }
+                    return
+                }
+            }
+        }
+
+        /// The invocation lease owns pipe I/O; the state lock only protects short snapshots.
+        private func stopRunning() {
+            let current = state.withLock { state -> Running? in
+                defer { state.running = nil }
+                return state.running
+            }
+            guard let current else { return }
+            try? current.input.close()
+            AgentProcessGroup.stop([current.group], grace: CLIProcess.terminationGrace)
+            current.registry.unregister(current.group)
+            try? current.output.close()
+        }
     }
 
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.mlx.workbench", category: "AgentWorker")
-    private static let replyTimeout: TimeInterval = 30
+    private static let statusReplyTimeout: TimeInterval = 30
+    private static let generalReplyTimeout: TimeInterval = 600
     private static let readyTimeout: TimeInterval = 15
     static let defaultInitialCooldown: TimeInterval = 15
     static let defaultMaxCooldown: TimeInterval = 60
 
-    private let script: URL?
-    private let initialCooldown: TimeInterval
-    private let maxCooldown: TimeInterval
-    private let now: @Sendable () -> TimeInterval
-    private let state = OSAllocatedUnfairLock(initialState: State())
-    private let invocation = DispatchSemaphore(value: 1)
+    private let statusWorker: LaneWorker
+    private let generalWorker: LaneWorker
+    private let lastStartupStderrStorage: OSAllocatedUnfairLock<String?>
 
     init(
         script: URL? = Bundle.main.url(forResource: "agent-worker", withExtension: "py"),
@@ -133,97 +308,85 @@ final class AgentWorker: Sendable {
         maxCooldown: TimeInterval = AgentWorker.defaultMaxCooldown,
         now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
-        self.script = script
-        self.initialCooldown = initialCooldown
-        self.maxCooldown = maxCooldown
-        self.now = now
+        let stderrStorage = OSAllocatedUnfairLock<String?>(initialState: nil)
+        self.lastStartupStderrStorage = stderrStorage
+        let recordStderr: @Sendable (String) -> Void = { text in
+            stderrStorage.withLock { $0 = text }
+        }
+        self.statusWorker = LaneWorker(
+            script: script,
+            replyTimeout: Self.statusReplyTimeout,
+            initialCooldown: initialCooldown,
+            maxCooldown: maxCooldown,
+            now: now,
+            onStartupStderr: recordStderr
+        )
+        self.generalWorker = LaneWorker(
+            script: script,
+            replyTimeout: Self.generalReplyTimeout,
+            initialCooldown: initialCooldown,
+            maxCooldown: maxCooldown,
+            now: now,
+            onStartupStderr: recordStderr
+        )
     }
 
     var processIdentifier: pid_t? {
-        state.withLock { $0.running?.process.processIdentifier }
+        statusWorker.processIdentifier ?? generalWorker.processIdentifier
+    }
+
+    func processIdentifier(for lane: Lane) -> pid_t? {
+        switch lane {
+        case .status: statusWorker.processIdentifier
+        case .general: generalWorker.processIdentifier
+        }
     }
 
     /// Bounded, redacted stderr captured from the most recent failed worker startup.
     var lastStartupStderr: String? {
-        state.withLock { $0.lastStartupStderr }
+        lastStartupStderrStorage.withLock { $0 }
+    }
+
+    private static func fileStamp(_ url: URL) -> String {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return "missing" }
+        return "\(info.st_ino):\(info.st_size):\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec)"
+    }
+
+    private static func engineRevisionStamp(agentRoot: URL) -> String {
+        let root = agentRoot.standardizedFileURL
+        let cliScript = root.appendingPathComponent("scripts/mlx-agent")
+        let cliPy = root.appendingPathComponent("src/mlx_agent/cli.py")
+        let gitHead = root.appendingPathComponent(".git/HEAD")
+        var parts = [fileStamp(cliScript), fileStamp(cliPy)]
+        if let head = try? String(contentsOf: gitHead, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+           !head.isEmpty {
+            parts.append(head)
+        }
+        return parts.joined(separator: "|")
     }
 
     func run(python: URL, agentRoot: URL, argv: [String], environment: [String: String],
              deadline: TimeInterval, cancellation: CLIInvocationCancellation?, registry: CLIProcessRegistry) throws -> Reply? {
-        guard let script else { return nil }
-        let key = python.path + "\n" + agentRoot.standardizedFileURL.path
-        try acquire(deadline: deadline, cancellation: cancellation)
-        defer { invocation.signal() }
-        let currentTime = now()
-        let coolingDown = state.withLock { state -> Bool in
-            guard let retryAfter = state.unavailableUntil[key] else { return false }
-            return currentTime < retryAfter
+        guard let lane = Self.lane(for: argv) else { return nil }
+        let worker = switch lane {
+        case .status: statusWorker
+        case .general: generalWorker
         }
-        guard !coolingDown else { return nil }
-        if state.withLock({ $0.running?.key }) != key { stopRunning() }
-        if state.withLock({ $0.running == nil }) {
-            switch try Self.start(script: script, python: python, agentRoot: agentRoot, key: key,
-                                  environment: environment, deadline: deadline, cancellation: cancellation, registry: registry) {
-            case .started(let started):
-                state.withLock { state in
-                    state.running = started
-                    state.unavailableUntil.removeValue(forKey: key)
-                    state.failureCounts.removeValue(forKey: key)
-                }
-            case .failed(let startupStderr):
-                let retryTime = now()
-                state.withLock { state in
-                    let failures = (state.failureCounts[key] ?? 0) + 1
-                    state.failureCounts[key] = failures
-                    let exponent = min(failures - 1, 10)
-                    let delay = min(maxCooldown, initialCooldown * pow(2.0, Double(exponent)))
-                    state.unavailableUntil[key] = retryTime + delay
-                    if !startupStderr.isEmpty {
-                        state.lastStartupStderr = startupStderr
-                    }
-                }
-                if !startupStderr.isEmpty {
-                    Self.logger.warning("AgentWorker startup failed: \(startupStderr, privacy: .public)")
-                }
-                return nil
-            }
-        }
-        do {
-            guard var current = state.withLock({ $0.running }),
-                  let request = try? JSONSerialization.data(withJSONObject: ["argv": argv]),
-                  try Self.write(request + Data([0x0A]), to: current.input, deadline: deadline, cancellation: cancellation),
-                  let line = try Self.readLine(current.output, buffer: &current.buffer,
-                      deadline: min(deadline, ProcessInfo.processInfo.systemUptime + Self.replyTimeout), cancellation: cancellation),
-                  let reply = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-                  let stdout = reply["stdout"] as? String, let stderr = reply["stderr"] as? String else {
-                stopRunning()
-                return nil
-            }
-            try Self.check(deadline: deadline, cancellation: cancellation)
-            state.withLock { $0.running = current }
-            return Reply(stdout: Data(stdout.utf8), stderr: Data(stderr.utf8))
-        } catch {
-            stopRunning()
-            throw error
-        }
+        return try worker.run(
+            python: python,
+            agentRoot: agentRoot,
+            argv: argv,
+            environment: environment,
+            deadline: deadline,
+            cancellation: cancellation,
+            registry: registry
+        )
     }
 
     func stop() {
-        invocation.wait()
-        defer { invocation.signal() }
-        stopRunning()
-    }
-
-    private func acquire(deadline: TimeInterval, cancellation: CLIInvocationCancellation?) throws {
-        while true {
-            try Self.check(deadline: deadline, cancellation: cancellation)
-            let remaining = deadline - ProcessInfo.processInfo.systemUptime
-            if invocation.wait(timeout: .now() + min(remaining, 0.05)) == .success {
-                do { try Self.check(deadline: deadline, cancellation: cancellation) }
-                catch { invocation.signal(); throw error }
-                return
-            }
-        }
+        statusWorker.stop()
+        generalWorker.stop()
     }
 
     private static func check(deadline: TimeInterval, cancellation: CLIInvocationCancellation?) throws {
@@ -231,23 +394,14 @@ final class AgentWorker: Sendable {
         guard ProcessInfo.processInfo.systemUptime < deadline else { throw BridgeError.skillTimeout }
     }
 
-    /// The invocation lease owns pipe I/O; the state lock only protects short snapshots.
-    private func stopRunning() {
-        let current = state.withLock { state -> Running? in
-            defer { state.running = nil }
-            return state.running
-        }
-        guard let current else { return }
-        try? current.input.close()
-        AgentProcessGroup.stop([current.group], grace: CLIProcess.terminationGrace)
-        current.registry.unregister(current.group)
-        try? current.output.close()
-    }
-
     private static func start(script: URL, python: URL, agentRoot: URL, key: String,
                               environment: [String: String], deadline: TimeInterval,
                               cancellation: CLIInvocationCancellation?, registry: CLIProcessRegistry) throws -> StartOutcome {
         try check(deadline: deadline, cancellation: cancellation)
+        var scriptInfo = stat()
+        guard lstat(script.path, &scriptInfo) == 0, (scriptInfo.st_mode & S_IFMT) == S_IFREG else {
+            return .failed(stderr: "Agent worker script is missing or not a regular file.")
+        }
         let process = Process()
         process.executableURL = python
         process.arguments = [script.path, agentRoot.path]

@@ -508,6 +508,58 @@ final class RecommendationEngineTests: XCTestCase {
         host.runtimeReport = makeRuntimeReport()
         XCTAssertEqual(host.recommendations(for: .coding).map(\.modelID), [first.item.path, second.item.path])
     }
+
+    @MainActor
+    func testAppHostRecommendationsForSingleUseCaseSkipsUnselectedUseCasesAndMemoizes() {
+        let first = readyModel(path: "/mlx/first", name: "Coder First", modelKey: "org/coder-first", bytes: 2_000)
+        let host = AppHost(
+            config: Config.defaults(),
+            discoveredRoots: [],
+            vendorAgentPath: "/tmp/vendor/mlx-agent",
+            configPath: "/tmp/mlx-workbench/config.json",
+            agentHealth: .ready(path: "/tmp/vendor/mlx-agent", cli: "/tmp/vendor/mlx-agent/scripts/mlx-agent"),
+            runtimeReport: makeRuntimeReport(),
+            hardwareProfile: HardwareProfile(chip: "Apple", model: "Mac", memoryBytes: 16_000, macOSVersion: "15.0"),
+            now: { self.fixtureNow }
+        )
+        host.librarySnapshot = makeSnapshot(models: [first], memoryBytes: 16_000)
+        host.catalog = .current(
+            makeCatalogSnapshot(
+                records: [
+                    catalogRecord(repoIdentity: "org/coder-first", roles: [.coding], estimatedMemoryBytes: 4_000, updatedAt: fixtureNow)
+                ]
+            )
+        )
+
+        XCTAssertEqual(host.recommendationComputationCount, 0)
+        XCTAssertEqual(host.recommendations(for: .coding).map(\.modelID), [first.item.path])
+        XCTAssertEqual(host.recommendationComputationCount, 1)
+        XCTAssertEqual(host.recommendationComputationsByUseCase, [.coding: 1])
+
+        // Repeat read for the same use case hits cache with zero recomputation.
+        XCTAssertEqual(host.recommendations(for: .coding).map(\.modelID), [first.item.path])
+        XCTAssertEqual(host.recommendationComputationCount, 1)
+
+        // Querying another use case computes only that use case.
+        XCTAssertTrue(host.recommendations(for: .vision).isEmpty)
+        XCTAssertEqual(host.recommendationComputationCount, 2)
+        XCTAssertEqual(host.recommendationComputationsByUseCase, [.coding: 1, .vision: 1])
+
+        // Replacing snapshot even with identical generatedAt invalidates the cache.
+        let second = readyModel(path: "/mlx/second", name: "Coder Second", modelKey: "org/coder-second", bytes: 2_000)
+        host.librarySnapshot = makeSnapshot(models: [first, second], memoryBytes: 16_000)
+        host.catalog = .current(
+            makeCatalogSnapshot(
+                records: [
+                    catalogRecord(repoIdentity: "org/coder-first", roles: [.coding], estimatedMemoryBytes: 4_000, updatedAt: fixtureNow),
+                    catalogRecord(repoIdentity: "org/coder-second", roles: [.coding], estimatedMemoryBytes: 4_000, updatedAt: fixtureNow)
+                ]
+            )
+        )
+        XCTAssertEqual(host.recommendations(for: .coding).map(\.modelID), [first.item.path, second.item.path])
+        XCTAssertEqual(host.recommendationComputationsByUseCase[.coding], 2)
+        XCTAssertEqual(host.recommendationComputationsByUseCase[.vision], 1)
+    }
 }
 
 private extension RecommendationEngineTests {

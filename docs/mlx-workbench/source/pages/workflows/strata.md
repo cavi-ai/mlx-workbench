@@ -29,7 +29,7 @@ Add the directory to your MLX roots and refresh Library. Details labels the runt
 
 ## Serve
 
-From the app, select the model in Run as usual. From the command line:
+From the app, select the model in Serving as usual. From the command line:
 
 ```bash
 .venv/bin/python vendor/mlx-agent/scripts/mlx-agent serve start \
@@ -83,7 +83,7 @@ A serving profile saves decoding and memory settings for one model. Choose
 (requires prepared local assets and additional model memory). Existing automatic
 profiles keep their original behavior: MTP when prepared, otherwise prompt lookup.
 
-Create a profile directly in Run with **New profile…**, or save a measured lane:
+Create a profile directly in Serving with **New profile…**, or save a measured lane:
 
 1. On a completed lane, **Save serving profile…**, or **Save and verify suggestion…** on a suggested lane.
 2. In Serving, select the model and the profile, then **Verify profile**. Verification runs the canary prompts with up to 1,024 generated tokens each; missing or unfinished answers fail. The verdict binds the settings, canary version and model and runtime fingerprints.

@@ -12,14 +12,25 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-10
+### Added
+
+- Use adds a one-click **Start & Chat** inline flow for verified saved endpoints that fit in memory, falling back to confirmation when role choice, verification, or memory holds require review.
+- Serving supports inline **Save & restart** editing for running endpoint inference settings, API key authentication, and ports with occupancy, idle-request, and destination-port checks.
+
 ### Changed
 
+- Standardized user-facing route and action terminology across the app and operator guide (**Serving**, **Convert**, **Disk space**, **Convert to MLX**, **Open Serving**, **Use in Serving**), kept the session history column visible on wide Use windows, and omitted the unconfigured Catalog metadata panel on Discover.
+- Replaced root `@ObservedObject` invalidations in `ContentView`, moved `RecordArchive` to persistent SQLite WAL with summary projection, isolated `UseWorkspace` composer and streaming state (30 Hz UI throttle and debounced saves), replaced `ServingInspector`'s double-pass `ViewThatFits` form wrapper with a viewport width check, split `AgentWorker` status and general lanes, batched model library builds, indexed verification reports, cached quarantine ledger reads, and gated inactive `TimelineView` animations.
+- Pruned dead UI/model code (`RunRunwayView`, `WorkspaceModels`) and deduplicated `project.pbxproj` test build entries, while documenting Forgejo development setup.
 - Library groups the selected model’s readiness, runtime or backend, and next action. Serving keeps endpoint state visible beside connection controls at smaller widths and groups advanced settings below. Compare gives recorded replies the primary reading area.
 - Use gives new conversations a centered message field and puts server setup beside the draft when a connection is needed. In the transcript, your prompts are distinct from model replies.
 - Activity puts the latest finished inference above its history and lets you open verified results directly. Study and Training status warnings appear when there are known jobs to check.
 
 ### Fixed
 
+- Hardened Python `>= 3.11` and bundled runtime/GGUF root discovery, switched `RuntimeInstaller` output draining to non-blocking POSIX `read()`, and hardened `CLIProcess` / `AgentWorker` non-zero exit handling, noisy stdout JSON envelope extraction, and allowlisted child environments.
+- Fixed `UseChatClient` local repo/symlinked-receipt/eager-server matching, `EndpointCredentialStore` Keychain duplicate-update handling and ACL recovery messaging, Splash serving profile runtime propagation, `Config` agent-path synchronization, `ModelWorkflowCoordinator` output overrides, `ClientSetupSession` Front Door gating, and awaitable staggered startup in `AppHost.startLiveServices()`.
 - Serving clears previous execution-wait and release-after-request settings when they are turned off. Workbench API setup offers chat-capable routes, and classification endpoints get a System One connection example.
 - One-off runs check the engine’s task records independently of the window’s rendering, so short jobs can settle even when live status updates are delayed.
 - Compare identifies interrupted runs that need cleanup, restores their saved models and prompts, and checks ownership before stopping the original server.
@@ -666,7 +677,8 @@ the same agent boundary.
 - Quarantine operations are constrained to configured model roots and
   `.gguf` files; nothing is deleted.
 
-[Unreleased]: https://github.com/cavi-ai/mlx-workbench/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/cavi-ai/mlx-workbench/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.15.0
 [0.14.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.14.0
 [0.13.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.13.0
 [0.12.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.12.0

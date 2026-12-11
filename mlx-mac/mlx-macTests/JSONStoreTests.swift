@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import XCTest
 
 @testable import mlx_workbench
@@ -203,6 +204,72 @@ final class JSONStoreTests: XCTestCase {
         XCTAssertEqual(try store.load(), [Item(id: "b", note: "new")])
         try FileManager.default.removeItem(at: url)
         XCTAssertEqual(try store.load(), [])
+    }
+
+    func testRecordArchiveUsesWALModeReusedCodecAndPersistsAcrossReopen() throws {
+        struct Record: Codable, Identifiable, Equatable {
+            let id: UUID
+            let title: String
+            let payload: String
+        }
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mlx-workbench-archive-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+
+        let legacyURL = directory.appendingPathComponent("records.json")
+        let seeded = Record(id: UUID(), title: "legacy", payload: "from-json")
+        let legacyData = try JSONEncoder().encode([seeded])
+        try legacyData.write(to: legacyURL)
+
+        let archive = RecordArchive<Record>(legacyURL: legacyURL, descending: true) { raw in
+            let full = try JSONDecoder().decode(Record.self, from: raw)
+            return try JSONEncoder().encode(Record(id: full.id, title: full.title, payload: ""))
+        }
+
+        let migrated = try archive.load()
+        XCTAssertEqual(migrated.count, 1)
+        XCTAssertEqual(migrated[0].payload, "")
+        XCTAssertEqual(try archive.record(id: seeded.id), seeded)
+        XCTAssertEqual(try Data(contentsOf: legacyURL), legacyData)
+
+        // Verify SQLite journal_mode is WAL.
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(archive.url.path, &db, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        defer { if let db { sqlite3_close(db) } }
+        var stmt: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(db, "PRAGMA journal_mode", -1, &stmt, nil), SQLITE_OK)
+        defer { sqlite3_finalize(stmt) }
+        XCTAssertEqual(sqlite3_step(stmt), SQLITE_ROW)
+        let mode = String(cString: sqlite3_column_text(stmt, 0)).lowercased()
+        XCTAssertEqual(mode, "wal")
+
+        var addedIDs: [UUID] = []
+        for index in 0..<40 {
+            let record = Record(id: UUID(), title: "item-\(index)", payload: String(repeating: "x", count: 512))
+            addedIDs.append(record.id)
+            try archive.upsert(record)
+        }
+        XCTAssertTrue(try archive.update(id: addedIDs[0]) { Record(id: $0.id, title: "updated-0", payload: "new-body") })
+        try archive.checkpoint()
+        archive.close()
+
+        let reopened = RecordArchive<Record>(legacyURL: legacyURL, descending: true)
+        let summaries = try reopened.load()
+        XCTAssertEqual(summaries.count, 41)
+        XCTAssertEqual(try reopened.record(id: addedIDs[0])?.payload, "new-body")
+        XCTAssertEqual(try reopened.record(id: addedIDs[39])?.title, "item-39")
+
+        // Symlinked WAL sidecar must be refused.
+        reopened.close()
+        let walURL = URL(fileURLWithPath: archive.url.path + "-wal")
+        let victim = directory.appendingPathComponent("victim.wal")
+        try Data("keep".utf8).write(to: victim)
+        try? FileManager.default.removeItem(at: walURL)
+        try FileManager.default.createSymbolicLink(at: walURL, withDestinationURL: victim)
+        XCTAssertThrowsError(try reopened.upsert(Record(id: UUID(), title: "bad", payload: "bad")))
+        XCTAssertEqual(try Data(contentsOf: victim), Data("keep".utf8))
     }
 
     private func streamingStoreURL() throws -> URL {
