@@ -108,6 +108,14 @@ actor WorkbenchAPI {
         try Self.decode(type, from: await raw(argv, timeout: timeout, cancellable: true))
     }
 
+    private func readCurrent(_ argv: [String], timeout: TimeInterval? = nil, cancellable: Bool = false,
+                             useWorker: Bool = true) async throws -> [String: Any] {
+        let generation = engineGeneration
+        let result = try await raw(argv, timeout: timeout, cancellable: cancellable, useWorker: useWorker)
+        try requireEngineGeneration(generation)
+        return result
+    }
+
     // MARK: - Durable inference tasks
 
     func agentMemoryBudget() async throws -> AgentMemoryBudget? {
@@ -330,7 +338,7 @@ actor WorkbenchAPI {
         if compareAssets { argv.append("--compare-assets") }
         for root in assetExcludeRoots { argv.append(contentsOf: ["--asset-exclude-root", root]) }
         do {
-            return try Self.decodeScan(await raw(argv, timeout: compareAssets ? 600 : nil, cancellable: compareAssets))
+            return try Self.decodeScan(await readCurrent(argv, timeout: compareAssets ? 600 : nil, cancellable: true))
         } catch let BridgeError.remote(code, message, _) where code == "skill_output_unreadable"
             && message.contains("unrecognized arguments:") && message.contains("--asset-exclude-root") {
             throw BridgeError.remote(code: "engine_update_required", message: "This engine cannot exclude quarantine from model-file scanning.",
@@ -602,7 +610,7 @@ actor WorkbenchAPI {
     // MARK: - Jobs
 
     func convertStatus(timeout: TimeInterval? = nil, cancellable: Bool = false) async throws -> [Job] {
-        let data = try await raw(["convert", "status", "--receipts-dir", receiptDirectory], timeout: timeout, cancellable: cancellable)
+        let data = try await readCurrent(["convert", "status", "--receipts-dir", receiptDirectory], timeout: timeout, cancellable: cancellable)
         guard let jobs = Self.jobs(from: data) else {
             throw BridgeError.remote(code: "invalid_conversion_status", message: "The engine returned unreadable conversion status.",
                                      remediation: "Refresh Activity or check the engine in Health.")
@@ -615,8 +623,8 @@ actor WorkbenchAPI {
     }
 
     func serveStatus(receiptsDirectory: String, timeout: TimeInterval? = nil, useWorker: Bool = true) async throws -> [ServerInfo] {
-        let receiptDirectory = receiptsDirectory
-        let data = try await raw(["serve", "status", "--receipts-dir", receiptDirectory], timeout: timeout, cancellable: timeout != nil, useWorker: useWorker)
+        let data = try await readCurrent(["serve", "status", "--receipts-dir", receiptDirectory], timeout: timeout,
+                                         cancellable: timeout != nil, useWorker: useWorker)
         guard let servers = Self.servers(from: data, defaultReceiptsDirectory: receiptDirectory) else {
             throw BridgeError.remote(code: "invalid_service_inventory", message: "The engine returned unreadable server status.", remediation: "Update the engine and refresh serving status.")
         }
@@ -672,6 +680,7 @@ actor WorkbenchAPI {
     }
 
     func changeDiscoveredService(_ expected: ServerInfo, action: String, policy: EndpointMemoryPolicy? = nil, onlyWhenIdle: Bool = false) async throws {
+        let generation = engineGeneration
         guard ["stop", "unload", "policy", "reclaim-cache"].contains(action), let port = expected.port, (1...65535).contains(port),
               let pid = expected.pid, pid > 0, let start = expected.processStartedAt, !start.isEmpty,
               let root = expected.receiptsDirectory, root.hasPrefix("/"),
@@ -681,6 +690,7 @@ actor WorkbenchAPI {
             throw WorkflowEvidenceError.invalid("Service ownership is unavailable. Refresh serving status.")
         }
         let current = try await discoverServingServices()
+        try requireEngineGeneration(generation)
         guard current.supportsDiscovery, current.problem(reading: root) == nil,
               let live = current.servers.first(where: { $0.receiptsDirectory == root && $0.port == port }),
               live.pid == pid, live.processStartedAt == start, live.startedAt == expected.startedAt,
@@ -706,7 +716,9 @@ actor WorkbenchAPI {
             if policy.modelMemoryBudgetGB == nil, live.memoryPolicy?.modelMemoryBudgetGB != nil { argv.append("--clear-memory-budget") }
         }
         _ = try await raw(argv, timeout: onlyWhenIdle ? 25 : 20)
+        try requireEngineGeneration(generation)
         let after = try await discoverServingServices()
+        try requireEngineGeneration(generation)
         guard after.problem(reading: root) == nil else { throw WorkflowEvidenceError.invalid("The service action could not be confirmed. Refresh serving status.") }
         let remaining = after.servers.first { $0.receiptsDirectory == root && $0.port == port && $0.state == "running" }
         switch action {
@@ -1017,26 +1029,29 @@ actor WorkbenchAPI {
         return args
     }
 
-    func loginItemPlan(slot: EndpointSlot, fleetURL: URL) async throws -> LoginItemPlan {
+    func loginItemPlan(slot: EndpointSlot, fleetURL: URL, storedSlot: EndpointSlot? = nil,
+                       defaultsRevision: LoginDefaultsRevision? = nil) async throws -> LoginItemPlan {
         guard slot.enabled, !slot.modelPath.isEmpty else { throw WorkflowEvidenceError.invalid("Enable an endpoint before installing its login item.") }
+        let generation = engineGeneration
+        let capturedAgent = agentPath
         if let receipt = slot.trainingReceipt {
             if slot.usesJIT || slot.apiKeySHA256 != nil {
                 throw WorkflowEvidenceError.invalid("Login items for trained adapters do not yet support Load on request or API key protection.")
             }
-            let capturedAgent = agentPath
             let plan = try await trainedAdapterPreview(receipt: receipt, port: slot.port, runtime: "mlx_lm")
-            guard capturedAgent == agentPath,
-                  let binding = TrainedAdapterBinding.decode(plan["training_binding"]),
+            try requireEngineGeneration(generation)
+            guard let binding = TrainedAdapterBinding.decode(plan["training_binding"]),
                   binding.receiptPath == receipt, binding.basePath == slot.modelPath, binding.isValid,
                   let hash = plan["preview_hash"] as? String, TrainedAdapterBinding.isHash(hash) else {
                 throw WorkflowEvidenceError.invalid("The training receipt no longer matches this endpoint. Review it again.")
             }
-            return LoginItemPlan(slot: slot, fleetURL: fleetURL, agentPath: capturedAgent,
-                arguments: Self.trainedAdapterArguments(receipt: receipt, port: slot.port, receipts: receiptDirectory, previewHash: hash))
+            return LoginItemPlan(slot: storedSlot ?? slot, resolvedSlot: slot, fleetURL: fleetURL, agentPath: capturedAgent,
+                arguments: Self.trainedAdapterArguments(receipt: receipt, port: slot.port, receipts: receiptDirectory, previewHash: hash),
+                defaultsRevision: defaultsRevision)
         }
-        let capturedAgent = agentPath
-        let launch = try ServeLaunch.saved(splashPresetName: slot.splashPresetName, hasServingProfile: slot.servingProfile != nil, jit: slot.usesJIT, accelerationRequested: slot.inferenceOptions.accelerationRequested, thinkingOff: slot.inferenceOptions.thinkingOff, sharedPrefixCacheMiB: slot.inferenceOptions.sharedPrefixCacheMiB, hasAPIKey: slot.apiKeySHA256 != nil, systemPrompt: slot.inferenceOptions.systemPrompt, servingProfileRuntime: slot.servingProfile?.effectiveRuntime)
+        let launch = try ServeLaunch.saved(slot)
         let runtime = launch.runtime
+        let policy = launch.includesMemoryPolicy ? slot.memoryPolicy : nil
         let options = slot.servingProfile?.options
         var resolvedKeyFile: String? = nil
         if slot.inferenceOptions.sharedPrefixCacheRequested {
@@ -1050,21 +1065,23 @@ actor WorkbenchAPI {
         let preview: [String: Any]
         if let profile = slot.servingProfile {
             guard profile.modelPath == slot.modelPath else { throw WorkflowEvidenceError.invalid("Serving profile model changed.") }
-            preview = try await profile.preview(api: self, port: slot.port, jit: slot.usesJIT, policy: slot.memoryPolicy, apiKeySHA256: effectiveDigest, inference: slot.inferenceOptions)
+            preview = try await profile.preview(api: self, port: slot.port, jit: slot.usesJIT, policy: policy, apiKeySHA256: effectiveDigest, inference: slot.inferenceOptions)
         } else {
             preview = try await servePreview(repo: slot.modelPath, runtime: runtime, port: slot.port,
-                jit: slot.usesJIT, memoryPolicy: slot.memoryPolicy, thinkingOff: slot.inferenceOptions.thinkingOff, maximumTokens: slot.inferenceOptions.maximumTokens,
+                jit: slot.usesJIT, memoryPolicy: policy, thinkingOff: slot.inferenceOptions.thinkingOff, maximumTokens: slot.inferenceOptions.maximumTokens,
                 m5Prefill: slot.inferenceOptions.m5Prefill, promptLookup: slot.inferenceOptions.promptLookup, visionCache: slot.inferenceOptions.visionCache, apiKeySHA256: effectiveDigest, requestDefaults: slot.inferenceOptions, profileName: slot.splashPresetName, sharedPrefixCacheMiB: slot.inferenceOptions.sharedPrefixCacheMiB, apiKeyFile: resolvedKeyFile)
         }
-        guard capturedAgent == agentPath, let hash = preview["preview_hash"] as? String, !hash.isEmpty else {
+        try requireEngineGeneration(generation)
+        guard let hash = preview["preview_hash"] as? String, !hash.isEmpty else {
             throw ServeProbeError.servePreviewMissingHash
         }
         var args = Self.serveArguments(model: slot.modelPath, runtime: runtime, port: slot.port,
-            receipts: receiptDirectory, jit: slot.usesJIT, memoryPolicy: slot.memoryPolicy, previewHash: hash,
+            receipts: receiptDirectory, jit: slot.usesJIT, memoryPolicy: policy, previewHash: hash,
             m5Prefill: slot.inferenceOptions.m5Prefill, promptLookup: slot.inferenceOptions.promptLookup, visionCache: slot.inferenceOptions.visionCache, maximumTokens: slot.inferenceOptions.maximumTokens, apiKeySHA256: effectiveDigest, requestDefaults: slot.inferenceOptions, profileName: slot.splashPresetName, sharedPrefixCacheMiB: slot.inferenceOptions.sharedPrefixCacheMiB, apiKeyFile: resolvedKeyFile)
         if let options { args += options.arguments }
         if slot.inferenceOptions.thinkingOff { args += ["--thinking", "off"] }
-        return LoginItemPlan(slot: slot, fleetURL: fleetURL, agentPath: capturedAgent, arguments: args)
+        return LoginItemPlan(slot: storedSlot ?? slot, resolvedSlot: slot, fleetURL: fleetURL, agentPath: capturedAgent,
+                             arguments: args, defaultsRevision: defaultsRevision)
     }
 
     func servePreview(repo: String, runtime: String, port: Int?, jit: Bool = false, memoryPolicy: EndpointMemoryPolicy? = nil,
@@ -1104,7 +1121,7 @@ actor WorkbenchAPI {
             if let error = strataOptions.validationError { throw BridgeError.remote(code: "invalid_arguments", message: error, remediation: "Correct the Strata settings.") }
             argv += strataOptions.arguments
         }
-        let plan = Self.unwrapPlan(try await raw(argv, timeout: timeout))
+        let plan = Self.unwrapPlan(try await readCurrent(argv, timeout: timeout))
         if let maximumTokens {
             guard (256...65536).contains(maximumTokens), let resolvedRuntime = plan.string("runtime"), ["mlx_lm", "strata"].contains(resolvedRuntime),
                   plan.int("max_tokens") == maximumTokens else {
@@ -1284,7 +1301,7 @@ actor WorkbenchAPI {
             if let memoryPolicy { argv += memoryPolicy.arguments }
         }
         if let apiKeySHA256 { argv += ["--api-key-sha256", apiKeySHA256] }
-        return Self.unwrapPlan(try await raw(argv))
+        return Self.unwrapPlan(try await readCurrent(argv))
     }
 
     func trainedAdapterStart(receipt: String, port: Int, hash: String, runtime: String = "auto",

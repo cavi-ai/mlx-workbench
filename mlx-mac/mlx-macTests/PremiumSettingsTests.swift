@@ -180,7 +180,7 @@ final class PremiumSettingsTests: XCTestCase {
 
         var off = host.config
         off.verificationEnabled = false
-        _ = host.saveConfig(off)
+        _ = await host.saveConfig(off)
 
         XCTAssertNil(host.modelWorkflow.completionVerifier)
         host.watch.stopMonitoring()

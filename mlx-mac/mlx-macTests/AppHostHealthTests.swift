@@ -702,7 +702,7 @@ final class AppHostHealthTests: XCTestCase {
 
         var updated = initial
         updated.mlxAgentPath = "/updated/agent"
-        _ = host.saveConfig(updated)
+        _ = await host.saveConfig(updated)
         for _ in 0..<50 {
             _ = try? await host.api.serveStatus()
             if recordedAgentPaths.value == ["/updated/agent"] { break }

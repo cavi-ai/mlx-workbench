@@ -8,6 +8,14 @@ struct ServeLaunch: Equatable, Sendable {
     var splashPresetName: String?
     var includesMemoryPolicy: Bool
 
+    static func saved(_ slot: EndpointSlot) throws -> ServeLaunch {
+        let options = slot.inferenceOptions
+        return try saved(splashPresetName: slot.splashPresetName, hasServingProfile: slot.servingProfile != nil,
+                         jit: slot.usesJIT, accelerationRequested: options.accelerationRequested, thinkingOff: options.thinkingOff,
+                         sharedPrefixCacheMiB: options.sharedPrefixCacheMiB, hasAPIKey: slot.apiKeySHA256 != nil,
+                         systemPrompt: options.systemPrompt, servingProfileRuntime: slot.servingProfile?.effectiveRuntime)
+    }
+
     /// Saved endpoint and login item. `otherwise` is `"auto"` for a login item.
     static func saved(splashPresetName: String?, hasServingProfile: Bool, jit: Bool, accelerationRequested: Bool, thinkingOff: Bool, sharedPrefixCacheMiB: Int? = nil, hasAPIKey: Bool = false, systemPrompt: String = "", servingProfileRuntime: String? = nil, otherwise: String = "auto") throws -> ServeLaunch {
         let prefixRequested = sharedPrefixCacheMiB != nil

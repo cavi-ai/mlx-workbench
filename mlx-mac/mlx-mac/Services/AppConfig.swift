@@ -9,7 +9,7 @@ import Foundation
 // Path math note: this file lives one level deeper than AppHost.swift
 // (Services/), so repo-root derivation climbs four directories, not three.
 
-struct Config: Codable, Equatable {
+struct Config: Codable, Equatable, Sendable {
     var schemaVersion: String
     var ggufRoots: [String]
     var mlxRoots: [String]
@@ -161,7 +161,7 @@ enum ConfigError: LocalizedError {
 
 // MARK: - ConfigModule
 
-struct ConfigModule {
+struct ConfigModule: Sendable {
     private let configEnv = "MLX_WORKBENCH_CONFIG"
     private let agentEnv = "MLX_AGENT_HOME"
     /// Test seam: ProcessInfo caches the environment at process start, so
@@ -219,6 +219,12 @@ struct ConfigModule {
     private func save(_ value: Config, preserving keys: Set<String>) throws -> Config {
         let merged = coerce(encode(value))
         let location = URL(fileURLWithPath: configPath())
+        let legacyTemporary = location.appendingPathExtension(".tmp")
+        for url in [location, location.appendingPathExtension("tmp"), legacyTemporary] {
+            if (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil {
+                throw CocoaError(.fileWriteInvalidFileName, userInfo: [NSFilePathErrorKey: url.path])
+            }
+        }
         try FileManager.default.createDirectory(
             at: location.deletingLastPathComponent(),
             withIntermediateDirectories: true
@@ -257,7 +263,7 @@ struct ConfigModule {
             throw error
         }
         // Litter from the pre-replace fixed-name temp writer, if any.
-        try? FileManager.default.removeItem(at: location.appendingPathExtension(".tmp"))
+        try? FileManager.default.removeItem(at: legacyTemporary)
         return coerce(persisted)
     }
 

@@ -329,6 +329,23 @@ final class WorkbenchAPISubprocessTests: XCTestCase {
         XCTAssertFalse(recorder.values.contains { $0.argv.prefix(2) == ["convert", "start"] })
     }
 
+    func testServingPreviewFromAnEarlierEngineGenerationIsRefused() async throws {
+        let entered = expectation(description: "preview started")
+        let release = DispatchSemaphore(value: 0)
+        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/reviewed", command: { _, _, _, _ in
+            entered.fulfill()
+            _ = release.wait(timeout: .now() + 5)
+            return ["plan": ["runtime": "mlx_lm", "preview_hash": "old"]]
+        })
+        let preview = Task { try await api.servePreview(repo: "/models/one", runtime: "auto", port: 8766) }
+        await fulfillment(of: [entered], timeout: 2)
+        await api.setAgentPath("/other")
+        await api.setAgentPath("/reviewed")
+        release.signal()
+        do { _ = try await preview.value; XCTFail("Expected the old preview to be refused") }
+        catch let error as BridgeError { XCTAssertEqual(error.code, "engine_changed") }
+    }
+
     func testCompanionFetchPreviewAndConfirmationUseTheSamePinnedSelection() async throws {
         let recorder = AgentCallRecorder()
         let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/fixture", receiptDirectory: "/state/workbench", command: { path, argv, scout, timeout in
