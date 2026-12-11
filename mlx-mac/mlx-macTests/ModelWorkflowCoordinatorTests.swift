@@ -958,6 +958,45 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
         XCTAssertTrue(coordinator.servers.isEmpty, "a newer reply still replaces the shown one")
     }
 
+    @MainActor
+    func testIdenticalServeStatusPollsEmitZeroRedundantPublications() async {
+        let running = ServerInfo(path: "/models/m", runtime: "mlx_lm", port: 8080, pid: 1, state: "running")
+        let changed = ServerInfo(path: "/models/m", runtime: "mlx_lm", port: 8081, pid: 2, state: "running")
+        let actor = StatusRepliesSequence([
+            [running],
+            [running],
+            [running],
+            [changed]
+        ])
+        let api = ModelWorkflowAPI(
+            convertPreview: { _, _, _ in [:] },
+            convertStart: { _, _, _, _ in [:] },
+            convertStatus: { [] },
+            servePreview: { _, _, _ in [:] },
+            serveStart: { _, _, _, _ in [:] },
+            serveStatus: { await actor.next() },
+            serveStop: { _ in [:] }
+        )
+        let coordinator = ModelWorkflowCoordinator(api: api, persistence: ModelWorkflowPersistence(load: { [] }, upsert: { _ in }))
+
+        await coordinator.waitForHistory()
+        await coordinator.refreshServers()
+        XCTAssertEqual(coordinator.servers, [running])
+
+        var objectChanges = 0
+        let subscription = coordinator.objectWillChange.sink { _ in objectChanges += 1 }
+        defer { subscription.cancel() }
+
+        await coordinator.refreshServers()
+        let refreshed = await coordinator.refreshServingStatus()
+        XCTAssertTrue(refreshed)
+        XCTAssertEqual(objectChanges, 0)
+
+        await coordinator.refreshServers()
+        XCTAssertGreaterThanOrEqual(objectChanges, 1)
+        XCTAssertEqual(coordinator.servers, [changed])
+    }
+
     func testPreparingToServeAVerifiedRecordKeepsItVerified() async throws {
         let store = makeStore()
         let snapshot = snapshotWithEquivalentMLX()
@@ -1397,5 +1436,18 @@ private actor WorkflowEventLog {
 
     func record(_ value: String) {
         values.append(value)
+    }
+}
+
+private actor StatusRepliesSequence {
+    private var replies: [[ServerInfo]]
+
+    init(_ replies: [[ServerInfo]]) {
+        self.replies = replies
+    }
+
+    func next() -> [ServerInfo] {
+        guard !replies.isEmpty else { return [] }
+        return replies.removeFirst()
     }
 }

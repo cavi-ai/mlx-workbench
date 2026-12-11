@@ -256,6 +256,7 @@ struct ServingInspector<Content: View>: View {
     @State private var defaultsPreview: ModelDefaultsChangePreview?
     @State private var busy = false
     @State private var error: String?
+    @State private var showsAdvanced = false
 
     init(sections: [Section], endpoint: EndpointSupervisor, slot: EndpointSlot?, context: ServingInferenceContext,
          onManageProfile: ((ServingProfile) -> Void)? = nil, @ViewBuilder content: @escaping (Section) -> Content) {
@@ -270,6 +271,8 @@ struct ServingInspector<Content: View>: View {
 
     var body: some View {
         let twoColumn = viewport.width >= 1160
+        let effectiveSlot = slot.map { endpoint.effectiveSlot($0) }
+        let edited = effectiveSlot.map { ServingInspectorPresentation.hasUnsavedEdits(options, effective: $0) } ?? false
         VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
             sectionStack([.status])
             if twoColumn {
@@ -283,22 +286,22 @@ struct ServingInspector<Content: View>: View {
                 sectionStack([.load, .inference, .access, .tasks])
             }
             if sections.contains(.acceleration) || slot != nil {
-                DisclosureGroup {
-                    VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
-                        sectionStack([.acceleration])
-                        if let slot { ServingConfigurationPanel(endpoint: endpoint, slot: slot) }
+                DisclosureGroup(isExpanded: $showsAdvanced) {
+                    if showsAdvanced {
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
+                            sectionStack([.acceleration])
+                            if let slot { ServingConfigurationPanel(endpoint: endpoint, slot: slot) }
+                        }
+                        .padding(.top, WorkbenchSpacing.sm)
                     }
-                    .padding(.top, WorkbenchSpacing.sm)
                 } label: {
                     Text("Advanced settings").font(WorkbenchTypography.emphasis)
                 }
                 .accessibilityIdentifier("serving-advanced-settings")
             }
-            if let slot, sections.contains(.inference),
-               !slot.enabled || error != nil || preview != nil
-                   || ServingInspectorPresentation.hasUnsavedEdits(options, effective: endpoint.effectiveSlot(slot))
-                   || options.validationError != nil {
-                inferenceReview(slot)
+            if let slot, let effectiveSlot, sections.contains(.inference),
+               !slot.enabled || error != nil || preview != nil || edited || options.validationError != nil {
+                inferenceReview(slot, effective: effectiveSlot, edited: edited)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -429,7 +432,7 @@ struct ServingInspector<Content: View>: View {
         }.disabled(busy)
     }
 
-    private func inferenceReview(_ slot: EndpointSlot) -> some View {
+    private func inferenceReview(_ slot: EndpointSlot, effective: EndpointSlot, edited: Bool) -> some View {
         WorkbenchSurface {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
                 if let message = options.validationError { InlineMessage(kind: .warning, text: message) }
@@ -439,7 +442,7 @@ struct ServingInspector<Content: View>: View {
                     Text("Launch preview: \(preview.hash)").font(WorkbenchTypography.metadata)
                         .foregroundStyle(WorkbenchColor.muted).textSelection(.enabled)
                 }
-                actions(slot)
+                actions(slot, effective: effective, edited: edited)
                     .help(slot.enabled
                         ? "Preview the launch configuration, then Save & restart to apply changes."
                         : "After saving, start the endpoint. Reinstall an existing login item to capture the changed settings.")
@@ -469,14 +472,13 @@ struct ServingInspector<Content: View>: View {
     }
 
     /// Preview and Discard are enabled only while the edits differ from the endpoint's effective options.
-    private func actions(_ slot: EndpointSlot) -> some View {
-        let edited = ServingInspectorPresentation.hasUnsavedEdits(options, effective: endpoint.effectiveSlot(slot))
+    private func actions(_ slot: EndpointSlot, effective: EndpointSlot, edited: Bool) -> some View {
         return HStack {
             if options.requested {
                 Button("Reset") { options = .init() }.buttonStyle(.borderless)
                     .accessibilityIdentifier("serve-inference-reset")
             }
-            Button("Discard changes") { options = endpoint.effectiveSlot(slot).inferenceOptions; preview = nil; error = nil }
+            Button("Discard changes") { options = effective.inferenceOptions; preview = nil; error = nil }
                 .disabled(!edited && preview == nil)
                 .accessibilityIdentifier("serve-inference-discard")
             Spacer()

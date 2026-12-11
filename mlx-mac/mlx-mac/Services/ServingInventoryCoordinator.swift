@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 struct ServingHostSnapshot: Equatable {
     var inventories: [HostInventory] = []
@@ -35,13 +36,57 @@ struct ServingActionReview: Identifiable {
 /// Shared read-only observations; mutations remain with their engine or provider owner.
 @MainActor
 final class ServingInventoryCoordinator: ObservableObject {
-    @Published private(set) var snapshot = ServingInventorySnapshot.empty
-    @Published private(set) var isRefreshing = false
-    @Published private(set) var isChanging = false
-    @Published private(set) var supportsEngineDiscovery = true
+    @Observable
+    @MainActor
+    final class StructuralState {
+        var snapshot = ServingInventorySnapshot.empty
+        var isRefreshing = false
+        var isChanging = false
+        var supportsEngineDiscovery = true
+        var actionError: String?
+        var actionErrorSurface: ServingActionSurface?
+
+        func actionError(for surface: ServingActionSurface) -> String? {
+            actionErrorSurface == surface ? actionError : nil
+        }
+    }
+
+    let structural = StructuralState()
+    @Published private(set) var snapshot = ServingInventorySnapshot.empty {
+        didSet {
+            if structural.snapshot != snapshot { structural.snapshot = snapshot }
+        }
+    }
+    @Published private(set) var isRefreshing = false {
+        didSet {
+            if structural.isRefreshing != isRefreshing { structural.isRefreshing = isRefreshing }
+        }
+    }
+    @Published private(set) var isChanging = false {
+        didSet {
+            if structural.isChanging != isChanging { structural.isChanging = isChanging }
+        }
+    }
+    @Published private(set) var supportsEngineDiscovery = true {
+        didSet {
+            if structural.supportsEngineDiscovery != supportsEngineDiscovery {
+                structural.supportsEngineDiscovery = supportsEngineDiscovery
+            }
+        }
+    }
     @Published private(set) var actionReview: ServingActionReview?
-    @Published private(set) var actionError: String?
-    private var actionErrorSurface: ServingActionSurface?
+    @Published private(set) var actionError: String? {
+        didSet {
+            if structural.actionError != actionError { structural.actionError = actionError }
+        }
+    }
+    private var actionErrorSurface: ServingActionSurface? {
+        didSet {
+            if structural.actionErrorSurface != actionErrorSurface {
+                structural.actionErrorSurface = actionErrorSurface
+            }
+        }
+    }
     private var preparation: (id: UUID, surface: ServingActionSurface)?
     func actionError(for surface: ServingActionSurface) -> String? { actionErrorSurface == surface ? actionError : nil }
     @Published private(set) var processMemory: [Int: UInt64] = [:]
