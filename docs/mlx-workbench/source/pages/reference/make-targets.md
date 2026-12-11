@@ -42,6 +42,8 @@ The `Makefile` is the supported command surface. Run `make help` for the short l
 | `make accept-native-gguf RUNTIME_MANIFEST=/absolute/path/runtime.json` | Opt-in real conversion from an allowlisted local GGUF through to Run; writes per-run evidence |
 | `make accept-native-mlx RUNTIME_MANIFEST=/absolute/path/runtime.json` | Opt-in verification, serving and completion request for an existing local MLX model; writes per-run evidence |
 | `make accept-native-training RUNTIME_MANIFEST=/absolute/path/runtime.json` | Opt-in one-iteration LoRA training and retained base-versus-adapter evaluation through the native app |
+| `make accept-release-contract` | Pinned-engine CLI and loopback E2E; retains logs and XCTest results |
+| `make accept-release-e2e RUNTIME_MANIFEST=/absolute/path/runtime.json` | Release contract plus real-model native acceptance; writes candidate-bound evidence only after both pass |
 
 The live-scan and acceptance targets are not part of `make test`. Acceptance may perform a real conversion and runs only with an explicit runtime manifest.
 
