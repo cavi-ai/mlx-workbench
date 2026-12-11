@@ -973,6 +973,9 @@ class AppHost {
         defer { isSavingConfig = false }
         do {
             let normalized = try Self.normalizeAndValidateForSave(newConfig)
+            guard normalized.mlxAgentPath == config.mlxAgentPath || !endpoint.isChanging else {
+                throw WorkflowEvidenceError.invalid("Wait for the Serving operation to finish before changing the engine.")
+            }
             let module = configModule
             let saved = try await WorkbenchIO.perform { Result {
                 try preserveConnection ? module.saveSettings(normalized) : module.save(normalized)
@@ -1427,9 +1430,6 @@ class AppHost {
         return false
     }
 
-    /// Mark a model as the preferred choice for a use case ("promote winner"
-    /// and the per-variant affordance share this one write path). Persisted
-    /// so a promoted winner survives relaunch.
     func setPreferredModel(_ path: String, for useCase: UseCase) {
         do { try savePreferredModel(path, for: useCase) }
         catch { lastError = Self.render(error) }
@@ -1446,6 +1446,36 @@ class AppHost {
         )
         try preferencesStore.replaceAll([updated])
         recommendationPreferences = updated
+    }
+
+    func promotionCandidate(run: ComparisonRun, winner: VariantResult) throws -> LibraryModel {
+        guard comparison.activeRunID == nil,
+              let saved = comparison.runs.first(where: { $0.id == run.id }), saved.useCase == run.useCase,
+              let currentWinner = saved.winner, currentWinner.id == winner.id, currentWinner.modelPath == winner.modelPath,
+              let signature = winner.modelSignature, !signature.isEmpty,
+              currentWinner.modelSignature == signature,
+              let model = librarySnapshot?.models.first(where: {
+                  $0.item.path == winner.modelPath && $0.item.signature == signature && $0.readiness == .ready
+                      && ComparisonMode.chat.supports($0.item)
+              }) else {
+            throw WorkflowEvidenceError.invalid("This comparison or model changed. Scan the Library and rerun the comparison before promoting.")
+        }
+        return model
+    }
+
+    func checkPromotionFiles(run: ComparisonRun, winner: VariantResult, enginePath: String) async throws {
+        let model = try promotionCandidate(run: run, winner: winner)
+        guard try await comparison.recordedRun(id: run.id) == run else {
+            throw WorkflowEvidenceError.invalid("The saved comparison changed. Reopen its results before promoting.")
+        }
+        let signature = await WorkbenchIO.perform { try? ManagedModelInstallStore.signature(path: model.item.path) }
+        guard signature != nil, signature == winner.modelSignature else {
+            throw WorkflowEvidenceError.invalid("The winner's model files changed. Scan the Library and rerun the comparison.")
+        }
+        guard !isSavingConfig, config.mlxAgentPath == enginePath else {
+            throw WorkflowEvidenceError.invalid("The selected engine or configuration changed. Review the switch again.")
+        }
+        _ = try promotionCandidate(run: run, winner: winner)
     }
 
     /// Explicit actions refresh inventory and resource probes outside view evaluation.

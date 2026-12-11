@@ -1080,6 +1080,37 @@ final class ComparisonCoordinatorTests: XCTestCase {
         XCTAssertEqual(run.winner?.modelPath, "/m/fast")
     }
 
+    func testPromotionRevalidatesTheRecordedWinnerAgainstItsFiles() async throws {
+        let directory = coordinatorRunStoreURL.deletingLastPathComponent()
+        let modelDirectory = directory.appendingPathComponent("model")
+        try FileManager.default.createDirectory(at: modelDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let config = modelDirectory.appendingPathComponent("config.json")
+        try Data(#"{"revision":1}"#.utf8).write(to: config)
+        let path = modelDirectory.path
+        let signature = try ManagedModelInstallStore.signature(path: path)
+        let winner = VariantResult(modelPath: path, modelSignature: signature, samples: [Self.sample(tps: 20)],
+            aggregateTokensPerSecond: 20, aggregateTTFTSeconds: 0.1, error: nil)
+        let run = makeRun(results: [winner], state: .completed)
+        try JSONStore<ComparisonRun>(fileURL: coordinatorRunStoreURL).replaceAll([run])
+        let coordinator = makeCoordinator(indexedHistory: true)
+        await coordinator.waitForHistory()
+        XCTAssertEqual(coordinator.runs.first?.historyDetailsOmitted, true)
+        let host = AppHost(config: Config.defaults(), comparison: coordinator)
+        let item = ModelItem(path: path, name: "Model", bytes: 1, modifiedAt: nil, shard: nil, modelKey: nil,
+            architecture: nil, quantization: nil, parameters: nil, structure: nil, signature: signature,
+            companion: nil, readable: true, status: "ready", outputs: [], tensorCount: nil, error: nil)
+        host.librarySnapshot = LibrarySnapshot(models: [LibraryModel(item: item)], groups: [], hardware: host.hardwareProfile, generatedAt: Date())
+        try await host.checkPromotionFiles(run: run, winner: winner, enginePath: host.config.mlxAgentPath)
+        try Data(#"{"revision":2}"#.utf8).write(to: config, options: .atomic)
+        do {
+            try await host.checkPromotionFiles(run: run, winner: winner, enginePath: host.config.mlxAgentPath)
+            XCTFail("The unchanged Library snapshot must not authorize a changed model")
+        } catch {
+            XCTAssertTrue(AppHost.render(error).contains("model files changed"))
+        }
+    }
+
     func testMedianTokensPerSecond() {
         let values = [Self.sample(tps: 10), Self.sample(tps: 30), Self.sample(tps: 20)]
         XCTAssertEqual(ComparisonAggregation.medianTokensPerSecond(values) ?? 0, 20, accuracy: 0.01)
@@ -1249,10 +1280,33 @@ final class ComparisonCoordinatorTests: XCTestCase {
         XCTAssertTrue(coordinator.runs.isEmpty)
     }
 
+    private func fixtureServeAPI(_ command: @escaping @Sendable ([String], TimeInterval?) throws -> [String: Any]) throws -> WorkbenchAPI {
+        let root = coordinatorRunStoreURL.deletingLastPathComponent().appendingPathComponent("serve-fixture")
+        let receiptURL = root.appendingPathComponent(".mlx-agent-receipts/serve/9997.json")
+        try FileManager.default.createDirectory(at: receiptURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        return WorkbenchAPI(cli: CLIProcess(), agentPath: "/fixture", receiptDirectory: root.path, command: { _, argv, _, timeout in
+            if argv.starts(with: ["serve", "status"]) {
+                let receipt = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: receiptURL)) as? [String: Any])
+                let row = receipt.merging(["state": "running", "receipt": receiptURL.path, "process_started_at": "birth"]) { _, new in new }
+                return ["servers": [row]]
+            }
+            if argv.starts(with: ["serve", "stop"]) {
+                XCTAssertTrue(argv.contains("--expected-pid"))
+                XCTAssertTrue(argv.contains("--expected-start"))
+                try FileManager.default.removeItem(at: receiptURL)
+                return ["status": "stopped"]
+            }
+            let response = try command(argv, timeout)
+            if let receipt = response["receipt"] {
+                try JSONSerialization.data(withJSONObject: receipt).write(to: receiptURL)
+            }
+            return response
+        })
+    }
+
     func testSplashLaneServesTheSameModelBesideItsDefaultRuntime() async throws {
         let calls = EngineCallRecorder()
-        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/fixture", command: { _, argv, _, timeout in
-            if argv.contains("stop") { return [:] }
+        let api = try fixtureServeAPI { argv, timeout in
             let runtime = argv[try XCTUnwrap(argv.firstIndex(of: "--runtime")) + 1]
             if argv.contains("--confirm") {
                 calls.record("start:\(runtime):\(timeout.map { String(Int($0)) } ?? "default")")
@@ -1260,7 +1314,7 @@ final class ComparisonCoordinatorTests: XCTestCase {
             }
             calls.record("preview:\(runtime)")
             return ["plan": ["preview_hash": runtime, "runtime": runtime, "weight_format": "gguf"]]
-        })
+        }
         let probe: @Sendable (ServeLifecycle) -> ServeProbe = { ServeProbe(lifecycle: $0, prober: StubComparisonProber(gate: nil), pickPort: { 9997 }) }
         let lanes = [
             ComparisonLaneConfiguration(id: "lane-a", modelPath: "/Models/flash", modelSignature: "sig", strataOptions: StrataComparisonOptions()),
@@ -1417,8 +1471,7 @@ final class ComparisonCoordinatorTests: XCTestCase {
 
     func testCustomStrataSettingsReachServingPersistAndDoNotFeedDefaultBenchmarks() async throws {
         let options = StrataComparisonOptions(speculation: true, expertMemoryGB: 2, contextTokens: 8192)
-        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/fixture", command: { _, argv, _, _ in
-            if argv.contains("stop") { return [:] }
+        let api = try fixtureServeAPI { argv, _ in
             XCTAssertEqual(argv[try XCTUnwrap(argv.firstIndex(of: "--strata-speculation")) + 1], "on")
             XCTAssertEqual(argv[try XCTUnwrap(argv.firstIndex(of: "--strata-expert-memory-gb")) + 1], "2.0")
             XCTAssertEqual(argv[try XCTUnwrap(argv.firstIndex(of: "--strata-context-tokens")) + 1], "8192")
@@ -1427,7 +1480,7 @@ final class ComparisonCoordinatorTests: XCTestCase {
             }
             return ["plan": ["preview_hash": "custom", "runtime": "strata", "strata_speculation": true,
                 "strata_expert_memory_gb": 2.0, "strata_context_tokens": 8192]]
-        })
+        }
         let benchmarks = BenchmarkRecorder()
         let coordinator = ComparisonCoordinator(probe: ServeProbe(
             lifecycle: .live(api: api), prober: StubComparisonProber(gate: nil), pickPort: { 9997 }),
@@ -1504,8 +1557,7 @@ final class ComparisonCoordinatorTests: XCTestCase {
     }
 
     func testComparisonPersistsResolvedRuntimeAndQuantizationFromReviewedPlan() async throws {
-        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/fixture", command: { _, argv, _, _ in
-            if argv.contains("stop") { return [:] }
+        let api = try fixtureServeAPI { argv, _ in
             if argv.contains("--confirm") {
                 let index = try XCTUnwrap(argv.firstIndex(of: "--port"))
                 let port = try XCTUnwrap(Int(argv[index + 1]))
@@ -1516,7 +1568,7 @@ final class ComparisonCoordinatorTests: XCTestCase {
                 "weight_format": "gguf", "weight_quantization": "GSQ-RCO Q2_0", "weights_preserved": true,
                 "strata_speculation": false, "strata_model_fingerprint": "model-fingerprint",
                 "strata_runtime_fingerprint": "runtime-fingerprint", "readiness_deadline": 900]]
-        })
+        }
         let coordinator = ComparisonCoordinator(
             probe: ServeProbe(lifecycle: .live(api: api), prober: StubComparisonProber(gate: nil), pickPort: { 9997 }),
             runStore: JSONStore(fileURL: coordinatorRunStoreURL),
@@ -1689,6 +1741,7 @@ final class ComparisonCoordinatorTests: XCTestCase {
         promptSetStoreURL: URL? = nil,
         failingPaths: Set<String> = [],
         loadHistoryInBackground: Bool = false,
+        indexedHistory: Bool = false,
         gate: ProbeGate? = nil,
         recoverCleanup: @escaping @Sendable (ComparisonServerReceipt) async throws -> Void = { _ in throw StubServeError.failed }
     ) -> ComparisonCoordinator {
@@ -1710,6 +1763,7 @@ final class ComparisonCoordinatorTests: XCTestCase {
             runStore: JSONStore<ComparisonRun>(fileURL: runStoreURL ?? coordinatorRunStoreURL),
             promptSetStore: JSONStore<PromptSet>(fileURL: promptSetStoreURL ?? coordinatorPromptSetStoreURL),
             loadHistoryInBackground: loadHistoryInBackground,
+            indexedHistory: indexedHistory,
             recoverCleanup: recoverCleanup
         )
     }

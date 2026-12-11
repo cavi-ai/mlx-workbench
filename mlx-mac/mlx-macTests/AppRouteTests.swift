@@ -22,11 +22,17 @@ final class AppRouteTests: XCTestCase {
 
     func testCollapsedSidebarSectionShowsItsPagesCount() {
         let badges: [AppRoute: String] = [.activity: "3", .health: "2", .reclaim: "12 GB"]
-        XCTAssertEqual(AppSidebar.headerBadge(for: .system, expanded: false, badges: badges), "5")
+        XCTAssertEqual(AppSidebar.headerBadge(for: .system, expanded: false, badges: badges), "2")
         XCTAssertNil(AppSidebar.headerBadge(for: .system, expanded: true, badges: badges))
         XCTAssertNil(AppSidebar.headerBadge(for: .studio, expanded: false, badges: badges))
     }
 
+    func testPrimaryWorkspacesLeadTheSidebarAndKeyboardShortcuts() {
+        let primary: [AppRoute] = [.library, .run, .compare, .activity]
+        XCTAssertEqual(AppRoute.grouped.first?.routes, primary)
+        XCTAssertEqual(Array(ContentView.shortcutRoutes.prefix(primary.count)), primary)
+        XCTAssertEqual(Set(AppRoute.grouped.flatMap(\.routes)).count, AppRoute.allCases.count - 2)
+    }
 
     func testUnknownOrMissingSelectionOpensLibraryAndValidIDsWin() {
         XCTAssertEqual(AppRoute(rawID: nil), .library)

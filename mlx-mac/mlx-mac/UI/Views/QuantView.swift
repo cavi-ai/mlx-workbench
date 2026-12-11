@@ -180,7 +180,7 @@ struct QuantView: View {
     /// The model promoted from one specific run.
     struct PromotedWinner: Equatable {
         let runID: ComparisonRun.ID
-        let path: String
+        let slotID: UUID?
     }
 
     init(appHost: AppHost, onRouteSelection: @escaping (AppRoute) -> Void = { _ in }) {
@@ -1115,7 +1115,7 @@ struct QuantView: View {
             PromoteWinnerSheet(
                 appHost: appHost,
                 context: context,
-                onPromoted: { path in promotedWinner = PromotedWinner(runID: context.run.id, path: path) }
+                onPromoted: { slotID in promotedWinner = PromotedWinner(runID: context.run.id, slotID: slotID) }
             )
         }
     }
@@ -1136,11 +1136,16 @@ struct QuantView: View {
 
             if let promotedWinner, promotedWinner.runID == run.id {
                 HStack(spacing: WorkbenchSpacing.sm) {
-                    Label("Fastest model selected.", systemImage: "checkmark.circle.fill")
+                    Label(promotedWinner.slotID == nil ? "Preference saved." : "Serving role switched.",
+                          systemImage: "checkmark.circle.fill")
                         .font(WorkbenchTypography.secondary)
                         .foregroundStyle(WorkbenchColor.success)
-                    Button("Wire into clients…") { onRouteSelection(.clientSetup) }
-                        .controlSize(.small)
+                    if let slotID = promotedWinner.slotID {
+                        Button("Test in Serving…") {
+                            appHost.handoffs.send(ServingFocusRequest(rowID: "endpoint-\(slotID.uuidString)"), as: .openServing)
+                            onRouteSelection(.run)
+                        }.controlSize(.small)
+                    }
                     Button("Review reclaim…") { onRouteSelection(.reclaim) }
                         .controlSize(.small)
                 }

@@ -96,19 +96,14 @@ struct StrataSettingsSearchSheet: View {
 
 // MARK: - Promote winner
 
-/// One reviewed action that chains the comparison verdict into the rest of
-/// the lifecycle: mark the winner preferred for the run's use case and,
-/// optionally, keep it serving on the always-on endpoint. Client wiring and
-/// loser reclaim stay in their own tabs, so every mutating step keeps its
-/// own preview/confirm discipline.
 struct PromoteWinnerSheet: View {
     let appHost: AppHost
     let context: QuantView.PromoteContext
-    let onPromoted: (String) -> Void
+    let onPromoted: (UUID?) -> Void
     @ObservedObject private var endpoint: EndpointSupervisor
     @ObservedObject private var verification: VerificationCoordinator
 
-    init(appHost: AppHost, context: QuantView.PromoteContext, onPromoted: @escaping (String) -> Void) {
+    init(appHost: AppHost, context: QuantView.PromoteContext, onPromoted: @escaping (UUID?) -> Void) {
         self.appHost = appHost
         self.context = context
         self.onPromoted = onPromoted
@@ -117,7 +112,8 @@ struct PromoteWinnerSheet: View {
     }
 
     @Environment(\.dismiss) private var dismiss
-    @State private var enableEndpoint = true
+    @State private var slotID: UUID?
+    @State private var review: (plan: EndpointSupervisor.RolePromotionReview, engine: String)?
     @State private var allowUnverified = false
     @State private var isApplying = false
     @State private var errorText: String?
@@ -127,8 +123,13 @@ struct PromoteWinnerSheet: View {
         ComparePresentation.displayName(for: winnerPath, models: appHost.librarySnapshot?.models ?? [])
     }
     private var winnerVerified: Bool { appHost.isModelVerified(winnerPath) }
-    private var endpointAlreadyWinner: Bool {
-        endpoint.config.enabled && endpoint.config.modelPath == winnerPath
+    private var targets: [EndpointSlot] {
+        guard let model = try? appHost.promotionCandidate(run: context.run, winner: context.winner) else { return [] }
+        let slots = endpoint.fleet.slots
+        return slots.filter { slot in
+            slot.role?.isChat == true && slot.enabled
+                && !ServingRolesPresentation.replacements(for: slot, models: [model], slots: slots, query: "").isEmpty
+        }
     }
 
     var body: some View {
@@ -144,21 +145,45 @@ struct PromoteWinnerSheet: View {
                     .font(WorkbenchTypography.secondary)
             }
 
-            endpointSection
+            Picker("Serving role", selection: $slotID) {
+                Text("No endpoint change").tag(UUID?.none)
+                ForEach(targets) { slot in
+                    Text("\(slot.role?.title ?? "Endpoint") · :\(slot.port)").tag(Optional(slot.id))
+                }
+            }
+            .accessibilityIdentifier("comparison-promotion-role")
+            .disabled(isApplying)
+            if slotID != nil, !winnerVerified {
+                Toggle("Allow this unverified model", isOn: $allowUnverified).disabled(isApplying)
+            }
+            if let plan = review?.plan {
+                LabeledContent("Current model", value: ComparePresentation.displayName(for: plan.previous.modelPath,
+                    models: appHost.librarySnapshot?.models ?? []))
+                LabeledContent("Endpoint", value: "127.0.0.1:\(plan.previous.port)")
+                LabeledContent("Load mode", value: plan.effective.usesJIT ? "Load on request" : "Load at startup")
+                Text("Switching stops the current server. Clients keep the same port and API key; update requests that name the previous model.")
+                    .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+            }
 
             ErrorBanner(text: errorText)
 
             HStack {
-                Button("Cancel") { dismiss() }
+                Button("Cancel") { dismiss() }.disabled(isApplying)
                     .keyboardShortcut(.cancelAction)
                 Spacer()
-                Button(isApplying ? "Promoting…" : "Promote") { Task { await confirm() } }
+                Button(slotID == nil ? "Save preference" : review == nil ? "Review switch" : "Confirm switch") {
+                    Task { await apply() }
+                }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(isApplying)
+                    .disabled(isApplying || (slotID == nil && context.run.useCase == nil)
+                        || (slotID != nil && !winnerVerified && !allowUnverified))
             }
         }
         .padding(WorkbenchSpacing.pageInset)
         .frame(width: 460)
+        .interactiveDismissDisabled(isApplying)
+        .onChange(of: slotID) { review = nil; errorText = nil }
+        .onChange(of: allowUnverified) { review = nil; errorText = nil }
     }
 
     private var statsLine: String {
@@ -172,70 +197,39 @@ struct PromoteWinnerSheet: View {
         return parts.isEmpty ? "Fastest measured variant in this run." : parts.joined(separator: " · ")
     }
 
-    @ViewBuilder
-    private var endpointSection: some View {
-        if endpointAlreadyWinner {
-            Label("Already the always-on endpoint model (port \(endpoint.config.port)).",
-                  systemImage: "checkmark.circle")
-                .font(WorkbenchTypography.secondary)
-        } else {
-            Toggle(isOn: $enableEndpoint) {
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                    Text("Keep it always-on")
-                        .font(WorkbenchTypography.secondary)
-                    Text(endpointCaption)
-                        .font(WorkbenchTypography.secondary)
-                        .foregroundStyle(WorkbenchColor.muted)
-                }
-            }
-            .disabled(!winnerVerified && !allowUnverified)
-
-            if !winnerVerified {
-                Toggle("Enable anyway (unverified)", isOn: $allowUnverified)
-                    .font(WorkbenchTypography.secondary)
-                    .foregroundStyle(WorkbenchColor.muted)
-                Text("This model has not passed the verification canary suite.")
-                    .font(WorkbenchTypography.secondary)
-                    .foregroundStyle(WorkbenchColor.muted)
-            }
-        }
-    }
-
-    private var endpointCaption: String {
-        if endpoint.config.enabled {
-            return "Swap the supervised endpoint to this model; port \(endpoint.config.port) stays stable for clients."
-        }
-        return "Supervise this model on the stable loopback port \(endpoint.config.port), restarting it if it crashes."
-    }
-
-    private func confirm() async {
+    private func apply() async {
+        guard !isApplying else { return }
         isApplying = true
         defer { isApplying = false }
         errorText = nil
 
-        if let useCase = context.run.useCase {
-            do { try appHost.savePreferredModel(winnerPath, for: useCase) }
-            catch { errorText = AppHost.render(error); return }
-        }
-
-        if enableEndpoint, !endpointAlreadyWinner {
-            if endpoint.config.enabled {
-                await endpoint.swap(to: winnerPath, allowUnverified: allowUnverified)
+        do {
+            let engine = review?.engine ?? appHost.config.mlxAgentPath
+            func authorize() async throws {
+                try await appHost.checkPromotionFiles(run: context.run, winner: context.winner, enginePath: engine)
+            }
+            func savePreference() throws {
+                _ = try appHost.promotionCandidate(run: context.run, winner: context.winner)
+                if let useCase = context.run.useCase { try appHost.savePreferredModel(winnerPath, for: useCase) }
+            }
+            if let plan = review?.plan {
+                try await endpoint.confirmRolePromotion(plan, allowUnverified: allowUnverified,
+                                                        authorize: authorize, savePreference: savePreference)
             } else {
-                await endpoint.enable(
-                    modelPath: winnerPath,
-                    port: endpoint.config.port,
-                    allowUnverified: allowUnverified
-                )
+                try await authorize()
+                if let slotID {
+                    let plan = try await endpoint.previewRolePromotion(slotID: slotID, modelPath: winnerPath, allowUnverified: allowUnverified)
+                    review = (plan, engine)
+                    return
+                }
+                try savePreference()
             }
-            if let lastError = endpoint.lastError {
-                errorText = lastError
-                return
-            }
+            onPromoted(slotID)
+            dismiss()
+        } catch {
+            review = nil
+            errorText = AppHost.render(error)
         }
-
-        onPromoted(winnerPath)
-        dismiss()
     }
 }
 

@@ -536,6 +536,187 @@ final class EndpointSupervisor: ObservableObject {
         await reconcile(userRequestedSlotID: slot.enabled ? id : nil)
     }
 
+    struct RolePromotionReview: Sendable {
+        let previous: EndpointSlot
+        let previousEffective: EndpointSlot
+        let proposed: EndpointSlot
+        let effective: EndpointSlot
+        let previousServer: ServerInfo
+        let hash: String
+    }
+
+    func previewRolePromotion(slotID: UUID, modelPath: String, allowUnverified: Bool) async throws -> RolePromotionReview {
+        let reviewedFleet = fleet
+        guard let index = reviewedFleet.slots.firstIndex(where: { $0.id == slotID }) else {
+            throw WorkflowEvidenceError.invalid("The selected role no longer exists.")
+        }
+        let old = reviewedFleet.slots[index]
+        guard old.enabled, old.role?.isChat == true, !old.isTrainedAdapter, pendingStops[slotID] == nil,
+              !reviewedFleet.slots.contains(where: { HFRepoID.matches($0.modelPath, modelPath) }) else {
+            throw WorkflowEvidenceError.invalid("Choose a running chat role that can switch to this model.")
+        }
+        guard mayStopSlot?(old) != false else {
+            throw WorkflowEvidenceError.invalid("Finish work using the role's current model before switching it.")
+        }
+        guard passesGate(modelPath: modelPath, allowUnverified: allowUnverified, action: "promote") else {
+            throw WorkflowEvidenceError.invalid(lastError ?? "Verify the comparison winner before switching.")
+        }
+        let previous = effectiveSlot(old)
+        var proposal = old
+        proposal.modelPath = modelPath
+        proposal.loadOnRequest = previous.loadOnRequest
+        proposal.memoryPolicy = previous.memoryPolicy
+        proposal.overrides = [.loadOnRequest, .memoryPolicy]
+        proposal.acceleration = nil; proposal.accelerationPreviewHash = nil
+        proposal.servingProfile = nil; proposal.splashPresetName = nil; proposal.profilePreviewHash = nil
+        let effective = effectiveSlot(proposal)
+        var candidate = reviewedFleet
+        candidate.slots[index] = effective
+        try candidate.validated()
+        let hash = try await accelerationPreviewHash(effective)
+        let server = try await promotionServer(on: old.port)
+        try requirePromotionFleet(reviewedFleet)
+        guard !hash.isEmpty, effectiveSlot(old) == previous, effectiveSlot(proposal) == effective,
+              let server, server.matchesModel(of: old), server.supportsChatCompletions,
+              server.apiKeySHA256 == previous.apiKeySHA256, (server.jit == true) == previous.usesJIT,
+              server.processStartedAt?.isEmpty == false, (server.pid ?? 0) > 0, (server.activeRequests ?? 0) == 0 else {
+            throw WorkflowEvidenceError.invalid("The role's current process or launch settings changed. Refresh Serving and review again.")
+        }
+        return RolePromotionReview(previous: old, previousEffective: previous, proposed: proposal, effective: effective,
+                                   previousServer: server, hash: hash)
+    }
+
+    func confirmRolePromotion(_ review: RolePromotionReview, allowUnverified: Bool,
+                              authorize: () async throws -> Void, savePreference: () throws -> Void) async throws {
+        guard beginUserOperation() else { throw WorkflowEvidenceError.invalid(lastError ?? "Serving is busy.") }
+        defer { activeUserOperations -= 1; servingChanged?() }
+        let reviewedFleet = fleet
+        let old = review.previous
+        let current = try await previewRolePromotion(slotID: old.id, modelPath: review.proposed.modelPath,
+                                                     allowUnverified: allowUnverified)
+        guard current.previous == old, current.previousEffective == review.previousEffective,
+              current.proposed == review.proposed, current.effective == review.effective,
+              current.hash == review.hash, current.previousServer.sameProcess(as: review.previousServer) else {
+            throw WorkflowEvidenceError.invalid("The role changed after review. Refresh Serving and review again.")
+        }
+        let target = current.effective
+        let launch = try servingLifecycle(target)
+        let start: @Sendable (String, Int, String) async throws -> ComparisonServerReceipt?
+        if target.usesJIT {
+            guard let jitStart = launch.jitStartWithReceipt else { throw WorkflowEvidenceError.invalid("Receipt-backed serving is unavailable.") }
+            start = { try await jitStart($0, $1, $2, target.memoryPolicy) }
+        } else {
+            guard let startWithReceipt = launch.startWithReceipt else { throw WorkflowEvidenceError.invalid("Receipt-backed serving is unavailable.") }
+            start = startWithReceipt
+        }
+        try await authorize()
+        try requirePromotionFleet(reviewedFleet)
+        guard mayStopSlot?(old) != false, effectiveSlot(old) == review.previousEffective,
+              effectiveSlot(current.proposed) == target,
+              let saved = stampedCandidate(current.proposed, hash: current.hash) else {
+            throw WorkflowEvidenceError.invalid("The role's launch settings changed.")
+        }
+        try Task.checkCancellation()
+        var committed = false
+        var replacement: ComparisonServerReceipt?
+        do {
+            try await stopPromotionServer(current.previousServer)
+            guard try await promotionServer(on: old.port) == nil else {
+                throw WorkflowEvidenceError.invalid("The previous role server did not stop.")
+            }
+            setSlotState(.starting, for: old.id)
+            replacement = try await start(target.modelPath, target.port, current.hash)
+            try await authorize()
+            guard let live = try await promotionServer(on: target.port), live.matchesModel(of: target),
+                  live.supportsChatCompletions, replacement?.matches(live) == true,
+                  live.apiKeySHA256 == target.apiKeySHA256, (live.jit == true) == target.usesJIT,
+                  ServingProfile.matchesReceipt(live, previewHash: current.hash, startedAt: live.startedAt) else {
+                throw WorkflowEvidenceError.invalid("The replacement server did not confirm the reviewed launch.")
+            }
+            try Task.checkCancellation()
+            try requirePromotionFleet(reviewedFleet)
+            guard effectiveSlot(current.proposed) == target,
+                  passesGate(modelPath: target.modelPath, allowUnverified: allowUnverified, action: "promote"),
+                  commit(replacing: saved) else {
+                throw WorkflowEvidenceError.invalid(lastError ?? "The role's settings changed or could not be saved.")
+            }
+            committed = true
+            try savePreference()
+            setSlotState(.running(modelPath: target.modelPath, port: target.port), for: target.id)
+            setSlotResidency(live.residencySummary, for: target.id)
+            setSlotMemoryPolicy(live.memoryPolicy, for: target.id)
+            setSlotLoadBlockedReason(live.loadBlockedReason, for: target.id)
+            slotAttemptTimestamps[target.id] = []
+            setSlotRestartAttempts(0, for: target.id)
+            onUserServeStarted?(target.modelPath)
+            syncShim()
+        } catch {
+            let reason = AppHost.render(error)
+            let restored = !committed || commit(replacing: old)
+            let servingAgain = if restored {
+                await Task { await restorePromotionServer(current, replacement: replacement) }.value
+            } else { false }
+            let recovery: String
+            if servingAgain { recovery = "The previous role is serving again." }
+            else if !committed { recovery = "The switch was not saved. Check Serving for recovery." }
+            else if restored { recovery = "Previous settings were restored. Check Serving for recovery." }
+            else { recovery = "Previous settings could not be restored. Check Serving before retrying." }
+            let message = reason + " " + recovery
+            lastError = message
+            throw WorkflowEvidenceError.invalid(message)
+        }
+    }
+
+    private func requirePromotionFleet(_ expected: EndpointFleetConfig) throws {
+        let persisted = loadPersistedFleet()
+        guard fleet == expected, persisted.problem == nil, persisted.config == expected else {
+            throw WorkflowEvidenceError.invalid("Saved endpoint settings changed or are unavailable. Refresh Serving and review again.")
+        }
+    }
+
+    private func stopPromotionServer(_ server: ServerInfo) async throws {
+        let stop = server.jit == true && server.runtime == "splash" ? lifecycle.stopObservedIfIdle : lifecycle.stopObserved
+        guard let stop else { throw WorkflowEvidenceError.invalid("Identity-checked stop is unavailable.") }
+        try await stop(server)
+    }
+
+    private func restorePromotionServer(_ review: RolePromotionReview, replacement: ComparisonServerReceipt?) async -> Bool {
+        let old = review.previous
+        do {
+            try requirePromotionFleet(fleet)
+            if let live = try await promotionServer(on: old.port), let replacement, replacement.matches(live),
+               ServingProfile.matchesReceipt(live, previewHash: replacement.previewHash, startedAt: replacement.startedAt),
+               (live.activeRequests ?? 0) == 0, mayStopSlot?(review.effective) != false {
+                try await stopPromotionServer(live)
+            }
+            try requirePromotionFleet(fleet)
+            slotAttemptTimestamps[old.id] = []
+            await reconcile(userRequestedSlotID: old.id)
+            guard let live = try await promotionServer(on: old.port) else { return false }
+            return live.matchesModel(of: old) && live.apiKeySHA256 == review.previousEffective.apiKeySHA256
+                && (live.jit == true) == review.previousEffective.usesJIT
+        } catch {
+            return false
+        }
+    }
+
+    private func promotionServer(on port: Int) async throws -> ServerInfo? {
+        let snapshot: ServingEngineSnapshot
+        if let reconcileStatus { snapshot = try await reconcileStatus(true) }
+        else { snapshot = ServingEngineSnapshot(servers: try await statusProvider()) }
+        let candidates = snapshot.servers.filter { $0.port == port && $0.state != "stopped" }
+        if let root = managedReceiptsDirectory {
+            guard snapshot.supportsDiscovery, snapshot.problem(reading: root) == nil,
+                  candidates.allSatisfy({ $0.receiptsDirectory == root }) else {
+                throw WorkflowEvidenceError.invalid("The role's receipt location is unavailable or the port belongs to another service.")
+            }
+        }
+        guard candidates.count <= 1, candidates.allSatisfy({ $0.state == "running" }) else {
+            throw WorkflowEvidenceError.invalid("The process on :\(port) could not be identified.")
+        }
+        return candidates.first
+    }
+
     /// Remove a slot entirely, stopping its server first when it is ours.
     func removeSlot(id: UUID) async {
         guard beginUserOperation() else { return }

@@ -1084,6 +1084,12 @@ struct ComparisonServerReceipt: Codable, Equatable, Sendable {
     let startedAt: String
     let processStartedAt: String?
 
+    func matches(_ server: ServerInfo) -> Bool {
+        isValid && server.pid == pid && server.port == port && server.modelIdentity == modelIdentity
+            && server.startedAt == startedAt && server.processStartedAt?.isEmpty == false
+            && (processStartedAt == nil || server.processStartedAt == processStartedAt)
+    }
+
     var isValid: Bool {
         (1...65535).contains(port) && pid > 0 && pid <= Int(Int32.max)
             && !modelIdentity.isEmpty && !previewHash.isEmpty && !startedAt.isEmpty
