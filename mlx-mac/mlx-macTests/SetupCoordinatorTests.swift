@@ -165,3 +165,34 @@ extension SetupCoordinatorTests {
         XCTAssertEqual(c.roots, .idle)
     }
 }
+
+extension SetupCoordinatorTests {
+    func testNextStepUsesOnlyCommittedEligibleModelsAndExactActiveEndpoint() {
+        let path = "/Models/chat"
+        let item = ModelItem(path: path, name: "Chat", bytes: 10, modifiedAt: nil, shard: nil, modelKey: "chat",
+            architecture: nil, quantization: nil, parameters: nil, structure: nil, signature: "test",
+            companion: nil, readable: true, status: "ready", outputs: [], tensorCount: nil, error: nil,
+            task: ModelTask(type: .textLLM, useCases: [], source: "test", confidence: "test"))
+        let model = LibraryModel(item: item, readiness: .ready, capabilities: nil)
+        let runtime = LibraryModel(item: item, readiness: .needsRuntime, capabilities: nil)
+        let endpoint = ServerInfo(path: path, runtime: "mlx_lm", port: 8085, pid: 45, state: "running",
+            startedAt: "2026-11-10T12:00:00Z", receipt: "/state/.mlx-agent-receipts/serve/8085.json",
+            receiptsDirectory: "/state", processStartedAt: "Tue Nov 10 07:00:00 2026")
+        let slot = EndpointSlot(enabled: true, port: 8085, modelPath: path)
+        func select(_ models: [LibraryModel]?, _ servers: [ServerInfo] = [], scanning: Bool = false,
+                    failed: Bool = false, partial: Bool = false) -> SetupNextStep {
+            SetupNextStep.select(scanning: scanning, failed: failed, partial: partial, models: models,
+                                 slots: [slot], servers: servers) { _ in .unverified }
+        }
+        XCTAssertEqual(select([model], [endpoint]).server, endpoint)
+        XCTAssertEqual(select([model], [endpoint]).action, .use)
+        XCTAssertEqual(select([model], [endpoint, endpoint]).action, .check)
+        XCTAssertEqual(select([model]).action, .check)
+        XCTAssertEqual(select([runtime], [endpoint]).action, .repair)
+        XCTAssertEqual(select([]).action, .sources)
+        XCTAssertEqual(select(nil).action, .pending)
+        XCTAssertEqual(select([model], [endpoint], scanning: true).action, .pending)
+        XCTAssertEqual(select([model], [endpoint], failed: true).action, .retry)
+        XCTAssertEqual(select([model], [endpoint], partial: true).action, .partial)
+    }
+}

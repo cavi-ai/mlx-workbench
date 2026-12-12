@@ -14,6 +14,7 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 ### Changed
 
+- Setup suggests one next step after scanning. Client setup distinguishes a saved configuration, endpoint reply and tool check from a task completed in the client.
 - Compare looks up results by lane and prompt, checks media files in the background and rechecks saved evidence before importing.
 - Setup confirms saved folders before continuing. Serving distinguishes discovered servers from saved endpoints, and Library identifies unchecked models.
 - Workbench asks MLX Agent to create serving keys. First setup also accepts an existing private key file verified by the CLI. Saved keys continue to work.

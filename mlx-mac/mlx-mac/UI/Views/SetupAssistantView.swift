@@ -207,7 +207,7 @@ struct SetupAssistantView: View {
             if coordinator.isLast {
                 Button(readiness.finishTitle) {
                     coordinator.finish()
-                    if readiness.isReady { appHost.requestRescan() }
+                    if readiness.isReady { appHost.scanAfterSetup() }
                 }
                 .buttonStyle(.workbenchPrimary)
             } else {

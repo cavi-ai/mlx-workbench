@@ -56,6 +56,9 @@ struct ContentView: View {
         }
         .frame(minWidth: WorkbenchSize.windowMinimumWidth, minHeight: WorkbenchSize.windowMinimumHeight)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { updateViewport(to: $0) }
+        .onChange(of: appHost.setupScanVersion) { _, version in
+            if version != nil { selectedRouteID = AppRoute.library.rawValue }
+        }
         .onChange(of: selectedRouteID) { _, _ in
 #if DEBUG
             VisibleTiming.published("route", target: selectedRoute.rawValue)
