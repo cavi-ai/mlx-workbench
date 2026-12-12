@@ -206,6 +206,46 @@ actor WorkbenchAPI {
         return result
     }
 
+    /// Ask the selected engine for a new key or inspect a file explicitly chosen in the wizard.
+    /// The CLI returns only the file path and digest. Only our own temporary file is disposable.
+    func servingKey(from source: URL? = nil) async throws -> String {
+        if let source {
+            guard source.isFileURL else { throw WorkflowEvidenceError.invalid("Choose a local serving key file.") }
+            return try await verifiedServingKey(source, action: "inspect")
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        guard mkdir(directory.path, 0o700) == 0 else {
+            throw WorkflowEvidenceError.invalid("Could not prepare a private directory for the serving key.")
+        }
+        // A cancelled CLI may have left a staging file beside the final key.
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("serving.key")
+        return try await verifiedServingKey(file, action: "create")
+    }
+
+    private func verifiedServingKey(_ file: URL, action: String) async throws -> String {
+        let reply = try await readCurrent(["serve", "key", action, "--api-key-file", file.path],
+                                          timeout: 15, cancellable: true, useWorker: false)
+        try Task.checkCancellation()
+        let invalid = WorkflowEvidenceError.invalid("Could not verify the private key file returned by MLX Agent.")
+        guard reply["api_key_file"] as? String == file.path, let digest = reply["api_key_sha256"] as? String else {
+            throw invalid
+        }
+        // Reopen without following links, then check the exact bytes being handed to Keychain.
+        let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw invalid }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(),
+              info.st_mode & 0o077 == 0, (32...512).contains(info.st_size),
+              let data = try handle.read(upToCount: 513), data.count == info.st_size,
+              let raw = String(data: data, encoding: .ascii) else { throw invalid }
+        let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard EndpointCredentialStore.digest(token) == digest else { throw invalid }
+        return token
+    }
+
     // MARK: - Durable inference tasks
 
     func agentMemoryBudget() async throws -> AgentMemoryBudget? {

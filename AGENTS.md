@@ -1,7 +1,8 @@
-This repository is `mlx-workbench`, a native SwiftUI application for
-`mlx-agent` model lifecycle tasks on Apple Silicon. It shells out to the
-vendored `mlx-agent` binary and renders results. The application has no web
-server.
+MLX Workbench is the native SwiftUI frontend for MLX Agent on Apple Silicon.
+MLX Agent is the backend. Its CLI owns model execution, serving, routing and
+serving key generation and validation. Workbench presents state, collects
+user choices and sends commands through `WorkbenchAPI`. Keep the CLI usable
+independently. The application has no web server.
 
 ## Current truth docs
 
@@ -18,10 +19,9 @@ server.
 
 ## Repository map
 
-- `vendor/mlx-agent`: git submodule, the execution engine. It follows
-  mlx-agent `main`: a merge there dispatches `server-merged`,
-  `pin-engine.yml` opens the `bot/pin-engine-*` pull request, and `pr.yml`
-  merges it once both gates pass.
+- `vendor/mlx-agent` pins the engine. A push to MLX Agent `main` dispatches
+  `pin-engine.yml`, which updates the submodule on Workbench `main` directly.
+  Check the pinned CLI when changing a command, its output or the operator guide.
 - `scripts/mlx-workbench` → `mlx_workbench/__main__.py`: opens the built app
   (`--app`, `$MLX_WORKBENCH_APP`, or the Release build under `.run/swift-build`).
 - `mlx_workbench/`: Python configuration and compatibility utilities used by
@@ -106,13 +106,19 @@ Behavior detail for each area is in the operator guide; this lists owners.
   via `mlx-agent fleet render/apply`, `LaunchAgentManager` (RunAtLoad only).
   `DuplicationPolicyCoordinator` (`Services/DuplicationPolicy.swift`) edits the duplicate-serving allowlist from Settings
   through `mlx-agent serve duplication-policy`: read, preview, second read, confirm.
-  Endpoint API keys use `EndpointCredentialStore` (Keychain), with reviewed authentication changes owned by `EndpointSupervisor`.
+  For endpoint, router and trained adapter keys, use `WorkbenchAPI.servingKey`.
+  It calls `mlx-agent serve key create` or `inspect` and verifies the returned digest.
+  Never hardcode a key or fall back to a Swift generator. If the CLI lacks the
+  command, surface the failure and keep the current configuration.
+  `EndpointSupervisor` reviews changes. `EndpointCredentialStore` keeps confirmed
+  credentials in Keychain. Keep raw keys out of argv, logs, fleet settings and exports.
   `ServingMemory` keeps reported model allocations and observed process RSS as separate measurements for Monitor.
   `TailnetSharingCoordinator` (`Services/TailnetSharing.swift`) owns the one Tailscale share through
   `mlx-agent serve tailnet`: preview, hash-confirmed start as an app-owned child with `--watch-parent`, status and stop.
   `TailnetSharingWizard` presents it; Serving, Monitor and the menu bar read its shared address.
   `FrontDoorCoordinator` (`Services/FrontDoor.swift`) owns one `mlx-agent serve front-door` child (`--watch-parent`) on the
-  fleet's `frontDoor` port and shared key; `EndpointSupervisor` creates that key once and offers it in the authentication review.
+  fleet's `frontDoor` port. It passes the verified shared key digest. Selecting a file
+  copies the key once and leaves the source untouched. Rotation requires a separate review.
   `WorkbenchAPIRowView` on Serving presents start, stop, copy and setup; `FrontDoorEditor` in Settings holds the port; `ClientSetupSession` offers it to OpenCode as one address for every routed model.
   `QuickConnectSnippets` builds the copyable curl and Python calls shown by `QuickConnectStrip`; protected routes reference `MLX_AGENT_API_KEY`.
 - Use: `UseWorkspaceCoordinator`, `UseSessionStore` (`RecordArchive` on a serial I/O queue),

@@ -79,7 +79,10 @@ final class EndpointSupervisor: ObservableObject {
     var profileResolver: ((UUID) -> ServingProfile?)?
     /// Occupancy gate for stopping a slot's model; nil allows it.
     var mayStopSlot: ((EndpointSlot) -> Bool)?
-    var generateAPIKey: () throws -> String = EndpointCredentialStore.generate
+    /// A nil source requests a new key. A selected file must pass the engine's inspection.
+    var requestAPIKey: (URL?) async throws -> String = { _ in
+        throw WorkflowEvidenceError.invalid("MLX Agent is unavailable for serving keys.")
+    }
     var saveAPIKey: (String) throws -> Void = EndpointCredentialStore.save
     var removeAPIKey: (String) throws -> Void = EndpointCredentialStore.remove
     var readAPIKey: (String) throws -> String = EndpointCredentialStore.token(for:)
@@ -309,7 +312,7 @@ final class EndpointSupervisor: ObservableObject {
         do {
             var draft: (digest: String, created: String?)?
             if requireAPIKey {
-                let key = try draftWorkbenchKey()
+                let key = try await draftWorkbenchKey()
                 draft = key
                 candidate = authenticationCandidate(candidate, digest: key.digest)
             }
@@ -376,7 +379,7 @@ final class EndpointSupervisor: ObservableObject {
                     }
                     draft = (review.keySHA256 ?? "", review.workbenchToken)
                 } else {
-                    draft = try draftWorkbenchKey()
+                    draft = try await draftWorkbenchKey()
                 }
                 candidate.apiKeySHA256 = draft?.digest
             }
@@ -405,7 +408,7 @@ final class EndpointSupervisor: ObservableObject {
         var candidate = EndpointSlot(enabled: true, port: port, modelPath: binding.basePath, loadOnRequest: usesJIT,
                                      memoryPolicy: usesJIT ? (memoryPolicy ?? .automatic) : nil)
         candidate.trainingReceipt = binding.receiptPath
-        let draft = requireAPIKey ? try draftWorkbenchKey() : nil
+        let draft = requireAPIKey ? try await draftWorkbenchKey() : nil
         candidate.apiKeySHA256 = draft?.digest
         let reviewed = try await reviewTrainedAdapter(candidate)
         guard reviewed.binding == binding else { throw WorkflowEvidenceError.invalid("The training receipt no longer matches this endpoint. Review it again.") }
@@ -1597,31 +1600,40 @@ final class EndpointSupervisor: ObservableObject {
                 try candidate.validated()
                 guard commit(candidate) else { return false }
             } else {
-                try ensureWorkbenchKey(port: port)
+                try await saveWorkbenchKey(port: port, source: nil)
             }
         } catch { lastError = AppHost.render(error); return false }
         return true
     }
 
-    /// The Workbench key digest: the Workbench API's shared key, created once with its default port.
-    @discardableResult
-    func ensureWorkbenchKey(port: Int = ServingRole.workbenchAPIDefaultPort) throws -> String {
-        let draft = try draftWorkbenchKey()
-        guard let created = draft.created else { return draft.digest }
+    /// First setup never replaces a shared key. Rotation has its own review.
+    func ensureWorkbenchKey(from source: URL? = nil) async throws {
+        guard beginUserOperation() else { throw WorkflowEvidenceError.invalid("Wait for the endpoint operation to finish.") }
+        defer { activeUserOperations -= 1 }
+        try await saveWorkbenchKey(port: ServingRole.workbenchAPIDefaultPort, source: source)
+    }
+
+    private func saveWorkbenchKey(port: Int, source: URL?) async throws {
+        let draft = try await draftWorkbenchKey(from: source)
+        guard let created = draft.created else { return }
         var next = fleet
         next.frontDoor = FrontDoorSettings(port: port, apiKeySHA256: draft.digest)
         try next.validated()
         guard try commit(next, savingKey: created) else {
             throw WorkflowEvidenceError.invalid(lastError ?? "The Workbench key could not be saved.")
         }
-        return draft.digest
     }
 
-    /// The Workbench key for a change under review. Nothing is saved: `created` is a new in-memory key
-    /// when none exists yet, and is saved with the change that confirms it.
-    private func draftWorkbenchKey() throws -> (digest: String, created: String?) {
-        if let existing = fleet.frontDoor { return (existing.apiKeySHA256, nil) }
-        let token = try generateAPIKey()
+    /// Keep a new key in memory until the change that requested it is confirmed.
+    private func draftWorkbenchKey(from source: URL? = nil) async throws -> (digest: String, created: String?) {
+        if let existing = fleet.frontDoor {
+            guard source == nil else { throw WorkflowEvidenceError.invalid("A Workbench key is already configured.") }
+            return (existing.apiKeySHA256, nil)
+        }
+        let before = fleet
+        let token = try await requestAPIKey(source)
+        try Task.checkCancellation()
+        guard fleet == before else { throw WorkflowEvidenceError.invalid("Endpoint settings changed. Review the key again.") }
         return (EndpointCredentialStore.digest(token), token)
     }
 
@@ -1872,8 +1884,10 @@ final class EndpointSupervisor: ObservableObject {
         guard beginUserOperation() else { throw WorkflowEvidenceError.invalid("Wait for the endpoint operation to finish.") }
         defer { activeUserOperations -= 1 }
         guard let door = fleet.frontDoor else { throw WorkflowEvidenceError.invalid("No Workbench key exists yet.") }
-        let token = try generateAPIKey()
+        let token = try await requestAPIKey(nil)
+        try Task.checkCancellation()
         let digest = EndpointCredentialStore.digest(token)
+        guard digest != door.apiKeySHA256 else { throw WorkflowEvidenceError.invalid("MLX Agent returned the existing key.") }
         var entries: [WorkbenchKeyResetReview.Endpoint] = []
         for slot in protectedSlots {
             var candidate = slot
