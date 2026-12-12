@@ -6,6 +6,27 @@ import XCTest
 @testable import mlx_workbench
 
 final class LibraryViewTests: XCTestCase {
+    func testProjectionWorkerDropsCancelledQueriesAndReindexesSameSizeScans() async {
+        let worker = LibraryProjectionWorker()
+        let original = makeSnapshot()
+        let updated = makeMultiVariantSnapshot()
+        let query = LibraryProjectionWorker.ProjectionKey(snapshotVersion: 1, search: "assistant",
+            readiness: nil, quantization: "Q8_0", sidebarFilter: .all, groupMode: .list,
+            sortOrder: [], contextTokens: 512)
+        let first = await worker.projection(for: query, snapshot: original)
+        XCTAssertEqual(first?.visiblePaths, [])
+        let next = LibraryProjectionWorker.ProjectionKey(snapshotVersion: 2, search: query.search,
+            readiness: nil, quantization: query.quantization, sidebarFilter: .all, groupMode: .list,
+            sortOrder: [], contextTokens: 512)
+        let cancelled = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await worker.projection(for: next, snapshot: updated)
+        }.value
+        XCTAssertNil(cancelled)
+        let refreshed = await worker.projection(for: next, snapshot: updated)
+        XCTAssertEqual(refreshed?.visiblePaths, ["/models/assistant-runtime.gguf"])
+    }
+
     func testSearchAndSelectionInFiveThousandModels() {
         let models = (0..<5_000).map { index in
             let name = "sample-\(index)"
