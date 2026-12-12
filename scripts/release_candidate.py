@@ -1,7 +1,7 @@
 """Validate a signed disk image through the installed-build update path."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -40,15 +40,14 @@ def capture(command, *, cwd, env, log_path, timeout):
             try:
                 return process.wait(timeout=timeout)
             except BaseException:
-                try:
+                with suppress(ProcessLookupError):
                     os.killpg(process.pid, signal.SIGTERM)
-                    try:
-                        process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(process.pid, signal.SIGKILL)
-                        process.wait(timeout=5)
-                except ProcessLookupError:
-                    pass
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=5)
+                # The group can still contain test processes after its leader exits.
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=5)
                 raise
 
 
