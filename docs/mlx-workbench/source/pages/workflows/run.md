@@ -22,6 +22,8 @@ They reuse the existing music API, worker and memory policy.
 
 1. Select a ready model in Library, then open **Serving**, or use **+** in the endpoint list. Choose the model in the setup form. Supported standalone model types can serve without a conversion record; speculative drafters remain paired with their target.
 2. **Save as endpoint** keeps a stable loopback port. Review the port, authentication, residency and inference settings, then confirm. **Start now** offers a temporary server with a runtime preview before confirmation.
+
+**Start now** can serve a local MLX-LM folder without a Hugging Face cache.
 3. Select an endpoint to work in one scrolling form. A bar pinned above the form keeps the endpoint in view while you scroll: its state and model, the base URL with a copy button, the port with **Change…**, a lock that turns Workbench key protection on or off, and **Start server…** or **Stop server**. The sections are **Status** (model, role, state, model ID), **Load** (runtime, system headroom, load on request, residency, memory check and reserve, execution wait, Splash preset, with **Review memory policy…**, **Model router…** and the login item in one row), **Inference** and **Experimental** (chat roles only), **Server** (API key, Tailscale share, app setup) and **Tasks** (typed roles only). Hover a control for a plain-English explanation and its valid range. **Preview settings** and **Discard changes** are available only while an inference setting differs from what the endpoint serves with.
 
 To replace the model on a saved endpoint, select it in **Serving** and choose
