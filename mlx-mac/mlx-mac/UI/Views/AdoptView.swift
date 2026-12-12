@@ -399,7 +399,7 @@ struct AdoptRecommendationView: View {
                 if canRun {
                     Button("Run…") { onRun(model) }
                         .buttonStyle(.bordered)
-                        .help("Prepare this model on the Run tab")
+                        .help("Prepare this model in Serving")
                 }
             }
         case .addFromHuggingFace(let enabled, let help):

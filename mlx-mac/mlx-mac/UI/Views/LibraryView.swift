@@ -1264,7 +1264,7 @@ struct LibraryView: View {
         } else if let family = projection.family(for: selection) {
             ContentUnavailableView(family.name, systemImage: "square.stack.3d.up", description: Text("\(family.detail) · \(LibraryTablePresentation.byteCount(family.bytes)). Select a variant to inspect it."))
         } else {
-            ContentUnavailableView("No model selected", systemImage: "square.and.pencil", description: Text("Choose a row to inspect its evidence and route it to Convert, Compare, or Run."))
+            ContentUnavailableView("No model selected", systemImage: "square.and.pencil", description: Text("Choose a row to inspect its evidence and open it in Convert, Compare, or Serving."))
         }
     }
 
