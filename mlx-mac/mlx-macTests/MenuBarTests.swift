@@ -34,10 +34,10 @@ final class MenuBarTests: XCTestCase {
         let endpoint = slot("/models/qwen", port: 8766)
         let running = ServerInfo(repo: endpoint.modelPath, runtime: "mlx", port: endpoint.port, pid: 1, state: "running", logPath: nil, startedAt: nil, receipt: "r")
         let state = EndpointState.running(modelPath: endpoint.modelPath, port: endpoint.port)
-        XCTAssertEqual(ServedModelsSelection.connection(slot: endpoint, state: state, servers: [running])?.modelName, endpoint.modelPath)
-        XCTAssertNil(ServedModelsSelection.connection(slot: endpoint, state: .disabled, servers: [running]))
-        XCTAssertNil(ServedModelsSelection.connection(slot: endpoint, state: .modelMismatch(servedModel: "other", port: endpoint.port), servers: [running]))
-        XCTAssertNil(ServedModelsSelection.connection(slot: endpoint, state: state, servers: []))
+        XCTAssertEqual(ServedModelsSelection.connection(slot: endpoint, state: state, server: running)?.modelName, endpoint.modelPath)
+        XCTAssertNil(ServedModelsSelection.connection(slot: endpoint, state: .disabled, server: running))
+        XCTAssertNil(ServedModelsSelection.connection(slot: endpoint, state: .modelMismatch(servedModel: "other", port: endpoint.port), server: running))
+        XCTAssertNil(ServedModelsSelection.connection(slot: endpoint, state: state, server: nil))
         XCTAssertEqual(MenuBarPresentation.availability(endpoint, state: .starting, residency: nil), "Starting…")
     }
 
@@ -92,10 +92,10 @@ final class MenuBarTests: XCTestCase {
         let slot = EndpointSlot(enabled: true, port: 8766, modelPath: "/models/Qwen3-8B-4bit")
         let owned = engineServer(slot.modelPath, port: slot.port, pid: 10, managed: true, residency: "loaded")
         let thirdParty = engineServer("/models/ollama-model", port: 11434, pid: 30, managed: false, residency: "unloaded")
-        let bare = ServerInfo(path: "/models/bare", port: 9001, pid: 40, state: "running")
-        let snapshot = ServingInventorySnapshot.make(engine: [owned, thirdParty], hosts: [], managedReceipts: managedReceipts,
+        let bare = engineServer("/models/bare", port: 9001, pid: 40, managed: true, residency: "loaded")
+        let snapshot = ServingInventorySnapshot.make(engine: [owned, thirdParty, bare], hosts: [], managedReceipts: managedReceipts,
                                                       capturedAt: Date(timeIntervalSince1970: 1_000))
-        let rows = ServingRows.build(slots: [slot], servers: [owned, bare], snapshot: snapshot)
+        let rows = ServingRows.build(slots: [slot], snapshot: snapshot)
         XCTAssertEqual(rows.map { MenuBarPresentation.rowName($0) }, ["Qwen3-8B-4bit", "bare", "ollama-model"])
         XCTAssertEqual(MenuBarPresentation.rowStatus(rows[2], states: [:]), "MLX Agent · :11434 · Ready on request")
     }

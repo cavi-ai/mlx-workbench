@@ -59,16 +59,14 @@ enum WorkbenchPython {
         return root
     }
 
-    /// The build checkout, else the checkout holding the configured agent
-    /// path (`<root>/vendor/mlx-agent`).
+    /// Prefer the checkout holding the configured agent.
     static func repoRoot(
         agentPath: String? = nil,
         buildRoot: URL? = WorkbenchPython.buildCheckoutRoot(),
         fileManager: FileManager = .default
     ) -> URL? {
-        if let buildRoot { return buildRoot }
         let configured = agentPath ?? ConfigModule().load().mlxAgentPath
-        return checkoutRoot(containingAgent: configured, fileManager: fileManager)
+        return checkoutRoot(containingAgent: configured, fileManager: fileManager) ?? buildRoot
     }
 
     /// `<root>/vendor/mlx-agent` → `<root>` when `<root>` is a workbench checkout.

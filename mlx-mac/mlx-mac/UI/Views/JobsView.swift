@@ -350,7 +350,7 @@ struct JobsView: View {
             }
             if split.running.isEmpty && split.earlier.isEmpty {
                 if modelWorkflow.serversError == nil {
-                    designedState(symbol: "server.rack", text: "No server records yet; serving a model from Run adds one.")
+                    designedState(symbol: "server.rack", text: "No server records yet. Start a model from Serving.")
                 }
             } else {
                 if split.running.isEmpty {

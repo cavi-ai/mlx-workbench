@@ -233,6 +233,7 @@ struct HomeView: View {
     @Environment(\.openWindow) private var openWindow
     @State private var contentWidth = WorkbenchSize.assumedContentWidth
     @State private var diskFreeFraction: Double?
+    @State private var recommendationRows: [OverviewRecommendationRow] = []
 
     init(appHost: AppHost, onRouteSelection: @escaping (AppRoute) -> Void = { _ in }) {
         self.appHost = appHost
@@ -320,6 +321,7 @@ struct HomeView: View {
             let fraction = await Task.detached(priority: .utility) { DiskProbe.freeFraction() }.value
             if !Task.isCancelled { diskFreeFraction = fraction }
         }
+        .task(id: appHost.recommendationsKey) { await refreshRecommendations() }
         .onAppear { appHost.analyzeReclaim() }
         .sheet(isPresented: $modelUpdates.isPresented) {
             ModelUpdateReviewSheet(coordinator: modelUpdates) { repo in
@@ -446,18 +448,20 @@ struct HomeView: View {
         )
     }
 
-    private var recommendationRows: [OverviewRecommendationRow] {
-        guard appHost.librarySnapshot != nil else { return [] }
-        return UseCase.allCases.compactMap { useCase in
-            guard let recommendation = appHost.recommendations(for: useCase).first,
-                  let model = appHost.model(for: recommendation) else { return nil }
-            return OverviewRecommendationRow(
+    private func refreshRecommendations() async {
+        var rows: [OverviewRecommendationRow] = []
+        for useCase in UseCase.allCases {
+            guard !Task.isCancelled else { return }
+            guard let recommendation = await appHost.recommendations(for: useCase).first,
+                  let model = appHost.model(for: recommendation) else { continue }
+            rows.append(OverviewRecommendationRow(
                 useCase: useCase.title,
                 modelName: model.displayName,
                 confidence: recommendation.confidence.title,
                 reason: recommendation.reasons.first?.message ?? "Ranked from the current local snapshot."
-            )
+            ))
         }
+        if !Task.isCancelled { recommendationRows = rows }
     }
 
     private func openStripDestination(_ index: Int) {

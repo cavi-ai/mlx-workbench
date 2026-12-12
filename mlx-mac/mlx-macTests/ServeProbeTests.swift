@@ -61,11 +61,34 @@ final class ServeProbeTests: XCTestCase {
         let stopped = ServerInfo(repo: "old", runtime: "mlx_lm", port: 8767, pid: 2, state: "stopped")
         let rows = [service("loaded", residency: .loaded), service("catalog", residency: .unloaded), service("unknown", residency: .unknown), service("gateway", residency: .unloaded, server: gateway), service("old", residency: .unknown, server: stopped), service("__inventory__", residency: .unknown), service("stale", residency: .loaded, stale: true)]
         XCTAssertEqual(ServingWorkspacePresentation.rows(rows, includeAvailable: false).map(\.id), ["service-loaded", "service-gateway"])
-        XCTAssertEqual(ServingWorkspacePresentation.rows(rows, includeAvailable: true).count, 4)
+        XCTAssertEqual(ServingWorkspacePresentation.rows(rows, includeAvailable: true).count, 5)
         XCTAssertTrue(ServingWorkspacePresentation.isRunning(rows[3]))
         XCTAssertFalse(ServingWorkspacePresentation.isRunning(rows[2]))
         XCTAssertFalse(ServingWorkspacePresentation.isRunning(rows[4]))
         XCTAssertFalse(ServingWorkspacePresentation.isRunning(rows[6]))
+    }
+
+    func testNormalProbeCleanupUsesStartReceiptEvenWithoutAHistoryCallback() async throws {
+        let recorded = ComparisonServerReceipt(port: 9090, pid: 123, modelIdentity: "/Models/text",
+                                               previewHash: "reviewed", startedAt: "receipt-time", processStartedAt: "process-time")
+        let lifecycle = ServeLifecycle(
+            preview: { _, _ in recorded.previewHash },
+            start: { _, _, _ in XCTFail("Expected receipt-aware start") },
+            stop: { _ in XCTFail("Port-only stop could stop a different server") },
+            startWithReceipt: { _, _, _ in recorded },
+            stopWithReceipt: { receipt in
+                XCTAssertEqual(receipt, recorded)
+                throw WorkflowEvidenceError.invalid("The process on this port changed.")
+            })
+        let probe = ServeProbe(lifecycle: lifecycle, prober: StubProber(ready: true) { _ in throw URLError(.badServerResponse) },
+                               pickPort: { 9090 })
+        do {
+            _ = try await probe.run(modelPath: recorded.modelIdentity, prompts: [])
+            XCTFail("The replacement must leave cleanup unconfirmed")
+        } catch ServeProbeError.stopFailed(_, let port, let partial) {
+            XCTAssertEqual(port, recorded.port)
+            XCTAssertEqual(partial?.ownedServer, recorded)
+        }
     }
 
     func testTelemetryKeepsUnknownSeparateFromZeroAndRejectsInvalidScope() throws {

@@ -52,9 +52,14 @@ struct ModelDefaultsRecord: Codable, Equatable, Sendable {
 final class ModelDefaultsStore: @unchecked Sendable {
     private let store: JSONStore<ModelDefaultsRecord>
     private let queue = DispatchQueue(label: "mlx-workbench.model-defaults")
+    var url: URL { store.url }
 
     init(store: JSONStore<ModelDefaultsRecord> = JSONStore(fileURL: WorkbenchStatePaths.modelDefaults())) {
         self.store = store
+    }
+
+    func records() async -> [ModelDefaultsRecord]? {
+        await WorkbenchIO.perform(on: queue) { [store] in try? store.load() }
     }
 
     func defaults(for modelPath: String) -> ModelServingDefaults? {

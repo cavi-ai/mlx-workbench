@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 // MARK: - LaunchAgentManager
@@ -12,11 +13,30 @@ import Foundation
 // The plist is generated, shown to the user, and only installed after
 // confirmation — the same preview/confirm grammar as everything else.
 
-struct LoginItemPlan: Sendable {
+struct LoginDefaultsRevision: Codable, Equatable, Sendable {
+    let path: String
+    let sha256: String?
+
+    init(_ url: URL) throws {
+        path = url.path
+        do {
+            let data = try Data(contentsOf: url)
+            sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            sha256 = nil
+        }
+    }
+}
+
+struct LoginItemPlan: Equatable, Sendable {
     let slot: EndpointSlot
+    var resolvedSlot: EndpointSlot? = nil
     let fleetURL: URL
     let agentPath: String
     let arguments: [String]
+    var defaultsRevision: LoginDefaultsRevision? = nil
+
+    var effectiveSlot: EndpointSlot { resolvedSlot ?? slot }
 }
 
 enum LaunchAgentError: LocalizedError {
@@ -95,7 +115,13 @@ struct LaunchAgentManager: Sendable {
     func plistPreview(plan: LoginItemPlan) throws -> String {
         let script = URL(fileURLWithPath: plan.agentPath)
             .appendingPathComponent("scripts/mlx-agent").path
-        let expected = String(decoding: try JSONEncoder().encode(plan.slot), as: UTF8.self)
+        let encoder = JSONEncoder()
+        var saved = try JSONSerialization.jsonObject(with: encoder.encode(plan.slot)) as? [String: Any] ?? [:]
+        if let overrides = saved["overrides"] as? [String] { saved["overrides"] = overrides.sorted() }
+        if let revision = plan.defaultsRevision {
+            saved["defaultsRevision"] = try JSONSerialization.jsonObject(with: encoder.encode(revision))
+        }
+        let expected = String(decoding: try JSONSerialization.data(withJSONObject: saved, options: [.sortedKeys]), as: UTF8.self)
         let python = try pythonExecutable(agentPath: plan.agentPath)
         let logPath = home.appendingPathComponent("Library/Logs/mlx-workbench-endpoint-\(plan.slot.port).log").path
         let plist: [String: Any] = [
@@ -209,14 +235,26 @@ struct LaunchAgentManager: Sendable {
     /// Read the current fleet before executing the captured, confirmed engine command.
     /// Model/runtime drift is also refused by the engine's reviewed preview hash.
     static let bootstrap = """
-    import json, os, sys
+    import hashlib, json, os, sys
     with open(sys.argv[1], encoding='utf-8') as source:
         fleets = json.load(source)
     expected = json.loads(sys.argv[2])
+    revision = expected.pop('defaultsRevision', None)
+    if revision is not None:
+        try:
+            with open(revision['path'], 'rb') as defaults:
+                digest = hashlib.sha256(defaults.read()).hexdigest()
+        except FileNotFoundError:
+            digest = None
+        if revision.get('sha256') != digest:
+            sys.exit('Model defaults changed. Review and reinstall the login item in Serving.')
     slots = fleets[0]['slots'] if len(fleets) == 1 else []
     current = [slot for slot in slots if slot.get('id') == expected.get('id')]
     def settings(slot):
-        return {key: value for key, value in slot.items() if key not in ('profilePreviewHash', 'accelerationPreviewHash')}
+        settings = {key: value for key, value in slot.items() if key not in ('profilePreviewHash', 'accelerationPreviewHash')}
+        if settings.get('overrides') is not None:
+            settings['overrides'] = sorted(settings['overrides'])
+        return settings
     if len(current) != 1 or not current[0].get('enabled') or settings(current[0]) != settings(expected):
         sys.exit('Endpoint settings changed. Review and reinstall the login item in Run.')
     os.environ['PATH'] = os.path.dirname(sys.argv[3]) + ':' + os.environ.get('PATH', '/usr/bin:/bin:/usr/sbin:/sbin')

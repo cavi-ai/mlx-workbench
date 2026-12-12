@@ -1,3 +1,6 @@
+import os
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -34,6 +37,17 @@ class DepsTests(unittest.TestCase):
             report = deps.runtime_report()
         self.assertEqual(report["install"], "make install")
         self.assertTrue(report["ok"])
+
+    def test_runtime_report_finds_scripts_without_venv_activation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name in (*deps.CONVERT_EXECUTABLES, *deps.SERVE_EXECUTABLES):
+                executable = Path(directory) / name
+                executable.touch(mode=0o700)
+            with patch.dict(os.environ, {"PATH": os.defpath}), \
+                    patch.object(deps.sysconfig, "get_path", return_value=directory), \
+                    patch.object(deps, "_module_present", return_value=True):
+                report = deps.runtime_report()
+        self.assertTrue(report["ok"], report)
 
 
 if __name__ == "__main__":

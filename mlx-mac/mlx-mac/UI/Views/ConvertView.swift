@@ -766,6 +766,7 @@ struct ConvertView: View {
                     .font(WorkbenchTypography.emphasis).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                 pathLine(presentation.destinationPath)
+                    .accessibilityIdentifier("prepare-destination-path")
             }
         }
     }

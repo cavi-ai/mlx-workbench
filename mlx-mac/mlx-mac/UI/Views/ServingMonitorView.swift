@@ -5,7 +5,6 @@ struct ServingMonitorView: View {
     let appHost: AppHost
     @ObservedObject private var inventory: ServingInventoryCoordinator
     @ObservedObject private var endpoint: EndpointSupervisor
-    @ObservedObject private var workflow: ModelWorkflowCoordinator
     @ObservedObject private var tailnet: TailnetSharingCoordinator
     @ObservedObject private var resources: SystemResourceMonitor
     let onRouteSelection: (AppRoute) -> Void
@@ -18,13 +17,12 @@ struct ServingMonitorView: View {
         self.onRouteSelection = onRouteSelection
         _inventory = ObservedObject(wrappedValue: appHost.servingInventory)
         _endpoint = ObservedObject(wrappedValue: appHost.endpoint)
-        _workflow = ObservedObject(wrappedValue: appHost.modelWorkflow)
         _tailnet = ObservedObject(wrappedValue: appHost.tailnetSharing)
         _resources = ObservedObject(wrappedValue: appHost.resources)
     }
     private var rows: [ServingRow] {
         ServingWorkspacePresentation.attentionFirst(
-            ServingRows.build(slots: endpoint.fleet.slots, servers: workflow.servers, snapshot: inventory.snapshot)
+            ServingRows.build(slots: endpoint.fleet.slots, snapshot: inventory.snapshot)
                 .filter { ServingWorkspacePresentation.isRunning($0) })
     }
     private var selected: ServingRow? { rows.first { $0.id == selection } }
@@ -61,7 +59,6 @@ struct ServingMonitorView: View {
             guard isRouteActive else { return }
             async let discovery: Void = refreshDiscovery()
             async let processes: Void = resources.refreshProcesses()
-            await workflow.refreshServers()
             await discovery
             await processes
         }
@@ -177,7 +174,6 @@ struct ServingMonitorView: View {
         if inventory.isRefreshing { ProgressView().controlSize(.small) }
         Button("Refresh") {
             Task {
-                await workflow.refreshServers()
                 async let processes: Void = resources.refreshProcesses()
                 await inventory.refresh(refreshHosts: true, fresh: true)
                 await processes
@@ -209,8 +205,8 @@ struct ServingMonitorView: View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             headerCard(row)
             performanceCard(row)
-            if case .endpoint(let slot, _, _) = row { settingsCard(endpoint.effectiveSlot(slot), row: row) }
-            else if let server = ServingWorkspacePresentation.server(row) { reportedSettingsCard(server, row: row) }
+            if let server = ServingWorkspacePresentation.server(row) { reportedSettingsCard(server, row: row) }
+            if case .endpoint(let slot, _, _) = row { settingsCard(endpoint.displayedSlot(slot), row: row) }
             memoryCard(row)
             connectionCard(row)
             ServingSiblingEndpoints(row: row, rows: rows) { selection = $0 }
@@ -298,7 +294,7 @@ struct ServingMonitorView: View {
     ]
 
     private func settingsCard(_ slot: EndpointSlot, row: ServingRow) -> some View {
-        MonitorCard(title: "Settings") {
+        MonitorCard(title: "Saved launch settings") {
             Button("Edit…") { openSettings(row) }
         } content: {
             ForEach(Self.settingGroups, id: \.title) { group in
@@ -311,12 +307,12 @@ struct ServingMonitorView: View {
                 }
             }
         }
-        .accessibilityIdentifier("monitor-settings")
+        .accessibilityIdentifier("monitor-saved-settings")
     }
 
     private func reportedSettingsCard(_ server: ServerInfo, row: ServingRow) -> some View {
-        MonitorCard(title: "Settings") {
-            Button("View in Serving") { openSettings(row) }
+        MonitorCard(title: "Running settings") {
+            Button(settingsActionTitle(row)) { openSettings(row) }
         } content: {
             Text("Reported by the running server").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {

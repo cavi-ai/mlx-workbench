@@ -29,7 +29,7 @@ DOCS_EPOCH   ?= $(shell git show -s --format=%ct $(DOCS_COMMIT))
 DOCS_RELEASE_DIR ?= .release
 
 .PHONY: help mac-only install setup agent-bootstrap venv _pkgs install-convert pip-audit _audit_pkgs deps \
-	start run test e2e-contract-test test-live-scan test-swift test-native-ui test-swift-live-scan accept-native-gguf accept-native-mlx accept-native-training open check check-convert doctor clean clean-venv \
+	start run test e2e-contract-test test-live-scan test-swift test-native-ui test-swift-live-scan accept-native-gguf accept-native-mlx accept-native-training accept-release-contract accept-release-e2e open check check-convert doctor clean clean-venv \
 	docs-test docs-build docs-verify docs-release version-bump dmg build-swift-dist build-swift-devid
 
 help:
@@ -62,6 +62,8 @@ help:
 	hdr "Docs & release"; \
 	row "make docs-test" "release documentation contract tests"; \
 	row "make accept-release-candidate" "RELEASE_DMG=/absolute/path/candidate.dmg — validate signed installation and runtime sources"; \
+	row "make accept-release-contract" "pinned-engine CLI and loopback acceptance"; \
+	row "make accept-release-e2e" "RUNTIME_MANIFEST=/absolute/path/runtime.json — contract and real-model release evidence"; \
 	row "make docs-build" "build deterministic versioned documentation"; \
 	row "make docs-verify" "verify the versioned documentation"; \
 	row "make docs-release" "create the release archive and checksum"; \
@@ -188,6 +190,12 @@ test:
 e2e-contract-test:
 	$(PYTHON) -m unittest tests.test_swift_mlx_agent_contract -v
 
+accept-release-contract: mac-only
+	@$(PYTHON) -m scripts.release_e2e --contract-only --derived-data "$(MLX_SWIFT_DD)"
+
+accept-release-e2e: mac-only
+	@$(PYTHON) -m scripts.release_e2e --manifest "$(RUNTIME_MANIFEST)" --derived-data "$(MLX_SWIFT_DD)"
+
 .PHONY: install-strata
 install-strata: mac-only
 	$(PYTHON) scripts/install-strata.py
@@ -220,7 +228,11 @@ accept-native-gguf accept-native-mlx accept-native-training:
 		/*) ;; \
 		*) echo "RUNTIME_MANIFEST is required and must be an absolute path" >&2; exit 2 ;; \
 	esac
-	@$(PYTHON) scripts/native_gguf_acceptance.py --manifest "$(RUNTIME_MANIFEST)" --source-format $(if $(filter accept-native-mlx accept-native-training,$@),mlx,gguf) $(if $(filter accept-native-training,$@),--workflow training,)
+	@$(PYTHON) scripts/native_gguf_acceptance.py --manifest "$(RUNTIME_MANIFEST)" \
+		--source-format $(if $(filter accept-native-mlx accept-native-training,$@),mlx,gguf) \
+		$(if $(filter accept-native-training,$@),--workflow training,) \
+		$(if $(NATIVE_EVIDENCE_INDEX),--evidence-index "$(NATIVE_EVIDENCE_INDEX)",) \
+		$(if $(NATIVE_MANIFEST_SHA256),--manifest-sha256 "$(NATIVE_MANIFEST_SHA256)",)
 
 docs-test:
 	$(PYTHON) -m unittest tests.test_release_docs -v

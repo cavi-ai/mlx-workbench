@@ -9,7 +9,6 @@ struct MenuBarView: View {
     let appHost: AppHost
     @Environment(\.openWindow) private var openWindow
     @ObservedObject private var endpoint: EndpointSupervisor
-    @ObservedObject private var workflow: ModelWorkflowCoordinator
     @ObservedObject private var comparison: ComparisonCoordinator
     @ObservedObject private var servedTasks: ServedTaskSessions
     @ObservedObject private var useWorkspace: UseWorkspaceCoordinator
@@ -24,7 +23,6 @@ struct MenuBarView: View {
         _servedTasks = ObservedObject(wrappedValue: appHost.servedTasks)
         _useWorkspace = ObservedObject(wrappedValue: appHost.useWorkspace)
         _endpoint = ObservedObject(wrappedValue: appHost.endpoint)
-        _workflow = ObservedObject(wrappedValue: appHost.modelWorkflow)
         _comparison = ObservedObject(wrappedValue: appHost.comparison)
         _inventory = ObservedObject(wrappedValue: appHost.servingInventory)
         _tailnet = ObservedObject(wrappedValue: appHost.tailnetSharing)
@@ -33,7 +31,7 @@ struct MenuBarView: View {
 
     var body: some View {
         let models = appHost.librarySnapshot?.models ?? []
-        let rows = ServingWorkspacePresentation.rows(ServingRows.build(slots: endpoint.fleet.slots, servers: workflow.servers, snapshot: inventory.snapshot), includeAvailable: false)
+        let rows = ServingWorkspacePresentation.rows(ServingRows.build(slots: endpoint.fleet.slots, snapshot: inventory.snapshot), includeAvailable: false)
         let sections = MenuBarPresentation.sections(slots: endpoint.fleet.slots, rows: rows)
         return VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             HStack {
@@ -96,7 +94,7 @@ struct MenuBarView: View {
                     : ServingWorkspacePresentation.sourceIssueTitle(inventory.snapshot.sourceErrors.count))
                 Button("Monitor") { selectedRouteID = AppRoute.monitor.rawValue; openApp() }.fixedSize()
                 Spacer()
-                Button { Task { await workflow.refreshServers(); await inventory.refresh(refreshHosts: true, fresh: true) } } label: {
+                Button { Task { await inventory.refresh(refreshHosts: true, fresh: true) } } label: {
                     Image(systemName: "arrow.clockwise")
                 }
                 .accessibilityLabel("Refresh local services")
@@ -136,7 +134,7 @@ struct MenuBarView: View {
                         Menu {
                             switch row {
                             case .endpoint(let slot, _, let service):
-                                Text(MenuBarPresentation.availability(slot, state: endpoint.slotStates[slot.id], residency: endpoint.slotResidencies[slot.id]))
+                                 Text(ServingWorkspacePresentation.status(row, states: endpoint.slotStates))
                                 Text("MLX Workbench")
                                 Button(slot.enabled ? "Stop" : "Start…") {
                                     if slot.enabled {
@@ -154,7 +152,8 @@ struct MenuBarView: View {
                                 }
                                 Button("Copy base URL") { ServedModelsSelection.copy("http://127.0.0.1:\(slot.port)/v1") }
                                 tailnetItems(port: slot.port)
-                                if let connection = ServedModelsSelection.connection(slot: slot, state: endpoint.slotStates[slot.id], servers: workflow.servers) {
+                                 if let connection = ServedModelsSelection.connection(slot: slot, state: endpoint.slotStates[slot.id],
+                                                                                      server: ServingWorkspacePresentation.server(row)) {
                                     Button("Copy model ID") { ServedModelsSelection.copy(connection.modelName) }
                                 }
                             case .server(let server, let service):
@@ -252,7 +251,9 @@ struct MenuBarView: View {
                             Label(item.title, systemImage: item.role.symbolName).font(WorkbenchTypography.emphasis)
                             Text(item.portText).font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
                             Spacer()
-                            Text(roleAvailability(slot)).font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                            let row = ServingRow.endpoint(slot: slot, server: nil, service: service)
+                            Text(ServingWorkspacePresentation.status(row, states: endpoint.slotStates))
+                                .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
                         }
                         Text(MenuBarPresentation.modelName(slot.modelPath, models: models))
                             .font(WorkbenchTypography.secondary).lineLimit(2)
@@ -260,7 +261,8 @@ struct MenuBarView: View {
                 }.buttonStyle(.plain)
                 HStack {
                     Button("Copy base URL") { ServedModelsSelection.copy("http://127.0.0.1:\(slot.port)/v1") }
-                    if let connection = ServedModelsSelection.connection(slot: slot, state: endpoint.slotStates[slot.id], servers: workflow.servers) {
+                     if let connection = ServedModelsSelection.connection(slot: slot, state: endpoint.slotStates[slot.id],
+                                                                          server: service?.stale == false ? service?.server : nil) {
                         Button("Copy model ID") { ServedModelsSelection.copy(connection.modelName) }
                     }
                     if let service, service.canUnload, service.residency == .loaded {
@@ -285,18 +287,6 @@ struct MenuBarView: View {
     private func menuStateColor(_ slot: EndpointSlot) -> Color {
         if case .running = endpoint.slotStates[slot.id] { return WorkbenchColor.success }
         return slot.enabled ? WorkbenchColor.warning : WorkbenchColor.muted
-    }
-
-    private func roleAvailability(_ slot: EndpointSlot) -> String {
-        guard case .running = endpoint.slotStates[slot.id] else {
-            return MenuBarPresentation.availability(slot, state: endpoint.slotStates[slot.id], residency: nil)
-        }
-        switch ServingInventoryPresentation.service(for: slot, in: inventory.snapshot)?.residency {
-        case .loaded: return "Loaded"
-        case .unloaded: return "Ready on request"
-        case .loading: return "Loading"
-        default: return MenuBarPresentation.availability(slot, state: endpoint.slotStates[slot.id], residency: endpoint.slotResidencies[slot.id])
-        }
     }
 
     /// The Tailscale address and stop action for the endpoint this app shares on `port`.
@@ -443,7 +433,7 @@ enum EndpointIcon {
         switch state {
         case .running: return "bolt.fill"
         case .starting, .waitingForServer: return "bolt.horizontal"
-        case .degraded, .modelMismatch: return "exclamationmark.triangle"
+        case .degraded, .modelMismatch, .statusUnavailable: return "exclamationmark.triangle"
         case .disabled: return "bolt.slash"
         }
     }
@@ -455,7 +445,7 @@ enum EndpointIcon {
         var sawRunning = false
         for state in states {
             switch state {
-            case .degraded, .modelMismatch: return "exclamationmark.triangle"
+            case .degraded, .modelMismatch, .statusUnavailable: return "exclamationmark.triangle"
             case .starting, .waitingForServer: sawStarting = true
             case .running: sawRunning = true
             case .disabled: break

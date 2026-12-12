@@ -119,8 +119,9 @@ On a published release, `publish-docs.yml` checks that the tag matches `__versio
 
 1. Record user-facing changes under `## [Unreleased]` in `CHANGELOG.md` as they land.
 2. `make version-bump V=x.y.z` updates `__version__`, the app's `MARKETING_VERSION`, the docs test constants and the changelog. `tests/test_version_sync.py` enforces the sync.
-3. Run `make test`, `make docs-test`, `make pip-audit` and `make test-swift`, plus the acceptance harnesses for changed native workflows.
-4. Build and check the signed, notarized candidate, tag the commit and publish the release. `signed-dmg.yml` attaches the DMG and `publish-docs.yml` attaches the docs.
+3. Run `make test`, `make docs-test`, `make pip-audit` and `make test-swift`.
+4. On the clean candidate in the prepared macOS VM, run `make accept-release-e2e RUNTIME_MANIFEST=/absolute/path/runtime.json`. The manifest must name the candidate's pinned `vendor/mlx-agent` checkout.
+5. Build and check the signed candidate. Attach `mlx-workbench-e2e.json` from `.run/release-e2e/` to the draft release for that commit before publishing. The signed-DMG workflow checks the commit, version, engine pin and passing test summaries before upload.
 
 Nightly DMGs are built only when started by hand, and skip when `mlx-mac/`, `vendor/mlx-agent` and the `Makefile` are unchanged since the last nightly.
 
@@ -140,6 +141,6 @@ make accept-release-candidate RELEASE_DMG=/absolute/path/to/candidate.dmg
 
 This uses the real download, digest, signature, disk-image mount and bundle-replacement path in an isolated directory, then prepares and reopens the packaged runtime source payload. The gate refuses skipped tests and records the candidate digest and source commit under `.run/release-candidate/`. It does not launch model inference or install Python packages.
 
-Before a version release, also run the existing packaged-runtime installation UI test in an isolated VM with the candidate disk image, and the model-specific native acceptance routes above. These cover setup and inference beyond the signed-image installation gate.
+`make accept-release-contract` runs the pinned-engine portion on its own. A missing manifest, skipped native test, or changed candidate cannot produce release evidence.
 
 The isolated native UI runner requires Python 3.12 in the prepared Tart VM and creates the checkout’s empty `.venv` before native tests. Packaged runtime installation acceptance keeps its separate clean-environment setup.

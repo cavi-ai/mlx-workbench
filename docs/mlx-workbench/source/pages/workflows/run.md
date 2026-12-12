@@ -22,6 +22,8 @@ They reuse the existing music API, worker and memory policy.
 
 1. Select a ready model in Library, then open **Serving**, or use **+** in the endpoint list. Choose the model in the setup form. Supported standalone model types can serve without a conversion record; speculative drafters remain paired with their target.
 2. **Save as endpoint** keeps a stable loopback port. Review the port, authentication, residency and inference settings, then confirm. **Start now** offers a temporary server with a runtime preview before confirmation.
+
+**Start now** can serve a local MLX-LM folder without a Hugging Face cache.
 3. Select an endpoint to work in one scrolling form. A bar pinned above the form keeps the endpoint in view while you scroll: its state and model, the base URL with a copy button, the port with **Change…**, a lock that turns Workbench key protection on or off, and **Start server…** or **Stop server**. The sections are **Status** (model, role, state, model ID), **Load** (runtime, system headroom, load on request, residency, memory check and reserve, execution wait, Splash preset, with **Review memory policy…**, **Model router…** and the login item in one row), **Inference** and **Experimental** (chat roles only), **Server** (API key, Tailscale share, app setup) and **Tasks** (typed roles only). Hover a control for a plain-English explanation and its valid range. **Preview settings** and **Discard changes** are available only while an inference setting differs from what the endpoint serves with.
 
 To replace the model on a saved endpoint, select it in **Serving** and choose
@@ -64,7 +66,8 @@ Select an endpoint for its cards:
 |---|---|
 | Header | Name, status, runtime and port; **Edit settings…** selects that exact endpoint in Serving |
 | Performance | Decode and prompt tokens per second, time to first token and response time of the last request; a bar splits that response into wait, prompt and decode shares; completed, failed, input and output token totals |
-| Settings | The endpoint's current loading, generation and acceleration settings, resolved with the model's defaults; **Edit…** opens them in Serving |
+| Running settings | Settings reported by the server |
+| Saved launch settings | Endpoint overrides and inherited model defaults; **Edit…** opens Serving |
 | Memory | Provider allocation, model process, gateway and shared host memory with their PIDs, MLX allocator memory and the source estimate |
 | Connection | API address and Tailscale address |
 | Source | Model ID, model path, receipts and runtime; **Reveal in Finder** opens a local model |
@@ -223,6 +226,7 @@ model does not establish that one configuration is fastest for every workload.
 Saved endpoints in **Served models** keep chosen models serving on stable ports. The app reconciles each endpoint's desired state against the engine's serving status and restarts a crashed endpoint, with a crash-loop guard per endpoint.
 Starting one endpoint checks that endpoint immediately. The background supervisor handles repairs for the rest of the fleet.
 
+- **Serving status unavailable**: the saved endpoint's receipt location could not be checked. Automatic restart waits for a successful check.
 - **Choose model…** on a role row uses that role's canonical port; **Add custom endpoint…** suggests the next free port. Up to sixteen endpoints.
 - The role review offers saved Splash presets for compatible models. Choose one to serve the model with Splash. Workbench checks that the launch can be planned before saving a new role assignment.
 - Endpoints require a verified model unless you explicitly override for an unverified one.
@@ -230,7 +234,7 @@ Starting one endpoint checks that endpoint immediately. The background superviso
 - **Load** displays a live **Fleet co-residency budget** bar combining per-modality estimates (LLM, Vision, Audio, Video, Image, Embedding), load-on-request dormant state, Splash memory caps and any configured shared agent memory limit. When one or more models lack size data, the bar surfaces the partial known total alongside the unknown slot count without fabricating sizes.
 - **Model router…** (**Wire roles…**) writes routes for running chat, vision and embedding endpoints that serve a `publisher/model` ID. Routes follow each endpoint's role; an endpoint's advertised `task_kinds` decide the route only for endpoints without a role. Workbench lists local endpoints with basename-only IDs and typed audio or media endpoints separately from the generated config. A route can use the Workbench API when the listener advertises the model and the endpoint shares its key. The generated `fleet-router.yaml` uses `MLX_AGENT_LOCAL_API_KEY` for protected routes, so a config can include only endpoints that use the same API key.
 
-The menu bar item aggregates endpoints ("N of M endpoints running") and provides a submenu for each selected model. An optional login item installs one `RunAtLoad` agent per enabled endpoint, `ai.cavi.mlxworkbench.endpoint.<slot id>`, and each runs `mlx-agent serve start` once at login. The preview lists every command before confirmation. Each captured command preserves that endpoint's local path, runtime selection, inference settings, load-on-request policy and receipt storage, using the preview’s Python environment. Changed or disabled endpoint settings prevent that endpoint's login startup; a change to any included endpoint requires a fresh preview. Remove and reinstall the login item after changing endpoint settings. Installing is refused when the enabled fleet will not fit, until you choose **Install anyway**, the same override as enabling an endpoint. It has no KeepAlive: the app's supervisor reconciles while it runs, and engine receipts remain the process authority. An older single-agent plist, `ai.cavi.mlxworkbench.endpoint`, is removed when you install or remove the login item.
+The menu bar item aggregates endpoints ("N of M endpoints running") and provides a submenu for each selected model. An optional login item installs one `RunAtLoad` agent per enabled endpoint, `ai.cavi.mlxworkbench.endpoint.<slot id>`, and each runs `mlx-agent serve start` once at login. The preview lists every command before confirmation. Each command uses the endpoint's effective settings, including inherited model defaults, and the preview’s Python environment. Reinstall the login item after changing endpoint settings or the defaults file it reads. Installing is refused when the enabled fleet will not fit, until you choose **Install anyway**, the same override as enabling an endpoint. It has no KeepAlive: the app's supervisor reconciles while it runs, and engine receipts remain the process authority. An older single-agent plist, `ai.cavi.mlxworkbench.endpoint`, is removed when you install or remove the login item.
 
 If login-item installation fails partway through, Workbench rolls back the
 changes and reports any part of the previous setup it could not restore.

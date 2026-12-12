@@ -567,6 +567,13 @@ struct ServerInfo: Codable, Equatable, Identifiable {
             && HFRepoID.matches(modelIdentity, modelPath)
     }
 
+    func matchesModel(of slot: EndpointSlot) -> Bool {
+        guard let receipt = slot.trainingReceipt else { return matchesUnadaptedModel(slot.modelPath) }
+        guard let binding = trainingBinding else { return false }
+        return runtime == "mlx_lm" && binding.receiptPath == receipt && binding.basePath == slot.modelPath
+            && binding.isValid && HFRepoID.matches(modelIdentity, slot.modelPath)
+    }
+
     var adapterSummary: String? {
         if let adapterPath, !adapterPath.isEmpty {
             return "Adapter: " + URL(fileURLWithPath: adapterPath).lastPathComponent

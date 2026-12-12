@@ -358,6 +358,8 @@ struct ActivityRowView: View {
                 actions
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("activity-conversion-\(row.workflow.sourcePath)#\(row.id)")
     }
 
     /// Source and destination: one muted line when wide, two when compact; no labels.
@@ -413,6 +415,7 @@ struct ActivityRowView: View {
             .font(WorkbenchTypography.emphasis)
             .foregroundStyle(stateColor)
             .lineLimit(1)
+            .accessibilityIdentifier("activity-conversion-state")
     }
 
     private var track: some View {
@@ -496,23 +499,34 @@ struct ActivityRowView: View {
     }
 
     private var disclosure: some View {
-        DisclosureGroup(isExpanded: $isExpanded) {
-            VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-                paths
-                if let receipt = row.receipt { ActivityPathLine(label: "Receipt", value: receipt) }
-                if !row.isActive { track; trackCaption; message }
-                if row.primary != nil { inlineLog }
-                ActivityFactLine(label: "Started", value: row.createdText)
-                ActivityFactLine(label: "Updated", value: row.updatedText)
-                if let agentState = row.agentState { ActivityFactLine(label: "Agent state", value: agentState) }
-                if let logPath = row.logPath { ActivityPathLine(label: "Log path", value: logPath) }
-                ForEach(row.recordedMessages, id: \.self) { ActivityFactLine(label: "Message", value: $0) }
+        VStack(alignment: .leading, spacing: 0) {
+            Button { isExpanded.toggle() } label: {
+                Label("Details", systemImage: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(WorkbenchTypography.metadata)
+                    .foregroundStyle(WorkbenchColor.muted)
+                    .contentShape(Rectangle())
             }
-            .padding(.top, WorkbenchSpacing.xxs)
-        } label: {
-            Text("Details")
-                .font(WorkbenchTypography.metadata)
-                .foregroundStyle(WorkbenchColor.muted)
+            .buttonStyle(.plain)
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+            .accessibilityIdentifier("activity-conversion-details")
+            if isExpanded {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                    paths
+                    if let receipt = row.receipt {
+                        ActivityPathLine(label: "Receipt", value: receipt)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("activity-conversion-receipt")
+                    }
+                    if !row.isActive { track; trackCaption; message }
+                    if row.primary != nil { inlineLog }
+                    ActivityFactLine(label: "Started", value: row.createdText)
+                    ActivityFactLine(label: "Updated", value: row.updatedText)
+                    if let agentState = row.agentState { ActivityFactLine(label: "Agent state", value: agentState) }
+                    if let logPath = row.logPath { ActivityPathLine(label: "Log path", value: logPath) }
+                    ForEach(row.recordedMessages, id: \.self) { ActivityFactLine(label: "Message", value: $0) }
+                }
+                .padding(.top, WorkbenchSpacing.xxs)
+            }
         }
     }
 
