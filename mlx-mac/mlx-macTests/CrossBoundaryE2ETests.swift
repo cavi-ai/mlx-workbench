@@ -295,10 +295,11 @@ final class CrossBoundaryE2ETests: XCTestCase {
     /// Owns spawned Python child processes and guarantees deterministic SIGTERM/SIGKILL cleanup.
     private final class LoopbackProcessHarness: @unchecked Sendable {
         private let lock = NSLock()
-        private var processes: [Process] = []
+        private var processes: [(process: Process, exited: DispatchGroup)] = []
 
         struct SpawnedProcess {
             let process: Process
+            let exited: DispatchGroup
             let argv: [String]
             let firstLine: String
             let stderr: DataCollector
@@ -341,13 +342,21 @@ final class CrossBoundaryE2ETests: XCTestCase {
                 }
             }
 
-            try process.run()
+            let exited = DispatchGroup()
+            exited.enter()
+            process.terminationHandler = { _ in exited.leave() }
+            do {
+                try process.run()
+            } catch {
+                exited.leave()
+                throw error
+            }
             lock.lock()
-            processes.append(process)
+            processes.append((process, exited))
             lock.unlock()
 
             guard let line = lineCollector.waitForFirstLine(timeout: timeout), !line.isEmpty else {
-                Self.stopProcess(process)
+                Self.stopProcess(process, exited: exited)
                 let errText = String(data: stderrCollector.data(), encoding: .utf8) ?? ""
                 throw NSError(
                     domain: "LoopbackProcessHarness",
@@ -357,25 +366,19 @@ final class CrossBoundaryE2ETests: XCTestCase {
             }
             return SpawnedProcess(
                 process: process,
+                exited: exited,
                 argv: [executable.path] + arguments,
                 firstLine: line,
                 stderr: stderrCollector
             )
         }
 
-        static func stopProcess(_ process: Process, grace: TimeInterval = 2.0) {
-            let pid = process.processIdentifier
-            guard pid > 0 else { return }
-            if process.isRunning {
-                process.terminate()
-                let deadline = Date().addingTimeInterval(grace)
-                while process.isRunning && Date() < deadline {
-                    usleep(20_000)
-                }
-                if process.isRunning {
-                    kill(pid, SIGKILL)
-                }
-                process.waitUntilExit()
+        static func stopProcess(_ process: Process, exited: DispatchGroup) {
+            guard process.isRunning else { return }
+            process.terminate()
+            if exited.wait(timeout: .now() + 2) == .timedOut, process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+                _ = exited.wait(timeout: .now() + 2)
             }
         }
 
@@ -385,21 +388,17 @@ final class CrossBoundaryE2ETests: XCTestCase {
             processes.removeAll()
             lock.unlock()
 
-            for proc in owned where proc.isRunning {
-                proc.terminate()
+            for child in owned where child.process.isRunning {
+                child.process.terminate()
             }
-            let deadline = Date().addingTimeInterval(2.0)
-            while Date() < deadline && owned.contains(where: { $0.isRunning }) {
-                usleep(20_000)
-            }
-            for proc in owned where proc.isRunning {
-                kill(proc.processIdentifier, SIGKILL)
-            }
-            for proc in owned {
-                if proc.isRunning {
-                    proc.waitUntilExit()
+            let deadline = DispatchTime.now() + 2
+            for child in owned {
+                if child.exited.wait(timeout: deadline) == .timedOut, child.process.isRunning {
+                    kill(child.process.processIdentifier, SIGKILL)
                 }
             }
+            let killDeadline = DispatchTime.now() + 2
+            for child in owned { _ = child.exited.wait(timeout: killDeadline) }
         }
 
         deinit {
@@ -942,13 +941,12 @@ final class CrossBoundaryE2ETests: XCTestCase {
 
                 try await withTaskCancellationHandler {
                     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                        DispatchQueue.global(qos: .utility).async {
-                            spawned.process.waitUntilExit()
+                        spawned.exited.notify(queue: .global(qos: .utility)) {
                             continuation.resume()
                         }
                     }
                 } onCancel: {
-                    LoopbackProcessHarness.stopProcess(spawned.process)
+                    LoopbackProcessHarness.stopProcess(spawned.process, exited: spawned.exited)
                 }
             }
         )
