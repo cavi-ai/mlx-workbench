@@ -17,7 +17,7 @@ enum ComparisonViewLogic {
         }
         return "\(ComparePresentation.letter(index)) · \(name(result.modelPath))"
     }
-    struct OutputClip: Identifiable {
+    struct OutputClip: Identifiable, Sendable {
         let modelPath: String
         let url: URL
         var id: String { modelPath }
@@ -36,7 +36,7 @@ enum ComparisonViewLogic {
             return OutputClip(modelPath: result.modelPath, url: url)
         }
     }
-    enum InputEvidence: Equatable {
+    enum InputEvidence: Equatable, Sendable {
         case saved(URL), original(URL), unavailable(String)
         var url: URL? {
             switch self {
@@ -81,7 +81,7 @@ enum ComparisonViewLogic {
         return .saved(url)
     }
 
-    struct ListeningClip: Identifiable {
+    struct ListeningClip: Identifiable, Sendable {
         let modelPath: String
         let promptID: String
         let url: URL
@@ -96,6 +96,13 @@ enum ComparisonViewLogic {
     /// New human judgments require the whole recorded cohort to be inspectable.
     /// This does not erase reviews recorded while an output was still available.
     static func qualityReviewUnavailableReason(_ run: ComparisonRun, modelPath: String, store: ComparisonOutputStore) -> String? {
+        qualityIssue(run, modelPath: modelPath) { artifact in
+            guard let url = store.artifactURL(runID: run.id, artifact: artifact) else { return false }
+            return ComparisonOutputStore.isReadableRegularFile(url)
+        }
+    }
+
+    static func qualityIssue(_ run: ComparisonRun, modelPath: String, readable: (String) -> Bool) -> String? {
         guard run.state == .completed else { return "Wait for the comparison to finish before rating quality." }
         guard run.variantIdentities.contains(modelPath), let result = run.results.first(where: { $0.id == modelPath }),
               result.error == nil, ComparisonInsights.fullCohort(result, run: run),
@@ -104,10 +111,7 @@ enum ComparisonViewLogic {
         }
         if run.effectiveMode.outputKind != .text {
             for sample in result.samples {
-                var isDirectory: ObjCBool = false
-                guard let artifact = sample.artifact, let url = store.artifactURL(runID: run.id, artifact: artifact),
-                      FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
-                      !isDirectory.boolValue, FileManager.default.isReadableFile(atPath: url.path) else {
+                guard let artifact = sample.artifact, readable(artifact) else {
                     return "Outputs are unavailable. Saved ratings are retained; generate a new run to rate fresh outputs."
                 }
             }
@@ -322,6 +326,43 @@ private struct OutputExcerpt: View {
 /// so a letter means the same model down the whole page.
 struct MediaRunResultsView<LaneActions: View>: View {
     let run: ComparisonRun
+    private let index: ComparisonMediaIndex
+    @State private var snapshot: (run: ComparisonRun, files: ComparisonFiles)?
+    @State private var refresh = UUID()
+    @State private var fileIssue: String?
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var files: ComparisonFiles? {
+        guard let snapshot, snapshot.run == run, snapshot.files.root == store.root else { return nil }
+        return snapshot.files
+    }
+
+    private struct FileRequest: Equatable {
+        let run: ComparisonRun
+        let root: URL
+        let refresh: UUID
+        let active: Bool
+    }
+
+    private func checked(_ action: @escaping () -> Void) {
+        let current = files
+        let token = refresh
+        Task { @MainActor in
+            let checked = await ComparisonFiles.inspect(run, store: store, previous: current)
+            guard snapshot?.run == run, refresh == token else { return }
+            snapshot = (run, checked)
+            guard current?.states == checked.states, current?.inputs == checked.inputs else {
+                fileIssue = "Files changed. Check the remaining outputs before continuing."
+                return
+            }
+            action()
+        }
+    }
+
+    private func review(_ path: String, _ score: Int?) {
+        guard score != nil, mode.outputKind != .text else { onReview(path, score); return }
+        checked { onReview(path, score) }
+    }
     let store: ComparisonOutputStore
     /// Measured by the owner above the run's identity boundary, so a run switch keeps the width.
     let contentWidth: CGFloat
@@ -342,6 +383,7 @@ struct MediaRunResultsView<LaneActions: View>: View {
          audio: AudioClipPlayer? = nil, reviewError: String? = nil,
          @ViewBuilder laneActions: @escaping (CompareLane) -> LaneActions) {
         self.run = run
+        index = ComparisonMediaIndex(run)
         self.store = store
         self.contentWidth = contentWidth
         self.isRouteActive = isRouteActive
@@ -357,6 +399,14 @@ struct MediaRunResultsView<LaneActions: View>: View {
         let lanes = ComparePresentation.lanes(for: run)
         let layout = ComparePresentation.gridLayout(contentWidth: contentWidth, laneCount: run.variants.count)
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+            if mode.inputKind != nil || mode.outputKind != .text {
+                HStack {
+                    Button("Check files", systemImage: "arrow.clockwise") { refresh = UUID() }
+                        .controlSize(.small)
+                    if files == nil { ProgressView("Checking files…").controlSize(.small) }
+                    if let fileIssue { Text(fileIssue).foregroundStyle(WorkbenchColor.warning) }
+                }
+            }
             if layout.scrolls {
                 ScrollView(.horizontal) { grid(lanes: lanes, layout: layout) }
             } else {
@@ -366,34 +416,42 @@ struct MediaRunResultsView<LaneActions: View>: View {
                 ComparisonSpeculationSummaryView(run: run)
                 ComparisonMemoryTradeoffView(run: run)
             }
-            if ComparisonViewLogic.showsListening(run) {
-                ComparisonListeningPanel(run: run, store: store, name: name, player: audio)
+            if ComparisonViewLogic.showsListening(run), let files {
+                ComparisonListeningPanel(run: run, store: store, name: name, player: audio, files: files)
                     .id(run.id)
             }
             if ComparisonViewLogic.showsImageInspection(run) {
                 Button {
-                    if let prompt = ComparisonViewLogic.rows(for: run).first {
-                        imageInspection = ImageInspectionSelection(promptID: prompt.id, modelPath: nil)
+                    if let prompt = index.prompts.first {
+                        checked { imageInspection = ImageInspectionSelection(promptID: prompt.id, modelPath: nil) }
                     }
                 } label: { Label("Inspect images", systemImage: "square.split.2x1") }
                 .controlSize(.small)
             }
             if ComparisonViewLogic.showsVideoInspection(run) {
                 Button {
-                    if let prompt = ComparisonViewLogic.rows(for: run).first {
-                        videoInspection = ImageInspectionSelection(promptID: prompt.id, modelPath: nil)
+                    if let prompt = index.prompts.first {
+                        checked { videoInspection = ImageInspectionSelection(promptID: prompt.id, modelPath: nil) }
                     }
                 } label: { Label("Inspect videos", systemImage: "film") }
                 .controlSize(.small)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: FileRequest(run: run, root: store.root, refresh: refresh, active: isRouteActive)) {
+            guard isRouteActive, mode.inputKind != nil || mode.outputKind != .text else { return }
+            fileIssue = nil
+            let latest = await ComparisonFiles.inspect(run, store: store, previous: snapshot?.files)
+            guard !Task.isCancelled else { return }
+            snapshot = (run, latest)
+        }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { refresh = UUID() } }
         .sheet(item: $preview) { item in ImagePreviewSheet(url: item.url) }
         .sheet(item: $imageInspection) { selection in
-            ImageComparisonSheet(run: run, store: store, selection: selection, name: name, onReview: onReview, reviewError: reviewError)
+            if let files { ImageComparisonSheet(run: run, store: store, files: files, selection: selection, name: name, onReview: review, reviewError: reviewError) }
         }
         .sheet(item: $videoInspection) { selection in
-            VideoComparisonSheet(run: run, store: store, selection: selection, name: name, onReview: onReview, reviewError: reviewError)
+            if let files { VideoComparisonSheet(run: run, store: store, files: files, selection: selection, name: name, onReview: review, reviewError: reviewError) }
         }
         .onDisappear { audio.stop() }
         .onChange(of: run.id) { _, _ in audio.stop() }
@@ -406,7 +464,7 @@ struct MediaRunResultsView<LaneActions: View>: View {
         let review = run.qualityReviews?[path]
         let score = review?.rubricID == ComparisonQualityReview.musicListeningRubric ? review?.score ?? 0 : 0
         return Picker("Listening quality", selection: Binding(
-            get: { score }, set: { onReview(path, $0 == 0 ? nil : $0) }
+            get: { score }, set: { self.review(path, $0 == 0 ? nil : $0) }
         )) {
             Text("Not reviewed").tag(0)
             ForEach(1...5, id: \.self) { value in Text(ComparisonQualityReview.musicScoreTitle(value)).tag(value) }
@@ -415,7 +473,7 @@ struct MediaRunResultsView<LaneActions: View>: View {
         .labelsHidden()
         .controlSize(.small)
         .accessibilityLabel("Listening quality for \(name(path))")
-        .disabled(!ComparisonViewLogic.audioClips(for: run, store: store).contains { $0.modelPath == path })
+        .disabled(files?.listenable.contains(path) != true)
         .help(ComparisonQualityReview.musicRubric)
     }
 
@@ -431,12 +489,12 @@ struct MediaRunResultsView<LaneActions: View>: View {
                 }
             }
             Divider().gridCellUnsizedAxes(.horizontal)
-            ForEach(ComparisonViewLogic.rows(for: run)) { entry in
+            ForEach(index.prompts) { entry in
                 GridRow {
                     promptCell(entry, width: layout.promptWidth)
                     ForEach(lanes) { lane in
-                        let result = run.results.first { $0.id == lane.resultKey }
-                        resultCell(result?.samples.first { $0.promptID == entry.id }, result: result, lane: lane, layout: layout)
+                        let result = index.results[lane.resultKey]
+                        resultCell(index.sample(lane: lane.resultKey, prompt: entry.id), result: result, lane: lane, layout: layout)
                     }
                 }
             }
@@ -458,7 +516,7 @@ struct MediaRunResultsView<LaneActions: View>: View {
     // MARK: Lane header
 
     private func laneHeader(_ lane: CompareLane, measuredCount: Int) -> some View {
-        let result = run.results.first { $0.id == lane.resultKey }
+        let result = index.results[lane.resultKey]
         let metric = mode.primaryMetric
         return VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
@@ -509,9 +567,9 @@ struct MediaRunResultsView<LaneActions: View>: View {
                 + (mode == .chat ? result.map(ComparisonViewLogic.servingDetails) ?? [] : [])).joined(separator: ", "))
             laneActions(lane)
             if mode == .musicGeneration && run.state == .completed {
-                listeningReview(lane.path)
+                listeningReview(lane.resultKey)
             } else if mode != .musicGeneration {
-                TaskQualityRating(run: run, modelPath: lane.resultKey, modelName: lane.profileName ?? name(lane.path), store: store, onReview: onReview)
+                TaskQualityRating(run: run, modelPath: lane.resultKey, modelName: lane.profileName ?? name(lane.path), store: store, onReview: review, files: files)
             }
         }
     }
@@ -574,7 +632,7 @@ struct MediaRunResultsView<LaneActions: View>: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
             if let kind = mode.inputKind {
-                let evidence = ComparisonViewLogic.inputEvidence(for: run, entry: entry, store: store)
+                let evidence = files?.inputs[entry.id] ?? ComparisonViewLogic.InputEvidence.unavailable("Checking input…")
                 Text(entry.inputDisplayName.map { "\(evidence.label) · \($0)" } ?? evidence.label)
                     .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -583,7 +641,7 @@ struct MediaRunResultsView<LaneActions: View>: View {
                     switch kind {
                     case .image:
                         ThumbnailView(url: url, size: CGSize(width: WorkbenchSize.Compare.inputThumbnail, height: WorkbenchSize.Compare.inputThumbnail)) {
-                            preview = PreviewImage(url: url)
+                            checked { preview = PreviewImage(url: url) }
                         }
                     case .audio: AudioClipButton(url: url, label: "Play input", player: audio)
                     case .video: ClipVideoView(url: url).frame(width: width, height: width * 9 / 16)
@@ -612,7 +670,7 @@ struct MediaRunResultsView<LaneActions: View>: View {
                 if let error = sample.error {
                     FailureNotice(error: error)
                 } else {
-                    outputView(sample, modelPath: lane.path, side: layout.mediaSide)
+                    outputView(sample, modelPath: lane.resultKey, side: layout.mediaSide)
                     metrics(sample)
                     if mode == .chat, result?.servingEvidence?.runtime == "strata" || sample.draftTokens != nil {
                         ComparisonDraftTokenEvidenceView(evidence: sample.draftTokens)
@@ -656,7 +714,7 @@ struct MediaRunResultsView<LaneActions: View>: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if mode == .videoGeneration || mode == .meshGeneration {
-                let entry = run.promptEntries?.first(where: { $0.id == sample.promptID })
+                let entry = index.entries[sample.promptID]
                 let parameters = entry?.media
                 MediaReuseResultView(requested: entry.map { $0.media?.denoiserCache ?? "off" }, allowance: parameters?.cacheMemoryMiB,
                                      raw: sample.denoiserCache)
@@ -669,19 +727,19 @@ struct MediaRunResultsView<LaneActions: View>: View {
         switch mode.outputKind {
         case .mesh:
             if let url = store.artifactURL(runID: run.id, artifact: sample.artifact ?? ""),
-               FileManager.default.fileExists(atPath: url.path) {
+               files?.states[sample.artifact ?? ""]?.available == true {
                 ComparisonMeshPreview(url: url, inspection: ComparisonMeshInspection(url: url, title: name(modelPath)))
                     .frame(width: side, height: side)
                 Text(sample.outputExcerpt).font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-                Button("Reveal mesh", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                Button("Reveal mesh", systemImage: "folder") { checked { NSWorkspace.shared.activateFileViewerSelecting([url]) } }
             } else {
-                Label("output pruned", systemImage: "trash.slash").font(WorkbenchTypography.secondary)
+                Label(files == nil ? "Checking output…" : files?.states[sample.artifact ?? ""]?.label ?? "Output missing", systemImage: "doc.questionmark").font(WorkbenchTypography.secondary)
             }
         case .text where mode == .classification:
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
                 if let decision = sample.decision {
                     DecisionAnswersView(evidence: decision,
-                                        questions: ComparisonViewLogic.rows(for: run).first { $0.id == sample.promptID }?.decisionQuestions ?? [])
+                                        questions: index.entries[sample.promptID]?.decisionQuestions ?? [])
                 } else {
                     OutputExcerpt(text: sample.outputExcerpt)
                 }
@@ -705,19 +763,19 @@ struct MediaRunResultsView<LaneActions: View>: View {
             }
         case .image, .audio, .video:
             if let url = store.artifactURL(runID: run.id, artifact: sample.artifact ?? ""),
-               FileManager.default.fileExists(atPath: url.path) {
+               files?.states[sample.artifact ?? ""]?.available == true {
                 switch mode.outputKind {
                 case .image:
                     ThumbnailView(url: url, size: CGSize(width: side, height: side)) {
                         if ComparisonViewLogic.showsImageInspection(run) {
-                            imageInspection = ImageInspectionSelection(promptID: sample.promptID, modelPath: modelPath)
-                        } else { preview = PreviewImage(url: url) }
+                            checked { imageInspection = ImageInspectionSelection(promptID: sample.promptID, modelPath: modelPath) }
+                        } else { checked { preview = PreviewImage(url: url) } }
                     }
                 case .audio: AudioClipButton(url: url, label: sample.audioSeconds.map { String(format: "Play · %.1f s", $0) } ?? "Play", player: audio)
                 default:
                     if ComparisonViewLogic.showsVideoInspection(run) {
                         Button {
-                            videoInspection = ImageInspectionSelection(promptID: sample.promptID, modelPath: modelPath)
+                            checked { videoInspection = ImageInspectionSelection(promptID: sample.promptID, modelPath: modelPath) }
                         } label: {
                             VStack(spacing: WorkbenchSpacing.xs) {
                                 ClipVideoView(url: url, controlsStyle: .none).allowsHitTesting(false)
@@ -728,7 +786,7 @@ struct MediaRunResultsView<LaneActions: View>: View {
                     } else { ClipVideoView(url: url).frame(width: side, height: side * 9 / 16) }
                 }
             } else {
-                Label("output pruned", systemImage: "trash.slash")
+                Label(files == nil ? "Checking output…" : files?.states[sample.artifact ?? ""]?.label ?? "Output missing", systemImage: "doc.questionmark")
                     .font(WorkbenchTypography.secondary)
                     .foregroundStyle(WorkbenchColor.muted)
             }
@@ -924,6 +982,8 @@ struct TaskQualityRating: View {
     let store: ComparisonOutputStore
     let onReview: (String, Int?) -> Void
 
+    var files: ComparisonFiles? = nil
+
     private var score: Int? {
         guard let review = run.qualityReviews?[modelPath], review.rubricID == ComparisonQualityReview.taskOutcomeRubric,
               (1...5).contains(review.score) else { return nil }
@@ -931,11 +991,13 @@ struct TaskQualityRating: View {
     }
 
     var body: some View {
-        let unavailable = ComparisonViewLogic.qualityReviewUnavailableReason(run, modelPath: modelPath, store: store)
+        let unavailable = ComparisonViewLogic.qualityIssue(run, modelPath: modelPath) {
+            files?.states[$0]?.available == true
+        }
         Menu {
             ForEach(1...5, id: \.self) { value in
                 Button {
-                    guard ComparisonViewLogic.qualityReviewUnavailableReason(run, modelPath: modelPath, store: store) == nil else { return }
+                    guard unavailable == nil else { return }
                     onReview(modelPath, value)
                 } label: {
                     if score == value { Label(ComparisonQualityReview.taskScoreTitle(value), systemImage: "checkmark") }
@@ -1041,6 +1103,7 @@ enum MediaImageLoader {
 /// One transport for the run. Switching variants keeps elapsed seconds,
 /// clamped to the shorter clip; separately generated phrases need not align.
 struct ComparisonListeningPanel: View {
+    let files: ComparisonFiles
     let run: ComparisonRun
     let store: ComparisonOutputStore
     let name: (String) -> String
@@ -1049,17 +1112,18 @@ struct ComparisonListeningPanel: View {
     @State private var leftPath: String?
     @State private var rightPath: String?
 
-    init(run: ComparisonRun, store: ComparisonOutputStore, name: @escaping (String) -> String, player: AudioClipPlayer) {
+    init(run: ComparisonRun, store: ComparisonOutputStore, name: @escaping (String) -> String, player: AudioClipPlayer, files: ComparisonFiles) {
+        self.files = files
         self.run = run; self.store = store; self.name = name; self.player = player
         let prompt = ComparisonViewLogic.rows(for: run).first?.id ?? ""
-        let clips = ComparisonViewLogic.audioClips(for: run, store: store, promptID: prompt)
+        let clips = files.audio[prompt] ?? []
         _promptID = State(initialValue: prompt)
         _leftPath = State(initialValue: clips.first?.modelPath)
         _rightPath = State(initialValue: clips.dropFirst().first?.modelPath)
     }
 
     private var clips: [ComparisonViewLogic.ListeningClip] {
-        ComparisonViewLogic.audioClips(for: run, store: store, promptID: promptID)
+        files.audio[promptID] ?? []
     }
 
     var body: some View {
@@ -1126,7 +1190,7 @@ struct ComparisonListeningPanel: View {
             }
         }
         .onChange(of: player.activeURL) { _, url in
-            guard let clip = ComparisonViewLogic.audioClips(for: run, store: store).first(where: { $0.url == url }) else { return }
+            guard let clip = files.audio.values.joined().first(where: { $0.url == url }) else { return }
             promptID = clip.promptID
             if leftPath != clip.modelPath, rightPath != clip.modelPath { leftPath = clip.modelPath }
         }

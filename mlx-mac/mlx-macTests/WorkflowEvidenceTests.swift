@@ -64,7 +64,7 @@ final class WorkflowEvidenceTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         return JSONStore(fileURL: root.appendingPathComponent("reports.json"))
     }
-    func testImportRestartIdempotencyAndConflictingIDs() throws {
+    func testImportRestartIdempotencyAndConflictingIDs() async throws {
         let disk = try store()
         let evidence = WorkflowEvidenceStore(store: disk)
         let fact = record()
@@ -72,33 +72,44 @@ final class WorkflowEvidenceTests: XCTestCase {
         let encoded = try WorkflowEvidenceStore.encode(report)
         let decoded = try WorkflowEvidenceStore.decode(encoded)
         XCTAssertEqual(decoded.records[0].measuredAt.timeIntervalSince1970, fact.measuredAt.timeIntervalSince1970, accuracy: 0.000001)
-        XCTAssertEqual(try evidence.importReport(encoded), 1)
-        XCTAssertEqual(try evidence.importReport(encoded), 0)
+        let firstImport = try await evidence.importReport(encoded)
+        XCTAssertEqual(firstImport, 1)
+        let secondImport = try await evidence.importReport(encoded)
+        XCTAssertEqual(secondImport, 0)
         let restart = WorkflowEvidenceStore(store: disk)
+        await restart.waitUntilLoaded()
         XCTAssertEqual(restart.records, evidence.records)
-        XCTAssertEqual(try restart.importReport(WorkflowEvidenceStore.encode(WorkflowReport(schemaVersion: 1, records: restart.records))), 0)
+        let reimport = try await restart.importReport(WorkflowEvidenceStore.encode(WorkflowReport(schemaVersion: 1, records: restart.records)))
+        XCTAssertEqual(reimport, 0)
         var conflict = fact
         conflict.toolSeconds = 1
-        XCTAssertThrowsError(try restart.importReport(WorkflowEvidenceStore.encode(WorkflowReport(schemaVersion: 1, records: [conflict]))))
+        do {
+            _ = try await restart.importReport(WorkflowEvidenceStore.encode(WorkflowReport(schemaVersion: 1, records: [conflict])))
+            XCTFail("Unexpected import")
+        } catch {}
         XCTAssertEqual(restart.records, evidence.records)
     }
 
-    func testImportPreviewDoesNotWriteAndConfirmDetectsStoreDrift() throws {
+    func testImportPreviewDoesNotWriteAndConfirmDetectsStoreDrift() async throws {
         let disk = try store()
         let evidence = WorkflowEvidenceStore(store: disk)
         let fact = record()
         let data = try WorkflowEvidenceStore.encode(WorkflowReport(schemaVersion: 1, records: [fact]))
-        let preview = try evidence.previewReport(data)
+        let preview = try await evidence.previewReport(data)
         XCTAssertEqual(preview.newRecords.count, 1)
         XCTAssertEqual(preview.duplicateCount, 0)
         XCTAssertTrue(evidence.records.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: disk.url.path))
-        XCTAssertEqual(try evidence.confirmImport(preview), 1)
-        let repeated = try evidence.previewReport(data)
+        let newCount = try await evidence.confirmImport(preview)
+        XCTAssertEqual(newCount, 1)
+        let repeated = try await evidence.previewReport(data)
         XCTAssertTrue(repeated.newRecords.isEmpty)
         XCTAssertEqual(repeated.duplicateCount, 1)
         try disk.replaceAll([record()])
-        XCTAssertThrowsError(try evidence.confirmImport(repeated))
+        do {
+            _ = try await evidence.confirmImport(repeated)
+            XCTFail("Unexpected import")
+        } catch {}
         XCTAssertNotEqual(try disk.load(), evidence.records, "External changes must be preserved")
     }
 
@@ -211,7 +222,7 @@ final class WorkflowEvidenceTests: XCTestCase {
         draft["records"] = records
         let disk = try store()
         let evidence = WorkflowEvidenceStore(store: disk)
-        let preview = try evidence.previewReport(JSONSerialization.data(withJSONObject: draft))
+        let preview = try await evidence.previewReport(JSONSerialization.data(withJSONObject: draft))
         XCTAssertTrue(evidence.records.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: disk.url.path))
         XCTAssertEqual(preview.newRecords.first?.modelPath, "/models/Qwen-converted-4bit")
@@ -219,21 +230,53 @@ final class WorkflowEvidenceTests: XCTestCase {
         XCTAssertNil(preview.newRecords.first?.qualityScore)
         XCTAssertNil(preview.newRecords.first?.inferenceSeconds)
         XCTAssertNil(preview.newRecords.first?.peakMemoryBytes)
-        XCTAssertEqual(try evidence.confirmImport(preview), 1)
+        let acceptedCount = try await evidence.confirmImport(preview)
+        XCTAssertEqual(acceptedCount, 1)
         XCTAssertEqual(try disk.load().first?.source, "session:local-fixture")
     }
 
-    func testImportConfirmsFrozenReportAfterOriginalFileChanges() throws {
+    func testImportConfirmsFrozenReportAfterOriginalFileChanges() async throws {
         let disk = try store()
         let evidence = WorkflowEvidenceStore(store: disk)
         let file = disk.url.appendingPathExtension("input.json")
         let fact = record()
         try WorkflowEvidenceStore.encode(WorkflowReport(schemaVersion: 1, records: [fact])).write(to: file)
-        let preview = try evidence.previewReport(WorkflowEvidenceStore.readReport(file))
+        let preview = try await evidence.previewReport(WorkflowEvidenceStore.readReport(file))
         try Data("changed after preview".utf8).write(to: file)
-        XCTAssertEqual(try evidence.confirmImport(preview), 1)
+        let frozenCount = try await evidence.confirmImport(preview)
+        XCTAssertEqual(frozenCount, 1)
         XCTAssertEqual(try disk.load(), [fact], "Confirm saves exactly the observations reviewed, not changed file contents")
     }
+    func testBoundedMergeAndCancellationPreserveOriginalRecords() async throws {
+        let disk = try store()
+        let existing = (0..<1_999).map { _ in record() }
+        try disk.replaceAll(existing)
+        let evidence = WorkflowEvidenceStore(store: disk)
+        let incoming = record()
+        let preview = try await evidence.previewReport(WorkflowReport(schemaVersion: 1, records: [existing[0], incoming]))
+        XCTAssertEqual(preview.duplicateCount, 1)
+        let task = Task { try await evidence.confirmImport(preview) }
+        task.cancel()
+        do { _ = try await task.value; XCTFail("Expected cancellation") } catch is CancellationError {}
+        XCTAssertEqual(try disk.load(), existing)
+        let count = try await evidence.confirmImport(preview)
+        XCTAssertEqual(count, 1)
+        XCTAssertEqual(evidence.records, existing + [incoming])
+        do {
+            _ = try await evidence.previewReport(WorkflowReport(schemaVersion: 1, records: [record()]))
+            XCTFail("Exceeded the saved record limit")
+        } catch is WorkflowEvidenceError {}
+    }
+
+    func testFailedCommitLeavesEvidenceUnpublished() async throws {
+        let disk = try store()
+        let evidence = WorkflowEvidenceStore(store: disk)
+        let preview = try await evidence.previewReport(WorkflowReport(schemaVersion: 1, records: [record()]))
+        try FileManager.default.createDirectory(at: disk.url, withIntermediateDirectories: false)
+        do { _ = try await evidence.confirmImport(preview); XCTFail("Expected I/O error") } catch {}
+        XCTAssertTrue(evidence.records.isEmpty)
+    }
+
     func testImporterRejectsBadMetricsAndQuality() throws {
         var fact = record()
         fact.inferenceSeconds = 8
@@ -255,7 +298,7 @@ final class WorkflowEvidenceTests: XCTestCase {
         fact.peakMemoryBytes = -1
         XCTAssertThrowsError(try fact.validate())
     }
-    func testSizeSchemaDuplicatesAndCorruptStoreAreRejected() throws {
+    func testSizeSchemaDuplicatesAndCorruptStoreAreRejected() async throws {
         XCTAssertThrowsError(try WorkflowEvidenceStore.decode(Data(repeating: 0, count: WorkflowEvidenceStore.maxBytes + 1)))
         XCTAssertThrowsError(try WorkflowEvidenceStore.decode(WorkflowEvidenceStore.encode(WorkflowReport(schemaVersion: 2, records: []))))
         let fact = record()
@@ -263,7 +306,10 @@ final class WorkflowEvidenceTests: XCTestCase {
         let disk = try store()
         try Data("corrupt".utf8).write(to: disk.url)
         let evidence = WorkflowEvidenceStore(store: disk)
-        XCTAssertThrowsError(try evidence.importReport(WorkflowEvidenceStore.encode(WorkflowReport.template)))
+        do {
+            _ = try await evidence.importReport(WorkflowEvidenceStore.encode(WorkflowReport.template))
+            XCTFail("Unexpected import")
+        } catch {}
         XCTAssertEqual(try Data(contentsOf: disk.url), Data("corrupt".utf8))
     }
     func testUnknownComponentsStayUnknownAndTemplateIsEmpty() throws {

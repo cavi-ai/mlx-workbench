@@ -4,6 +4,10 @@
 
 When the selected mode has no results, setup comes first, followed by compact history and empty-state guidance. Existing results remain above setup when a run is available.
 
+Use **Check files** to refresh saved inputs and outputs after moving or pruning files. While checks run, the grid keeps the recorded results. Missing, unreadable or changed outputs cannot receive a new rating. Reopen changed files to inspect them. Earlier ratings stay in the record.
+
+Workflow imports check the saved history again when you confirm. If another import has changed it, reopen the report and review it again. A report can contain up to 2,000 records and 4 MiB. Existing identical records are counted once.
+
 ## Hosted and mixed comparisons
 
 The **Compare source** picker keeps **Local models** and **Hosted & mixed** setups separate. Switching preserves the existing local setup and results. Finish or cancel an active comparison before changing source.

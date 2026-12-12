@@ -1318,7 +1318,13 @@ enum ChatComparisonPresentation {
     static func outcome(_ result: VariantResult?, prompt: PromptEntry, in run: ComparisonRun) -> PromptOutcome {
         guard let result else { return run.state == .running ? .waiting : .notRecorded }
         guard result.error == nil else { return .blocked }
-        let samples = result.samples.filter { $0.promptID == prompt.id }
+        return outcome(result, prompt: prompt, in: run, matching: result.samples.filter { $0.promptID == prompt.id })
+    }
+
+    static func outcome(_ result: VariantResult?, prompt: PromptEntry, in run: ComparisonRun,
+                        matching samples: [ComparisonSample]) -> PromptOutcome {
+        guard let result else { return run.state == .running ? .waiting : .notRecorded }
+        guard result.error == nil else { return .blocked }
         guard !samples.isEmpty else { return run.state == .running ? .waiting : .notRecorded }
         guard samples.count == 1, let sample = samples.first else { return .unknown }
         guard sample.error == nil else { return .blocked }

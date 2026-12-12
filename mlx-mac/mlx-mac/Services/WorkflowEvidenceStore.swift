@@ -9,21 +9,48 @@ struct WorkflowImportPreview: Equatable, Sendable {
 
 @MainActor
 final class WorkflowEvidenceStore: ObservableObject {
-    static let maxBytes = 4 * 1024 * 1024
-    static let maxRecords = 2000
+    nonisolated static let maxBytes = 4 * 1024 * 1024
+    nonisolated static let maxRecords = 2000
     @Published private(set) var records: [WorkflowEvidence] = []
     @Published private(set) var lastError: String?
-    private let store: JSONStore<WorkflowEvidence>
+    private let queue = DispatchQueue(label: "mlx-workbench.workflow-evidence", qos: .utility)
+    private let fileURL: URL
     private var loaded = false
+    private var loading: Task<Void, Never>?
 
     init(store: JSONStore<WorkflowEvidence>) {
-        self.store = store
-        do {
-            let saved = try store.load()
-            try Self.validate(saved)
-            records = saved
-            loaded = true
-        } catch { lastError = AppHost.render(error) }
+        let url = store.url
+        fileURL = url
+        loading = Task { [weak self, queue] in
+            let result = await WorkbenchIO.perform(on: queue) { Result {
+                let saved = try JSONStore<WorkflowEvidence>(fileURL: url).load()
+                try Self.validate(saved)
+                return saved
+            } }
+            guard let self else { return }
+            do {
+                records = try result.get()
+                loaded = true
+            } catch { lastError = AppHost.render(error) }
+        }
+    }
+
+    func waitUntilLoaded() async { await loading?.value }
+
+    private func perform<Value: Sendable>(
+        _ work: @escaping @Sendable (JSONStore<WorkflowEvidence>, CLIInvocationCancellation) throws -> Value
+    ) async throws -> Value {
+        await waitUntilLoaded()
+        try Task.checkCancellation()
+        guard loaded else { throw WorkflowEvidenceError.invalid("Saved evidence is unavailable. Repair it before importing.") }
+        let url = fileURL
+        let stop = CLIInvocationCancellation()
+        return try await withTaskCancellationHandler {
+            try await WorkbenchIO.perform(on: queue) { Result {
+                guard !stop.isRequested else { throw CancellationError() }
+                return try work(JSONStore(fileURL: url), stop)
+            } }.get()
+        } onCancel: { stop.cancel() }
     }
 
     nonisolated static func decode(_ data: Data) throws -> WorkflowReport {
@@ -68,44 +95,70 @@ final class WorkflowEvidenceStore: ObservableObject {
         }
     }
 
-    @discardableResult
-    func importReport(_ data: Data) throws -> Int {
-        try confirmImport(previewReport(data))
+    func importReport(_ data: Data) async throws -> Int {
+        let preview = try await previewReport(data)
+        return try await confirmImport(preview)
     }
 
-    func previewReport(_ data: Data) throws -> WorkflowImportPreview {
-        try previewReport(Self.decode(data))
+    func previewReport(_ data: Data) async throws -> WorkflowImportPreview {
+        try await preview { try Self.decode(data) }
     }
 
-    func previewReport(_ report: WorkflowReport) throws -> WorkflowImportPreview {
-        guard loaded else { throw WorkflowEvidenceError.invalid("saved store unavailable; preserve and repair it before importing") }
-        guard try store.load() == records else { throw WorkflowEvidenceError.invalid("saved evidence changed; restart Workbench before importing") }
-        guard report.schemaVersion == 1 else { throw WorkflowEvidenceError.invalid("unsupported schemaVersion") }
-        try Self.validate(report.records)
-        var merged = records
-        for record in report.records {
-            if let existing = merged.first(where: { $0.id == record.id }) {
-                guard existing == record else { throw WorkflowEvidenceError.invalid("conflicting record id \(record.id)") }
-            } else { merged.append(record) }
+    func previewReport(_ report: WorkflowReport) async throws -> WorkflowImportPreview {
+        try await preview { report }
+    }
+
+    func previewFile(_ url: URL) async throws -> WorkflowImportPreview {
+        try await preview { try Self.readReport(url) }
+    }
+
+    private func preview(_ read: @escaping @Sendable () throws -> WorkflowReport) async throws -> WorkflowImportPreview {
+        await waitUntilLoaded()
+        let expected = records
+        let preview = try await perform { store, stop in
+            let report = try read()
+            guard try store.load() == expected else {
+                throw WorkflowEvidenceError.invalid("Saved evidence changed. Reopen Workbench before importing.")
+            }
+            guard report.schemaVersion == 1 else { throw WorkflowEvidenceError.invalid("unsupported schemaVersion") }
+            try Self.validate(report.records)
+            let byID = Dictionary(uniqueKeysWithValues: expected.map { ($0.id, $0) })
+            var added: [WorkflowEvidence] = []
+            for record in report.records {
+                guard !stop.isRequested else { throw CancellationError() }
+                if let existing = byID[record.id] {
+                    guard existing == record else { throw WorkflowEvidenceError.invalid("conflicting record id \(record.id)") }
+                } else { added.append(record) }
+            }
+            guard expected.count + added.count <= Self.maxRecords else {
+                throw WorkflowEvidenceError.invalid("maximum 2000 records")
+            }
+            return WorkflowImportPreview(report: report, newRecords: added,
+                duplicateCount: report.records.count - added.count, savedRecords: expected)
         }
-        try Self.validate(merged)
-        let added = Array(merged.dropFirst(records.count))
-        return WorkflowImportPreview(report: report, newRecords: added, duplicateCount: report.records.count - added.count, savedRecords: records)
+        try Task.checkCancellation()
+        return preview
     }
 
-    @discardableResult
-    func confirmImport(_ preview: WorkflowImportPreview) throws -> Int {
-        guard loaded, records == preview.savedRecords, try store.load() == preview.savedRecords else {
-            throw WorkflowEvidenceError.invalid("saved evidence changed after preview; review the report again")
+    func confirmImport(_ preview: WorkflowImportPreview) async throws -> Int {
+        let merged = try await perform { store, stop in
+            let drift = WorkflowEvidenceError.invalid("Saved evidence changed after preview. Review the report again.")
+            if preview.newRecords.isEmpty {
+                guard try store.load() == preview.savedRecords else { throw drift }
+                return preview.savedRecords
+            }
+            return try store.mutate { saved in
+                guard saved == preview.savedRecords else { throw drift }
+                saved.append(contentsOf: preview.newRecords)
+                try Self.validate(saved)
+                guard !stop.isRequested else { throw CancellationError() }
+                return saved
+            }
         }
-        let merged = records + preview.newRecords
-        try Self.validate(merged)
-        if preview.newRecords.isEmpty { return 0 }
-        try store.replaceAll(merged)
-        let count = merged.count - records.count
-        records = merged
+        // Once the replace commits, publish the result even if cancellation races completion.
+        if !preview.newRecords.isEmpty { records = merged }
         lastError = nil
-        return count
+        return preview.newRecords.count
     }
 
     nonisolated static func readReport(_ url: URL) throws -> WorkflowReport {
@@ -113,9 +166,5 @@ final class WorkflowEvidenceStore: ObservableObject {
         defer { try? handle.close() }
         let data = try handle.read(upToCount: Self.maxBytes + 1) ?? Data()
         return try decode(data)
-    }
-
-    func importFile(_ url: URL) throws -> Int {
-        try confirmImport(previewReport(Self.readReport(url)))
     }
 }

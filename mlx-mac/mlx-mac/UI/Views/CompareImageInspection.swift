@@ -59,6 +59,7 @@ struct ImageInspectionViewport: Equatable {
 
 struct ImageComparisonSheet: View {
     let run: ComparisonRun
+    let files: ComparisonFiles
     let store: ComparisonOutputStore
     let name: (String) -> String
     let onReview: (String, Int?) -> Void
@@ -69,11 +70,12 @@ struct ImageComparisonSheet: View {
     @State private var rightPath: String?
     @State private var viewport = ImageInspectionViewport()
 
-    init(run: ComparisonRun, store: ComparisonOutputStore, selection: ImageInspectionSelection,
+    init(run: ComparisonRun, store: ComparisonOutputStore, files: ComparisonFiles, selection: ImageInspectionSelection,
          name: @escaping (String) -> String, onReview: @escaping (String, Int?) -> Void, reviewError: String? = nil) {
+        self.files = files
         self.run = run; self.store = store; self.name = name; self.onReview = onReview
         self.reviewError = reviewError
-        let clips = ComparisonViewLogic.imageClips(for: run, store: store, promptID: selection.promptID)
+        let clips = files.clips[selection.promptID] ?? []
         let left = clips.first(where: { $0.modelPath == selection.modelPath })?.modelPath ?? clips.first?.modelPath
         _promptID = State(initialValue: selection.promptID)
         _leftPath = State(initialValue: left)
@@ -81,7 +83,7 @@ struct ImageComparisonSheet: View {
     }
 
     private var clips: [ComparisonViewLogic.OutputClip] {
-        ComparisonViewLogic.imageClips(for: run, store: store, promptID: promptID)
+        files.clips[promptID] ?? []
     }
 
     var body: some View {
@@ -146,7 +148,7 @@ struct ImageComparisonSheet: View {
                 }.labelsHidden().frame(maxWidth: .infinity)
             }
             if let clip {
-                TaskQualityRating(run: run, modelPath: clip.modelPath, modelName: name(clip.modelPath), store: store, onReview: onReview)
+                TaskQualityRating(run: run, modelPath: clip.modelPath, modelName: name(clip.modelPath), store: store, onReview: onReview, files: files)
                 LinkedInspectionImage(url: clip.url, label: "Image \(title) from \(name(clip.modelPath))", viewport: $viewport)
                     .id(clip.url)
             } else {

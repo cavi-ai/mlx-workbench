@@ -475,8 +475,7 @@ struct QuantView: View {
                 isReadingReport = true
                 defer { isReadingReport = false }
                 do {
-                    let report = try await Task.detached(priority: .userInitiated) { try WorkflowEvidenceStore.readReport(url) }.value
-                    importPreview = try appHost.workflowEvidence.previewReport(report)
+                    importPreview = try await appHost.workflowEvidence.previewFile(url)
                     importError = nil
                     importMessage = nil
                 } catch { importError = AppHost.render(error); importMessage = nil }
@@ -485,14 +484,18 @@ struct QuantView: View {
     }
 
     private func confirmImport() {
-        guard let importPreview else { return }
-        do {
-            let count = try appHost.workflowEvidence.confirmImport(importPreview)
-            importMessage = "Imported \(count) new workflow records."
-            importError = nil
-            appHost.analyzeReclaim()
-        } catch { importError = AppHost.render(error); importMessage = nil }
+        guard let importPreview, !isReadingReport else { return }
         self.importPreview = nil
+        isReadingReport = true
+        Task { @MainActor in
+            defer { isReadingReport = false }
+            do {
+                let count = try await appHost.workflowEvidence.confirmImport(importPreview)
+                importMessage = "Imported \(count) new workflow records."
+                importError = nil
+                appHost.analyzeReclaim()
+            } catch { importError = AppHost.render(error); importMessage = nil }
+        }
     }
 
     // MARK: - Selection

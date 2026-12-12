@@ -450,6 +450,13 @@ final class ComparisonCoordinator: ObservableObject {
                 guard original == visible || summary == visible else {
                     throw WorkflowEvidenceError.invalid("The saved comparison changed. Reopen its results before rating it.")
                 }
+                if score != nil, original.effectiveMode.outputKind != .text {
+                    guard let outputStore else { throw WorkflowEvidenceError.invalid("Comparison files are unavailable.") }
+                    let files = await ComparisonFiles.inspect(original, store: outputStore)
+                    if let issue = ComparisonViewLogic.qualityIssue(original, modelPath: modelPath, readable: {
+                        files.states[$0]?.available == true
+                    }) { throw WorkflowEvidenceError.invalid(issue) }
+                }
                 var updated = original
                 var reviews = updated.qualityReviews ?? [:]
                 let rubric = updated.effectiveMode == .musicGeneration

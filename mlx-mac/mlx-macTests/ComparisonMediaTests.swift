@@ -2090,6 +2090,14 @@ final class ComparisonMediaTests: XCTestCase {
                 aggregateTokensPerSecond: 20, aggregateTTFTSeconds: 0.3, error: nil)]
             try JSONStore<ComparisonRun>(fileURL: runsURL).replaceAll([run])
             let coordinator = makeCoordinator(runner: StubMediaRunner(), runsURL: runsURL)
+            let outputs = try XCTUnwrap(coordinator.outputStore)
+            let artifact = try outputs.createRunDirectory(run.id).appendingPathComponent("output.png")
+            if mode.outputKind != .text {
+                await coordinator.reviewQuality(runID: run.id, modelPath: "/model", score: 4)?.value
+                XCTAssertNil(coordinator.runs.first?.qualityReviews?["/model"])
+                XCTAssertNotNil(coordinator.persistenceError)
+                try Data("saved artifact".utf8).write(to: artifact)
+            }
             await coordinator.reviewQuality(runID: run.id, modelPath: "/model", score: 4)?.value
             let reloaded = makeCoordinator(runner: StubMediaRunner(), runsURL: runsURL)
             let saved = try XCTUnwrap(reloaded.runs.first)
@@ -2097,6 +2105,11 @@ final class ComparisonMediaTests: XCTestCase {
             XCTAssertEqual(saved.qualityReviews?["/model"]?.rubricID, "task-outcome-v1")
             XCTAssertEqual(saved.results, run.results)
             XCTAssertEqual(saved.promptEntries, run.promptEntries)
+            if mode.outputKind != .text {
+                try FileManager.default.removeItem(at: artifact)
+                await reloaded.reviewQuality(runID: run.id, modelPath: "/model", score: 2)?.value
+                XCTAssertEqual(reloaded.runs.first?.qualityReviews?["/model"]?.score, 4)
+            }
             await reloaded.reviewQuality(runID: run.id, modelPath: "/model", score: nil)?.value
             XCTAssertNil(try JSONStore<ComparisonRun>(fileURL: runsURL).load().first?.qualityReviews?["/model"])
             XCTAssertNil(reloaded.activeRunID)
