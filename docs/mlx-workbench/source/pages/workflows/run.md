@@ -4,6 +4,8 @@
 
 Saved endpoints and discovered servers appear separately. Select a discovered server to inspect its address. Filtering searches both sections. **Clear filter** restores the list and keeps your selection.
 
+You can check a model in **Library** (⌘1) and return directly to **Serving** (⌘2) with the endpoint filter intact. Click the filter to continue typing. Opening another workspace clears the filter.
+
 Typed model servers offer **Run a task…** when their ready model is in Library.
 The task form opens with that server selected and uses its existing worker,
 inference authentication and memory policy. Recent jobs and verified artifacts

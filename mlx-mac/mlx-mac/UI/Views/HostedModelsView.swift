@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct HostedModelsView: View {
+    @Environment(\.isRouteActive) private var isRouteActive
     let appHost: AppHost
     @ObservedObject private var hosts: ModelHostsCoordinator
     @ObservedObject private var hostedComparison: HostedComparisonCoordinator
@@ -145,7 +146,7 @@ struct HostedModelsView: View {
             Label(hosts.refreshing.contains(host.id) ? "Refreshing…" : "Refresh", systemImage: "arrow.clockwise")
         }
         .disabled(hosts.refreshing.contains(host.id))
-        .keyboardShortcut("r", modifiers: [.command, .shift])
+        .keyboardShortcut(isRouteActive ? KeyboardShortcut("r", modifiers: [.command, .shift]) : nil)
         .accessibilityIdentifier("refresh-model-host")
     }
 
