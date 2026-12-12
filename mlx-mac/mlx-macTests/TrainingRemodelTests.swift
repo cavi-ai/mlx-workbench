@@ -538,7 +538,7 @@ final class TrainedAdapterServingTests: XCTestCase {
     }
 
     func testProtectedStartUsesTheReviewedDigestAndSavesTheKeyOnlyAtConfirmation() async throws {
-        let token = try EndpointCredentialStore.generate()
+        let token = UUID().uuidString
         let digest = EndpointCredentialStore.digest(token)
         var saved = [String]()
         var running: ServerInfo?
@@ -559,9 +559,10 @@ final class TrainedAdapterServingTests: XCTestCase {
                 let receipt = TrainedServeFixture.receipt.merging(["jit": true, "api_key_sha256": digest]) { _, value in value }
                 running = WorkbenchAPI.servers(from: ["servers": [receipt.merging(["state": "running"]) { _, value in value }]])?.first
                 return ["receipt": receipt]
-            }
+            },
+            createKey: { token }
         )
-        let coordinator = TrainedAdapterServingCoordinator(api: api, generateAPIKey: { token }, saveAPIKey: { saved.append($0) })
+        let coordinator = TrainedAdapterServingCoordinator(api: api, saveAPIKey: { saved.append($0) })
         XCTAssertTrue(coordinator.select(try TrainedServeFixture.job()))
         coordinator.requireAPIKey = true
         await coordinator.previewServe()?.value

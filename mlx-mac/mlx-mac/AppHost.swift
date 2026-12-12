@@ -294,6 +294,7 @@ class AppHost {
             store: JSONStore<EndpointConfig>(fileURL: JSONStore<EndpointConfig>.defaultFileURL("endpoint-config.json"))
         )
         if endpoint == nil {
+            supervised.requestAPIKey = { try await api.servingKey(from: $0) }
             supervised.reconcileStatus = { fresh in
                 if fresh { return try await clock.fresh() }
                 return try await clock.snapshot()

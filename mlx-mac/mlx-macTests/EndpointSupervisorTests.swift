@@ -186,7 +186,7 @@ final class EndpointSupervisorTests: XCTestCase {
             store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")), fleetStore: store)
         let token = "mlxw_" + String(repeating: "c", count: 64)
         var saved: [String] = []
-        supervisor.generateAPIKey = { token }
+        supervisor.requestAPIKey = { _ in token }
         supervisor.saveAPIKey = { saved.append($0) }
         supervisor.removeAPIKey = { _ in }
         do {
@@ -196,7 +196,7 @@ final class EndpointSupervisorTests: XCTestCase {
         XCTAssertTrue(saved.isEmpty)
         XCTAssertNil(supervisor.fleet.frontDoor)
         XCTAssertEqual(supervisor.fleet.slots, [slot])
-        try supervisor.ensureWorkbenchKey()
+        try await supervisor.ensureWorkbenchKey()
         let review = try await supervisor.previewAuthentication(slot: slot, required: true)
         XCTAssertNil(supervisor.fleet.slots[0].apiKeySHA256)
         let confirmed = await supervisor.confirmAuthentication(review)
@@ -239,7 +239,7 @@ final class EndpointSupervisorTests: XCTestCase {
     func testSharedPrefixEndpointAndLoginItemUseTheReviewedPrivateKeyFile() async throws {
         let root = try makeHome()
         defer { try? FileManager.default.removeItem(at: root) }
-        let token = try EndpointCredentialStore.generate()
+        let token = UUID().uuidString
         let digest = EndpointCredentialStore.digest(token)
         let saved = OSAllocatedUnfairLock(initialState: false)
         let commands = OSAllocatedUnfairLock(initialState: [[String]]())
@@ -268,7 +268,7 @@ final class EndpointSupervisorTests: XCTestCase {
             store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")),
             fleetStore: JSONStore(fileURL: fleetURL))
         supervisor.inferenceLifecycle = { .live(api: api, acceleration: $0) }
-        supervisor.generateAPIKey = { token }
+        supervisor.requestAPIKey = { _ in token }
         supervisor.saveAPIKey = { key in
             XCTAssertEqual(key, token)
             saved.withLock { $0 = true }
@@ -300,14 +300,14 @@ final class EndpointSupervisorTests: XCTestCase {
         let token = "mlxw_" + String(repeating: "e", count: 64)
         let digest = EndpointCredentialStore.digest(token)
         var saved: [String] = [], removed: [String] = []
-        supervisor.generateAPIKey = { token }
+        supervisor.requestAPIKey = { _ in token }
         supervisor.saveAPIKey = { saved.append($0) }
         supervisor.removeAPIKey = { removed.append($0) }
 
         let created = await supervisor.configureFrontDoor(port: 8939)
         XCTAssertTrue(created, supervisor.lastError ?? "")
         XCTAssertEqual(supervisor.fleet.frontDoor, FrontDoorSettings(port: 8939, apiKeySHA256: digest))
-        supervisor.generateAPIKey = { XCTFail("The front door key is created once"); return "" }
+        supervisor.requestAPIKey = { _ in XCTFail("The front door key is created once"); return "" }
         let moved = await supervisor.configureFrontDoor(port: 8938)
         XCTAssertTrue(moved, supervisor.lastError ?? "")
         let taken = await supervisor.configureFrontDoor(port: 8930)
@@ -339,12 +339,40 @@ final class EndpointSupervisorTests: XCTestCase {
         let (supervisor, _) = makeSupervisor()
         await supervisor.enable(modelPath: "/Models/old", port: 8921, loadOnRequest: false)
         let slot = try XCTUnwrap(supervisor.fleet.slots.first)
-        supervisor.generateAPIKey = { XCTFail("A running endpoint must not create credentials"); return "" }
+        supervisor.requestAPIKey = { _ in XCTFail("A running endpoint must not create credentials"); return "" }
         do {
             _ = try await supervisor.previewAuthentication(slot: slot, required: true)
             XCTFail("Authentication must not change while the endpoint is enabled")
         } catch { XCTAssertTrue(error.localizedDescription.contains("Stop the endpoint")) }
         XCTAssertEqual(supervisor.fleet.slots.first, slot)
+    }
+
+    func testSelectedFileIsUsedOnceAndSetupCannotReplaceAnExistingKey() async throws {
+        let root = try makeHome()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("router.key")
+        let token = UUID().uuidString
+        let supervisor = EndpointSupervisor(lifecycle: Self.authenticationLifecycle(), statusProvider: { [] },
+            store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")))
+        var requests = 0, saves = 0
+        supervisor.requestAPIKey = { [unowned supervisor] file in
+            requests += 1
+            XCTAssertEqual(source, file)
+            XCTAssertTrue(supervisor.isChanging)
+            if requests == 1 { await assertAsyncThrows(try await supervisor.ensureWorkbenchKey()) }
+            return token
+        }
+        supervisor.saveAPIKey = { _ in saves += 1 }
+        try await supervisor.ensureWorkbenchKey(from: source)
+        try await supervisor.ensureWorkbenchKey()
+        await assertAsyncThrows(try await supervisor.ensureWorkbenchKey(from: source))
+        XCTAssertEqual(requests, 1)
+        XCTAssertEqual(saves, 1)
+        XCTAssertFalse(supervisor.isChanging)
+        XCTAssertEqual(supervisor.fleet.frontDoor?.apiKeySHA256, EndpointCredentialStore.digest(token))
+        let settings = try String(contentsOf: supervisor.fleetFileURL, encoding: .utf8)
+        XCTAssertFalse(settings.contains(token))
+        XCTAssertFalse(settings.contains(source.path))
     }
 
     func testCredentialSaveFailureKeepsAuthenticationConfigurationUnchanged() async throws {
@@ -355,9 +383,12 @@ final class EndpointSupervisorTests: XCTestCase {
         try store.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false)])
         let supervisor = EndpointSupervisor(lifecycle: Self.authenticationLifecycle(), statusProvider: { [] },
             store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")), fleetStore: store)
-        supervisor.generateAPIKey = { "mlxw_" + String(repeating: "d", count: 64) }
+        supervisor.requestAPIKey = { _ in "mlxw_" + String(repeating: "d", count: 64) }
         supervisor.saveAPIKey = { _ in throw WorkflowEvidenceError.invalid("Credential store unavailable") }
-        XCTAssertThrowsError(try supervisor.ensureWorkbenchKey())
+        do {
+            try await supervisor.ensureWorkbenchKey()
+            XCTFail("An unsaved key must not configure the front door")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("Credential store unavailable")) }
         XCTAssertEqual(supervisor.fleet.slots, [slot])
         XCTAssertNil(supervisor.fleet.frontDoor)
         XCTAssertEqual(try store.load().first?.slots, [slot])
@@ -381,7 +412,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let supervisor = EndpointSupervisor(lifecycle: Self.authenticationLifecycle(), statusProvider: { [] },
             store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")), fleetStore: store)
         var saved: [String] = [], removed: [String] = [], restarted: [FrontDoorSettings] = []
-        supervisor.generateAPIKey = { new }
+        supervisor.requestAPIKey = { _ in new }
         supervisor.saveAPIKey = { saved.append($0) }
         supervisor.removeAPIKey = { removed.append($0) }
         supervisor.restartWorkbenchAPI = { restarted.append($0); return true }
@@ -415,7 +446,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let supervisor = EndpointSupervisor(lifecycle: Self.authenticationLifecycle(), statusProvider: { [] },
             store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")), fleetStore: store)
         var removed: [String] = []
-        supervisor.generateAPIKey = { "mlxw_" + String(repeating: "2", count: 64) }
+        supervisor.requestAPIKey = { _ in "mlxw_" + String(repeating: "2", count: 64) }
         supervisor.saveAPIKey = { _ in }
         supervisor.removeAPIKey = { removed.append($0) }
         supervisor.restartWorkbenchAPI = { _ in false }
@@ -448,7 +479,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let supervisor = EndpointSupervisor(lifecycle: world.lifecycle(digest: nil), statusProvider: { world.status() },
             store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")), fleetStore: store)
         var saved: [String] = [], removed: [String] = []
-        supervisor.generateAPIKey = { new }
+        supervisor.requestAPIKey = { _ in new }
         supervisor.saveAPIKey = { saved.append($0) }
         supervisor.removeAPIKey = { removed.append($0) }
         supervisor.restartWorkbenchAPI = { _ in true }
@@ -2197,7 +2228,7 @@ final class EndpointSupervisorTests: XCTestCase {
 
     func testTrainedAdapterAuthenticationReviewsThePinnedReceipt() async throws {
         let binding = try XCTUnwrap(TrainedAdapterBinding.decode(TrainedAdapterEndpointFixture.binding))
-        let token = try EndpointCredentialStore.generate()
+        let token = UUID().uuidString
         let digest = EndpointCredentialStore.digest(token)
         let observed = OSAllocatedUnfairLock(initialState: [String]())
         var slot = EndpointSlot(enabled: false, port: 8766, modelPath: binding.basePath, loadOnRequest: false)
@@ -2206,7 +2237,7 @@ final class EndpointSupervisorTests: XCTestCase {
         try fleet.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false)])
         let supervisor = EndpointSupervisor(lifecycle: Self.authenticationLifecycle(), statusProvider: { [] },
             store: JSONStore<EndpointConfig>(fileURL: storeURL), fleetStore: fleet)
-        supervisor.generateAPIKey = { token }
+        supervisor.requestAPIKey = { _ in token }
         var saved = [String]()
         supervisor.saveAPIKey = { saved.append($0) }
         supervisor.adapterLaunch = AdapterEndpointLaunch(
@@ -2221,7 +2252,7 @@ final class EndpointSupervisorTests: XCTestCase {
             },
             jitStart: { _, _, _, _, _ in XCTFail("Authentication does not start an endpoint") }
         )
-        try supervisor.ensureWorkbenchKey()
+        try await supervisor.ensureWorkbenchKey()
         let review = try await supervisor.previewAuthentication(slot: slot, required: true)
         let confirmed = await supervisor.confirmAuthentication(review)
         XCTAssertTrue(confirmed, supervisor.lastError ?? "")
@@ -2266,6 +2297,7 @@ final class EndpointSupervisorTests: XCTestCase {
             fleetStore: JSONStore<EndpointFleetConfig>(fileURL: fleetURL))
         supervisor.saveAPIKey = { _ in }
         supervisor.removeAPIKey = { _ in }
+        supervisor.requestAPIKey = { _ in UUID().uuidString }
         var recordedJITStarts: [(String, Int, String?)] = []
         supervisor.adapterLaunch = AdapterEndpointLaunch(
             preview: { _, _, _ in (TrainedAdapterEndpointFixture.hash, binding) },

@@ -1,9 +1,49 @@
 import LocalAuthentication
+import os
 import Security
 import XCTest
 @testable import mlx_workbench
 
 final class WorkbenchKeySetupTests: XCTestCase {
+    @MainActor
+    func testPinnedAgentCreatesAndInspectsServingKeysWithoutChangingTheSelectedFile() async throws {
+        let agent = try XCTUnwrap(WorkbenchPython.buildSourceRoot()).appendingPathComponent("vendor/mlx-agent")
+        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: agent.path)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("router key")
+        let reply = try await api.raw(["serve", "key", "create", "--api-key-file", file.path], useWorker: false)
+        let digest = try XCTUnwrap(reply["api_key_sha256"] as? String)
+        let original = try Data(contentsOf: file)
+        let selected = try await api.servingKey(from: file)
+        XCTAssertEqual(EndpointCredentialStore.digest(selected), digest)
+        XCTAssertTrue(try Data(contentsOf: file) == original)
+        let generated = try await api.servingKey()
+        XCTAssertNotEqual(EndpointCredentialStore.digest(generated), digest)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        await assertAsyncThrows(try await api.servingKey(from: file))
+        XCTAssertTrue(try Data(contentsOf: file) == original)
+    }
+
+    @MainActor
+    func testChangedKeyIsRejectedAndTemporaryFileIsRemoved() async throws {
+        let created = OSAllocatedUnfairLock(initialState: "")
+        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/engine", command: { _, argv, _, _ in
+            XCTAssertEqual(Array(argv.prefix(4)), ["serve", "key", "create", "--api-key-file"])
+            let file = try XCTUnwrap(argv.last)
+            created.withLock { $0 = file }
+            let digest = EndpointCredentialStore.digest(UUID().uuidString)
+            try Data(UUID().uuidString.utf8).write(to: URL(fileURLWithPath: file))
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file)
+            return ["api_key_file": file, "api_key_sha256": digest]
+        })
+        await assertAsyncThrows(try await api.servingKey())
+        let file = created.withLock { $0 }
+        XCTAssertFalse(file.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: URL(fileURLWithPath: file).deletingLastPathComponent().path))
+    }
+
     private let digest = EndpointCredentialStore.digest("mlxw_" + String(repeating: "1", count: 64))
 
     private func slot(_ port: Int, key: String?) -> EndpointSlot {
