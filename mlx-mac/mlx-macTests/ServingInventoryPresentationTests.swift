@@ -4,24 +4,23 @@ import XCTest
 @testable import mlx_workbench
 
 final class ServingInventoryPresentationTests: XCTestCase {
-    func testServingModelIndexRefreshesChangedMetadataForSamePath() {
-        func model(name: String, type: ModelTaskType) -> LibraryModel {
-            let item = ModelItem(path: "/models/reclassified", name: name, bytes: 1, modifiedAt: nil,
+    func testSelectionUsesExactPathsEvenWhenTwoRevisionsShareARepository() {
+        func revision(_ name: String) -> LibraryModel {
+            let path = "/models/models--example--chat/snapshots/\(name)"
+            return LibraryModel(item: ModelItem(path: path, name: name, bytes: 1, modifiedAt: nil,
                 shard: nil, modelKey: nil, architecture: nil, quantization: nil, parameters: nil,
-                structure: nil, signature: "identity", companion: nil, readable: true, status: "ready",
-                outputs: [], tensorCount: nil, error: nil,
-                task: ModelTask(type: type, useCases: [], source: "scan", confidence: "high"))
-            return LibraryModel(item: item)
+                structure: nil, signature: name, companion: nil, readable: true, status: "ready",
+                outputs: [], tensorCount: nil, error: nil))
         }
-
-        let cache = ServeModelIndexCache()
-        let before = model(name: "Text model", type: .textLLM)
-        XCTAssertEqual(cache.index(for: [before]).readyEndpointModels, [before])
-
-        let after = model(name: "Draft model", type: .speculativeDraft)
-        let refreshed = cache.index(for: [after])
-        XCTAssertEqual(refreshed.model(for: after.item.path)?.displayName, "Draft model")
-        XCTAssertTrue(refreshed.readyEndpointModels.isEmpty)
+        let first = revision("one"), second = revision("two")
+        let index = LibraryModelIndex(models: [first, second])
+        XCTAssertEqual(index.model(at: second.item.path), second)
+        XCTAssertNil(index.model(at: revision("missing").item.path))
+        XCTAssertNil(index.model(at: "example/chat"))
+        XCTAssertEqual(index.model(for: "/models/models--example--chat/snapshots/../snapshots/two"), second)
+        XCTAssertNil(index.model(for: revision("missing").item.path))
+        XCTAssertEqual(index.model(for: "example/chat"), first)
+        XCTAssertEqual(index.occupancyPaths.map(\.path), [first.item.path, second.item.path])
     }
 
     func testUnavailableEndpointDoesNotShowCachedReadyStatus() {
