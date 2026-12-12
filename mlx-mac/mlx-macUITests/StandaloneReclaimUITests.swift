@@ -135,7 +135,14 @@ final class StandaloneReclaimUITests: XCTestCase {
         let cleanup = application.radioGroups["reclaim-tab"].radioButtons["Quarantine & cleanup"]
         XCTAssertTrue(cleanup.waitForExistence(timeout: 10)); cleanup.click()
         let putBack = application.buttons["Put back"].firstMatch
-        XCTAssertTrue(putBack.waitForExistence(timeout: 20)); putBack.click()
+        XCTAssertTrue(putBack.waitForExistence(timeout: 20))
+        let cleanupScroll = application.scrollViews.containing(.button, identifier: "Put back").firstMatch
+        XCTAssertTrue(cleanupScroll.exists)
+        for _ in 0..<8 where !putBack.isHittable {
+            cleanupScroll.scroll(byDeltaX: 0, deltaY: -160)
+        }
+        XCTAssertTrue(putBack.isHittable)
+        putBack.click()
         let restored = expectation(for: NSPredicate { _, _ in FileManager.default.fileExists(atPath: removed.path) }, evaluatedWith: nil)
         wait(for: [restored], timeout: 30)
         XCTAssertEqual(try Data(contentsOf: removed), contents)
