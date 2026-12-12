@@ -48,6 +48,10 @@ struct TrainedAdapterServingAPI {
     var jitPreview: ((String, Int?, EndpointMemoryPolicy?, String?) async throws -> [String: Any])? = nil
     var jitStart: ((String, Int, String, EndpointMemoryPolicy?, String?) async throws -> [String: Any])? = nil
 
+    var createKey: () async throws -> String = {
+        throw WorkflowEvidenceError.invalid("MLX Agent is unavailable for serving keys.")
+    }
+
     var supportsJIT: Bool { jitPreview != nil && jitStart != nil }
 
     static func live(_ api: WorkbenchAPI) -> Self {
@@ -55,7 +59,8 @@ struct TrainedAdapterServingAPI {
             start: { try await api.trainedAdapterStart(receipt: $0, port: $1, hash: $2) },
             status: { try await api.serveStatus() },
             jitPreview: { try await api.trainedAdapterPreview(receipt: $0, port: $1, runtime: "mlx_lm", jit: true, memoryPolicy: $2, apiKeySHA256: $3) },
-            jitStart: { try await api.trainedAdapterStart(receipt: $0, port: $1, hash: $2, runtime: "mlx_lm", jit: true, memoryPolicy: $3, apiKeySHA256: $4) })
+            jitStart: { try await api.trainedAdapterStart(receipt: $0, port: $1, hash: $2, runtime: "mlx_lm", jit: true, memoryPolicy: $3, apiKeySHA256: $4) },
+            createKey: { try await api.servingKey() })
     }
 }
 
@@ -116,7 +121,6 @@ final class TrainedAdapterServingCoordinator: ObservableObject {
         }
     }
     private let api: TrainedAdapterServingAPI
-    private let generateAPIKey: () throws -> String
     private let saveAPIKey: (String) throws -> Void
     private(set) var reviewedAPIKey: String?
     private var revision = 0
@@ -126,11 +130,9 @@ final class TrainedAdapterServingCoordinator: ObservableObject {
 
     init(
         api: TrainedAdapterServingAPI,
-        generateAPIKey: @escaping () throws -> String = EndpointCredentialStore.generate,
         saveAPIKey: @escaping (String) throws -> Void = EndpointCredentialStore.save
     ) {
         self.api = api
-        self.generateAPIKey = generateAPIKey
         self.saveAPIKey = saveAPIKey
     }
     deinit { activeTask?.cancel() }
@@ -188,7 +190,8 @@ final class TrainedAdapterServingCoordinator: ObservableObject {
             }
             guard let self else { return }
             do {
-                let key = requestedAPIKey ? try self.generateAPIKey() : nil
+                let key = requestedAPIKey ? try await self.api.createKey() : nil
+                guard !Task.isCancelled, self.revision == revision, self.activeTaskID == taskID else { return }
                 let keyDigest = key.map(EndpointCredentialStore.digest)
                 let plan: [String: Any]
                 if requestedJIT {
