@@ -289,7 +289,7 @@ struct ServingProfileChooserSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             Text("Choose a serving profile").font(WorkbenchTypography.cardTitle)
-            Text("Review saved settings and measurements for this model. Selecting a profile returns to Run; preview and confirmation are still required.")
+            Text("Review saved settings and measurements for this model. Selecting a profile returns to Serving; preview and confirmation are still required.")
                 .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {

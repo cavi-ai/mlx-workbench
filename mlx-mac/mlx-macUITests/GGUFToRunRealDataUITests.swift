@@ -80,8 +80,8 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Convert"].waitForExistence(timeout: 20))
         XCTAssertTrue(app.staticTexts["Destination"].waitForExistence(timeout: 20))
         capture("02-prepare-workflow", note: "Prepare rendered the workflow state reached from the selected real GGUF.")
-        let hasPrepareAction = app.buttons["Run existing"].waitForExistence(timeout: 10)
-            || app.buttons["Preview conversion"].exists
+        let hasPrepareAction = app.buttons["Run existing"].exists
+            || app.buttons["Preview conversion"].waitForExistence(timeout: 20)
         XCTAssertTrue(
             hasPrepareAction,
             "Prepare rendered neither Run existing nor conversion controls."
@@ -90,7 +90,7 @@ final class GGUFToRunRealDataUITests: XCTestCase {
 
         let destination = app.staticTexts["prepare-destination-path"]
         XCTAssertTrue(destination.waitForExistence(timeout: 20))
-        let destinationPath = destination.label
+        let destinationPath = destination.value as? String ?? destination.label
         XCTAssertTrue(destinationPath.hasPrefix("/"))
         XCTAssertNotEqual(destinationPath, sourcePath, "Prepare must not reuse the GGUF as the MLX destination.")
         XCTAssertEqual(URL(fileURLWithPath: destinationPath).deletingLastPathComponent().standardizedFileURL.path, sourceDirectory)
@@ -107,20 +107,13 @@ final class GGUFToRunRealDataUITests: XCTestCase {
             XCTAssertTrue(preview.isEnabled, "Conversion preview was unavailable for the selected real GGUF.")
             guard conversionSourceIsSafeToPreview(sourcePath) else { return }
             preview.click()
-            XCTAssertTrue(app.staticTexts["Preview ready"].waitForExistence(timeout: 300), "Conversion preview did not reach Preview ready.")
-            XCTAssertTrue(app.buttons["Confirm conversion"].isEnabled, "Preview hash did not enable confirmation.")
+            XCTAssertTrue(waitForButtonEnabled("Confirm conversion", timeout: 90), "Preview hash did not enable confirmation.")
+            XCTAssertEqual(destination.value as? String ?? destination.label, destinationPath)
             capture("03-conversion-preview-ready", note: "Conversion preview completed and hash-gated confirmation became enabled.")
 
             app.buttons["Confirm conversion"].click()
-            XCTAssertNotNil(
-                waitForAnyText(["Conversion queued", "Conversion running", "Conversion completed", "Conversion verifying", "Conversion verified"], timeout: 120),
-                "Confirmed conversion did not enter an authoritative operational state."
-            )
-            capture("04-conversion-confirmed", note: "Hash-confirmed conversion entered queued or running state.")
 
-            app.buttons["Activity"].click()
-            XCTAssertTrue(app.staticTexts["Activity"].waitForExistence(timeout: 20))
-            revealConversionDetails()
+            openConversionActivity()
             let initialRecord = try XCTUnwrap(
                 waitForActivityRecord(
                     sourcePath: sourcePath,
@@ -347,7 +340,9 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         )).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 30), "Serving did not discover the new process generation.")
         row.click()
-        XCTAssertTrue(app.staticTexts["http://127.0.0.1:\(server.port)/v1"].firstMatch.waitForExistence(timeout: 20))
+        let baseURL = "http://127.0.0.1:\(server.port)/v1"
+        let address = app.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", baseURL, baseURL)).firstMatch
+        XCTAssertTrue(address.waitForExistence(timeout: 20))
     }
 
     private func stopOwnedServer(_ server: ServerReceiptEvidence) throws {
@@ -380,7 +375,7 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         // The setup assistant overlays the window on first launch; the golden
         // path test is not about onboarding, so bypass it via the argument
         // domain (UserDefaults launch arguments never persist).
-        app.launchArguments = ["-mlx-workbench.setupCompleted.v1", "YES"]
+        app.launchArguments = ["-mlx-workbench.setupCompleted.v1", "YES", "-library.groupMode", "list"]
         app.launch()
         app.activate()
         if !app.windows.firstMatch.waitForExistence(timeout: 5) {
@@ -406,10 +401,7 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         app.terminate()
         launchConfiguredApp()
 
-        XCTAssertTrue(app.buttons["Activity"].waitForExistence(timeout: 30), "Relaunched app did not expose Activity.")
-        app.buttons["Activity"].click()
-        XCTAssertTrue(app.staticTexts["Activity"].waitForExistence(timeout: 20))
-        revealConversionDetails()
+        openConversionActivity()
         XCTAssertNotNil(
             waitForActivityRecord(
                 sourcePath: sourcePath,
@@ -428,8 +420,7 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         selectExactLibraryModel(sourcePath)
         capture("05-relaunch-fresh-library-scan", note: "Relaunch reconciliation included an explicit fresh Library scan with the selected source.")
 
-        app.buttons["Activity"].click()
-        XCTAssertTrue(app.staticTexts["Activity"].waitForExistence(timeout: 20))
+        openConversionActivity()
     }
 
     private func rescanLibraryAndRouteExactOutput(_ destinationPath: String) {
@@ -447,7 +438,8 @@ final class GGUFToRunRealDataUITests: XCTestCase {
     private func selectExactLibraryModel(_ path: String, query: String? = nil) {
         let name = URL(fileURLWithPath: path).lastPathComponent
         searchLibrary(for: query ?? name)
-        let row = app.staticTexts[name].firstMatch
+        let table = app.descendants(matching: .any)["library-table"].firstMatch
+        let row = (table.exists ? table : app).staticTexts[name].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 30), "Library did not show \(name).")
         row.click()
         NSPasteboard.general.clearContents()
@@ -472,11 +464,12 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         search.typeText(query)
     }
 
-    private func revealConversionDetails() {
-        if app.staticTexts["Receipt"].exists { return }
-        let details = app.disclosureTriangles["Details"].firstMatch
-        XCTAssertTrue(details.waitForExistence(timeout: 30))
-        details.click()
+    private func openConversionActivity() {
+        let activity = app.buttons.matching(NSPredicate(
+            format: "label == %@ AND identifier != %@", "Activity", "activity-toolbar-button"
+        )).firstMatch
+        XCTAssertTrue(activity.waitForExistence(timeout: 30))
+        activity.click()
     }
 
     private func waitForActivityRecord(
@@ -494,6 +487,7 @@ final class GGUFToRunRealDataUITests: XCTestCase {
             }
             Thread.sleep(forTimeInterval: 1)
         }
+        capture("activity-record-timeout", note: "Activity did not expose the expected conversion record.")
         return nil
     }
 
@@ -502,30 +496,22 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         destinationPath: String,
         receipt expectedReceipt: String? = nil
     ) -> ActivityRecordEvidence? {
-        let labels = visibleLabels()
-        let source = compacted(sourcePath)
-        let destination = compacted(destinationPath)
-        let states = Set(["queued", "running", "completed", "verifying", "verified", "failed"])
-
-        for sourceIndex in labels.indices where compacted(labels[sourceIndex]) == source {
-            let start = max(labels.startIndex, sourceIndex - 6)
-            let end = min(labels.endIndex, sourceIndex + 16)
-            let card = Array(labels[start..<end])
-            let relativeSourceIndex = sourceIndex - start
-            guard let destinationIndex = card.firstIndex(where: { compacted($0) == destination }),
-                  destinationIndex > relativeSourceIndex,
-                  let receiptTitleIndex = card[(destinationIndex + 1)...].firstIndex(where: { compacted($0) == "Receipt" }),
-                  receiptTitleIndex + 1 < card.count else {
-                continue
-            }
-            let receipt = card[receiptTitleIndex + 1]
-            if let expectedReceipt, compacted(receipt) != compacted(expectedReceipt) { continue }
-            guard let state = card.prefix(relativeSourceIndex).lazy
-                .map({ self.compacted($0).lowercased() })
-                .first(where: states.contains) else {
-                continue
-            }
-            return ActivityRecordEvidence(state: state, receipt: receipt)
+        let rows = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "activity-conversion-\(sourcePath)#"
+        ))
+        for row in rows.allElementsBoundByAccessibilityElement where row.exists {
+            let details = row.buttons["activity-conversion-details"].firstMatch
+            guard details.exists else { continue }
+            if details.value as? String == "Collapsed" { details.click() }
+            let source = row.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", sourcePath, sourcePath))
+            let destination = row.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", destinationPath, destinationPath))
+            let status = row.staticTexts["activity-conversion-state"].firstMatch
+            let receipt = row.descendants(matching: .any)["activity-conversion-receipt"].firstMatch.staticTexts
+                .matching(NSPredicate(format: "label BEGINSWITH %@ OR value BEGINSWITH %@", "/", "/")).firstMatch
+            guard source.firstMatch.exists, destination.firstMatch.exists, status.exists, receipt.exists else { continue }
+            let value = receipt.value as? String ?? receipt.label
+            guard expectedReceipt == nil || value == expectedReceipt else { continue }
+            return ActivityRecordEvidence(state: ((status.value as? String) ?? status.label).lowercased(), receipt: value)
         }
         return nil
     }
@@ -540,7 +526,7 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         while Date() < deadline {
             if let record = activityRecord(sourcePath: sourcePath, destinationPath: destinationPath, receipt: receipt) {
                 if record.state == "completed" || record.state == "verified" { return }
-                if record.state == "failed" {
+                if record.state == "failed" || record.state == "verification failed" {
                     capture("conversion-failed", note: "The selected receipt-backed Activity record reported a failed conversion.")
                     XCTFail("The selected receipt-backed real-data conversion failed.")
                     return
@@ -578,17 +564,6 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         return values
     }
 
-    private func waitForAnyText(_ labels: [String], timeout: TimeInterval) -> String? {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if let label = labels.first(where: { app.staticTexts[$0].exists }) {
-                return label
-            }
-            Thread.sleep(forTimeInterval: 1)
-        }
-        return nil
-    }
-
     private func waitForButtonEnabled(_ label: String, timeout: TimeInterval) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
@@ -600,13 +575,8 @@ final class GGUFToRunRealDataUITests: XCTestCase {
     }
 
     private func waitForVisibleTextContaining(_ text: String, timeout: TimeInterval) -> Bool {
-        let expected = compacted(text)
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if visibleLabels().contains(where: { compacted($0).contains(expected) }) { return true }
-            Thread.sleep(forTimeInterval: 1)
-        }
-        return false
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text))
+            .firstMatch.waitForExistence(timeout: timeout)
     }
 
     private func conversionSourceIsSafeToPreview(_ sourcePath: String) -> Bool {
@@ -624,13 +594,6 @@ final class GGUFToRunRealDataUITests: XCTestCase {
             return false
         }
         return true
-    }
-
-    private func compacted(_ value: String) -> String {
-        value.unicodeScalars
-            .filter { !CharacterSet.whitespacesAndNewlines.contains($0) }
-            .map(String.init)
-            .joined()
     }
 
     private func authoritativeServerReceipts() throws -> [ServerReceiptEvidence] {
@@ -720,25 +683,16 @@ final class GGUFToRunRealDataUITests: XCTestCase {
             && receipt["process_started_at"] as? String == server.processStart
     }
 
-    private func visibleLabels() -> [String] {
-        app.staticTexts.allElementsBoundByIndex.compactMap { element in
-            let parts = [element.label, element.value as? String]
-                .compactMap { $0 }
-                .filter { !$0.isEmpty }
-            return parts.isEmpty ? nil : parts.joined(separator: " ")
-        }
-    }
-
     private func capture(_ name: String, note: String) {
         let screenshot = app.windows.firstMatch.exists ? app.windows.firstMatch.screenshot() : XCUIScreen.main.screenshot()
         let attachment = XCTAttachment(screenshot: screenshot)
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
-        let visibleText = XCTAttachment(string: visibleLabels().joined(separator: "\n"))
-        visibleText.name = "\(name)-visible-text"
-        visibleText.lifetime = .keepAlways
-        add(visibleText)
+        let hierarchy = XCTAttachment(string: app.debugDescription)
+        hierarchy.name = "\(name)-accessibility"
+        hierarchy.lifetime = .keepAlways
+        add(hierarchy)
 
         do {
             try screenshot.pngRepresentation.write(to: evidenceDirectory.appendingPathComponent("\(name).png"), options: .atomic)
