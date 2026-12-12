@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// What the Workbench key wizard shows for the saved fleet: which step applies and which endpoints are unprotected.
 struct WorkbenchKeySetup: Equatable {
@@ -7,7 +8,7 @@ struct WorkbenchKeySetup: Equatable {
 
         var title: String {
             switch self {
-            case .createKey: "Create key"
+            case .createKey: "Set up key"
             case .protectEndpoints: "Protect endpoints"
             case .connectApps: "Connect apps"
             }
@@ -63,6 +64,7 @@ struct WorkbenchKeyWizard: View {
     @State private var review: WorkbenchKeyProtectReview?
     @State private var message: String?
     @State private var showsSetup = false
+    @State private var choosingKeyFile = false
     @State private var busy = false
 
     init(appHost: AppHost) {
@@ -120,11 +122,19 @@ struct WorkbenchKeyWizard: View {
             if let summary = setup.keySummary {
                 Text("A Workbench key exists (\(summary)). It is stored in Keychain and never shown in full.")
             } else {
-                Text("One key protects every endpoint you choose and the Workbench API. It is stored in Keychain.")
-                Button("Create Workbench key") {
-                    do { try endpoint.ensureWorkbenchKey(); step = nil; message = nil }
+                Text("MLX Agent can create a key or verify an existing one. Workbench saves it in Keychain for the Workbench API and the endpoints you choose.")
+                HStack {
+                    Button("Create Workbench key") { setUpKey() }.buttonStyle(.workbenchPrimary)
+                    Button("Use key file…") { choosingKeyFile = true }
+                    if busy { ProgressView().controlSize(.small) }
+                }
+                .disabled(busy || endpoint.isChanging)
+                .fileImporter(isPresented: $choosingKeyFile, allowedContentTypes: [.data]) { result in
+                    do { setUpKey(from: try result.get()) }
                     catch { message = AppHost.render(error) }
-                }.buttonStyle(.workbenchPrimary).disabled(endpoint.isChanging)
+                }
+                Text("Workbench copies the key once. Changes to the file won’t update the saved key.")
+                    .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
             }
         }
     }
@@ -134,7 +144,7 @@ struct WorkbenchKeyWizard: View {
             if let review {
                 Text("These endpoints move onto the Workbench key. Running ones stop and restart in this order:")
                 ForEach(review.endpoints, id: \.slot.id) { entry in
-                    Text("127.0.0.1:\(entry.slot.port)\(entry.restarts ? " (restarts)" : " (stopped)")").textSelection(.enabled)
+                    Text(verbatim: "127.0.0.1:\(entry.slot.port)\(entry.restarts ? " (restarts)" : " (stopped)")").textSelection(.enabled)
                 }
                 Text("Endpoints protected by the key load on request. Their previous keys stop working.")
                     .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
@@ -151,7 +161,7 @@ struct WorkbenchKeyWizard: View {
                         if on { next.insert(entry.id) } else { next.remove(entry.id) }
                         selected = next
                     })) {
-                        Text("\(entry.title) · 127.0.0.1:\(entry.port)\(entry.hasOwnKey ? " · own key" : "")")
+                        Text(verbatim: "\(entry.title) · 127.0.0.1:\(entry.port)\(entry.hasOwnKey ? " · own key" : "")")
                     }.toggleStyle(.checkbox)
                 }
                 Button("Review restart…") { prepare() }.buttonStyle(.workbenchPrimary)
@@ -172,6 +182,19 @@ struct WorkbenchKeyWizard: View {
             Text(setup.exportTemplate).font(WorkbenchTypography.value).textSelection(.enabled)
             Button("Copy template") { ServedModelsSelection.copy(setup.exportTemplate) }
             Button("Set up an app…") { showsSetup = true }
+        }
+    }
+
+    private func setUpKey(from source: URL? = nil) {
+        guard !busy else { return }
+        busy = true
+        message = nil
+        Task {
+            defer { busy = false }
+            do {
+                try await endpoint.ensureWorkbenchKey(from: source)
+                step = nil
+            } catch { message = AppHost.render(error) }
         }
     }
 

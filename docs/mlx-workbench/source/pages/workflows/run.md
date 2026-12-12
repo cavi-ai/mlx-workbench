@@ -443,16 +443,33 @@ clients read the key from `MLX_AGENT_API_KEY`.
 
 The **Workbench key wizard** (the key button in the Serving list header, **Workbench key…** on the Workbench API row, or the endpoint bar's key lock and
 **Protect with Workbench key…** while no key exists) has three steps and opens at the first one that still has work.
-**Create key** makes the key once, or shows an existing one as `…` and its last four digest characters.
+**Set up key** asks MLX Agent to create the key or verify a private file you select with **Use key file…**.
+Workbench saves a copy in Keychain. It leaves the original file alone and does not follow later edits.
+An existing key appears as `…` and the last four characters of its digest.
 **Protect endpoints** lists every fleet endpoint not on the key, including endpoints with their own key, all checked
 by default. **Review restart…** shows which running endpoints stop and restart, in ascending port order; **Protect
 endpoints** then stops each only when it is idle and not in use, saves the fleet, restarts them and confirms each runs
 on the Workbench key. If any stop is refused nothing is saved. Previous own keys leave Keychain once nothing uses them.
 **Connect apps** names `MLX_AGENT_API_KEY`, offers **Copy key**, an export template without the key, and
 **Set up an app…**, which opens Connect app.
-The Workbench key is generated securely once, saved in Keychain and shared with
-the Workbench API. Endpoint settings, launch arguments and exports contain only
-a verification digest. Protecting an endpoint never creates another key.
+The Workbench API and protected endpoints share the same key. Fleet settings store its SHA-256 digest.
+Protecting another endpoint reuses that key.
+
+To prepare the key independently in a terminal, choose a new path in a private directory.
+The following example creates a key and verifies it without printing the secret.
+
+```sh
+mkdir -p -m 700 "$HOME/.mlx-serving"
+mlx-agent serve key create --api-key-file "$HOME/.mlx-serving/router.key" --json
+mlx-agent serve key inspect --api-key-file "$HOME/.mlx-serving/router.key" --json
+```
+
+To save a key you already have, pipe it to `mlx-agent serve key import --api-key-file PATH`
+instead of running `create`. Both commands refuse to overwrite an existing file.
+Use the same file with `mlx-agent serve front-door --port PORT --api-key-file PATH` and the matching
+model routes, or select it during first setup in Workbench. If your configured engine lacks
+`serve key`, select a compatible engine under **Settings → Engine**.
+Changing a CLI key file and resetting a saved Workbench key are separate actions.
 
 For a saved endpoint, stop it first, then choose **Protect with Workbench key…**.
 Review and save the change, then start the endpoint. Authentication changes

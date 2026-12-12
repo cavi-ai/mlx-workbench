@@ -60,7 +60,7 @@ See [Your first model](docs/mlx-workbench/source/pages/introduction/quickstart.m
 
 ## Serve securely. Load just in time.
 
-Keep model endpoints on your Mac with loopback binding. Enable **Require API key** to control client access; keys are stored in Keychain. Manage the address, authentication and inference settings together in the **Serving** inspector.
+Keep model endpoints on your Mac with loopback binding. Enable **Require API key** to control client access. In **Serving**, open **Workbench key…** to have MLX Agent create the shared key or choose **Use key file…** to reuse a private CLI key. Workbench saves a copy in Keychain.
 
 Saved endpoints support JIT loading through **Load on request**: the endpoint stays available while weights load for the first inference request. Concurrent cold requests share one load. Unload idle models to free memory, keep frequently used models resident, and let active streams finish before unloading.
 

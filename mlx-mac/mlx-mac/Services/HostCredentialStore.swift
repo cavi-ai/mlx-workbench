@@ -11,14 +11,6 @@ enum EndpointCredentialStore {
         SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    static func generate() throws -> String {
-        var bytes = [UInt8](repeating: 0, count: 32)
-        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
-            throw WorkflowEvidenceError.invalid("A secure API key could not be generated.")
-        }
-        return "mlxw_" + bytes.map { String(format: "%02x", $0) }.joined()
-    }
-
     struct KeychainBackend: @unchecked Sendable {
         let isLive: Bool
         let add: ([String: Any]) -> OSStatus
