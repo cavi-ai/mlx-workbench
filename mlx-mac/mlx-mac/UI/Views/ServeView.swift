@@ -1149,14 +1149,13 @@ struct ServeView: View {
             Spacer()
             Button("Open Health") { onRouteSelection(.health) }.buttonStyle(.bordered)
         }
-        if effectiveViewportWidth >= 720 {
+        ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: WorkbenchSpacing.sm) {
                 launchFields
                 Spacer(minLength: WorkbenchSpacing.xs)
                 stateWords(presentation)
                 serveActions(presentation)
             }.fixedSize(horizontal: true, vertical: false)
-        } else {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
                 HStack(spacing: WorkbenchSpacing.sm) {
                     serveActions(presentation)
