@@ -2,12 +2,14 @@ from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
+import signal
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
 import urllib.error
 import urllib.request
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from scripts import release_candidate as candidate
 from scripts import release_e2e as e2e
@@ -19,6 +21,19 @@ def summary(count):
 
 
 class ReleaseCandidateTests(unittest.TestCase):
+    def test_capture_cleans_up_children_after_the_leader_exits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            timeout = subprocess.TimeoutExpired(["fixture"], 1)
+            with patch.object(candidate.subprocess, "Popen") as popen, patch.object(candidate.os, "killpg") as kill:
+                process = popen.return_value.__enter__.return_value
+                process.pid = 123
+                process.wait.side_effect = [timeout, -signal.SIGTERM, -signal.SIGTERM]
+                with self.assertRaises(subprocess.TimeoutExpired) as error:
+                    candidate.capture(["fixture"], cwd=root, env={}, log_path=root / "capture.log", timeout=1)
+                self.assertIs(error.exception, timeout)
+                self.assertEqual(kill.call_args_list, [call(123, signal.SIGTERM), call(123, signal.SIGKILL)])
+
     def test_candidate_gate_requires_one_pass_without_skips_or_failures(self):
         passed = summary(1)
         candidate.validate_summary(passed)
