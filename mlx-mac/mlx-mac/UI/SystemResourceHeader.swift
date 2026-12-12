@@ -57,7 +57,6 @@ struct SystemResourceHeader: View {
     }
 
     private func panel(libraryModels: [LibraryModel], occupancy: ModelOccupancy, historyLoaded: Bool) -> some View {
-        ScrollView {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             CardHeader("Memory & serving", systemImage: "memorychip") {
                 Button { Task {
@@ -177,9 +176,6 @@ struct SystemResourceHeader: View {
             }
         }
         .padding(WorkbenchSpacing.md)
-        }
-        .frame(width: WorkbenchSize.ResourceHeader.popoverWidth)
-        .frame(maxHeight: WorkbenchSize.ResourceHeader.popoverMaxHeight)
         .task {
             guard servingInventory == nil else { return }
             await resources.refreshServers()
@@ -340,9 +336,20 @@ private struct ResourcePanelContent<Content: View>: View {
     @ObservedObject var comparison: ComparisonCoordinator
     @ObservedObject var workflow: ModelWorkflowCoordinator
     let content: ([LibraryModel], ModelOccupancy, Bool) -> Content
+    @State private var height = WorkbenchSize.ResourceHeader.popoverMaxHeight
 
     var body: some View {
-        content(appHost.librarySnapshot?.models ?? [], appHost.occupancy, comparison.hasLoadedHistory)
+        // A scroll view with only a maximum can give AppKit an empty fitting size.
+        // Start with a usable viewport and fit it to the unscrolled content.
+        ScrollView {
+            content(appHost.librarySnapshot?.models ?? [], appHost.occupancy, comparison.hasLoadedHistory)
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    min(proxy.size.height.rounded(.up), WorkbenchSize.ResourceHeader.popoverMaxHeight)
+                } action: { measured in
+                    if measured > 0 { height = measured }
+                }
+        }
+        .frame(width: WorkbenchSize.ResourceHeader.popoverWidth, height: height)
     }
 }
 
