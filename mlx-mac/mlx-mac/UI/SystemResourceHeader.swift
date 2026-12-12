@@ -8,14 +8,11 @@ struct SystemResourceHeader: View {
     @ObservedObject var endpoint: EndpointSupervisor
     var hosts: ModelHostsCoordinator? = nil
     var servingInventory: ServingInventoryCoordinator? = nil
-    var libraryModels: [LibraryModel] = []
-    /// False until saved histories have loaded; stopping an endpoint waits for them.
-    var historyLoaded = true
+    let appHost: AppHost
     /// Selects Run, scrolling to the row when one is given.
     var onManageServing: (String?) -> Void = { _ in }
     var onRefreshServers: () async -> Void = {}
     var onOpenHost: (ModelHost?) -> Void = { _ in }
-    var occupancy = ModelOccupancy()
     let onUnload: (ServerInfo) async -> Bool
     @State private var expanded = false
     @State private var inspectingProcesses = false
@@ -24,19 +21,20 @@ struct SystemResourceHeader: View {
     private func gb(_ bytes: Int64) -> String { ResourceHeaderPresentation.gigabytes(bytes) }
 
     var body: some View {
-        Group {
-            if let servingInventory {
-                ObservedInventorySnapshot(inventory: servingInventory) { snapshot in
-                    // The same running rows Monitor lists, so both screens count alike.
-                    toggleButton(tally: snapshot.capturedAt == nil ? nil : ServingWorkspacePresentation.tally(
-                         ServingRows.build(slots: endpoint.fleet.slots, snapshot: snapshot)))
-                }
-            } else {
-                toggleButton(tally: nil)
-            }
+        // Process-memory samples do not change which services are running.
+        let snapshot = servingInventory?.structural.snapshot
+        let tally: ServingTally? = snapshot.flatMap { snapshot in
+            snapshot.capturedAt == nil ? nil : ServingWorkspacePresentation.tally(
+                ServingRows.build(slots: endpoint.fleet.slots, snapshot: snapshot))
         }
-        .popover(isPresented: $expanded, arrowEdge: .bottom) { panel }
-        .sheet(isPresented: $inspectingProcesses) { ProcessMemorySheet(resources: resources) }
+        return toggleButton(tally: tally)
+            .popover(isPresented: $expanded, arrowEdge: .bottom) {
+                if expanded {
+                    ResourcePanelContent(appHost: appHost, comparison: appHost.comparison,
+                                         workflow: appHost.modelWorkflow, content: panel)
+                }
+            }
+            .sheet(isPresented: $inspectingProcesses) { ProcessMemorySheet(resources: resources) }
     }
 
     private func toggleButton(tally: ServingTally?) -> some View {
@@ -58,7 +56,7 @@ struct SystemResourceHeader: View {
         .accessibilityIdentifier("system-memory-header")
     }
 
-    var panel: some View {
+    private func panel(libraryModels: [LibraryModel], occupancy: ModelOccupancy, historyLoaded: Bool) -> some View {
         ScrollView {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             CardHeader("Memory & serving", systemImage: "memorychip") {
@@ -335,12 +333,17 @@ extension ResourceHeaderPresentation {
     }
 }
 
-/// Re-renders its content when the inventory snapshot changes.
-private struct ObservedInventorySnapshot<Content: View>: View {
-    @ObservedObject var inventory: ServingInventoryCoordinator
-    let content: (ServingInventorySnapshot) -> Content
+/// Only an open popover needs model names and current stop/unload eligibility.
+/// Observe comparison history and active work here, away from the toolbar label.
+private struct ResourcePanelContent<Content: View>: View {
+    let appHost: AppHost
+    @ObservedObject var comparison: ComparisonCoordinator
+    @ObservedObject var workflow: ModelWorkflowCoordinator
+    let content: ([LibraryModel], ModelOccupancy, Bool) -> Content
 
-    var body: some View { content(inventory.snapshot) }
+    var body: some View {
+        content(appHost.librarySnapshot?.models ?? [], appHost.occupancy, comparison.hasLoadedHistory)
+    }
 }
 
 private struct ServingInventoryResourceSection: View {
