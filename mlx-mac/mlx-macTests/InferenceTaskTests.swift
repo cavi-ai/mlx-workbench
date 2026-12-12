@@ -2502,3 +2502,100 @@ private struct ArtifactFixture {
 private extension Data {
     var sha256Hex: String { SHA256.hash(data: self).map { String(format: "%02x", $0) }.joined() }
 }
+
+extension InferenceTaskTests {
+    private func reviewedTask(_ fixture: ArtifactFixture, request: TaskRequest, payload: JSONValue,
+                              cancelled: Bool = false) throws -> TaskRecord {
+        let data = try JSONEncoder().encode(request)
+        let requestURL = try fixture.write("request.json", data: data)
+        let record = try Self.taskRecord(id: fixture.taskID, kind: request.kind.wireValue, state: "succeeded",
+                                         modelPath: request.modelPath, request: fixture.reference(requestURL, data: data))
+        let result = try JSONEncoder().encode(payload)
+        let resultURL = try fixture.write("result.json", data: result)
+        let reference = fixture.reference(resultURL, data: result)
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any])
+        fields["result"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(reference))
+        fields["cancel_requested"] = cancelled
+        return try JSONDecoder().decode(TaskRecord.self, from: JSONSerialization.data(withJSONObject: fields))
+    }
+
+    @MainActor
+    func testClassificationRecipeReopensChecksChoicesAndRejectsChangedInput() async throws {
+        let fixture = try ArtifactFixture()
+        defer { fixture.remove() }
+        let question = ClassificationQuestionDraft(name: "route", instructions: "Choose team", type: .choice,
+                                                   options: ["billing", "support"])
+        let request = try ClassificationDraft(state: "Refund request", questions: [question]).request(modelPath: "/Models/router")
+        let payload = JSONValue.object(["answers": .object(["route": .object(["choice": .string("billing")])])])
+        let record = try reviewedTask(fixture, request: request, payload: payload)
+        let response = TaskResultResponse(task: record, artifact: try XCTUnwrap(record.result), inline: true, result: payload)
+        let api = FakeInferenceTaskAPI(record: record, capabilities: Self.taskCapabilities, resultResponse: response)
+        let coordinator = InferenceTaskCoordinator(api: api, artifactRoot: fixture.root)
+        await coordinator.inspect(id: record.id)
+        let input = try await coordinator.reviewInput(for: record)
+        let correct = TaskReview(evidence: input.evidence, question: "route", expected: "billing", rating: nil)
+        let wrong = TaskReview(evidence: input.evidence, question: "route", expected: "support", rating: nil)
+        XCTAssertEqual(try input.verdict(correct), "Match · billing")
+        XCTAssertTrue(try input.verdict(wrong).hasPrefix("Mismatch"))
+        let file = fixture.root.appendingPathComponent("reviews.json")
+        try await TaskReviewStore(file: file).save(correct, for: input, replacing: nil)
+        let restored = try await TaskReviewStore(file: file).load(for: input)
+        XCTAssertEqual(restored, correct)
+        do {
+            try await TaskReviewStore(file: file).save(wrong, for: input, replacing: nil)
+            XCTFail("Overwrote another review")
+        } catch TaskRecipeError.stale {}
+        let recipe = TaskRecipe(request, question: "route", expected: "billing")
+        let bytes = try recipe.encoded()
+        XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains(request.modelPath))
+        let decoded = try TaskRecipe.decode(bytes, kind: .classification, modelPath: "/Models/other")
+        try coordinator.stageRecipe(decoded, modelPath: "/Models/other")
+        XCTAssertEqual(try coordinator.classificationDraft.request(modelPath: "/Models/other").parameters, request.parameters)
+        XCTAssertEqual(coordinator.importedClassification?.expected, "billing")
+        XCTAssertThrowsError(try TaskRecipe.decode(bytes, kind: .musicGeneration, modelPath: request.modelPath))
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        raw["ignored"] = true
+        XCTAssertThrowsError(try TaskRecipe.decode(JSONSerialization.data(withJSONObject: raw),
+                                                  kind: .classification, modelPath: request.modelPath))
+        try Data("changed".utf8).write(to: URL(fileURLWithPath: record.request.path))
+        do { _ = try await coordinator.reviewInput(for: record); XCTFail("Accepted an edited request") }
+        catch TaskArtifactVerificationError.changed {}
+    }
+
+    func testMusicReviewReopensOnlyForTheOriginalAudioAndNeverTransfersScore() async throws {
+        let fixture = try ArtifactFixture()
+        defer { fixture.remove() }
+        let request = try MusicTaskDraft(caption: "Slow piano").request(modelPath: "/Models/music")
+        let audio = Data("RIFF".utf8) + Data([40, 0, 0, 0]) + Data("WAVEfmt ".utf8)
+            + Data([16,0,0,0,1,0,1,0,64,31,0,0,128,62,0,0,2,0,16,0])
+            + Data("data".utf8) + Data([4,0,0,0,0,0,0,0])
+        let url = try fixture.write("output.wav", data: audio)
+        let reference = fixture.reference(url, data: audio)
+        let output = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(reference))
+        let payload = JSONValue.object(["output_artifact": output])
+        let task = try reviewedTask(fixture, request: request, payload: payload)
+        let input = try await TaskReviewInput.verify(task, root: fixture.root)
+        XCTAssertEqual(input.evidence.audioHash, reference.sha256)
+        let review = TaskReview(evidence: input.evidence, question: nil, expected: nil, rating: 4)
+        let urlStore = fixture.root.appendingPathComponent("reviews.json")
+        try await TaskReviewStore(file: urlStore).save(review, for: input, replacing: nil)
+        let reopened = try await TaskReviewInput.verify(task, root: fixture.root)
+        let saved = try await TaskReviewStore(file: urlStore).load(for: reopened)
+        XCTAssertEqual(saved, review)
+        XCTAssertTrue(try reopened.verdict(review).contains("4/5"))
+        let bytes = try TaskRecipe(request).encoded()
+        let recipe = try TaskRecipe.decode(bytes, kind: .musicGeneration, modelPath: request.modelPath)
+        XCTAssertEqual(try recipe.request(request.modelPath), request)
+        XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains("rating"))
+        let changed = try reviewedTask(fixture, request: MusicTaskDraft(caption: "Organ").request(modelPath: request.modelPath),
+                                       payload: payload)
+        let resumed = try await TaskReviewInput.verify(changed, root: fixture.root)
+        do { _ = try await TaskReviewStore(file: urlStore).load(for: resumed); XCTFail("Reused a stale score") }
+        catch TaskRecipeError.stale {}
+        let cancelled = try reviewedTask(fixture, request: request, payload: payload, cancelled: true)
+        do { _ = try await TaskReviewInput.verify(cancelled, root: fixture.root); XCTFail("Accepted cancellation") }
+        catch TaskRecipeError.changed {}
+        try FileManager.default.removeItem(at: url)
+        do { _ = try await TaskReviewInput.verify(task, root: fixture.root); XCTFail("Missing WAV") } catch {}
+    }
+}

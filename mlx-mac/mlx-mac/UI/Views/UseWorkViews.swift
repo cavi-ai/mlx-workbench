@@ -16,6 +16,7 @@ struct UseTurnView: View {
                     Text("You").font(WorkbenchTypography.label).foregroundStyle(WorkbenchColor.muted)
                     Text(turn.prompt).font(WorkbenchTypography.body).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let source = turn.source { SourceReferenceView(source: source, server: turn.endpoint) }
                     ForEach(turn.images) { image in
                         Label(image.name, systemImage: "photo").font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                     }

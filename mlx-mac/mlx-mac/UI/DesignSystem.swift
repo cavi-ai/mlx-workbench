@@ -311,6 +311,9 @@ enum WorkbenchSize {
         static let settingsWidth: CGFloat = 440
         static let settingsHeight: CGFloat = 380
         static let historyHeight: CGFloat = 480
+        static let reviewWidth: CGFloat = 560
+        static let reviewHeight: CGFloat = 500
+        static let previewHeight: CGFloat = 148
     }
 
     enum SetupAssistant {
@@ -765,6 +768,7 @@ enum WorkbenchRadius {
 /// A branded primary action with an explicit text contrast contract. A
 /// native prominent button otherwise puts white text on the yellow tint.
 struct WorkbenchPrimaryButtonStyle: PrimitiveButtonStyle {
+    @Environment(\.appearsActive) private var appearsActive
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
@@ -773,7 +777,8 @@ struct WorkbenchPrimaryButtonStyle: PrimitiveButtonStyle {
         } else {
             Button(role: configuration.role, action: configuration.trigger) {
                 configuration.label
-                    .foregroundStyle(isEnabled ? WorkbenchColor.onAccent : WorkbenchColor.muted)
+                    // AppKit substitutes a neutral fill when the window is inactive.
+                    .foregroundStyle(isEnabled ? (appearsActive ? WorkbenchColor.onAccent : WorkbenchColor.ink) : WorkbenchColor.muted)
             }
             .buttonStyle(.borderedProminent)
             .tint(WorkbenchColor.action)

@@ -508,6 +508,7 @@ struct VideoGenerationTaskDraft: Equatable, Sendable {
 @MainActor
 final class InferenceTaskCoordinator: ObservableObject {
     @Published var classificationDraft = ClassificationDraft.starter
+    @Published private(set) var importedClassification: TaskRecipe?
     @Published var embeddingDraft = EmbeddingTaskDraft()
     @Published var meshGenerationDraft = MeshGenerationTaskDraft()
     @Published var musicDraft = MusicTaskDraft()
@@ -1216,6 +1217,41 @@ final class InferenceTaskCoordinator: ObservableObject {
     }
 
     func stopPlayback() { audio.stop(); video.stop() }
+
+    func stageRecipe(_ recipe: TaskRecipe, modelPath: String) throws {
+        guard !busy else { throw TaskRecipeError.changed }
+        let request = try recipe.request(modelPath)
+        switch recipe.kind {
+        case .classification:
+            var draft = ClassificationDraft()
+            try draft.load(request)
+            classificationDraft = draft
+            importedClassification = recipe
+        case .musicGeneration:
+            var draft = MusicTaskDraft()
+            try draft.load(request)
+            musicDraft = draft
+        default: throw TaskRecipeError.unsupported
+        }
+    }
+
+    /// A review only describes the selected terminal record. Never transfer a rating to a later run.
+    func reviewInput(for task: TaskRecord) async throws -> TaskReviewInput {
+        let selection = selectionRevision
+        guard selectedTask == task, selectedStatusError == nil, resultReadError == nil,
+              let shown = selectedResult, shown.task.id == task.id, shown.artifact == task.result,
+              verifiedResult?.reference == shown.artifact else { throw TaskRecipeError.changed }
+        let latest = try await api.taskResult(id: task.id)
+        try validateRecord(latest.task, for: task.id, known: task)
+        guard latest.artifact == shown.artifact, latest.task.result == task.result,
+              latest.task.state == .succeeded, !latest.task.cancelRequested,
+              !latest.task.executionUnresolved, latest.task.error == nil else { throw TaskRecipeError.changed }
+        let input = try await TaskReviewInput.verify(task, root: artifactRoot)
+        guard selection == selectionRevision, selectedTask == task, selectedResult == shown,
+              selectedStatusError == nil, resultReadError == nil,
+              input.evidence.audioHash == verifiedOutput?.reference.sha256 else { throw TaskRecipeError.changed }
+        return input
+    }
 
     private func verifiedResultPayload(_ response: TaskResultResponse, artifact: VerifiedTaskArtifact) throws -> JSONValue? {
         guard let verified = artifact.json else {

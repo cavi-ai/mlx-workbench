@@ -12,6 +12,13 @@ struct UseWorkspaceView: View {
     @FocusState private var messageFocused: Bool
     @State private var showHistory = false
     @State private var showSettings = false
+    private struct Review: Identifiable {
+        let id = UUID()
+        let document: LocalTextDocument
+        let sessionID: UUID
+        let server: ServerInfo
+    }
+    @State private var review: Review?
     @State private var filePanelPresented = false
     @State private var refreshingServers = false
     @State private var showChatServer = false
@@ -25,7 +32,7 @@ struct UseWorkspaceView: View {
     @State private var startingChatInline = false
     @State private var inlineStartError: String?
     @State private var libraryIndexCache = UseLibraryIndexCache()
-    private var controlsPresented: Bool { showHistory || showSettings || filePanelPresented || showChatServer }
+    private var controlsPresented: Bool { showHistory || showSettings || filePanelPresented || review != nil || showChatServer }
 
     init(appHost: AppHost, onRouteSelection: @escaping (AppRoute) -> Void) {
         self.appHost = appHost; self.onRouteSelection = onRouteSelection
@@ -94,6 +101,9 @@ struct UseWorkspaceView: View {
         .onChange(of: controlsPresented, initial: true) { _, value in coordinator.isPresentingPanel = value }
         .onChange(of: isRouteActive) { _, active in
             if !active { Task { do { try await coordinator.flushDraft() } catch { coordinator.showError(error) } } }
+        }
+        .sheet(item: $review) { item in
+            SourceReview(document: item.document, sessionID: item.sessionID, server: item.server, coordinator: coordinator)
         }
         .sheet(isPresented: gated($showHistory)) {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
@@ -507,6 +517,14 @@ struct UseWorkspaceView: View {
     private func composer(_ session: UseSession, index: UseLibraryIndex) -> some View {
         let selected = index.model(for: session.modelPath)
         return VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+            if let source = session.draftSource {
+                SourceReferenceView(source: source, server: session.endpoint, detach: {
+                    Task {
+                        do { try await coordinator.setSource(nil, sessionID: session.id) }
+                        catch { coordinator.showError(error) }
+                    }
+                })
+            }
             if !session.draftImages.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(spacing: WorkbenchSpacing.xs) {
@@ -576,6 +594,14 @@ struct UseWorkspaceView: View {
                     .disabled(!coordinator.canChange || session.draftImages.count >= 4)
                     .accessibilityIdentifier("use-add-image")
             }
+            if hasModel, let server = session.endpoint {
+                Button { chooseSource(session.id, server: server) } label: {
+                    Label(session.draftSource == nil ? "Text file" : "Replace text", systemImage: "doc.plaintext")
+                }
+                .disabled(!coordinator.canChange || controlsPresented)
+                .help("Review lines from a text or Markdown file")
+                .accessibilityIdentifier("use-add-text")
+            }
             Spacer(minLength: 0)
             if coordinator.isSending {
                 Button {
@@ -644,6 +670,28 @@ struct UseWorkspaceView: View {
     }
     private func gated(_ binding: Binding<Bool>) -> Binding<Bool> {
         Binding(get: { isRouteActive && binding.wrappedValue }, set: { binding.wrappedValue = $0 })
+    }
+    private func chooseSource(_ id: UUID, server: ServerInfo) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = ["txt", "md", "markdown"].compactMap { UTType(filenameExtension: $0) }
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.resolvesAliases = false
+        filePanelPresented = true
+        panel.begin { response in
+            Task {
+                defer { filePanelPresented = false }
+                guard response == .OK, let url = panel.url else { return }
+                do {
+                    let document = try await LocalTextDocument.open(url)
+                    guard isRouteActive, coordinator.selected?.id == id,
+                          coordinator.selected?.endpoint.map(LocalTextSource.identity) == LocalTextSource.identity(server) else {
+                        throw LocalTextError.destination
+                    }
+                    review = Review(document: document, sessionID: id, server: server)
+                } catch { coordinator.showError(error) }
+            }
+        }
     }
     private func chooseImage() {
         let panel = NSOpenPanel()

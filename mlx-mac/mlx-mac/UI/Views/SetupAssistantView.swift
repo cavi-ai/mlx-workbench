@@ -104,8 +104,10 @@ struct SetupAssistantView: View {
             Picker("Goal", selection: $purpose) {
                 ForEach(SetupPurpose.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented)
-            Text(readiness.runtimeMessage)
-                .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+            if requirements != .checking {
+                Text(readiness.runtimeMessage)
+                    .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+            }
             switch requirements {
             case .checking:
                 RuntimeCheckStatusView()

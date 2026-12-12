@@ -34,7 +34,7 @@ In table view, the columns are:
 | Type | What the model produces: **Text**, **Vision**, **Image**, **Video**, **Music**, **Voice**, **Transcription**, **3D**, **Embedding** or **Classifier**; a family of several kinds reads **Mixed**. A flask marks a model with experimental inference, named in its tooltip |
 | Size | Bytes on disk |
 | Fits | A bar for the share of the memory budget the model needs at the selected context; the tooltip says **Fits**, **Tight** or **Won't fit** against current available memory |
-| State | **Serving** while a local server runs the model. For other ready models, the canary verdict for the current files: **Verified**, **Failed checks**, **Verify again** after the files changed, **Verifying…**, or **Unchecked** when never verified. The inspector explains **Ready to try · Unchecked**. File readiness alone does not establish quality. Otherwise the readiness, such as **Needs Conversion** or **Needs Runtime** when the backend that runs the model (mlx-audio, mlx-vlm, …) is not installed |
+| State | **Serving** while a local server runs the model. For other ready models, the canary verdict for the current files: **Verified**, **Failed checks**, **Verify again** after the files changed, **Verifying…**, or **Unchecked** when never verified. The inspector explains **Files ready · Unchecked**. File readiness alone does not establish quality. Otherwise the readiness, such as **Needs Conversion** or **Needs Runtime** when the backend that runs the model (mlx-audio, mlx-vlm, …) is not installed |
 | Quant | Declared bits or quant type; hidden until shown from the column header menu |
 | Modified | Newest file change on disk, including MLX folders and Hugging Face cache snapshots; hidden until shown from the column header menu |
 
@@ -116,6 +116,10 @@ restart on **Confirm and save**; **Clear defaults** removes them. See
 [Model defaults](run.md#model-defaults).
 
 ### Local inference tasks
+
+For completed classification and music tasks, [reuse a task recipe](use.md#reuse-a-task-recipe)
+to carry the inputs into another draft or record a review of the verified result.
+
 
 **Run on** selects a **One-off run** or a running typed model server. Both use
 these task forms. Choosing a destination retains the draft and starts no work.
