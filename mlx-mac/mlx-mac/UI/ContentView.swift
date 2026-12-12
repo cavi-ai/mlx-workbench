@@ -95,14 +95,16 @@ struct ContentView: View {
     static let shortcutRoutes: [AppRoute] =
         Array(AppRoute.grouped.flatMap(\.routes).filter { $0 != .settings }.prefix(9)) + [.settings]
 
+    private static let retainedPair: Set<AppRoute> = [.library, .run]
+
     /// Keep a live Terminal session, and reuse Library and Serving only during
     /// a direct round trip. Visiting any other workspace releases the pair.
     static func mountedRoutes(for visited: Set<AppRoute>, selecting selection: AppRoute) -> [AppRoute] {
         let active = selection.navigationDestination
         var routes: Set<AppRoute> = [active]
         if visited.contains(.terminal) { routes.insert(.terminal) }
-        if active == .library || active == .run {
-            routes.formUnion(visited.map(\.navigationDestination).filter { $0 == .library || $0 == .run })
+        if retainedPair.contains(active) {
+            routes.formUnion(retainedPair.intersection(visited.map(\.navigationDestination)))
         }
         return AppRoute.allCases.filter { routes.contains($0) }
     }
@@ -118,9 +120,9 @@ struct ContentView: View {
                     // Serving divides this pane again into an endpoint list and a form.
                     // The navigation sidebar is already outside the offered width.
                     DestinationViewport(isActive: active == route, size: pane.size,
-                                        windowSize: route == .run ? pane.size : viewport) {
+                                        windowSize: route == .run ? pane.size : viewport,
+                                        retained: Self.retainedPair.contains(route)) {
                         routeDestination(route)
-                            .disabled(active != route && route != .terminal)
                             .timingSurface("route", target: active == route ? route.rawValue : nil)
                     }
                 }
@@ -413,18 +415,29 @@ struct DestinationViewport<Content: View>: View {
     let isActive: Bool
     let size: CGSize
     let windowSize: CGSize
+    let retained: Bool
     @ViewBuilder let content: () -> Content
 
     @State private var lastSize: CGSize?
     @State private var lastWindowSize: CGSize?
 
-    var body: some View {
-        let proposed = isActive ? size : lastSize ?? size
-        content()
+    @ViewBuilder private var page: some View {
+        // Apply the two changing values inside the host. This leaves the rest
+        // of the window environment stable across page switches.
+        let destination = content()
             .environment(\.isRouteActive, isActive)
             .environment(\.workbenchViewport, isActive ? windowSize : lastWindowSize ?? windowSize)
+        if retained {
+            RetainedPage(isActive: isActive, content: destination)
+        } else {
+            destination.opacity(isActive ? 1 : 0)
+        }
+    }
+
+    var body: some View {
+        let proposed = isActive ? size : lastSize ?? size
+        page
             .frame(width: proposed.width, height: proposed.height, alignment: .topLeading)
-            .opacity(isActive ? 1 : 0)
             .allowsHitTesting(isActive)
             .accessibilityHidden(!isActive)
             .zIndex(isActive ? 1 : 0)
@@ -434,6 +447,62 @@ struct DestinationViewport<Content: View>: View {
                     lastWindowSize = windowSize
                 }
             }
+    }
+}
+
+/// The split view supplies exact bounds. Let AppKit hide a retained page as
+/// a unit, without changing isEnabled and measuring every control on both pages.
+private struct RetainedPage<Content: View>: NSViewRepresentable {
+    let isActive: Bool
+    let content: Content
+
+    struct Root: View {
+        let content: Content
+        let environment: EnvironmentValues
+
+        var body: some View {
+            // Forward scene actions such as openWindow to the nested host.
+            content.environment(\.self, environment)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+
+    func makeNSView(context: Context) -> RetainedPageHost<Root> {
+        RetainedPageHost(root: Root(content: content, environment: context.environment))
+    }
+
+    func updateNSView(_ view: RetainedPageHost<Root>, context: Context) {
+        view.update(root: Root(content: content, environment: context.environment), active: isActive)
+    }
+}
+
+private final class RetainedPageHost<Content: View>: NSView {
+    private let page: NSHostingView<Content>
+
+    init(root: Content) {
+        page = NSHostingView(rootView: root)
+        super.init(frame: .zero)
+        page.sizingOptions = []
+        page.safeAreaRegions = []
+        page.frame = bounds
+        page.autoresizingMask = [.width, .height]
+        addSubview(page)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func update(root: Content, active: Bool) {
+        if !active, !page.isHidden, let responder = window?.firstResponder as? NSView {
+            // A text field's editor can be owned by the window.
+            let editor = responder as? NSTextView
+            let owner = editor?.isFieldEditor == true ? editor?.delegate as? NSView : nil
+            if responder.isDescendant(of: page) || owner?.isDescendant(of: page) == true {
+                window?.makeFirstResponder(nil)
+            }
+        }
+        page.rootView = root
+        page.isHidden = !active
     }
 }
 

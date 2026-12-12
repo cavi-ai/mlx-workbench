@@ -88,6 +88,62 @@ final class AppRouteTests: XCTestCase {
         XCTAssertEqual(ContentView.mountedRoutes(for: Set(away), selecting: .lmStudio), [.library, .terminal])
     }
 
+    @MainActor
+    func testRetainedPageReleasesOnlyItsOwnEditor() throws {
+        let size = CGSize(width: 360, height: 120)
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        let field = NSTextField(string: "draft")
+        func page(_ active: Bool) -> some View {
+            DestinationViewport(isActive: active, size: size, windowSize: size, retained: true) {
+                RouteField(field: field)
+            }
+        }
+        let host = NSHostingView(rootView: page(true))
+        host.frame = CGRect(origin: .zero, size: size)
+        let content = try XCTUnwrap(window.contentView)
+        content.addSubview(host)
+        let other = NSTextField(string: "outside")
+        content.addSubview(other)
+        window.layoutIfNeeded()
+        XCTAssertTrue(field.window === window)
+        XCTAssertFalse(field.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue(window.makeFirstResponder(field))
+        XCTAssertNotNil(field.currentEditor())
+
+        host.rootView = page(false)
+        window.layoutIfNeeded()
+        XCTAssertTrue(field.window === window)
+        XCTAssertTrue(field.isHiddenOrHasHiddenAncestor)
+        XCTAssertNil(field.currentEditor())
+        XCTAssertTrue(field.isEnabled)
+        XCTAssertEqual(field.placeholderString, "inactive")
+
+        XCTAssertTrue(window.makeFirstResponder(other))
+        host.rootView = page(true)
+        window.layoutIfNeeded()
+        XCTAssertFalse(field.isHiddenOrHasHiddenAncestor)
+        XCTAssertEqual(field.stringValue, "draft")
+        XCTAssertEqual(field.placeholderString, "active")
+        host.rootView = page(false)
+        window.layoutIfNeeded()
+        XCTAssertNotNil(other.currentEditor())
+    }
+
+    private struct RouteField: NSViewRepresentable {
+        let field: NSTextField
+
+        func makeNSView(context: Context) -> NSTextField { field }
+
+        func updateNSView(_ view: NSTextField, context: Context) {
+            view.isEnabled = context.environment.isEnabled
+            view.placeholderString = context.environment.isRouteActive ? "active" : "inactive"
+        }
+    }
+
     func testLegacyIDInitializerFallsBackToLibraryForUnknownValues() {
         XCTAssertEqual(AppRoute(legacyID: "quickstart"), .overview)
         XCTAssertEqual(AppRoute(rawID: "models"), .library)
