@@ -254,6 +254,23 @@ final class UseWorkspaceCoordinator: ObservableObject {
         do { try await saveSelected(); hasUnsavedChanges = false; error = nil }
         catch { recordSaveFailure(error) }
     }
+    func setSource(_ source: LocalTextSource?, sessionID: UUID) async throws {
+        guard canChange, _selected?.id == sessionID, _selected?.mode == .chat else { throw LocalTextError.destination }
+        isChanging = true
+        defer { isChanging = false }
+        try await flushDraft()
+        if let source {
+            guard let server = _selected?.endpoint else { throw LocalTextError.destination }
+            try await source.check(server: server)
+        }
+        try Task.checkCancellation()
+        guard var session = _selected, session.id == sessionID else { throw LocalTextError.destination }
+        session.draftSource = source
+        setSelected(session, syncComposer: false)
+        do { try await saveSelected() }
+        catch { recordSaveFailure(error); throw error }
+    }
+
     func addImage(_ url: URL) async {
         guard canChange, UseChatClient.supportsImages(_selected?.endpoint), (_selected?.draftImages.count ?? 4) < 4 else { return }
         isChanging = true
@@ -287,12 +304,12 @@ final class UseWorkspaceCoordinator: ObservableObject {
     @discardableResult
     func send() -> Task<Void, Never>? {
         guard canSend, let session = selected else { return nil }
-        return begin(prompt: session.draft, inputImages: session.draftImages, retryOf: nil)
+        return begin(prompt: session.draft, inputImages: session.draftImages, source: session.draftSource, retryOf: nil)
     }
     @discardableResult
     func retryLastTurn() -> Task<Void, Never>? {
         guard canChange, let last = _selected?.turns.last, last.state.canRetry else { return nil }
-        return begin(prompt: last.prompt, inputImages: last.images, retryOf: last.id)
+        return begin(prompt: last.prompt, inputImages: last.images, source: last.source, retryOf: last.id)
     }
     func stop() { requestTask?.cancel() }
     func showError(_ error: Error) { self.error = error.localizedDescription }
@@ -330,7 +347,7 @@ final class UseWorkspaceCoordinator: ObservableObject {
             let data: Data
             if json {
                 let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-                data = try encoder.encode(session)
+                data = try encoder.encode(session.exportCopy)
             } else { data = Data(session.markdown().utf8) }
             let parent = destination.deletingLastPathComponent()
             guard (try? destination.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true else { throw UseSessionError.history }
@@ -344,18 +361,18 @@ final class UseWorkspaceCoordinator: ObservableObject {
         }.value
     }
 
-    private func begin(prompt: String, inputImages: [UseImage], retryOf: UUID?) -> Task<Void, Never>? {
+    private func begin(prompt: String, inputImages: [UseImage], source: LocalTextSource?, retryOf: UUID?) -> Task<Void, Never>? {
         guard let session = _selected, let server = session.endpoint,
               UseChatClient.supports(server), UseChatClient.matches(server, modelPath: session.modelPath),
               !isSending, !isChanging, !hasUnsavedChanges else { error = UseSessionError.noEndpoint.localizedDescription; return nil }
         isSending = true
         activeServer = server
         error = nil
-        let task = Task { await perform(prompt: prompt, inputImages: inputImages, retryOf: retryOf, server: server) }
+        let task = Task { await perform(prompt: prompt, inputImages: inputImages, source: source, retryOf: retryOf, server: server) }
         requestTask = task
         return task
     }
-    private func perform(prompt: String, inputImages: [UseImage], retryOf: UUID?, server: ServerInfo) async {
+    private func perform(prompt: String, inputImages: [UseImage], source: LocalTextSource?, retryOf: UUID?, server: ServerInfo) async {
         var dispatched = false
         defer {
             streamFlushTask?.cancel()
@@ -374,14 +391,18 @@ final class UseWorkspaceCoordinator: ObservableObject {
             try await flushDraft()
             try Task.checkCancellation()
             guard let session = _selected else { throw UseSessionError.history }
+            try await source?.check(server: server)
+            let userInput = source.map { prompt + "\n\n" + $0.context } ?? prompt
+            guard userInput.utf8.count <= 32768 else { throw UseSessionError.requestTooLarge }
             let token = try await client.prepare(server)
-            let messages = try await UseChatRequest.messages(session: session, prompt: prompt, images: inputImages, inputs: images, server: server)
+            let messages = try await UseChatRequest.messages(session: session, prompt: userInput, images: inputImages, inputs: images, server: server)
             try Task.checkCancellation()
             var turn = UseTurn(prompt: prompt, images: inputImages, endpoint: server, settings: session.settings)
             turn.retryOf = retryOf
+            turn.source = source
             var pending = session
             pending.turns.append(turn)
-            if retryOf == nil { pending.draft = ""; pending.draftImages = [] }
+            if retryOf == nil { pending.draft = ""; pending.draftImages = []; pending.draftSource = nil }
             pending.wasSending = true
             if session.turns.isEmpty { pending.title = String(prompt.split(whereSeparator: \.isNewline).first.map(String.init)?.prefix(64) ?? "Conversation") }
             try pending.validate()
@@ -393,12 +414,13 @@ final class UseWorkspaceCoordinator: ObservableObject {
             stream.begin(turnID: turnID)
             setSelected(pending)
             activeTurnPriorBytes = session.turns.reduce(0) {
-                $0 + $1.prompt.utf8.count + $1.answer.utf8.count + $1.reasoning.utf8.count
+                $0 + $1.promptBytes + $1.answer.utf8.count + $1.reasoning.utf8.count
             }
-            activeTurnPromptBytes = turn.prompt.utf8.count
+            activeTurnPromptBytes = turn.promptBytes
             // The durable pending turn precedes the only inference request.
             try await saveSelected()
             lastCheckpoint = Date()
+            try await source?.check(server: server)
             try await client.assertCurrent(server)
             try Task.checkCancellation()
             dispatched = true
@@ -406,6 +428,7 @@ final class UseWorkspaceCoordinator: ObservableObject {
                 guard let self else { throw CancellationError() }
                 try await self.receive(text: text, reasoning: reasoning, turnID: turnID)
             })
+            // The answer belongs to the frozen excerpt already sent. Later edits affect retries only.
             try await client.assertCurrent(server)
             try Task.checkCancellation()
             streamFlushTask?.cancel()
@@ -453,7 +476,7 @@ final class UseWorkspaceCoordinator: ObservableObject {
                     failed.turns[index].state = cancelled ? .stoppedWaiting : (dispatched && !refusal ? .interrupted : .failed)
                     failed.turns[index].notice = notice
                 }
-                if restoreDraft { failed.draft = prompt; failed.draftImages = inputImages }
+                if restoreDraft { failed.draft = prompt; failed.draftImages = inputImages; failed.draftSource = source }
                 failed.wasSending = false
                 activeTurnID = nil
                 pendingStreamText = ""

@@ -64,6 +64,8 @@ struct UseTurn: Codable, Identifiable, Equatable, Sendable {
     var state: UseTurnState = .sending
     var notice: String?
     var retryOf: UUID?
+    var source: LocalTextSource?
+    var promptBytes: Int { prompt.utf8.count + (source?.text.utf8.count ?? 0) }
 }
 
 struct UseSession: Codable, Identifiable, Equatable, Sendable {
@@ -86,6 +88,7 @@ struct UseSession: Codable, Identifiable, Equatable, Sendable {
     var settings = UseRequestDefaults()
     var draft = ""
     var draftImages: [UseImage] = []
+    var draftSource: LocalTextSource?
     var turns: [UseTurn] = []
     var updatedAt = Date()
     var wasSending = false
@@ -95,16 +98,22 @@ struct UseSession: Codable, Identifiable, Equatable, Sendable {
     var summary: Self {
         var value = self
         value.imageHashes = Set(allImages.map(\.sha256))
-        value.draft = ""; value.draftImages = []; value.turns = []
+        value.draft = ""; value.draftImages = []; value.draftSource = nil; value.turns = []
         return value
     }
+    var exportCopy: Self {
+        var copy = self
+        copy.draftSource?.path = nil
+        for index in copy.turns.indices { copy.turns[index].source?.path = nil }
+        return copy
+    }
     func validate() throws {
-        guard schema == 1, modelPath.hasPrefix("/"), !title.isEmpty, title.count <= 200,
+        guard draftSource?.valid != false, schema == 1, modelPath.hasPrefix("/"), !title.isEmpty, title.count <= 200,
               draft.utf8.count <= 32768, turns.count <= 100, draftImages.count <= 4,
-              turns.reduce(0, { $0 + $1.prompt.utf8.count + $1.answer.utf8.count + $1.reasoning.utf8.count }) <= 8_388_608,
+              turns.reduce(0, { $0 + $1.promptBytes + $1.answer.utf8.count + $1.reasoning.utf8.count }) <= 8_388_608,
               allImages.allSatisfy({ $0.sha256.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil
                   && ["image/png", "image/jpeg"].contains($0.mimeType) && (1...8_388_608).contains($0.bytes) }),
-              turns.allSatisfy({ $0.prompt.utf8.count <= 32768 && $0.images.count <= 4 }) else { throw UseSessionError.history }
+              turns.allSatisfy({ $0.promptBytes <= 32768 && $0.source?.valid != false && $0.images.count <= 4 }) else { throw UseSessionError.history }
         try settings.validate()
         for turn in turns { try turn.settings.validate() }
     }
@@ -112,13 +121,15 @@ struct UseSession: Codable, Identifiable, Equatable, Sendable {
         var lines = ["# " + title, "", "Model: " + modelName, ""]
         for turn in turns {
             lines += ["## You", "", turn.prompt, ""]
+            if let source = turn.source { lines += [source.context, ""] }
             lines += turn.images.map { "Image: " + $0.name }
             lines += ["", "## " + modelName, "", turn.answer, "", "Status: " + turn.state.title,
                       "Server: " + turn.endpoint.modelIdentity + " · :" + String(turn.endpoint.port ?? 0), ""]
             if let notice = turn.notice { lines += [notice, ""] }
         }
-        if !draft.isEmpty || !draftImages.isEmpty {
+        if !draft.isEmpty || !draftImages.isEmpty || draftSource != nil {
             lines += ["## Unsent draft", "", draft, ""] + draftImages.map { "Image: " + $0.name }
+            if let draftSource { lines += [draftSource.context, ""] }
         }
         return lines.joined(separator: "\n")
     }

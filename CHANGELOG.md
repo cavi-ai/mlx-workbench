@@ -14,6 +14,7 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 ### Changed
 
+- Use can attach reviewed lines from a text file. Classification and music tasks support reusable input recipes and reviews tied to their original outputs.
 - Compare checks saved runs for regressions. Use validates recorded JSON replies locally. Setup explains which tools can be reused for a selected goal.
 - Setup suggests one next step after scanning. Client setup distinguishes a saved configuration, endpoint reply and tool check from a task completed in the client.
 - Compare looks up results by lane and prompt, checks media files in the background and rechecks saved evidence before importing.

@@ -126,6 +126,9 @@ Behavior detail for each area is in the operator guide; this lists owners.
   existing typed-task panels. `AppHost.handoffs` carries model/server selection. Chat owns
   only its HTTP request; task execution and artifacts remain engine-owned. The app delegate
   waits for the work-session quit save before termination.
+- Reviewed inputs: `LocalTextSource` checks selected text before a chat send or retry.
+  `TaskRecipe` contains portable inputs. `InferenceTaskCoordinator` rechecks the original
+  engine artifacts and `TaskReviewStore` keeps local judgments separate from recipes.
 - Media reuse: `MediaReuseCapabilities` reads model-bound engine descriptors;
   `MediaReuseSettings` and `MediaReuseViews` preserve requested settings and present
   reported telemetry. `InferenceTaskCoordinator` owns reviewed adaptive task starts;

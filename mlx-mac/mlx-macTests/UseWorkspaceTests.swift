@@ -1009,3 +1009,153 @@ extension UseWorkspaceTests {
         guard case .unsupported = ReplyContract.check(turn, fields: fields + fields) else { return XCTFail() }
     }
 }
+
+extension UseWorkspaceTests {
+    @MainActor
+    func testSourceChecksDriftBeforeSendingAndKeepsOneTurnAfterRestart() async throws {
+        let fixture = Fixture()
+        defer { fixture.remove() }
+        let recorder = Recorder(store: fixture.store)
+        let coordinator = fixture.coordinator(recorder)
+        let server = Self.server()
+        try await coordinator.create(modelPath: "/Models/chat", modelName: "Local chat", mode: .chat, endpoint: server)
+        let id = try XCTUnwrap(coordinator.selected?.id)
+        let url = fixture.folder.appendingPathComponent("notes.md")
+        let bytes = Data("Hidden\r\nCafé 🌿\r\nAlso hidden".utf8)
+        try bytes.write(to: url)
+        let document = try await LocalTextDocument.open(url)
+        let source = try document.select(first: 2, last: 2, server: server)
+        XCTAssertEqual(source.startByte, 8)
+        XCTAssertEqual(source.text, "Café 🌿\r\n")
+        XCTAssertEqual(Data(bytes[source.startByte..<source.endByte]), Data(source.text.utf8))
+        coordinator.updateDraft("Explain")
+        try await coordinator.setSource(source, sessionID: id)
+        XCTAssertNil(coordinator.selected?.summary.draftSource)
+        try Data("Edited\r\nCafé 🌿\r\nAlso hidden".utf8).write(to: url)
+        let restored = fixture.coordinator(recorder)
+        await restored.load()
+        XCTAssertEqual(restored.selected?.draftSource, source)
+        let blocked = try XCTUnwrap(restored.send())
+        await blocked.value
+        XCTAssertTrue(restored.error?.contains("changed") == true)
+        XCTAssertEqual(restored.selected?.draftSource, source)
+        let count = await recorder.requests.count
+        XCTAssertEqual(count, 0)
+        try bytes.write(to: url)
+        let first = try XCTUnwrap(restored.send())
+        await first.value
+        XCTAssertNil(restored.selected?.draftSource)
+        XCTAssertEqual(restored.selected?.turns.first?.source, source)
+        restored.updateDraft("Continue")
+        let second = try XCTUnwrap(restored.send())
+        await second.value
+        let requests = await recorder.requests
+        XCTAssertEqual(requests.first?.last?["content"], .string("Explain\n\n" + source.context))
+        XCTAssertEqual(requests.last?.first?["content"], .string("Explain"))
+        let json = fixture.folder.appendingPathComponent("export.json")
+        try await restored.export(to: json, json: true)
+        let exported = try JSONDecoder().decode(UseSession.self, from: Data(contentsOf: json))
+        XCTAssertNil(exported.turns.first?.source?.path)
+        XCTAssertEqual(exported.turns.first?.source?.text, source.text)
+        try FileManager.default.removeItem(at: url)
+        let offline = fixture.coordinator(recorder)
+        await offline.load()
+        XCTAssertEqual(offline.selected?.turns.first?.source, source)
+        do { try await source.check(server: server); XCTFail("Missing file accepted") } catch LocalTextError.changed {}
+    }
+
+    func testSourceRejectsCrossServerReuseSymlinksExcessAndCancellation() async throws {
+        let fixture = Fixture()
+        defer { fixture.remove() }
+        try FileManager.default.createDirectory(at: fixture.folder, withIntermediateDirectories: true)
+        let url = fixture.folder.appendingPathComponent("notes.txt")
+        try Data(("ok\n" + String(repeating: "x", count: 8193)).utf8).write(to: url)
+        let document = try await LocalTextDocument.open(url)
+        XCTAssertThrowsError(try document.select(first: 1, last: 2, server: Self.server()))
+        XCTAssertThrowsError(try document.select(first: 2, last: 1, server: Self.server()))
+        let source = try document.select(first: 1, last: 1, server: Self.server())
+        do {
+            try await source.check(server: Self.server(runtime: "different"))
+            XCTFail("Reused approval with a different runtime")
+        } catch LocalTextError.destination {}
+        let link = fixture.folder.appendingPathComponent("other.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: url)
+        do { _ = try await LocalTextDocument.open(link); XCTFail("Followed link") } catch LocalTextError.invalid {}
+        try Data(repeating: 65, count: LocalTextDocument.limit + 1).write(to: url)
+        do { _ = try await LocalTextDocument.open(url); XCTFail("Unbounded file") } catch LocalTextError.oversized {}
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await LocalTextDocument.open(url)
+        }
+        do { _ = try await cancelled.value; XCTFail("Read after cancellation") } catch is CancellationError {}
+    }
+}
+
+extension UseWorkspaceTests {
+    @MainActor
+    func testRetryRequiresOriginalSourceAndPreservesTheNewDraft() async throws {
+        let fixture = Fixture()
+        defer { fixture.remove() }
+        let started = expectation(description: "First request started")
+        let recorder = Recorder(store: fixture.store, started: started)
+        await recorder.setHold(true)
+        let coordinator = fixture.coordinator(recorder)
+        try await coordinator.create(modelPath: "/Models/chat", modelName: "Local chat", mode: .chat, endpoint: Self.server())
+        let id = try XCTUnwrap(coordinator.selected?.id)
+        let url = fixture.folder.appendingPathComponent("notes.txt")
+        try Data("First line".utf8).write(to: url)
+        let doc = try await LocalTextDocument.open(url)
+        let source = try doc.select(first: 1, last: 1, server: Self.server())
+        do { try await coordinator.setSource(source, sessionID: UUID()); XCTFail("Changed session") }
+        catch LocalTextError.destination {}
+        try await coordinator.setSource(source, sessionID: id)
+        try await coordinator.setSource(nil, sessionID: id)
+        XCTAssertNil(coordinator.selected?.draftSource)
+        try await coordinator.setSource(source, sessionID: id)
+        coordinator.updateDraft("Describe")
+        let first = try XCTUnwrap(coordinator.send())
+        await fulfillment(of: [started], timeout: 5)
+        coordinator.stop()
+        await first.value
+        await recorder.setHold(false)
+        coordinator.updateDraft("A different message")
+        try Data("Changed".utf8).write(to: url)
+        let retry = try XCTUnwrap(coordinator.retryLastTurn())
+        await retry.value
+        let count = await recorder.requests.count
+        XCTAssertEqual(count, 1)
+        XCTAssertEqual(coordinator.selected?.turns.count, 1)
+        XCTAssertEqual(coordinator.selected?.draft, "A different message")
+        XCTAssertNil(coordinator.selected?.draftSource)
+        XCTAssertTrue(coordinator.error?.contains("changed") == true)
+    }
+}
+
+extension UseWorkspaceTests {
+    @MainActor
+    func testEditingAfterDispatchDoesNotInvalidateTheRecordedAnswer() async throws {
+        let fixture = Fixture()
+        defer { fixture.remove() }
+        let recorder = Recorder(store: fixture.store)
+        let url = fixture.folder.appendingPathComponent("request.txt")
+        let coordinator = UseWorkspaceCoordinator(store: fixture.store, images: fixture.images, client: UseChatClient(
+            prepare: { try await recorder.prepare($0) }, assertCurrent: { try await recorder.check($0) },
+            stream: { server, messages, settings, _, update in
+                let sample = try await recorder.stream(server, messages, settings, update)
+                try Data("Edited while waiting".utf8).write(to: url)
+                return sample
+            }))
+        try await coordinator.create(modelPath: "/Models/chat", modelName: "Local chat", mode: .chat, endpoint: Self.server())
+        try Data("Selected before sending".utf8).write(to: url)
+        let doc = try await LocalTextDocument.open(url)
+        let source = try doc.select(first: 1, last: 1, server: Self.server())
+        try await coordinator.setSource(source, sessionID: XCTUnwrap(coordinator.selected?.id))
+        coordinator.updateDraft("Summarize")
+        let sent = try XCTUnwrap(coordinator.send())
+        await sent.value
+        let turn = try XCTUnwrap(coordinator.selected?.turns.last)
+        XCTAssertEqual(turn.state, .complete)
+        XCTAssertEqual(turn.source?.text, "Selected before sending")
+        XCTAssertEqual(turn.answer, "A saved answer")
+    }
+}

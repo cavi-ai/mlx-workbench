@@ -113,6 +113,9 @@
 		24BBLD000008 /* x in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF000008 /* x */; };
 
 		24BBLD000009 /* x in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF000009 /* x */; };
+		24BBLD900017 /* TaskRecipePanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF900017 /* TaskRecipePanel.swift */; };
+		24BBLD900016 /* TaskRecipe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF900016 /* TaskRecipe.swift */; };
+		24BBLD900015 /* LocalTextSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF900015 /* LocalTextSource.swift */; };
 		24BBLD900014 /* RegressionReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF900014 /* RegressionReview.swift */; };
 		24BBLD900013 /* RegressionReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF900013 /* RegressionReport.swift */; };
 		24BBLD900012 /* ComparisonMediaIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF900012 /* ComparisonMediaIndex.swift */; };
@@ -541,6 +544,9 @@
 		24FREF000008 /* Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Components.swift; path = UI/Components.swift; sourceTree = "<group>"; };
 
 		24FREF000009 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ContentView.swift; path = UI/ContentView.swift; sourceTree = "<group>"; };
+		24FREF900017 /* TaskRecipePanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TaskRecipePanel.swift; path = UI/Views/TaskRecipePanel.swift; sourceTree = "<group>"; };
+		24FREF900016 /* TaskRecipe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TaskRecipe.swift; path = Models/TaskRecipe.swift; sourceTree = "<group>"; };
+		24FREF900015 /* LocalTextSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LocalTextSource.swift; path = UI/Views/LocalTextSource.swift; sourceTree = "<group>"; };
 		24FREF900014 /* RegressionReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RegressionReview.swift; path = UI/Views/RegressionReview.swift; sourceTree = "<group>"; };
 		24FREF900013 /* RegressionReport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RegressionReport.swift; path = Models/RegressionReport.swift; sourceTree = "<group>"; };
 		24FREF900012 /* ComparisonMediaIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ComparisonMediaIndex.swift; path = UI/Views/ComparisonMediaIndex.swift; sourceTree = "<group>"; };
@@ -1091,6 +1097,9 @@
 				5A1E5E770000000000000031 /* RouteHandoffs.swift */,
 				27ABCD100000000000000002 /* DesignSystem.swift */,
 				24FREF000009 /* ContentView.swift */,
+				24FREF900017 /* TaskRecipePanel.swift */,
+				24FREF900016 /* TaskRecipe.swift */,
+				24FREF900015 /* LocalTextSource.swift */,
 				24FREF900014 /* RegressionReview.swift */,
 				24FREF900013 /* RegressionReport.swift */,
 				24FREF900012 /* ComparisonMediaIndex.swift */,
@@ -1572,6 +1581,9 @@
 				24BBLD000007 /* x */,
 				24BBLD000008 /* x */,
 				24BBLD000009 /* x */,
+				24BBLD900017 /* TaskRecipePanel.swift */,
+				24BBLD900016 /* TaskRecipe.swift */,
+				24BBLD900015 /* LocalTextSource.swift */,
 				24BBLD900014 /* RegressionReview.swift */,
 				24BBLD900013 /* RegressionReport.swift */,
 				24BBLD900012 /* ComparisonMediaIndex.swift */,
