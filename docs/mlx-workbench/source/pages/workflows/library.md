@@ -16,13 +16,13 @@ navigate or stage a preview; they never start conversion, installation or servin
 
 ## Library
 
-**Library** lists the GGUF and MLX models under your configured roots. The output directory is scanned as an MLX root unless another root already reaches it. The list groups models by family by default. **View options** changes the grouping, filters by readiness and quantization, and offers **View as table** for sortable columns. Workbench remembers these choices.
+**Library** lists the GGUF and MLX models under your configured roots. The output directory is scanned as an MLX root unless another root already reaches it. The list groups models by family by default. **View options** beside search changes the grouping, filters by readiness and quantization, and offers **View as table** for sortable columns. Workbench remembers these choices.
 
 The search field searches name, path, key and evidence, plus each model's type, sidebar category and use cases: "Image and video", "speech", "tts", "stt", "vlm", "embedding" or "3D" finds those models. Paste a Hugging Face link there and press Return, or choose **Add**, to open intake for that model; **Add** with no link opens intake empty. Opening intake does not download a model.
 
 The sidebar counts and the **Serving** model picker update together when a scan finishes. During a refresh, both keep the last successful scan. A model can move to a different category or become unavailable for serving even if its folder stays the same.
 
-Switch directly between **Library** (⌘1) and **Serving** (⌘2) to keep the current source, search and filters in place. Opening a different workspace releases the two pages. A new search shows the matching rows and their selected model together.
+Switch directly between **Library** (⌘1) and **Serving** (⌘2) to keep the current source, search and filters in place. Opening a different workspace releases the two pages. A new search shows the matching rows and their selected model together. Backspacing can restore a recent result directly when the scan, filters, grouping, sort order and fit context still match. While a search is pending, the previous result stays visible with its actions disabled.
 
 The **Source** menu offers **All local models** and each saved model host, including Ollama, LM Studio and ComfyUI. Host choices use their saved identity and show their provider; connections with matching names and providers include their address to distinguish them. Adding, editing or removing a saved connection updates the menu. **Hosted models** opens host selection and connection setup. The separate **Local files** group contains **LM Studio files**.
 
@@ -89,7 +89,7 @@ eligibility when Run or a task previews the work.
 
 In wide windows, the first selected model opens the inspector beside the table.
 In compact windows, selecting a model opens its details in a sheet. Use
-**Inspector** in the toolbar or ⌥⌘I to hide or show details. A ready task model's
+**Inspector** beside search or ⌥⌘I to hide or show details. A ready task model's
 panel sits directly under **Use**, **Serve** and **Compare**, ahead of **Memory**,
 **Measured** and **Inference**; each inference option reads name, description, then
 its action. A vision-language model's image task folds under **Run a task**. Expand **Model details** for paths,
@@ -264,11 +264,10 @@ Start checks the selected kind's request and run schemas. An incompatible
 contract identifies the affected kind or schema and retains your draft while
 you select a compatible engine in Health.
 
-**Recent tasks** in the inspector shows the selected model's tasks. The Library
-toolbar also opens Recent tasks independently of model selection, so recorded
-results remain accessible when their model is no longer in the Library. At
-narrow widths, find Recent tasks in the toolbar's overflow menu. The
-list contains at most the engine's 100 most recent records. Failed refreshes
+**Recent tasks** in the inspector shows the selected model's tasks. Choose
+**Recent tasks** beside search to see recorded results even when their model
+is no longer in the Library. The list contains at most the engine's 100 most
+recent records. Failed refreshes
 label the last known data and offer Retry.
 
 The engine retains accepted inputs, task records and output files; agents
