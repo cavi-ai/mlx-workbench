@@ -8,6 +8,14 @@ Use **Check files** to refresh saved inputs and outputs after moving or pruning 
 
 Workflow imports check the saved history again when you confirm. If another import has changed it, reopen the report and review it again. A report can contain up to 2,000 records and 4 MiB. Existing identical records are counted once.
 
+## Check regressions
+
+On a completed chat or classification run, choose **Check regressions**. Pick an earlier baseline and a lane in each run. Use the same model path, environment, settings and prompts. Matching weight signatures are required by default. Only enable **Allow a weight revision** when intentionally comparing a replacement at that path.
+
+Chat checks the full completed answer against the prompt's expected words. Classification checks recorded answers against the same typed questions and expected values. A failed criterion or exceeded slowdown limit fails the row. An omitted reply, changed prompt, missing measurement for an enabled limit or unsupported check leaves the row unknown. A pass requires every comparable row to pass. The optional slowdown limit compares total durations per prompt. Human ratings and recommendations remain independent.
+
+**Copy redacted JSON** copies row numbers, verdicts, timing differences, limits and explanations. Review the result before sharing. It contains no model paths, prompts or answer text.
+
 ## Hosted and mixed comparisons
 
 The **Compare source** picker keeps **Local models** and **Hosted & mixed** setups separate. Switching preserves the existing local setup and results. Finish or cancel an active comparison before changing source.

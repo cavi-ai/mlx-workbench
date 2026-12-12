@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct UseTurnView: View {
+    @State private var checkingJSON = false
     let turn: UseTurn
     let modelName: String
     let isLast: Bool
@@ -47,6 +48,11 @@ struct UseTurnView: View {
                     Button("Copy") {
                         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(turn.answer, forType: .string)
                     }.disabled(turn.answer.isEmpty)
+                    if turn.state != .sending {
+                        Button("Check JSON") { checkingJSON = true }
+                            .sheet(isPresented: $checkingJSON) { ReplyContractSheet(turn: turn) }
+                            .accessibilityIdentifier("use-check-json")
+                    }
                     if isLast && turn.state.canRetry {
                         Button("Try again") { onRetry() }.disabled(!canRetry).accessibilityIdentifier("use-retry")
                     }
@@ -136,5 +142,68 @@ struct UseTaskHistory: View {
         .onChange(of: isRouteActive) { _, active in
             if !active { coordinator.stopPolling(owner: "use-task-history"); coordinator.stopPlayback() }
         }
+    }
+}
+
+struct ReplyContractSheet: View {
+    let turn: UseTurn
+    @Environment(\.dismiss) private var dismiss
+    @State private var fields = [ReplyContract.Field(key: "", type: "string")]
+    @State private var result: ReplyContract.Result?
+    @State private var running = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+            HStack {
+                Text("Check JSON").font(WorkbenchTypography.section)
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            Text("Check the saved reply locally. Each name is a required top-level key. Extra keys are allowed. These checks do not constrain generation.")
+                .font(WorkbenchTypography.secondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+                    ForEach($fields) { $field in
+                        HStack {
+                            TextField("Required key", text: $field.key)
+                            Picker("Type", selection: $field.type) {
+                                ForEach(ReplyContract.Kind.allCases, id: \.rawValue) { type in
+                                    Text(type.rawValue).tag(type.rawValue)
+                                }
+                            }.frame(width: 170)
+                            Button("Remove key", systemImage: "minus.circle") {
+                                fields.removeAll { $0.id == field.id }
+                            }.labelStyle(.iconOnly).disabled(fields.count == 1)
+                        }
+                    }
+                    Button("Add key", systemImage: "plus") { fields.append(.init(key: "", type: "string")) }
+                        .disabled(fields.count >= 32)
+                    if let result {
+                        Text(result.title).font(WorkbenchTypography.emphasis)
+                        switch result {
+                        case .invalid(let issues):
+                            ForEach(issues, id: \.self) { Text($0).foregroundStyle(WorkbenchColor.warning) }
+                        case .unsupported(let reason): Text(reason)
+                        case .incomplete: Text(turn.state.title)
+                        case .valid: EmptyView()
+                        }
+                    }
+                    Divider()
+                    Text("Recorded reply").font(WorkbenchTypography.emphasis)
+                    Text(verbatim: turn.answer).font(WorkbenchTypography.value).textSelection(.enabled)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Button("Validate reply") {
+                let contract = fields
+                running = true
+                Task {
+                    let outcome = await WorkbenchIO.perform { ReplyContract.check(turn, fields: contract) }
+                    if fields == contract { result = outcome }
+                    running = false
+                }
+            }.buttonStyle(.workbenchPrimary).disabled(running)
+        }
+        .onChange(of: fields) { _, _ in result = nil }
+        .padding(WorkbenchSpacing.pageInset).frame(width: 560, height: 460)
     }
 }

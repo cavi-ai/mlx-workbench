@@ -12,6 +12,7 @@ struct SetupAssistantView: View {
     let appHost: AppHost
     @ObservedObject var coordinator: SetupCoordinator
     @ObservedObject private var runtimeInstaller: RuntimeInstaller
+    @State private var purpose: SetupPurpose = .both
     @StateObject private var runtimePreparation = BundledRuntimePreparation()
 
     init(appHost: AppHost, coordinator: SetupCoordinator) {
@@ -71,7 +72,7 @@ struct SetupAssistantView: View {
 
     private var agentStep: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-            Text("MLX Workbench uses the mlx-agent engine for model operations. Prepare the bundled engine or keep a configured checkout; runtime packages are installed in its separate Python environment.")
+            Text("Workbench checks the selected engine first. You can keep a working engine and its existing Python environment.")
                 .font(WorkbenchTypography.body)
                 .foregroundStyle(WorkbenchColor.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -88,31 +89,46 @@ struct SetupAssistantView: View {
             case .notUsable(_, _, let reason):
                 guidance("The agent at the configured path is not usable.", detail: reason)
             }
-            BundledRuntimeSetupView(appHost: appHost, session: runtimePreparation)
+            if readiness.agentReady && !runtimePreparation.isPreparing {
+                DisclosureGroup("Choose a different engine") {
+                    BundledRuntimeSetupView(appHost: appHost, session: runtimePreparation)
+                }
+            } else {
+                BundledRuntimeSetupView(appHost: appHost, session: runtimePreparation)
+            }
         }
     }
 
     private var runtimeStep: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-            Text("Converting and serving models uses the selected engine's Python 3.12 environment. Check the prerequisites below, then confirm installation to download its runtime packages.")
-                .font(WorkbenchTypography.body)
-                .foregroundStyle(WorkbenchColor.muted)
-                .fixedSize(horizontal: false, vertical: true)
-            if appHost.isCheckingRuntime {
+            Picker("Goal", selection: $purpose) {
+                ForEach(SetupPurpose.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented)
+            Text(readiness.runtimeMessage)
+                .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+            switch requirements {
+            case .checking:
                 RuntimeCheckStatusView()
-            } else if appHost.runtimeReport.ok {
-                StatusBadge(status: .ready)
-                Text("Convert and serve runtimes are ready.").font(WorkbenchTypography.body)
-                if appHost.runtimeInstaller.state != .idle {
-                    RuntimeInstallStatusView(installer: appHost.runtimeInstaller)
-                }
-            } else {
-                guidance("The runtime is not installed yet.", detail: appHost.runtimeReport.install, isLiteral: true)
-                RuntimeInstallView(installer: appHost.runtimeInstaller) {
+            case .engine:
+                guidance("Connect the engine first.", detail: "Go back to select a working engine, then check its runtime.")
+            case .reusable:
+                Label("Reuse this environment", systemImage: "checkmark.circle")
+                    .font(WorkbenchTypography.emphasis)
+                Text("The base tools for this goal are available. Check individual model requirements in Library.")
+                if runtimeInstaller.state != .idle { RuntimeInstallStatusView(installer: runtimeInstaller) }
+            case .incomplete(let issue):
+                Text(issue).font(WorkbenchTypography.emphasis)
+                Text("The installer prepares Python 3.12 and runtime packages for conversion and serving. It may download Python and packages after confirmation. Models are acquired separately.")
+                    .font(WorkbenchTypography.secondary).fixedSize(horizontal: false, vertical: true)
+                RuntimeInstallView(installer: runtimeInstaller) {
                     appHost.refreshRuntimeReport(appHost.runtimeInstaller.runtimeReport)
                 }
             }
         }
+    }
+
+    private var requirements: SetupRequirements {
+        SetupRequirements.resolve(readiness, purpose: purpose, checking: appHost.isCheckingRuntime)
     }
 
     private var rootsStep: some View {
@@ -168,6 +184,10 @@ struct SetupAssistantView: View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             Text(readiness.title).font(WorkbenchTypography.emphasis)
                 .accessibilityIdentifier("setup-readiness-title")
+            if !readiness.isReady && requirements == .reusable {
+                Text("Your chosen goal can continue. The other tools can be set up later.")
+                    .font(WorkbenchTypography.emphasis)
+            }
             Text(readiness.summary)
                 .font(WorkbenchTypography.body)
                 .foregroundStyle(WorkbenchColor.muted)
@@ -205,9 +225,9 @@ struct SetupAssistantView: View {
                 Button("Back") { coordinator.retreat() }
             }
             if coordinator.isLast {
-                Button(readiness.finishTitle) {
+                Button(requirements == .reusable ? "Scan my library" : "Finish for now") {
                     coordinator.finish()
-                    if readiness.isReady { appHost.scanAfterSetup() }
+                    if requirements == .reusable { appHost.scanAfterSetup() }
                 }
                 .buttonStyle(.workbenchPrimary)
             } else {

@@ -176,3 +176,23 @@ struct SetupNextStep: Equatable {
         return Self(action: .inspect, path: models.first?.item.path)
     }
 }
+
+enum SetupPurpose: String, CaseIterable {
+    case use = "Use a model"
+    case convert = "Convert files"
+    case both = "Both"
+}
+
+enum SetupRequirements: Equatable {
+    case checking, engine, reusable, incomplete(String)
+    static func resolve(_ status: SetupReadiness, purpose: SetupPurpose, checking: Bool) -> Self {
+        guard status.agentReady else { return .engine }
+        guard !checking else { return .checking }
+        let convert = purpose != .use && !status.convertReady
+        let serve = purpose != .convert && !status.serveReady
+        if convert && serve { return .incomplete("Conversion and serving tools need attention.") }
+        if convert { return .incomplete("Conversion tools need attention.") }
+        if serve { return .incomplete("Serving tools need attention.") }
+        return .reusable
+    }
+}
