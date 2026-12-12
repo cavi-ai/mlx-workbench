@@ -148,6 +148,7 @@ struct QuantView: View {
     @State private var sizeFilter: ComparePresentation.SizeFilter = .all
     @State private var modelSearch = ""
     @State private var modelGrouping: ComparePresentation.Grouping = .family
+    @State private var regressionRun: ComparisonRun?
     @State private var importPreview: WorkflowImportPreview?
     @State private var isReadingReport = false
     @State private var isChoosingReport = false
@@ -257,6 +258,9 @@ struct QuantView: View {
             .onPreferenceChange(CompareContentWidthKey.self) { width in
                 if width > 0 { compareContentWidth = width }
             }
+        }
+        .sheet(item: $regressionRun) { run in
+            RegressionReview(comparison: comparison, candidateID: run.id)
         }
         .sheet(isPresented: $showingSettingsSearch) {
             StrataSettingsSearchSheet(models: readyModels.filter { $0.item.servingRuntime == "strata" }) { model, setup in
@@ -1001,6 +1005,12 @@ struct QuantView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let run = shownRun, run.state == .completed {
+                if run.effectiveMode == .chat || run.effectiveMode == .classification {
+                    Button("Check regressions", systemImage: "checklist") { regressionRun = run }
+                        .buttonStyle(.borderless)
+                        .disabled(comparison.activeRunID != nil || run.historyDetailsOmitted == true)
+                        .accessibilityIdentifier("compare-regressions")
+                }
                 Button {
                     do {
                         pendingReuseSetup = try ComparisonRunSetup(run: run, outputStore: comparison.outputStore)
