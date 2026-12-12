@@ -42,6 +42,7 @@ struct ServeView: View {
     @State private var keyResetReview: WorkbenchKeyResetReview?
     @State private var showsKeyWizard = false
     @State private var workspaceSelection: String?
+    @State private var inventoryFilter = ""
     @State private var inspectorScroll: ServingInspectorPresentation.Section?
     @State private var includesAvailable = false
     @State private var showsServerSetup = false
@@ -146,14 +147,15 @@ struct ServeView: View {
         let modelIndex = modelIndexCache.index(for: allModels)
         let allRows = ServingRows.build(slots: endpoint.fleet.slots, snapshot: structural.snapshot)
         let rows = ServingWorkspacePresentation.rows(allRows, includeAvailable: includesAvailable)
-        let activeRow = resolvedSelectedRow(in: rows)
         let isWideSplit = viewport.width >= WorkbenchSize.Serving.splitMinimum
+        let inventory = ServingRolesPresentation.Inventory(rows: rows, models: allModels,
+            query: isWideSplit ? inventoryFilter : "")
+        let activeRow = resolvedSelectedRow(in: rows)
         Group {
             if isWideSplit {
                 HStack(spacing: 0) {
                     ServingModelList(appHost: appHost, roleRows: ServingRolesPresentation.roleRows(slots: endpoint.fleet.slots, rows: rows),
-                        endpointRows: ServingRolesPresentation.endpointRows(rows),
-                        otherRows: ServingRolesPresentation.otherRows(rows),
+                        inventory: inventory, query: $inventoryFilter,
                         slots: endpoint.fleet.slots, models: allModels, states: endpoint.slotStates,
                         sourceIssueCount: structural.snapshot.sourceErrors.count,
                         selectedID: $workspaceSelection, includesAvailable: $includesAvailable,
@@ -162,7 +164,16 @@ struct ServeView: View {
                         add: openServerSetup, monitor: { onRouteSelection(.monitor) },
                         refresh: { Task { await refreshServing() } }, showSources: { showsSourceIssues = true })
                     Divider()
-                    workspaceDetail(rows: rows, selectedRow: activeRow, structural: structural, modelIndex: modelIndex)
+                    if inventory.filtering, let activeRow, !inventory.rows.contains(where: { $0.id == activeRow.id }) {
+                        ContentUnavailableView {
+                            Label("Selection hidden by filter", systemImage: "line.3.horizontal.decrease.circle")
+                        } actions: {
+                            Button("Clear filter") { inventoryFilter = "" }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        workspaceDetail(rows: rows, selectedRow: activeRow, structural: structural, modelIndex: modelIndex)
+                    }
                 }
             } else {
                 VStack(spacing: 0) {

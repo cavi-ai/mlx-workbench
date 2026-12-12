@@ -12,6 +12,8 @@ Open **Settings** and confirm:
 
 ## 2. Look at what you have
 
+In setup, **Use these roots** waits for the chosen folders to be saved and read back. If saving fails, use **Retry** or **Skip these folders**. The scan uses the saved folders.
+
 **Library** lists every model under your roots with its quantization, size, readiness and whether it fits in memory now (**Fits**, **Tight** or **Won't fit**). Select a model for its details and lineage. If a model you want is already here, skip to step 4.
 
 ## 3. Add a model from Hugging Face

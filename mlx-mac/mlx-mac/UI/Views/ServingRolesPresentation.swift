@@ -2,6 +2,34 @@ import Foundation
 
 /// Grouping of the Serving list: endpoints, the role table, then other servers.
 enum ServingRolesPresentation {
+    struct Inventory {
+        let rows: [ServingRow]
+        let endpoints: [ServingRow]
+        let others: [ServingRow]
+        let total: Int
+        let filtering: Bool
+
+        init(rows: [ServingRow], models: [LibraryModel], query: String) {
+            let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            filtering = !term.isEmpty
+            total = rows.count
+            let matching = term.isEmpty ? rows : rows.filter {
+                (ServingWorkspacePresentation.name($0, models: models) + " " +
+                    ServingWorkspacePresentation.provider($0)).localizedCaseInsensitiveContains(term)
+            }
+            self.rows = matching
+            endpoints = endpointRows(matching)
+            others = otherRows(matching)
+        }
+
+        var message: String? {
+            if total == 0 { return "No servers found. Load a model to get an address." }
+            if rows.isEmpty { return "No servers match the filter." }
+            if endpoints.isEmpty && !filtering { return "Select a discovered server to inspect its address." }
+            return nil
+        }
+    }
+
     struct RoleRow: Identifiable, Equatable {
         let role: ServingRole
         let slot: EndpointSlot?

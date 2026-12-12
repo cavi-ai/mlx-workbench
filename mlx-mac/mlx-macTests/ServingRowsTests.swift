@@ -115,3 +115,24 @@ final class ServingRowsTests: XCTestCase {
         ]), "Last seen · loaded")
     }
 }
+
+extension ServingRowsTests {
+    func testInventoryKeepsObservedServersDistinctThroughFiltering() {
+        typealias Inventory = ServingRolesPresentation.Inventory
+        let slot = EndpointSlot(enabled: false, port: 8766, modelPath: "/models/owned")
+        let other = server("/models/observed", port: 11434, pid: 30, managed: false)
+        let observed = ServingRows.build(slots: [], snapshot: snapshot([other]))
+        let owned = ServingRows.build(slots: [slot], snapshot: snapshot([]))
+        let mixed = owned + observed
+        XCTAssertTrue(Inventory(rows: [], models: [], query: "").message?.contains("Load") == true)
+        XCTAssertNil(Inventory(rows: owned, models: [], query: "").message)
+        XCTAssertTrue(Inventory(rows: observed, models: [], query: "").message?.contains("address") == true)
+        let none = Inventory(rows: mixed, models: [], query: "nonsense")
+        XCTAssertEqual(none.total, 2)
+        XCTAssertEqual(none.message, "No servers match the filter.")
+        let reset = Inventory(rows: mixed, models: [], query: " ")
+        XCTAssertEqual(reset.endpoints.map(\.id), owned.map(\.id))
+        XCTAssertEqual(reset.others.map(\.id), observed.map(\.id))
+        XCTAssertEqual(reset.rows.map(\.id), mixed.map(\.id))
+    }
+}

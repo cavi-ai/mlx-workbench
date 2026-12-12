@@ -964,12 +964,28 @@ class AppHost {
         return config
     }
 
+    func saveSetupRoots(_ roots: [String]) async throws -> [String] {
+        guard !isSavingConfig, config.ggufRoots.isEmpty || config.ggufRoots == roots else {
+            throw WorkflowEvidenceError.invalid("Settings changed or are being saved. Review the configured folders.")
+        }
+        var next = config
+        next.ggufRoots = roots
+        if let failure = await writeConfig(next, preserveConnection: true, checkRoots: true) {
+            throw failure
+        }
+        return config.ggufRoots
+    }
+
     func saveSettingsConfig(_ newConfig: Config) async -> Bool {
         await persistConfig(newConfig, preserveConnection: true)
     }
 
     private func persistConfig(_ newConfig: Config, preserveConnection: Bool) async -> Bool {
-        guard !isSavingConfig else { return false }
+        await writeConfig(newConfig, preserveConnection: preserveConnection) == nil
+    }
+
+    private func writeConfig(_ newConfig: Config, preserveConnection: Bool, checkRoots: Bool = false) async -> Error? {
+        guard !isSavingConfig else { return WorkflowEvidenceError.invalid("A settings save is in progress.") }
         isSavingConfig = true
         defer { isSavingConfig = false }
         do {
@@ -979,7 +995,8 @@ class AppHost {
             }
             let module = configModule
             let saved = try await WorkbenchIO.perform { Result {
-                try preserveConnection ? module.saveSettings(normalized) : module.save(normalized)
+                if checkRoots { return try module.saveSetupRoots(normalized) }
+                return try preserveConnection ? module.saveSettings(normalized) : module.save(normalized)
             } }.get()
             let changed = saved.mlxAgentPath != config.mlxAgentPath
             if changed {
@@ -995,10 +1012,10 @@ class AppHost {
                 if liveServicesStarted { Task { [liveClock] in await liveClock.tickNow() } }
                 await refreshRuntimeReport()?.value
             }
-            return true
+            return nil
         } catch {
-            lastError = Self.render(error)
-            return false
+            if !checkRoots { lastError = Self.render(error) }
+            return error
         }
     }
 

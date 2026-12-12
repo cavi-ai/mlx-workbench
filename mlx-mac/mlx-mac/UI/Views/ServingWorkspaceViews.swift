@@ -404,8 +404,8 @@ struct ServingModelChangeButton: View {
 struct ServingModelList: View {
     let appHost: AppHost
     let roleRows: [ServingRolesPresentation.RoleRow]
-    let endpointRows: [ServingRow]
-    let otherRows: [ServingRow]
+    let inventory: ServingRolesPresentation.Inventory
+    @Binding var query: String
     let slots: [EndpointSlot]
     let models: [LibraryModel]
     let states: [UUID: EndpointState]
@@ -421,14 +421,9 @@ struct ServingModelList: View {
     let monitor: () -> Void
     let refresh: () -> Void
     let showSources: () -> Void
-    @State private var query = ""
     @State private var showsKeyWizard = false
     @State private var othersExpanded = true
     @State private var rolesExpanded = false
-    private func visible(_ rows: [ServingRow]) -> [ServingRow] {
-        rows.filter { query.isEmpty || (ServingWorkspacePresentation.name($0, models: models) + " " + ServingWorkspacePresentation.provider($0)).localizedCaseInsensitiveContains(query) }
-    }
-
     private func roleModelMenu(_ title: String, role: ServingRole, assigned: Bool, candidates: [LibraryModel], pick: @escaping (LibraryModel) -> Void) -> some View {
         Menu(title) {
             ForEach(candidates, id: \.item.path) { model in
@@ -494,17 +489,24 @@ struct ServingModelList: View {
             }
             .buttonStyle(.workbenchPrimary).controlSize(.large).padding(.horizontal, WorkbenchSpacing.md)
             .accessibilityIdentifier("serving-add-model")
-            TextField("Filter", text: $query).textFieldStyle(.roundedBorder).padding(.horizontal, WorkbenchSpacing.md)
-                .accessibilityIdentifier("serving-model-filter")
-            let visibleEndpoints = visible(endpointRows)
-            List(selection: $selectedID) {
+            HStack {
+                TextField("Filter", text: $query).textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("serving-model-filter")
+                if !query.isEmpty {
+                    Button("Clear filter", systemImage: "xmark.circle.fill") { query = "" }
+                        .labelStyle(.iconOnly).buttonStyle(.plain).help("Clear filter")
+                }
+            }.padding(.horizontal, WorkbenchSpacing.md)
+            List(selection: Binding(get: { selectedID }, set: { id in
+                if id != nil || !inventory.filtering { selectedID = id }
+            })) {
                 Section {
-                    if visibleEndpoints.isEmpty {
-                        Text(endpointRows.isEmpty ? "No endpoints yet. Load a model to get an address." : "No endpoints match the filter.")
+                    if let message = inventory.message {
+                        Text(message)
                             .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    ForEach(visibleEndpoints) { row in
+                    ForEach(inventory.endpoints) { row in
                         ServingModelRow(row: row, models: models, states: states)
                             .padding(.vertical, WorkbenchSpacing.xs).tag(row.id)
                             .accessibilityIdentifier("serving-model-\(row.id)")
@@ -513,12 +515,11 @@ struct ServingModelList: View {
                             }
                     }
                 }
-                if !otherRows.isEmpty {
-                    let visibleOthers = othersExpanded ? visible(otherRows) : []
+                if !inventory.others.isEmpty {
                     Section {
-                        DisclosureGroup(ServingRolesPresentation.othersTitle(count: otherRows.count), isExpanded: $othersExpanded) {
-                            if othersExpanded {
-                                ForEach(visibleOthers) { row in
+                        DisclosureGroup(ServingRolesPresentation.othersTitle(count: inventory.others.count), isExpanded: inventory.filtering ? .constant(true) : $othersExpanded) {
+                            if othersExpanded || inventory.filtering {
+                                ForEach(inventory.others) { row in
                                     ServingModelRow(row: row, models: models, states: states)
                                         .padding(.vertical, WorkbenchSpacing.xs).tag(row.id)
                                         .accessibilityIdentifier("serving-model-\(row.id)")

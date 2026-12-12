@@ -437,7 +437,7 @@ struct LibraryNameCell: View {
     let row: LibraryRow
     var isSelected = false
     /// The Status column is hidden: a non-ready state replaces the subline.
-    var showsInlineStatus = false
+    var inlineStatus: LibraryRowStatus?
     /// A flat list row: the name alone, no type symbol or type line.
     var plain = false
     @Environment(\.backgroundProminence) private var prominence
@@ -471,9 +471,11 @@ struct LibraryNameCell: View {
 
     @ViewBuilder
     private var subline: some View {
-        if showsInlineStatus, let readiness = row.readiness, readiness != .ready {
-            LibraryStatusLabel(readiness: readiness)
+        if let inlineStatus {
+            Text(inlineStatus.summary)
                 .font(WorkbenchTypography.secondary)
+                .foregroundStyle(prominence == .increased ? WorkbenchColor.onSelection : inlineStatus.color)
+                .lineLimit(1)
         } else if !plain, row.isFamily, !row.subline.isEmpty {
             Text(row.subline)
                 .font(WorkbenchTypography.secondary)
@@ -548,6 +550,8 @@ struct LibraryRowStatus: Equatable {
         }
     }
 
+    var summary: String { title == "Unchecked" ? "Ready to try · Unchecked" : title }
+
     static func resolve(readiness: ModelReadiness, verification: VerificationStatus) -> LibraryRowStatus {
         guard readiness == .ready else {
             return LibraryRowStatus(title: readiness.title, symbol: readiness.statusSymbol,
@@ -559,7 +563,7 @@ struct LibraryRowStatus: Equatable {
         case .keptAnyway: return LibraryRowStatus(title: "Kept anyway", symbol: "exclamationmark.triangle", tone: .warning)
         case .stale: return LibraryRowStatus(title: "Verify again", symbol: "clock.arrow.circlepath", tone: .warning)
         case .inProgress: return LibraryRowStatus(title: "Verifying…", symbol: "hourglass", tone: .information)
-        case .unverified: return LibraryRowStatus(title: ModelReadiness.ready.title, symbol: ModelReadiness.ready.statusSymbol, tone: .neutral)
+        case .unverified: return LibraryRowStatus(title: "Unchecked", symbol: "questionmark.circle", tone: .neutral)
         }
     }
 }
@@ -572,18 +576,17 @@ struct LibraryReadinessCell: View {
 
     var body: some View {
         if let readiness = row.readiness, let model = row.model {
-            let status = isServing
-                ? LibraryRowStatus(title: "Serving", symbol: "play.circle.fill", tone: .success)
-                : LibraryRowStatus.resolve(
-                    readiness: readiness,
-                    verification: verification.status(for: model.item.path, signature: model.item.signature)
-                )
-            Text(status.title)
+            let status = LibraryRowStatus.resolve(
+                readiness: readiness,
+                verification: verification.status(for: model.item.path, signature: model.item.signature)
+            )
+            let detail = isServing ? "Serving · " + status.summary : status.summary
+            Text(isServing ? "Serving" : status.title)
                 .lineLimit(1)
-            .font(WorkbenchTypography.body)
-            .foregroundStyle(prominence == .increased ? WorkbenchColor.onSelection : status.color)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(status.title)
+                .font(WorkbenchTypography.body)
+                .foregroundStyle(prominence == .increased ? WorkbenchColor.onSelection : status.color)
+                .accessibilityLabel(detail)
+                .help(detail)
         }
     }
 }

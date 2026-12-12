@@ -750,6 +750,7 @@ struct LibraryView: View {
         )
         let projection = visibleProjection?.key.snapshotVersion == projectionKey.snapshotVersion
             ? visibleProjection?.value ?? .empty : .empty
+        let refreshing = snapshot != nil && visibleProjection?.key != projectionKey
         let selectedModel = projection.contextModel(for: selection)
 
         HStack(spacing: 0) {
@@ -784,12 +785,17 @@ struct LibraryView: View {
                     ProgressView("Preparing Library…").frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     content(projection, selectedModel: selectedModel)
+                        .disabled(refreshing)
+                        .overlay(alignment: .topTrailing) {
+                            if refreshing { ProgressView().controlSize(.small).padding(WorkbenchSpacing.sm) }
+                        }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             if showInspector && selection != nil && isRouteActive && usesInspectorColumn {
                 Divider()
                 inspector(projection, selectedModel: selectedModel)
+                    .disabled(refreshing)
                     .frame(width: inspectorIdealWidth).frame(maxHeight: .infinity)
             }
         }
@@ -851,6 +857,7 @@ struct LibraryView: View {
                     .padding(WorkbenchSpacing.md)
                     Divider()
                     inspector(projection, selectedModel: selectedModel)
+                    .disabled(refreshing)
                 }
                 .frame(width: size.width, height: size.height)
             }
@@ -875,7 +882,14 @@ struct LibraryView: View {
                         cancellation.isRequested ? nil : cache.projection(for: projectionKey, snapshot: input)
                     }
                 } onCancel: { cancellation.cancel() }
-                if let projected, !Task.isCancelled { visibleProjection = (projectionKey, projected) }
+                if let projected, !Task.isCancelled {
+                    visibleProjection = (projectionKey, projected)
+#if DEBUG
+                    if !projectionKey.search.isEmpty, let first = projected.rows.first {
+                        VisibleTiming.published("search", target: first.id)
+                    }
+#endif
+                }
             }
             .toolbar { libraryToolbar }
             .onAppear {
@@ -1016,7 +1030,12 @@ struct LibraryView: View {
 
     private var searchControls: some View {
         HStack(spacing: WorkbenchSpacing.xs) {
-            TextField("Search name, type or category, or paste a Hugging Face link", text: $search)
+            TextField("Search name, type or category, or paste a Hugging Face link", text: Binding(get: { search }, set: { value in
+#if DEBUG
+                if !value.isEmpty, value != search { VisibleTiming.begin("search") }
+#endif
+                search = value
+            }))
                 .textFieldStyle(.roundedBorder)
                 .focused($searchFocused)
                 .onSubmit { if searchIsLink { addModel() } }
@@ -1043,6 +1062,7 @@ struct LibraryView: View {
             OutlineGroup(projection.rows, children: \.children) { row in
                 HStack {
                     LibraryNameCell(row: row, isSelected: selection == row.id, plain: groupMode == .list)
+                        .timingSurface("search", target: row.id)
                     Spacer(minLength: WorkbenchSpacing.xs)
                     if row.isLeaf {
                         LibraryTypeCell(row: row)
@@ -1074,6 +1094,12 @@ struct LibraryView: View {
         }
     }
 
+    private func inlineStatus(_ row: LibraryRow) -> LibraryRowStatus? {
+        guard let model = row.model else { return nil }
+        return LibraryRowStatus.resolve(readiness: model.readiness,
+            verification: appHost.verification.status(for: model.item.path, signature: model.item.signature))
+    }
+
     private func table(_ projection: LibraryBrowseProjection, selectedModel: LibraryModel?) -> some View {
         let isList = groupMode == .list
         return Table(of: LibraryRow.self, selection: Binding(get: { selection }, set: {
@@ -1081,7 +1107,8 @@ struct LibraryView: View {
             if !usesInspectorColumn { showInspector = $0 != nil }
         }), sortOrder: $sortOrder, columnCustomization: $columnCustomization) {
             TableColumn("Name", value: \.name) { row in
-                LibraryNameCell(row: row, isSelected: selection == row.id, showsInlineStatus: !tier.showsStatus, plain: isList)
+                LibraryNameCell(row: row, isSelected: selection == row.id, inlineStatus: tier.showsStatus ? nil : inlineStatus(row), plain: isList)
+                    .timingSurface("search", target: row.id)
             }
             .width(min: WorkbenchSize.Library.modelMinimum, ideal: WorkbenchSize.Library.modelIdeal)
             .customizationID("model")

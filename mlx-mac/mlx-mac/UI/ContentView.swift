@@ -57,9 +57,15 @@ struct ContentView: View {
         .frame(minWidth: WorkbenchSize.windowMinimumWidth, minHeight: WorkbenchSize.windowMinimumHeight)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { updateViewport(to: $0) }
         .onChange(of: selectedRouteID) { _, _ in
+#if DEBUG
+            VisibleTiming.published("route", target: selectedRoute.rawValue)
+#endif
             visitedRoutes.insert(selectedRoute)
         }
         .onAppear {
+#if DEBUG
+            VisibleTiming.startIfRequested(appHost)
+#endif
             visitedRoutes.insert(selectedRoute)
         }
         .modifier(WorkflowOutcomeAcknowledger(modelWorkflow: appHost.modelWorkflow, selectedRoute: selectedRoute))
@@ -105,6 +111,7 @@ struct ContentView: View {
             }
             if selectedRoute != .terminal {
                 routeDestination(selectedRoute)
+                    .timingSurface("route", target: selectedRoute.rawValue)
                     .id(selectedRoute)
                     .environment(\.isRouteActive, true)
                     .environment(\.workbenchViewport, viewport)
