@@ -2,6 +2,12 @@
 
 **Clients** points local coding tools at a running loopback server. Every write is previewed, backed up and reversible.
 
+## What the checks prove
+
+The setup window identifies the saved file and the time of the write. **Test connection** sends a short request to the shown model. It can load the model. The reply, check time and optional tool-call result are separate from a task completed inside your editor. A tool timeout leaves the endpoint reply available. Open a new client session to try your own task.
+
+Workbench checks the saved edit and process again when you return to setup. A change invalidates the earlier check. Review setup again or use **Undo setup** for the original edit. Direct endpoints also offer copyable API examples that refer to an environment variable for protected routes.
+
 ## Supported clients
 
 | Client | Config file | Mode |
