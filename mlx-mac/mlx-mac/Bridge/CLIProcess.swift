@@ -219,7 +219,13 @@ struct CLIProcess {
         let pythonDirectory = pythonURL.deletingLastPathComponent().path
         let environment = Self.agentEnvironment(pythonDirectory: pythonDirectory)
 
-        if useWorker, AgentWorker.handles(argv), onChildLaunched == nil,
+        #if DEBUG
+        let capturesScan = argv.starts(with: ["convert", "scan"]) && Self.scanCaptureDirectory() != nil
+        #else
+        let capturesScan = false
+        #endif
+
+        if useWorker, !capturesScan, AgentWorker.handles(argv), onChildLaunched == nil,
            let reply = try worker.run(python: pythonURL, agentRoot: script.deletingLastPathComponent().deletingLastPathComponent(),
                 argv: Array(command[2...]), environment: environment, deadline: deadline, cancellation: cancellation, registry: registry) {
             if cancellation?.isRequested == true { throw CancellationError() }
@@ -329,7 +335,7 @@ struct CLIProcess {
         let stderrData = stderrCapture.data
 
         #if DEBUG
-        if launchError == nil, Array(argv.prefix(2)) == ["convert", "scan"] {
+        if launchError == nil, capturesScan {
             try? Self.captureScan(process: process, agentPath: agentPath, command: command,
                                   start: captureStart, stdout: stdoutCapture, stderr: stderrCapture)
         }
@@ -365,14 +371,18 @@ struct CLIProcess {
         let stdoutTruncated, stderrTruncated: Bool
     }
 
-    private static func captureScan(process: Process, agentPath: String, command: [String], start: Date,
-                                    stdout: (data: Data, tooLarge: Bool), stderr: (data: Data, tooLarge: Bool)) throws {
+    private static func scanCaptureDirectory() -> URL? {
         guard let path = ProcessInfo.processInfo.environment["MLX_WORKBENCH_SCAN_CAPTURE_DIR"],
-              path.hasPrefix("/") else { return }
-        let directory = URL(fileURLWithPath: path, isDirectory: true)
+              path.hasPrefix("/") else { return nil }
         var info = stat()
         guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR,
-              info.st_uid == getuid(), (info.st_mode & 0o077) == 0 else { return }
+              info.st_uid == getuid(), (info.st_mode & 0o077) == 0 else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    private static func captureScan(process: Process, agentPath: String, command: [String], start: Date,
+                                    stdout: (data: Data, tooLarge: Bool), stderr: (data: Data, tooLarge: Bool)) throws {
+        guard let directory = scanCaptureDirectory() else { return }
         let formatter = ISO8601DateFormatter()
         let record = ScanCapture(executable: command[0], cwd: FileManager.default.currentDirectoryPath,
                                  agentPath: agentPath, argv: Array(command.dropFirst()), pid: process.processIdentifier,
