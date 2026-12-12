@@ -989,3 +989,23 @@ private final class UseChatLiveHTTPStub: URLProtocol {
 
     override func stopLoading() {}
 }
+
+extension UseWorkspaceTests {
+    func testLocalReplyContractDistinguishesIncompleteMissingInvalidAndUnsupported() {
+        var turn = UseTurn(prompt: "Record", images: [], endpoint: Self.server(), settings: UseRequestDefaults())
+        let fields: [ReplyContract.Field] = [.init(key: "ok", type: "boolean"), .init(key: "count", type: "number")]
+        turn.answer = #"{"ok":true,"count":1,"extra":[]}"#
+        turn.state = .limited
+        XCTAssertEqual(ReplyContract.check(turn, fields: fields), .incomplete)
+        turn.state = .complete
+        XCTAssertEqual(ReplyContract.check(turn, fields: fields), .valid)
+        turn.answer = #"{"ok":1}"#
+        guard case .invalid(let issues) = ReplyContract.check(turn, fields: fields) else { return XCTFail() }
+        XCTAssertEqual(issues.count, 2)
+        XCTAssertTrue(issues.last?.contains(#"$["count"]"#) == true)
+        turn.answer = "bad"
+        guard case .invalid = ReplyContract.check(turn, fields: fields) else { return XCTFail() }
+        guard case .unsupported = ReplyContract.check(turn, fields: [.init(key: "price", type: "currency")]) else { return XCTFail() }
+        guard case .unsupported = ReplyContract.check(turn, fields: fields + fields) else { return XCTFail() }
+    }
+}

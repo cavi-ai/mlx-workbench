@@ -1003,3 +1003,70 @@ final class ComparisonInsightsTests: XCTestCase {
         XCTAssertTrue(award.latency.isEmpty)
     }
 }
+
+extension ComparisonInsightsTests {
+    func testRegressionReportSurvivesReloadAndRedactsItsExport() throws {
+        let path = "/private/example"
+        func make(_ answer: String, seconds: Double = 1, environment: String = "test", revision: String = "v1") -> ComparisonRun {
+            let sample = ComparisonSample(promptID: "secret-id", outputExcerpt: "ignored", tokensPerSecond: nil,
+                timeToFirstTokenSeconds: nil, error: nil, fullOutput: answer,
+                finishReason: "stop", durationSeconds: seconds)
+            let lane = VariantResult(modelPath: path, modelSignature: revision, samples: [sample],
+                aggregateTokensPerSecond: nil, aggregateTTFTSeconds: nil, error: nil, environmentFingerprint: environment,
+                servingEvidence: ProbeServingEvidence(plan: ["runtime": "mlx_lm", "preview_hash": "evidence"]))
+            var value = run([lane])
+            var question = PromptEntry(id: "secret-id", text: "private prompt")
+            question.expectedKeywords = ["green"]
+            value.promptEntries = [question]
+            return value
+        }
+        let before = make("green")
+        let after = make("blue")
+        func compare(_ candidate: ComparisonRun) -> RegressionReport {
+            RegressionReport.compare(before, to: candidate, from: path, to: path, maximumSlowdown: 20)
+        }
+        let report = compare(after)
+        XCTAssertEqual(report.verdict, .fail)
+        XCTAssertEqual(report.rows.first?.detail, "New failure")
+        let data = try JSONEncoder().encode(report)
+        let exported = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(exported["verdict"] as? String, "fail")
+        XCTAssertEqual((exported["rows"] as? [[String: Any]])?.first?["candidate"] as? String, "fail")
+        for raw in ["green", "blue", "secret-id", "private", path] {
+            XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(raw))
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let archive = JSONStore<ComparisonRun>(fileURL: root.appendingPathComponent("runs.json"))
+        try archive.replaceAll([before, after])
+        let reopened = try archive.load()
+        XCTAssertEqual(report, RegressionReport.compare(reopened[0], to: reopened[1], from: path, to: path, maximumSlowdown: 20))
+        XCTAssertEqual(compare(make("green", seconds: 1.2)).verdict, .pass)
+        XCTAssertEqual(compare(make("green", seconds: 1.21)).verdict, .fail)
+        XCTAssertEqual(compare(make("green", environment: "other")).verdict, .unknown)
+        XCTAssertEqual(compare(make("green", revision: "v2")).verdict, .unknown)
+        XCTAssertEqual(RegressionReport.compare(before, to: make("green", revision: "v2"), from: path, to: path, allowRevision: true).verdict, .pass)
+        var partial = make("green")
+        partial.promptEntries?.append(PromptEntry(id: "extra", text: "missing"))
+        XCTAssertEqual(compare(partial).verdict, .unknown)
+        partial.promptEntries = before.promptEntries
+        partial.promptEntries?[0].expectedKeywords = ["blue"]
+        XCTAssertEqual(compare(partial).verdict, .unknown)
+        partial.historyDetailsOmitted = true
+        XCTAssertEqual(compare(partial).verdict, .unknown)
+    }
+
+    func testRegressionDecisionRequiresBoundExpectedAnswer() {
+        let q = DecisionQuestion(name: "flag", kind: .noul, instructions: "Is it enabled?", expected: "true")
+        var prompt = PromptEntry(id: "p", text: "enabled")
+        prompt.decisionQuestions = [q]
+        var sample = ComparisonSample(promptID: "p", outputExcerpt: "", tokensPerSecond: nil,
+                                      timeToFirstTokenSeconds: nil, error: nil)
+        XCTAssertEqual(RegressionReport.grade(sample, prompt: prompt, mode: .classification), .unknown)
+        sample.decision = DecisionEvidence(grades: [DecisionGrade(question: "flag", kind: .noul, answer: "true",
+            probability: 0.9, score: nil, expected: "true", expectedProbability: 0.9, correct: true)])
+        XCTAssertEqual(RegressionReport.grade(sample, prompt: prompt, mode: .classification), .pass)
+        prompt.decisionQuestions?[0].expected = "false"
+        XCTAssertEqual(RegressionReport.grade(sample, prompt: prompt, mode: .classification), .unknown)
+    }
+}

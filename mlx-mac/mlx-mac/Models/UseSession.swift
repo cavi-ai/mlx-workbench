@@ -1,3 +1,4 @@
+import CoreFoundation
 import CryptoKit
 import Foundation
 
@@ -149,5 +150,61 @@ struct UseConnectionChoice: Identifiable {
         let fields = [server.receipt ?? "", server.path ?? "", String(server.port ?? 0), String(server.pid ?? 0),
                       server.processStartedAt ?? "", server.startedAt ?? "", server.apiKeySHA256 ?? ""]
         id = SHA256.hash(data: try! JSONEncoder().encode(fields)).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// A local check on a recorded answer. Additional keys are permitted.
+/// Only required top-level fields and the listed JSON types are supported.
+enum ReplyContract {
+    enum Kind: String, CaseIterable, Sendable {
+        case string, number, boolean, object, array, null
+    }
+
+    struct Field: Equatable, Identifiable, Sendable {
+        var id = UUID()
+        var key: String
+        var type: String
+    }
+
+    enum Result: Equatable, Sendable {
+        case valid, invalid([String]), incomplete, unsupported(String)
+        var title: String {
+            switch self {
+            case .valid: "Required fields passed"
+            case .invalid: "Invalid reply"
+            case .incomplete: "Incomplete reply"
+            case .unsupported: "Unsupported check"
+            }
+        }
+    }
+
+    static func check(_ turn: UseTurn, fields: [Field]) -> Result {
+        guard turn.state == .complete else { return .incomplete }
+        guard (1...32).contains(fields.count), Set(fields.map(\.key)).count == fields.count,
+              fields.allSatisfy({ !$0.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                  $0.key.utf8.count <= 128 && Kind(rawValue: $0.type) != nil }) else {
+            return .unsupported("Choose 1–32 distinct top-level names up to 128 bytes and a supported type for each.")
+        }
+        guard turn.answer.utf8.count <= 1_048_576 else { return .unsupported("The local check accepts up to 1 MiB.") }
+        guard let value = try? JSONSerialization.jsonObject(with: Data(turn.answer.utf8), options: .fragmentsAllowed) else {
+            return .invalid(["$ · Expected a single JSON object without a Markdown fence."])
+        }
+        guard let object = value as? [String: Any] else { return .invalid(["$ · Expected an object."]) }
+        var issues: [String] = []
+        for field in fields {
+            let path = "$[" + String(reflecting: field.key) + "]"
+            guard let item = object[field.key] else { issues.append(path + " · Required field missing"); continue }
+            let actual: Kind
+            switch item {
+            case is NSNull: actual = .null
+            case let n as NSNumber: actual = CFGetTypeID(n) == CFBooleanGetTypeID() ? .boolean : .number
+            case is String: actual = .string
+            case is [Any]: actual = .array
+            case is [String: Any]: actual = .object
+            default: return .unsupported(path)
+            }
+            if actual.rawValue != field.type { issues.append("\(path) · Expected \(field.type), received \(actual.rawValue)") }
+        }
+        return issues.isEmpty ? .valid : .invalid(issues)
     }
 }

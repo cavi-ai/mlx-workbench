@@ -2,6 +2,12 @@
 
 MLX Workbench uses the native app, local MLX Agent sources and a Python environment. Distribution builds include the engine sources; Python dependencies are installed separately.
 
+## Reuse an existing environment
+
+In setup, keep a working engine and choose **Use a model**, **Convert files** or **Both**. Workbench checks the existing tools for that goal. If they pass, continue to the Library scan. The review still lists any missing tools for other tasks. Individual models can require additional backends.
+
+When tools are missing, review Python and installer prerequisites before confirming a download. The installer prepares the shared conversion and serving environment. It may download Python 3.12 and packages. It does not fetch models.
+
 ## Requirements
 
 - macOS 14 or newer on Apple Silicon

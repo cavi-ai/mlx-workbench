@@ -4,6 +4,12 @@
 model in Library and choose **Chat** (or **Use** for a task model), or choose **Use…** beside a running
 server in Serving. **New** starts another work session with a ready model. Wide windows keep the session history list visible beside the conversation.
 
+## Check a JSON reply
+
+Choose **Check JSON** on a recorded reply. Name up to 32 distinct top-level fields, choose their JSON types and press **Validate reply**. The local check accepts one object up to 1 MiB. It permits additional fields and treats nested objects and arrays as whole values. It reports missing keys, wrong types and invalid JSON. A stopped, interrupted or token-limited answer remains incomplete. Editing the checks clears the result.
+
+The check is optional and local. It does not change generation settings, send another prompt or persist the checks.
+
 ## Conversations
 
 Choose a running connection in **Server**, enter a message and choose **Send**
