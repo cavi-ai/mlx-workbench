@@ -465,7 +465,8 @@ struct LibraryWorkspace: View {
     var body: some View {
         ZStack {
             ForEach(LibrarySource.workspaces.filter { visitedSources.contains($0) }) { destination in
-                let active = isRouteActive && source.workspace == destination
+                // The destination viewport already hides the entire Library on route changes.
+                let active = source.workspace == destination
                 sourceView(destination)
                     .environment(\.isRouteActive, isRouteActive && active)
                     .opacity(active ? 1 : 0)
@@ -670,24 +671,42 @@ private final class LibraryViewCache {
 /// One editor keeps focus as its placeholder changes to the typed query.
 /// Only the picker and the available width determine when the row wraps.
 private struct LibrarySearchLayout: Layout {
-    private func layout(width: CGFloat?, subviews: Subviews) -> AnyLayout {
-        if subviews.count == 2, let width,
-           width < subviews[0].sizeThatFits(.unspecified).width + WorkbenchSpacing.sm + 250 {
-            return AnyLayout(VStackLayout(alignment: .leading, spacing: WorkbenchSpacing.xs))
+    private let row = AnyLayout(HStackLayout(spacing: WorkbenchSpacing.sm))
+    private let column = AnyLayout(VStackLayout(alignment: .leading, spacing: WorkbenchSpacing.xs))
+
+    struct Cache {
+        let minimumRowWidth: CGFloat
+        var row: AnyLayout.Cache
+        var column: AnyLayout.Cache
+
+        func wraps(at width: CGFloat?) -> Bool {
+            guard let width else { return false }
+            return width < minimumRowWidth
         }
-        return AnyLayout(HStackLayout(spacing: WorkbenchSpacing.sm))
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let stack = layout(width: proposal.width, subviews: subviews)
-        var childCache = stack.makeCache(subviews: subviews)
-        return stack.sizeThatFits(proposal: proposal, subviews: subviews, cache: &childCache)
+    // Layout refreshes this cache when the subviews change. A layout pass can
+    // propose several widths before placing the same picker and search field.
+    func makeCache(subviews: Subviews) -> Cache {
+        let minimumWidth = subviews.count == 2
+            ? subviews[0].sizeThatFits(.unspecified).width + WorkbenchSpacing.sm + 250 : 0
+        return Cache(minimumRowWidth: minimumWidth, row: row.makeCache(subviews: subviews),
+                     column: column.makeCache(subviews: subviews))
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let stack = layout(width: bounds.width, subviews: subviews)
-        var childCache = stack.makeCache(subviews: subviews)
-        stack.placeSubviews(in: bounds, proposal: proposal, subviews: subviews, cache: &childCache)
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        if cache.wraps(at: proposal.width) {
+            return column.sizeThatFits(proposal: proposal, subviews: subviews, cache: &cache.column)
+        }
+        return row.sizeThatFits(proposal: proposal, subviews: subviews, cache: &cache.row)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        if cache.wraps(at: bounds.width) {
+            column.placeSubviews(in: bounds, proposal: proposal, subviews: subviews, cache: &cache.column)
+        } else {
+            row.placeSubviews(in: bounds, proposal: proposal, subviews: subviews, cache: &cache.row)
+        }
     }
 }
 
@@ -1335,12 +1354,12 @@ struct LibraryView: View {
     private var libraryToolbar: some ToolbarContent {
         if isRouteActive {
             if appHost.isScanning {
-                ToolbarItem(placement: .automatic) {
+                ToolbarItem(id: "library.progress", placement: .automatic) {
                     ProgressView()
                         .controlSize(.small)
                 }
             }
-            ToolbarItem(placement: .automatic) {
+            ToolbarItem(id: "library.options", placement: .automatic) {
                 Menu {
                     Toggle("View as table", isOn: $viewAsTable)
                     Divider()
@@ -1368,14 +1387,14 @@ struct LibraryView: View {
                 .accessibilityIdentifier("library-view-options")
                 .help("Group the Library and filter by readiness or quantization")
             }
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItem(id: "library.tasks", placement: .primaryAction) {
                 Button { showRecentTasks = true } label: {
                     Label("Recent tasks", systemImage: "clock.arrow.circlepath")
                 }
                 .accessibilityIdentifier("task-history-open")
                 .help("Review recent classification and music tasks")
             }
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItem(id: "library.refresh", placement: .primaryAction) {
                 Button {
                     appHost.requestRescan()
                 } label: {
@@ -1384,7 +1403,7 @@ struct LibraryView: View {
                 .disabled(appHost.isScanning)
                 .help("Refresh library scan")
             }
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItem(id: "library.inspector", placement: .primaryAction) {
                 Button {
                     showInspector.toggle()
                     if usesInspectorColumn { showDetails = showInspector }

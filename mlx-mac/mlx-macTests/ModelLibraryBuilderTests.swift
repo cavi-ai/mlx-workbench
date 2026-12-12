@@ -92,6 +92,12 @@ final class ModelLibraryBuilderTests: XCTestCase {
         await fulfillment(of: [builds], timeout: 5)
         XCTAssertEqual(host.librarySnapshot?.generatedAt, date)
         XCTAssertEqual(host.librarySnapshot?.models.count, 8)
+        let models = try XCTUnwrap(host.librarySnapshot?.models)
+        XCTAssertEqual(host.libraryIndex.sidebarCounts, LibrarySidebarCounts(models: models))
+        XCTAssertEqual(host.libraryIndex.occupancyPaths.map(\.path), models.map(\.item.path))
+        XCTAssertEqual(host.libraryIndex.readyEndpointModels, models.filter {
+            $0.readiness == .ready && ModelTaskPresentation.supportsEndpoint($0)
+        })
         XCTAssertEqual(host.scanResult, scan.reportingExclusions([makeConfig().quarantineDir]))
         XCTAssertEqual(host.selectedModelPath, "/models/selected-during-refresh")
     }
@@ -574,6 +580,7 @@ final class ModelLibraryBuilderTests: XCTestCase {
 
         await host.rescan()
         XCTAssertEqual(host.librarySnapshot, firstSnapshot)
+        XCTAssertEqual(host.libraryIndex.occupancyPaths.map(\.path), firstSnapshot.models.map(\.item.path))
         XCTAssertEqual(host.scanResult, scan.reportingExclusions([makeConfig().quarantineDir]))
         XCTAssertEqual(host.hardwareProfile, hardware)
         XCTAssertEqual(host.lastError, TestScanError.boom.localizedDescription)
@@ -594,6 +601,40 @@ final class ModelLibraryBuilderTests: XCTestCase {
 
     private func readiness(in snapshot: LibrarySnapshot, path: String) -> ModelReadiness? {
         snapshot.models.first(where: { $0.item.path == path })?.readiness
+    }
+
+    @MainActor
+    func testRescanReclassifiesSameModelInSidebarAndServing() async {
+        func scan(name: String, type: ModelTaskType) -> ScanResult {
+            let item = ModelItem(path: "/models/reclassified", name: name, bytes: 1, modifiedAt: nil,
+                shard: nil, modelKey: nil, architecture: nil, quantization: nil, parameters: nil,
+                structure: nil, signature: "identity", companion: nil, readable: true, status: "ready",
+                outputs: [], tensorCount: nil, error: nil,
+                task: ModelTask(type: type, useCases: [], source: "scan", confidence: "high"))
+            return ScanResult(roots: nil, models: [item], outputs: [], pending: [], duplicates: [],
+                              totals: ScanTotals(gguf: 1, pending: 0, converted: 0, unreadable: 0,
+                                                 bytes: 1, reclaimableBytes: 0))
+        }
+        let script = ScanScript(steps: [
+            .success(scan(name: "Text model", type: .textLLM)),
+            .success(scan(name: "Draft model", type: .speculativeDraft)),
+            .success(scan(name: "Image model", type: .imageGeneration))
+        ])
+        let host = AppHost(config: makeConfig(), discoveredRoots: [], runtimeReport: makeRuntimeReport(),
+                           hardwareProfile: fixtureHardware, scanOperation: { _, _, _, _, _, exclusions in
+            (try await script.next()).reportingExclusions(exclusions)
+        })
+        await host.rescan()
+        XCTAssertEqual(host.libraryIndex.readyEndpointModels.map(\.displayName), ["Text model"])
+        XCTAssertEqual(host.libraryIndex.sidebarCounts.categories, [.chat: 1])
+
+        await host.rescan()
+        XCTAssertEqual(host.libraryIndex.model(for: "/models/reclassified")?.displayName, "Draft model")
+        XCTAssertTrue(host.libraryIndex.readyEndpointModels.isEmpty)
+
+        await host.rescan()
+        XCTAssertEqual(host.libraryIndex.sidebarCounts.categories, [.image: 1])
+        XCTAssertEqual(host.libraryIndex.readyEndpointModels.map(\.displayName), ["Image model"])
     }
 
     private func makeFixtureScan() -> ScanResult {

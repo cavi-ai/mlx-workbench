@@ -200,7 +200,7 @@ struct ContentView: View {
     /// Serving and Activity stay accessible from every workspace.
     @ToolbarContentBuilder
     private var contextToolbar: some ToolbarContent {
-        ToolbarItem(placement: .automatic) {
+        ToolbarItem(id: "workbench.resources", placement: .automatic) {
             ToolbarResourceWrapper(appHost: appHost, onNavigate: navigate)
         }
         ToolbarItem(id: "workbench.activity", placement: .primaryAction) {
@@ -241,7 +241,7 @@ private struct SidebarContainerView: View {
 
     var body: some View {
         AppSidebar(selectedRoute: $selectedRoute, badges: sidebarBadges,
-                   models: appHost.librarySnapshot?.models ?? [])
+                   counts: appHost.libraryIndex.sidebarCounts)
             // An opaque sidebar instead of the vibrant list material, so the desktop never shows through.
             .scrollContentBackground(.hidden)
             .background(WorkbenchColor.sidebar)
@@ -316,25 +316,15 @@ private struct WorkflowOutcomeAcknowledger: ViewModifier {
 
 private struct ToolbarResourceWrapper: View {
     let appHost: AppHost
-    @ObservedObject private var endpoint: EndpointSupervisor
-    @ObservedObject private var comparison: ComparisonCoordinator
     let onNavigate: (AppRoute) -> Void
-
-    init(appHost: AppHost, onNavigate: @escaping (AppRoute) -> Void) {
-        self.appHost = appHost
-        _endpoint = ObservedObject(wrappedValue: appHost.endpoint)
-        _comparison = ObservedObject(wrappedValue: appHost.comparison)
-        self.onNavigate = onNavigate
-    }
 
     var body: some View {
         SystemResourceHeader(
             resources: appHost.resources,
-            endpoint: endpoint,
+            endpoint: appHost.endpoint,
             hosts: appHost.modelHosts,
             servingInventory: appHost.servingInventory,
-            libraryModels: appHost.librarySnapshot?.models ?? [],
-            historyLoaded: comparison.hasLoadedHistory,
+            appHost: appHost,
             onManageServing: { rowID in
                 appHost.handoffs.send(ServingFocusRequest(rowID: rowID), as: .openServing)
                 onNavigate(.run)
@@ -344,7 +334,6 @@ private struct ToolbarResourceWrapper: View {
                 appHost.handoffs.send(HostedModelsRequest(host: host), as: .openHostedModels)
                 onNavigate(.library)
             },
-            occupancy: appHost.occupancy,
             onUnload: { server in
                 await appHost.unloadServing(server)
             }
