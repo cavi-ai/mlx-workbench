@@ -425,6 +425,7 @@ struct InspectorCaption: View {
 struct ModelDetailsView: View {
     let appHost: AppHost
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.isRouteActive) private var isRouteActive
     @ObservedObject private var verification: VerificationCoordinator
     @ObservedObject private var comparison: ComparisonCoordinator
     @ObservedObject private var intake: IntakeCoordinator
@@ -555,8 +556,8 @@ struct ModelDetailsView: View {
             .padding(WorkbenchSpacing.lg)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .task(id: lineageTaskID) {
-            guard showLineage else { return }
+        .task(id: isRouteActive ? lineageTaskID : nil) {
+            guard isRouteActive, showLineage else { return }
             let targetPath = model.item.path
             let lineage = await appHost.lineageAsync(for: targetPath)
             guard !Task.isCancelled, model.item.path == targetPath else { return }

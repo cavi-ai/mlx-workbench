@@ -31,7 +31,7 @@ enum VisibleTiming {
             guard let window = NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }),
                   let content = window.contentView else { return }
             try? await Task.sleep(for: .seconds(2))
-            // Start with a different first row. A row already at the top need not redraw.
+            // Alternate the leading result so every input needs a matching row draw.
             for index in 0..<34 {
                 guard let field = searchField(content), window.makeFirstResponder(field),
                       let editor = field.currentEditor() as? NSTextView else {
@@ -42,11 +42,20 @@ enum VisibleTiming {
                                   replacementRange: editor.selectedRange())
                 await settle()
             }
+            guard let field = searchField(content), let selection = host.selectedModelPath else {
+                print("WB_ERROR Library selection unavailable"); fflush(stdout); return
+            }
             for _ in 0..<34 {
                 guard go("2", in: window) else { print("WB_ERROR Serving unavailable"); fflush(stdout); return }
                 await settle()
+                guard field.currentEditor() == nil else {
+                    print("WB_ERROR Inactive search still editing"); fflush(stdout); return
+                }
                 guard go("1", in: window) else { print("WB_ERROR Library unavailable"); fflush(stdout); return }
                 try? await Task.sleep(for: .milliseconds(500))
+                guard searchField(content)?.stringValue == "canaryalpha", host.selectedModelPath == selection else {
+                    print("WB_ERROR Library lost search or selection"); fflush(stdout); return
+                }
             }
             print("WB_FINISHED"); fflush(stdout)
         }
@@ -124,10 +133,13 @@ private struct VisibleDraw: NSViewRepresentable {
 #endif
 
 extension View {
-    @ViewBuilder func timingSurface(_ kind: String, target: String) -> some View {
+    @ViewBuilder func timingSurface(_ kind: String, target: String?) -> some View {
 #if DEBUG
         if VisibleTiming.enabled {
-            background(VisibleDraw(kind: kind, target: target).allowsHitTesting(false))
+            // Changing the observed row or route must preserve the content's identity.
+            background {
+                if let target { VisibleDraw(kind: kind, target: target).allowsHitTesting(false) }
+            }
         } else { self }
 #else
         self

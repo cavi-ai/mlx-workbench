@@ -476,7 +476,9 @@ and quit. Launch the Debug executable in that guest with
 Leave route preferences writable. The driver uses the search field editor and
 Go menu inside the app. It never starts inference. It records the event, state
 publication and first visible matching row or Serving surface draw. That last
-timestamp does not measure screen compositing or endpoint readiness.
+timestamp does not measure screen compositing or endpoint readiness. On each
+round trip the driver checks that Library releases its editor while hidden and
+preserves the query and selection on return.
 
 After `WB_FINISHED`, run
 `python3 scripts/visible_timing.py app.log --revision "$(git rev-parse HEAD)" --date "$(date -u +%F)"`.

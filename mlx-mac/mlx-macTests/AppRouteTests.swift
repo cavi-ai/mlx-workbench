@@ -64,7 +64,7 @@ final class AppRouteTests: XCTestCase {
         XCTAssertEqual(AppRoute.adopt.navigationDestination, .discover)
         XCTAssertEqual(AppRoute.discover.navigationDestination, .discover)
         XCTAssertFalse(AppRoute.grouped.flatMap(\.routes).contains(.adopt))
-        XCTAssertEqual(ContentView.mountedRoutes(for: [.adopt, .discover, .library]), [.library, .discover])
+        XCTAssertEqual(ContentView.mountedRoutes(for: [.discover, .library], selecting: .adopt), [.discover])
         for route in AppRoute.allCases where route != .adopt && route != .lmStudio {
             XCTAssertEqual(route.navigationDestination, route)
         }
@@ -74,7 +74,18 @@ final class AppRouteTests: XCTestCase {
         XCTAssertEqual(AppRoute(rawID: "lmstudio"), .lmStudio)
         XCTAssertEqual(AppRoute.lmStudio.navigationDestination, .library)
         XCTAssertFalse(AppRoute.grouped.flatMap(\.routes).contains(.lmStudio))
-        XCTAssertEqual(ContentView.mountedRoutes(for: [.lmStudio, .library, .discover]), [.library, .discover])
+        XCTAssertEqual(ContentView.mountedRoutes(for: [.library, .discover], selecting: .lmStudio), [.library])
+    }
+
+    func testLibraryServingRoundTripKeepsVisitedPagesAndReleasesThemOnExit() {
+        XCTAssertEqual(ContentView.mountedRoutes(for: [], selecting: .library), [.library])
+        XCTAssertEqual(ContentView.mountedRoutes(for: [.terminal], selecting: .run), [.run, .terminal])
+        let both = ContentView.mountedRoutes(for: [.library, .terminal], selecting: .run)
+        XCTAssertEqual(both, [.library, .run, .terminal])
+        XCTAssertEqual(ContentView.mountedRoutes(for: Set(both), selecting: .library), both)
+        let away = ContentView.mountedRoutes(for: Set(both), selecting: .compare)
+        XCTAssertEqual(away, [.compare, .terminal])
+        XCTAssertEqual(ContentView.mountedRoutes(for: Set(away), selecting: .lmStudio), [.library, .terminal])
     }
 
     func testLegacyIDInitializerFallsBackToLibraryForUnknownValues() {
