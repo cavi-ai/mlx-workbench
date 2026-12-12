@@ -7,16 +7,17 @@ struct ModelRuntimeRecoveryRequest: Equatable, Identifiable {
     let modelPath: String
     let modelName: String
     let backendID: String
-    private let signature: String?
+    private let signature: String
     private let task: ModelTask?
 
     init?(model: LibraryModel) {
         guard model.readiness == .needsRuntime, let backend = model.item.backend,
-              !backend.installed, !backend.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+              !backend.installed, !backend.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let signature = model.item.signature, !signature.isEmpty else { return nil }
         modelPath = model.item.path
         modelName = model.displayName
         backendID = backend.id
-        signature = model.item.signature
+        self.signature = signature
         task = model.item.task
     }
 

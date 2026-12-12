@@ -164,8 +164,8 @@ def _coerce(value):
             raise ConfigError("{0} must be an integer".format(field))
         merged[field] = item
     for field in _BOOL_FIELDS:
-        if field in value:
-            merged[field] = bool(value[field])
+        if isinstance(value.get(field), bool):
+            merged[field] = value[field]
     if merged["q_bits"] not in Q_BITS_CHOICES:
         raise ConfigError("q_bits must be one of {0}".format(list(Q_BITS_CHOICES)))
     if merged["host"] not in LOOPBACK_HOSTS:

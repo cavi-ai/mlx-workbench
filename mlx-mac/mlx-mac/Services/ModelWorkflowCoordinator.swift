@@ -843,12 +843,12 @@ final class ModelWorkflowCoordinator: ObservableObject {
         return await refreshServingStatus()
     }
 
-    /// Read-only: replaces `servers` from `serve status`. It never touches
-    /// conversion jobs, workflow records, verification or any serve action.
+    var serveObservations: (() async throws -> [ServerInfo])?
+
     func refreshServers() async {
         let request = nextServersRequest()
         do {
-            let snapshot = try await api.serveStatus()
+            let snapshot = try await (serveObservations ?? api.serveStatus)()
             guard !Task.isCancelled, showsServers(request) else { return }
             applyServersSnapshot(snapshot)
         } catch {

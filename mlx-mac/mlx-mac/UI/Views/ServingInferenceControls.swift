@@ -122,7 +122,7 @@ enum ModelInferencePresentation {
                                 experimental: true, place: .run(runtime: "splash")))
         }
         if task == .textLLM, runtime == nil {
-            result.append(.init(id: "lookup", title: "Prompt text reuse", detail: "Copies text from the prompt while decoding, for code edits. Choose it in Run's inference settings.",
+            result.append(.init(id: "lookup", title: "Prompt text reuse", detail: "Copies text from the prompt while decoding, for code edits. Choose it in Serving's inference settings.",
                                 experimental: false, place: .run(runtime: nil)))
             if model.item.quantization == "q4", ServingInferenceContext(runtime: "mlx_lm", chip: chip).supportsM5 {
                 result.append(.init(id: "m5", title: "M5 prompt processing", detail: "Experimental prefill kernel for Q4 models on the M5 GPU. Choose it under Run's hardware acceleration.",
@@ -130,7 +130,7 @@ enum ModelInferencePresentation {
             }
         }
         if task == .visionLanguage, runtime == nil {
-            result.append(.init(id: "vision", title: "Image feature reuse", detail: "Keeps image features for repeated questions on supported Qwen2.5-VL and Qwen3-VL models. Choose it in Run's inference settings.",
+            result.append(.init(id: "vision", title: "Image feature reuse", detail: "Keeps image features for repeated questions on supported Qwen2.5-VL and Qwen3-VL models. Choose it in Serving's inference settings.",
                                 experimental: false, place: .run(runtime: nil)))
         }
         if task == .videoGeneration || task == .meshGeneration {

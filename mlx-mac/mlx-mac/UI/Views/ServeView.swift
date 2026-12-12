@@ -137,14 +137,14 @@ struct ServeView: View {
     private var innerWidth: CGFloat { layout.innerWidth }
     private var isCompact: Bool { layout.isCompact }
     private var isTwoLine: Bool { layout.isTwoLine }
-    private var runningServers: [ServerInfo] { modelWorkflow.servers.filter { $0.state?.lowercased() == "running" } }
+    private var runningServers: [ServerInfo] { appHost.servingInventory.structural.snapshot.liveServers }
 
     var body: some View {
         let presentation = presentation
         let structural = appHost.servingInventory.structural
         let allModels = models
         let modelIndex = modelIndexCache.index(for: allModels)
-        let allRows = ServingRows.build(slots: endpoint.fleet.slots, servers: modelWorkflow.servers, snapshot: structural.snapshot)
+        let allRows = ServingRows.build(slots: endpoint.fleet.slots, snapshot: structural.snapshot)
         let rows = ServingWorkspacePresentation.rows(allRows, includeAvailable: includesAvailable)
         let activeRow = resolvedSelectedRow(in: rows)
         let isWideSplit = viewport.width >= WorkbenchSize.Serving.splitMinimum
@@ -1149,14 +1149,13 @@ struct ServeView: View {
             Spacer()
             Button("Open Health") { onRouteSelection(.health) }.buttonStyle(.bordered)
         }
-        if effectiveViewportWidth >= 720 {
+        ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: WorkbenchSpacing.sm) {
                 launchFields
                 Spacer(minLength: WorkbenchSpacing.xs)
                 stateWords(presentation)
                 serveActions(presentation)
             }.fixedSize(horizontal: true, vertical: false)
-        } else {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
                 HStack(spacing: WorkbenchSpacing.sm) {
                     serveActions(presentation)
@@ -1432,7 +1431,7 @@ struct ServeView: View {
     }
 
     private var servingRows: [ServingRow] {
-        ServingRows.build(slots: endpoint.fleet.slots, servers: modelWorkflow.servers, snapshot: appHost.servingInventory.structural.snapshot)
+        ServingRows.build(slots: endpoint.fleet.slots, snapshot: appHost.servingInventory.structural.snapshot)
     }
 
     private func openExistingEndpoint(_ expected: ServerInfo) async {
@@ -1465,7 +1464,7 @@ struct ServeView: View {
         guard !enabledSlots.isEmpty, let memory = appHost.resources.memory else { return nil }
         let estimates = enabledSlots.map { slot -> FleetFitAdvisor.Estimate in
             let model = modelIndex.model(for: slot.modelPath)
-            let server = modelWorkflow.servers.first(where: { $0.port == slot.port })
+            let server = ServingInventoryPresentation.liveServer(for: slot, in: appHost.servingInventory.structural.snapshot)
             let modality = FleetFitAdvisor.modality(for: model, server: server, role: slot.role)
             let residency: FleetFitAdvisor.Residency
             if let presetName = slot.splashPresetName,
@@ -1647,7 +1646,7 @@ struct ServeView: View {
         structural: ServingInventoryCoordinator.StructuralState,
         includeCopyURL: Bool
     ) -> some View {
-        let connection = ServedModelsSelection.connection(slot: slot, state: endpoint.slotStates[slot.id], servers: modelWorkflow.servers)
+        let connection = ServedModelsSelection.connection(slot: slot, state: endpoint.slotStates[slot.id], server: server)
         Group {
             if includeCopyURL {
                 Button("Copy base URL") { ServedModelsSelection.copy("http://127.0.0.1:\(slot.port)/v1") }
@@ -1686,7 +1685,7 @@ struct ServeView: View {
                 prepareAuthentication(slot, required: slot.apiKeySHA256 == nil)
             }.disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
                 .help("Changes to authentication on a running endpoint trigger a restart.")
-            if modelWorkflow.servers.contains(where: { $0.port == slot.port && $0.runtime == "tasks" }) {
+            if server?.runtime == "tasks" {
                 Button("Copy jobs URL") { ServedModelsSelection.copy("http://127.0.0.1:\(slot.port)/v1/tasks") }
             }
             if let service, service.canUnload {
@@ -2158,7 +2157,8 @@ struct ServeView: View {
         let slots = endpoint.fleet.slots.filter(\.enabled)
         guard plans.count == slots.count, !plans.isEmpty else { return false }
         return zip(plans, slots).allSatisfy { plan, slot in
-            plan.slot == slot && plan.agentPath == agentRootPath && plan.fleetURL == endpoint.fleetFileURL
+            plan.slot == slot && plan.effectiveSlot == endpoint.effectiveSlot(slot)
+                && plan.agentPath == agentRootPath && plan.fleetURL == endpoint.fleetFileURL
         }
     }
 
@@ -2166,16 +2166,12 @@ struct ServeView: View {
         loginBusy = true; loginItemMessage = nil; loginFitOverride = false
         defer { loginBusy = false }
         do {
-            let slots = endpoint.fleet.slots.filter(\.enabled)
-            guard !slots.isEmpty else { throw WorkflowEvidenceError.invalid("Enable an endpoint before installing its login item.") }
-            var plans: [LoginItemPlan] = []
+            let plans = try await endpoint.loginItemPlans(api: appHost.api)
             var texts: [String] = []
-            for slot in slots {
-                let plan = try await appHost.api.loginItemPlan(slot: slot, fleetURL: endpoint.fleetFileURL)
+            for plan in plans {
                 let plist = try await WorkbenchIO.perform { Result { try LaunchAgentManager().plistPreview(plan: plan) } }.get()
-                let name = URL(fileURLWithPath: slot.modelPath).lastPathComponent
-                plans.append(plan)
-                texts.append("Endpoint \(slot.port) · \(name)\n\(plist)")
+                let name = URL(fileURLWithPath: plan.slot.modelPath).lastPathComponent
+                texts.append("Endpoint \(plan.slot.port) · \(name)\n\(plist)")
             }
             try Task.checkCancellation()
             guard loginPlansAreCurrent(plans) else {
@@ -2198,15 +2194,29 @@ struct ServeView: View {
             return
         }
         loginBusy = true
+        let reviewedPlist = loginPlist
         Task {
-            let result = await WorkbenchIO.perform { Result { try LaunchAgentManager().install(plans: plans) } }
+            defer { loginBusy = false }
             do {
-                try result.get()
+                let current = try await endpoint.loginItemPlans(api: appHost.api)
+                guard current == plans, loginPlansAreCurrent(plans) else {
+                    throw WorkflowEvidenceError.invalid("Endpoint settings changed. Open the login preview again.")
+                }
+                try await WorkbenchIO.perform { Result {
+                    let manager = LaunchAgentManager()
+                    let texts = try current.map { plan in
+                        let name = URL(fileURLWithPath: plan.slot.modelPath).lastPathComponent
+                        return "Endpoint \(plan.slot.port) · \(name)\n" + (try manager.plistPreview(plan: plan))
+                    }
+                    guard texts.joined(separator: "\n\n") == reviewedPlist else {
+                        throw WorkflowEvidenceError.invalid("The launch context changed. Open the login preview again.")
+                    }
+                    try manager.install(plans: current)
+                } }.get()
                 endpoint.markLoginItemInstalled(true)
                 loginItemMessageIsError = false; loginItemMessage = "Login item installed."
                 showLoginItemPreview = false
             } catch { loginItemMessageIsError = true; loginItemMessage = AppHost.render(error) }
-            loginBusy = false
         }
     }
 }
@@ -2271,7 +2281,7 @@ struct EndpointChanges {
 
     /// Workbench's servers plus the local servers other tools run, whose ports a new endpoint must not take.
     var occupiedServers: [ServerInfo] {
-        appHost.modelWorkflow.servers + appHost.servingInventory.snapshot.services.compactMap(\.server)
+        appHost.servingInventory.snapshot.services.compactMap(\.server)
     }
 
     func reviewAdd(model: LibraryModel?, portText: String, suggestedPort: Int, role: ServingRole?, loadOnRequest: Bool,
@@ -2400,7 +2410,7 @@ struct EndpointChanges {
     private func startResult(slotID: UUID) -> Confirmation {
         let endpoint = appHost.endpoint
         switch endpoint.slotStates[slotID] {
-        case .degraded(let reason):
+        case .degraded(let reason), .statusUnavailable(let reason):
             return .refused(reason)
         case .modelMismatch(let served, let port):
             return .refused(EndpointState.modelMismatch(servedModel: served, port: port).summary)

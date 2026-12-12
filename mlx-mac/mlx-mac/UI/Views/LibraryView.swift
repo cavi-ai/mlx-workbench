@@ -157,14 +157,35 @@ enum LibraryPresentation {
         readiness: ModelReadiness?,
         quantization: String?
     ) -> [LibraryGroupViewModel] {
-        orderedGroups(snapshot.groups).compactMap { group in
-            let variants = orderedVariants(in: group).filter { model in
-                matchesSearch(model, query: search)
-                    && matchesReadiness(model, readiness: readiness)
-                    && matchesQuantization(model, quantization: quantization)
+        SearchIndex(snapshot).groupsMatching(search: search, readiness: readiness, quantization: quantization)
+    }
+
+    struct SearchIndex {
+        private struct Variant {
+            let model: LibraryModel
+            let terms: [String]
+        }
+
+        private let groups: [(source: ModelGroup, variants: [Variant])]
+
+        init(_ snapshot: LibrarySnapshot) {
+            groups = orderedGroups(snapshot.groups).map { group in
+                (group, orderedVariants(in: group).map { Variant(model: $0, terms: searchTerms($0)) })
             }
-            guard !variants.isEmpty else { return nil }
-            return LibraryGroupViewModel(sourceGroup: group, variants: variants)
+        }
+
+        func groupsMatching(search: String, readiness: ModelReadiness?, quantization: String?) -> [LibraryGroupViewModel] {
+            let query = search.trimmingCharacters(in: .whitespacesAndNewlines).localizedLowercase
+            return groups.compactMap { group in
+                let variants = group.variants.compactMap { variant -> LibraryModel? in
+                    guard matchesReadiness(variant.model, readiness: readiness),
+                          matchesQuantization(variant.model, quantization: quantization),
+                          query.isEmpty || variant.terms.contains(where: { $0.contains(query) }) else { return nil }
+                    return variant.model
+                }
+                guard !variants.isEmpty else { return nil }
+                return LibraryGroupViewModel(sourceGroup: group.source, variants: variants)
+            }
         }
     }
 
@@ -252,8 +273,10 @@ enum LibraryPresentation {
 
     static func matchesSearch(_ model: LibraryModel, query: String) -> Bool {
         let normalizedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines).localizedLowercase
-        guard !normalizedQuery.isEmpty else { return true }
+        return normalizedQuery.isEmpty || searchTerms(model).contains { $0.contains(normalizedQuery) }
+    }
 
+    private static func searchTerms(_ model: LibraryModel) -> [String] {
         let searchFields = [
             model.displayName,
             model.normalizedFamilyKey,
@@ -270,9 +293,7 @@ enum LibraryPresentation {
         + userFacingEvidence(model.evidence)
         + typeTerms(model)
 
-        return searchFields
-            .compactMap { $0 }
-            .contains { $0.localizedLowercase.contains(normalizedQuery) }
+        return searchFields.compactMap { $0?.localizedLowercase }
     }
 
     /// The model's type, its sidebar category and its use cases, so a search for "tts" or "Image and video" finds it.
@@ -306,6 +327,8 @@ struct LibraryBrowseProjection {
     private let groups: [LibraryGroupViewModel]
     let rows: [LibraryRow]
     let visiblePaths: [String]
+    static let empty = Self(snapshot: nil, search: "", readiness: nil, quantization: nil, sidebarFilter: .all,
+                            groupMode: .family, sortOrder: [], contextTokens: 0)
 
     init(
         snapshot: LibrarySnapshot?,
@@ -315,11 +338,11 @@ struct LibraryBrowseProjection {
         sidebarFilter: LibrarySidebarFilter,
         groupMode: LibraryGroupMode,
         sortOrder: [KeyPathComparator<LibraryRow>],
-        contextTokens: Int
+        contextTokens: Int,
+        searchIndex: LibraryPresentation.SearchIndex? = nil
     ) {
-        let filtered = snapshot.map {
-            LibraryPresentation.filteredGroups(in: $0, search: search, readiness: readiness, quantization: quantization)
-        } ?? []
+        let index = searchIndex ?? snapshot.map(LibraryPresentation.SearchIndex.init)
+        let filtered = index?.groupsMatching(search: search, readiness: readiness, quantization: quantization) ?? []
         if sidebarFilter == .all {
             groups = filtered
         } else {
@@ -573,9 +596,7 @@ private struct LibrarySourcePicker: View {
 
 private final class LibraryViewCache {
     struct ProjectionKey: Equatable {
-        let generatedAt: Date?
-        let modelCount: Int
-        let totalBytes: Int64
+        let snapshotVersion: UInt64
         let search: String
         let readiness: ModelReadiness?
         let quantization: String?
@@ -583,6 +604,7 @@ private final class LibraryViewCache {
         let groupMode: LibraryGroupMode
         let sortOrder: [KeyPathComparator<LibraryRow>]
         let contextTokens: Int
+
     }
 
     struct SnapshotKey: Equatable {
@@ -599,26 +621,17 @@ private final class LibraryViewCache {
         }
     }
 
-    private var cachedProjection: (key: ProjectionKey, projection: LibraryBrowseProjection)?
     private var cachedSummary: (key: SnapshotKey, summary: LibrarySummary)?
     private var cachedQuantizations: (key: SnapshotKey, options: [String])?
+    private var searchIndex: (version: UInt64, index: LibraryPresentation.SearchIndex?)?
 
     func projection(for key: ProjectionKey, snapshot: LibrarySnapshot?) -> LibraryBrowseProjection {
-        if let cachedProjection, cachedProjection.key == key {
-            return cachedProjection.projection
+        if searchIndex?.version != key.snapshotVersion {
+            searchIndex = (key.snapshotVersion, snapshot.map(LibraryPresentation.SearchIndex.init))
         }
-        let built = LibraryBrowseProjection(
-            snapshot: snapshot,
-            search: key.search,
-            readiness: key.readiness,
-            quantization: key.quantization,
-            sidebarFilter: key.sidebarFilter,
-            groupMode: key.groupMode,
-            sortOrder: key.sortOrder,
-            contextTokens: key.contextTokens
-        )
-        cachedProjection = (key: key, projection: built)
-        return built
+        return LibraryBrowseProjection(snapshot: snapshot, search: key.search, readiness: key.readiness,
+            quantization: key.quantization, sidebarFilter: key.sidebarFilter, groupMode: key.groupMode,
+            sortOrder: key.sortOrder, contextTokens: key.contextTokens, searchIndex: searchIndex?.index)
     }
 
     func summary(for snapshot: LibrarySnapshot) -> LibrarySummary {
@@ -667,6 +680,8 @@ struct LibraryView: View {
     @State private var contextTokens = FitAdvisor.defaultContextTokens
     @State private var servingModelPaths: Set<String>
     @State private var viewCache = LibraryViewCache()
+    @State private var visibleProjection: (key: LibraryViewCache.ProjectionKey, value: LibraryBrowseProjection)?
+    private static let projectionQueue = DispatchQueue(label: "mlx-workbench.library-projection", qos: .userInitiated)
     @AppStorage("library.groupMode") private var groupModeRaw = LibraryGroupMode.family.rawValue
     @AppStorage("library.viewAsTable") private var viewAsTable = false
     @AppStorage("library.showDetails") private var showDetails = true
@@ -724,9 +739,7 @@ struct LibraryView: View {
 
     var body: some View {
         let projectionKey = LibraryViewCache.ProjectionKey(
-            generatedAt: snapshot?.generatedAt,
-            modelCount: snapshot?.models.count ?? 0,
-            totalBytes: snapshot?.totalBytes ?? 0,
+            snapshotVersion: appHost.librarySnapshotVersion,
             search: searchIsLink ? "" : search,
             readiness: readinessFilter,
             quantization: quantizationFilter,
@@ -735,7 +748,8 @@ struct LibraryView: View {
             sortOrder: sortOrder,
             contextTokens: contextTokens
         )
-        let projection = viewCache.projection(for: projectionKey, snapshot: snapshot)
+        let projection = visibleProjection?.key.snapshotVersion == projectionKey.snapshotVersion
+            ? visibleProjection?.value ?? .empty : .empty
         let selectedModel = projection.contextModel(for: selection)
 
         HStack(spacing: 0) {
@@ -766,7 +780,11 @@ struct LibraryView: View {
                         .padding([.horizontal, .top], WorkbenchSpacing.pageInset)
                         .accessibilityIdentifier("library-reveal-error")
                 }
-                content(projection, selectedModel: selectedModel)
+                if snapshot != nil, visibleProjection?.key.snapshotVersion != projectionKey.snapshotVersion {
+                    ProgressView("Preparing Library…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    content(projection, selectedModel: selectedModel)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             if showInspector && selection != nil && isRouteActive && usesInspectorColumn {
@@ -847,15 +865,28 @@ struct LibraryView: View {
             }
             .onReceive(appHost.resources.$contextTokens.removeDuplicates()) { contextTokens = $0 }
             .onReceive(appHost.servingInventory.$snapshot.map(Self.servingPaths(in:)).removeDuplicates()) { servingModelPaths = $0 }
+            .task(id: isRouteActive ? projectionKey : nil) {
+                guard isRouteActive, visibleProjection?.key != projectionKey else { return }
+                let input = snapshot
+                let cache = viewCache
+                let cancellation = CLIInvocationCancellation()
+                let projected = await withTaskCancellationHandler {
+                    await WorkbenchIO.perform(on: Self.projectionQueue) {
+                        cancellation.isRequested ? nil : cache.projection(for: projectionKey, snapshot: input)
+                    }
+                } onCancel: { cancellation.cancel() }
+                if let projected, !Task.isCancelled { visibleProjection = (projectionKey, projected) }
+            }
             .toolbar { libraryToolbar }
             .onAppear {
                 showInspector = usesInspectorColumn && showDetails
                 if appHost.librarySnapshot == nil, !appHost.isScanning {
                     appHost.requestRescan()
                 }
-                syncSelection(in: projection.visiblePaths)
+                if visibleProjection != nil { syncSelection(in: projection.visiblePaths) }
             }
             .onChange(of: projection.visiblePaths) { _, paths in
+                guard visibleProjection?.key.snapshotVersion == projectionKey.snapshotVersion else { return }
                 syncSelection(in: paths)
             }
             .onChange(of: selection) { _, newValue in
@@ -1233,7 +1264,7 @@ struct LibraryView: View {
         } else if let family = projection.family(for: selection) {
             ContentUnavailableView(family.name, systemImage: "square.stack.3d.up", description: Text("\(family.detail) · \(LibraryTablePresentation.byteCount(family.bytes)). Select a variant to inspect it."))
         } else {
-            ContentUnavailableView("No model selected", systemImage: "square.and.pencil", description: Text("Choose a row to inspect its evidence and route it to Convert, Compare, or Run."))
+            ContentUnavailableView("No model selected", systemImage: "square.and.pencil", description: Text("Choose a row to inspect its evidence and open it in Convert, Compare, or Serving."))
         }
     }
 

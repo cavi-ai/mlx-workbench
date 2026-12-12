@@ -6,6 +6,29 @@ import XCTest
 @testable import mlx_workbench
 
 final class LibraryViewTests: XCTestCase {
+    func testSearchAndSelectionInFiveThousandModels() {
+        let models = (0..<5_000).map { index in
+            let name = "sample-\(index)"
+            return LibraryModel(item: ModelItem(path: "/models/\(name)", name: name, bytes: 1, modifiedAt: nil,
+                shard: nil, modelKey: name, architecture: nil, quantization: "q4", parameters: nil, structure: nil,
+                signature: name, companion: nil, readable: true, status: "ready", outputs: [], tensorCount: nil, error: nil))
+        }
+        let snapshot = LibrarySnapshot(models: models, groups: models.map { ModelGroup(variants: [$0], normalizedModelKey: $0.item.name) },
+            hardware: HardwareProfile(chip: nil, model: nil, memoryBytes: nil, macOSVersion: nil),
+            totalBytes: Int64(models.count), reclaimableBytes: 0, generatedAt: Date())
+        let searchIndex = LibraryPresentation.SearchIndex(snapshot)
+        let milliseconds = (4_980..<5_000).map { index in
+            let start = ProcessInfo.processInfo.systemUptime
+            let projection = LibraryBrowseProjection(snapshot: snapshot, search: "sample-\(index)", readiness: .ready,
+                quantization: "q4", sidebarFilter: .all, groupMode: .list, sortOrder: [], contextTokens: 512,
+                searchIndex: searchIndex)
+            XCTAssertEqual(projection.visiblePaths, ["/models/sample-\(index)"])
+            XCTAssertEqual(projection.contextModel(for: projection.rows.first?.id)?.item.path, "/models/sample-\(index)")
+            return (ProcessInfo.processInfo.systemUptime - start) * 1_000
+        }.sorted()
+        print("Library 5,000-model warm search and selection p95: \(milliseconds[18]) ms")
+    }
+
     func testInferenceOptionsOfferSplashOnlyToScannedFamiliesAndMarkExperimentalPaths() {
         func model(_ type: ModelTaskType, quantization: String?, runtime: String? = nil, splash: String? = nil) -> LibraryModel {
             LibraryModel(item: ModelItem(

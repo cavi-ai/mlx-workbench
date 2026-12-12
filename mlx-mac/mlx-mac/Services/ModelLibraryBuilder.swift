@@ -1,24 +1,7 @@
 import Darwin
 import Foundation
-import os
 
 enum ModelLibraryBuilder {
-    private struct SignatureCacheKey: Hashable, Sendable {
-        let canonicalPath: String
-        let dirMtimeSec: Int
-        let dirMtimeNS: Int
-        let dirCtimeSec: Int
-        let dirCtimeNS: Int
-        let bytes: Int64
-    }
-
-    private static let signatureCache = OSAllocatedUnfairLock(initialState: [SignatureCacheKey: String]())
-    private static let maxSignatureCacheEntries = 2048
-
-    static func clearSignatureCache() {
-        signatureCache.withLock { $0.removeAll(keepingCapacity: false) }
-    }
-
     static func build(scan: ScanResult, hardware: HardwareProfile, now: Date) -> LibrarySnapshot {
         build(
             scan: scan,
@@ -125,8 +108,7 @@ enum ModelLibraryBuilder {
             } else {
                 resolvedFootprint = footprint(output.path)
             }
-            let signature = cachedSignature(for: output.path, bytes: resolvedFootprint.bytes, compute: computeSignature)
-                ?? output.provenance
+            let signature = try? computeSignature(output.path)
             let readiness: ModelReadiness = output.backend?.installed == false ? .needsRuntime : .ready
             let item = ModelItem(
                 path: output.path,
@@ -387,37 +369,6 @@ enum ModelLibraryBuilder {
         var info = stat()
         guard stat(path, &info) == 0 else { return nil }
         return Int(info.st_mtimespec.tv_sec)
-    }
-
-    private static func cachedSignature(
-        for path: String,
-        bytes: Int64,
-        compute: (String) throws -> String
-    ) -> String? {
-        let canonical = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
-        var dirInfo = stat()
-        guard stat(canonical, &dirInfo) == 0 else {
-            return try? compute(path)
-        }
-        let key = SignatureCacheKey(
-            canonicalPath: canonical,
-            dirMtimeSec: Int(dirInfo.st_mtimespec.tv_sec),
-            dirMtimeNS: Int(dirInfo.st_mtimespec.tv_nsec),
-            dirCtimeSec: Int(dirInfo.st_ctimespec.tv_sec),
-            dirCtimeNS: Int(dirInfo.st_ctimespec.tv_nsec),
-            bytes: bytes
-        )
-        if let cached = signatureCache.withLock({ $0[key] }) {
-            return cached
-        }
-        guard let computed = try? compute(path) else { return nil }
-        signatureCache.withLock { cache in
-            if cache.count >= maxSignatureCacheEntries {
-                cache.removeAll(keepingCapacity: true)
-            }
-            cache[key] = computed
-        }
-        return computed
     }
 
     /// The output's config.json, read once at build time; absence is fine.

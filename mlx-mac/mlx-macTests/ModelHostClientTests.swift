@@ -334,7 +334,7 @@ final class ModelHostClientTests: XCTestCase {
         XCTAssertEqual(cloud.count, 3)
         XCTAssertTrue(cloud.allSatisfy { !$0.isLocal && !$0.canUnload && $0.reportedMemoryBytes == nil })
         XCTAssertTrue(cloud.allSatisfy { ServingInventoryPresentation.resourceSelection(for: $0) == nil })
-        let local = ServingRows.build(slots: [], servers: [], snapshot: snapshot)
+        let local = ServingRows.build(slots: [], snapshot: snapshot)
         XCTAssertEqual(Set(local.map { ServingWorkspacePresentation.modelID($0) }), Set(["local-cloud:latest", "cloud-tag", "local-tag"]))
         XCTAssertThrowsError(try OllamaHostAdapter().validateRelease(of: inventory.models[0], selection: HostResourceSelection(modelID: "remote")))
         let old = try JSONDecoder().decode(HostedModel.self, from: Data(#"{"hostID":"00000000-0000-0000-0000-000000000001","modelID":"legacy","name":"legacy"}"#.utf8))

@@ -325,7 +325,8 @@ final class ServingInventoryCoordinator: ObservableObject {
         let freshIDs = Set(next.services.map(\.id))
         for prior in snapshot.services where !freshIDs.contains(prior.id) {
             let engineFailed = prior.sourceID.hasPrefix("engine:") &&
-                (engineError != nil || lastEngine?.errors.isEmpty == false || lastEngine?.supportsDiscovery == false && !prior.isWorkbenchManaged)
+                (engineError != nil || (!prior.isWorkbenchManaged &&
+                    (lastEngine?.supportsDiscovery == false || rawErrors["engine:local processes"] != nil || rawErrors["engine:discovery"] != nil)))
             if engineFailed || rawErrors[prior.sourceID] != nil {
                 var stale = prior; stale.stale = true; next.services.append(stale)
             }
@@ -408,6 +409,12 @@ final class ServingInventoryCoordinator: ObservableObject {
     private var discoveryIsIdle: Bool {
         supportsEngineDiscovery && snapshot.sourceErrors.isEmpty && lastHosts.processIDs.isEmpty
             && !snapshot.services.contains { $0.isLocal && ($0.server != nil || $0.residency == .loaded) }
+    }
+
+    func invalidateEngine() {
+        engineTask?.cancel()
+        engineError = "The selected engine changed. Waiting for serving discovery."
+        publish()
     }
 
     func stopMonitoring() { engineTask?.cancel(); hostTask?.cancel() }

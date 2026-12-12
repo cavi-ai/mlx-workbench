@@ -306,14 +306,12 @@ private struct WorkflowOutcomeAcknowledger: ViewModifier {
 private struct ToolbarResourceWrapper: View {
     let appHost: AppHost
     @ObservedObject private var endpoint: EndpointSupervisor
-    @ObservedObject private var modelWorkflow: ModelWorkflowCoordinator
     @ObservedObject private var comparison: ComparisonCoordinator
     let onNavigate: (AppRoute) -> Void
 
     init(appHost: AppHost, onNavigate: @escaping (AppRoute) -> Void) {
         self.appHost = appHost
         _endpoint = ObservedObject(wrappedValue: appHost.endpoint)
-        _modelWorkflow = ObservedObject(wrappedValue: appHost.modelWorkflow)
         _comparison = ObservedObject(wrappedValue: appHost.comparison)
         self.onNavigate = onNavigate
     }
@@ -324,7 +322,6 @@ private struct ToolbarResourceWrapper: View {
             endpoint: endpoint,
             hosts: appHost.modelHosts,
             servingInventory: appHost.servingInventory,
-            servers: modelWorkflow.servers,
             libraryModels: appHost.librarySnapshot?.models ?? [],
             historyLoaded: comparison.hasLoadedHistory,
             onManageServing: { rowID in

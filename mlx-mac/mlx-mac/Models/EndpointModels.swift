@@ -785,6 +785,7 @@ enum EndpointState: Equatable, Sendable {
     case modelMismatch(servedModel: String, port: Int)
     /// Desired on but the server is down; restart attempts exhausted.
     case degraded(reason: String)
+    case statusUnavailable(reason: String)
     /// Desired on, server not yet confirmed running (start requested).
     case waitingForServer
 
@@ -797,6 +798,7 @@ enum EndpointState: Equatable, Sendable {
         case .modelMismatch(let served, let port):
             return "Port \(port) is serving a different model (\(served))"
         case .degraded(let reason): return "Degraded: \(reason)"
+        case .statusUnavailable(let reason): return reason
         case .waitingForServer: return "Waiting for server…"
         }
     }

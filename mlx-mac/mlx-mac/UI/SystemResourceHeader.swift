@@ -8,8 +8,6 @@ struct SystemResourceHeader: View {
     @ObservedObject var endpoint: EndpointSupervisor
     var hosts: ModelHostsCoordinator? = nil
     var servingInventory: ServingInventoryCoordinator? = nil
-    /// Running engine servers, as the workflow reports them.
-    var servers: [ServerInfo] = []
     var libraryModels: [LibraryModel] = []
     /// False until saved histories have loaded; stopping an endpoint waits for them.
     var historyLoaded = true
@@ -31,7 +29,7 @@ struct SystemResourceHeader: View {
                 ObservedInventorySnapshot(inventory: servingInventory) { snapshot in
                     // The same running rows Monitor lists, so both screens count alike.
                     toggleButton(tally: snapshot.capturedAt == nil ? nil : ServingWorkspacePresentation.tally(
-                        ServingRows.build(slots: endpoint.fleet.slots, servers: servers, snapshot: snapshot)))
+                         ServingRows.build(slots: endpoint.fleet.slots, snapshot: snapshot)))
                 }
             } else {
                 toggleButton(tally: nil)
@@ -95,7 +93,7 @@ struct SystemResourceHeader: View {
             Divider()
             if let servingInventory {
                 ServingInventoryResourceSection(
-                    inventory: servingInventory, endpoint: endpoint, servers: servers, models: libraryModels,
+                     inventory: servingInventory, endpoint: endpoint, models: libraryModels,
                     occupancy: occupancy, historyLoaded: historyLoaded, hostMemoryBusy: hosts?.resourceBusy == true,
                     onManage: { rowID in
                         expanded = false
@@ -209,7 +207,7 @@ enum ResourceHeaderPresentation {
     static func attentionState(slots: [EndpointSlot], state: EndpointState) -> EndpointState? {
         guard !slots.isEmpty else { return nil }
         switch state {
-        case .starting, .waitingForServer, .modelMismatch, .degraded: return state
+        case .starting, .waitingForServer, .modelMismatch, .degraded, .statusUnavailable: return state
         case .running, .disabled: return nil
         }
     }
@@ -219,7 +217,7 @@ enum ResourceHeaderPresentation {
         case .disabled: return .disabled
         case .starting, .waitingForServer: return .pending
         case .running: return .running
-        case .modelMismatch: return .warning
+        case .modelMismatch, .statusUnavailable: return .warning
         case .degraded: return .failure
         }
     }
@@ -348,7 +346,6 @@ private struct ObservedInventorySnapshot<Content: View>: View {
 private struct ServingInventoryResourceSection: View {
     @ObservedObject var inventory: ServingInventoryCoordinator
     @ObservedObject var endpoint: EndpointSupervisor
-    let servers: [ServerInfo]
     let models: [LibraryModel]
     let occupancy: ModelOccupancy
     let historyLoaded: Bool
@@ -358,7 +355,7 @@ private struct ServingInventoryResourceSection: View {
 
     var body: some View {
         let rows = ServingWorkspacePresentation.attentionFirst(ServingWorkspacePresentation.rows(
-            ServingRows.build(slots: endpoint.fleet.slots, servers: servers, snapshot: inventory.snapshot), includeAvailable: false))
+             ServingRows.build(slots: endpoint.fleet.slots, snapshot: inventory.snapshot), includeAvailable: false))
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             HStack {
                 Text("Local serving models").font(WorkbenchTypography.label)
@@ -372,7 +369,7 @@ private struct ServingInventoryResourceSection: View {
                     .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             }
             ForEach(rows) { row in
-                ServingPopoverRow(row: row, inventory: inventory, endpoint: endpoint, servers: servers, models: models,
+                ServingPopoverRow(row: row, inventory: inventory, endpoint: endpoint, models: models,
                                   occupancy: occupancy, historyLoaded: historyLoaded, hostMemoryBusy: hostMemoryBusy, onManage: onManage, onReview: onReview)
                 if row.id != rows.last?.id { Divider() }
             }
@@ -391,7 +388,6 @@ private struct ServingPopoverRow: View {
     let row: ServingRow
     @ObservedObject var inventory: ServingInventoryCoordinator
     @ObservedObject var endpoint: EndpointSupervisor
-    let servers: [ServerInfo]
     let models: [LibraryModel]
     let occupancy: ModelOccupancy
     let historyLoaded: Bool
@@ -435,7 +431,7 @@ private struct ServingPopoverRow: View {
         switch row {
         case .endpoint(let slot, _, _):
             "MLX Workbench · :\(slot.port) · "
-                + MenuBarPresentation.availability(slot, state: endpoint.slotStates[slot.id], residency: endpoint.slotResidencies[slot.id])
+                 + ServingWorkspacePresentation.status(row, states: endpoint.slotStates)
         case .server(let server, _):
             [server.port.map { ":\($0)" }, server.residencySummary + ((server.activeRequests ?? 0) > 0 ? " · \(server.activeRequests ?? 0) active" : "")]
                 .compactMap { $0 }.joined(separator: " · ")
@@ -454,7 +450,8 @@ private struct ServingPopoverRow: View {
     private var modelID: String? {
         switch row {
         case .endpoint(let slot, _, _):
-            ServedModelsSelection.connection(slot: slot, state: endpoint.slotStates[slot.id], servers: servers)?.modelName
+             ServedModelsSelection.connection(slot: slot, state: endpoint.slotStates[slot.id],
+                                               server: ServingWorkspacePresentation.server(row))?.modelName
         case .server(let server, _): server.modelIdentity
         case .service(let service): service.server != nil || service.hostedModel != nil ? service.modelID : nil
         }

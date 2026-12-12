@@ -295,10 +295,11 @@ final class CrossBoundaryE2ETests: XCTestCase {
     /// Owns spawned Python child processes and guarantees deterministic SIGTERM/SIGKILL cleanup.
     private final class LoopbackProcessHarness: @unchecked Sendable {
         private let lock = NSLock()
-        private var processes: [Process] = []
+        private var processes: [(process: Process, exited: DispatchGroup)] = []
 
         struct SpawnedProcess {
             let process: Process
+            let exited: DispatchGroup
             let argv: [String]
             let firstLine: String
             let stderr: DataCollector
@@ -341,13 +342,21 @@ final class CrossBoundaryE2ETests: XCTestCase {
                 }
             }
 
-            try process.run()
+            let exited = DispatchGroup()
+            exited.enter()
+            process.terminationHandler = { _ in exited.leave() }
+            do {
+                try process.run()
+            } catch {
+                exited.leave()
+                throw error
+            }
             lock.lock()
-            processes.append(process)
+            processes.append((process, exited))
             lock.unlock()
 
             guard let line = lineCollector.waitForFirstLine(timeout: timeout), !line.isEmpty else {
-                Self.stopProcess(process)
+                Self.stopProcess(process, exited: exited)
                 let errText = String(data: stderrCollector.data(), encoding: .utf8) ?? ""
                 throw NSError(
                     domain: "LoopbackProcessHarness",
@@ -357,25 +366,19 @@ final class CrossBoundaryE2ETests: XCTestCase {
             }
             return SpawnedProcess(
                 process: process,
+                exited: exited,
                 argv: [executable.path] + arguments,
                 firstLine: line,
                 stderr: stderrCollector
             )
         }
 
-        static func stopProcess(_ process: Process, grace: TimeInterval = 2.0) {
-            let pid = process.processIdentifier
-            guard pid > 0 else { return }
-            if process.isRunning {
-                process.terminate()
-                let deadline = Date().addingTimeInterval(grace)
-                while process.isRunning && Date() < deadline {
-                    usleep(20_000)
-                }
-                if process.isRunning {
-                    kill(pid, SIGKILL)
-                }
-                process.waitUntilExit()
+        static func stopProcess(_ process: Process, exited: DispatchGroup) {
+            guard process.isRunning else { return }
+            process.terminate()
+            if exited.wait(timeout: .now() + 2) == .timedOut, process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+                _ = exited.wait(timeout: .now() + 2)
             }
         }
 
@@ -385,21 +388,17 @@ final class CrossBoundaryE2ETests: XCTestCase {
             processes.removeAll()
             lock.unlock()
 
-            for proc in owned where proc.isRunning {
-                proc.terminate()
+            for child in owned where child.process.isRunning {
+                child.process.terminate()
             }
-            let deadline = Date().addingTimeInterval(2.0)
-            while Date() < deadline && owned.contains(where: { $0.isRunning }) {
-                usleep(20_000)
-            }
-            for proc in owned where proc.isRunning {
-                kill(proc.processIdentifier, SIGKILL)
-            }
-            for proc in owned {
-                if proc.isRunning {
-                    proc.waitUntilExit()
+            let deadline = DispatchTime.now() + 2
+            for child in owned {
+                if child.exited.wait(timeout: deadline) == .timedOut, child.process.isRunning {
+                    kill(child.process.processIdentifier, SIGKILL)
                 }
             }
+            let killDeadline = DispatchTime.now() + 2
+            for child in owned { _ = child.exited.wait(timeout: killDeadline) }
         }
 
         deinit {
@@ -864,6 +863,44 @@ final class CrossBoundaryE2ETests: XCTestCase {
 
         let dupPortA = try XCTUnwrap(backendPortsByRole["collision-a"])
         let dupPortB = try XCTUnwrap(backendPortsByRole["collision-b"])
+        let failedRoot = tempDir.appendingPathComponent("failed-source")
+        let failedReceipts = failedRoot.appendingPathComponent(".mlx-agent-receipts")
+        try FileManager.default.createDirectory(at: failedReceipts, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: failedReceipts.appendingPathComponent("serve"),
+                                                   withDestinationURL: serveReceiptsDir)
+        let discoveryAPI = WorkbenchAPI(cli: CLIProcess(), agentPath: repoRoot.appendingPathComponent("vendor/mlx-agent").path,
+            receiptDirectory: receiptsRoot.path, command: { _, args, _, _ in
+                let sourceArgs = args.starts(with: ["serve", "discover"]) ? ["--receipts-dir", failedRoot.path] : []
+                let result = try Self.runPythonOneShot(python: python, vendorSrc: vendorSrc, code: """
+                    import sys
+                    from mlx_agent.cli import main
+                    raise SystemExit(main(sys.argv[1:]))
+                    """, arguments: args + sourceArgs + ["--json"], extraEnv: isolatedEnv)
+                let response = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(result.stdout.utf8)) as? [String: Any])
+                if let error = response["error"] as? [String: Any] {
+                    throw BridgeError.remote(code: error.string("code") ?? "unknown", message: error.string("message") ?? "",
+                                             remediation: error.string("remediation") ?? "")
+                }
+                XCTAssertEqual(result.exitCode, 0, result.stderr)
+                return try XCTUnwrap(response["data"] as? [String: Any])
+            })
+        let discovery = try await discoveryAPI.discoverServingServices()
+        XCTAssertNotNil(discovery.problem(reading: failedRoot.path))
+        XCTAssertNil(discovery.problem(reading: receiptsRoot.path))
+        let chatPort = try XCTUnwrap(backendPortsByRole["chat"])
+        let discoveredChat = try XCTUnwrap(discovery.servers.first { $0.port == chatPort && $0.modelIdentity == chatModel })
+        let pid = try XCTUnwrap(discoveredChat.pid)
+        let born = try XCTUnwrap(discoveredChat.processStartedAt)
+        XCTAssertEqual(discoveredChat.state, "running")
+        let staleStop = WorkbenchAPI.discoveredServiceArguments(action: "stop", port: chatPort, receipts: receiptsRoot.path,
+                                                                pid: pid, processStart: born + "-stale")
+        do { _ = try await discoveryAPI.runCLI(staleStop); XCTFail("The pinned engine accepted a stale process identity") }
+        catch let error as BridgeError { XCTAssertEqual(error.code, "server_changed") }
+        let stillRunning = try await discoveryAPI.serveStatus()
+        XCTAssertTrue(stillRunning.contains {
+            $0.port == chatPort && $0.pid == pid && $0.processStartedAt == born
+                && $0.modelIdentity == chatModel && $0.state == "running"
+        })
 
         // Reserve an ephemeral port and start the REAL mlx_agent.cli serve front-door via FrontDoorCoordinator.
         let frontDoorPort = try Self.reserveEphemeralLoopbackPort()
@@ -904,13 +941,12 @@ final class CrossBoundaryE2ETests: XCTestCase {
 
                 try await withTaskCancellationHandler {
                     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                        DispatchQueue.global(qos: .utility).async {
-                            spawned.process.waitUntilExit()
+                        spawned.exited.notify(queue: .global(qos: .utility)) {
                             continuation.resume()
                         }
                     }
                 } onCancel: {
-                    LoopbackProcessHarness.stopProcess(spawned.process)
+                    LoopbackProcessHarness.stopProcess(spawned.process, exited: spawned.exited)
                 }
             }
         )

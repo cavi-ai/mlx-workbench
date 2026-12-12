@@ -50,12 +50,12 @@ Behavior detail for each area is in the operator guide; this lists owners.
   live work.
 - Routes: `UI/ContentView.swift`; cross-tab requests go through
   `AppHost.handoffs` (`UI/RouteHandoffs.swift`), one pending request per kind.
-- Engine calls: `WorkbenchAPI` (dispatch worker per call, actor never
+- Engine calls: `WorkbenchAPI` (bounded command queues, actor never
   blocked) → `CLIProcess` (argv tokens, own process group, stdout/stderr
   drained on dedicated threads, SIGTERM then SIGKILL after 2 s;
-  `CLIProcessRegistry` stops live children on quit). `serve status` reuses
-  one persistent engine process (`Bridge/AgentWorker.swift`,
-  `Resources/agent-worker.py`) and falls back to the CLI.
+  `CLIProcessRegistry` stops live children on quit). `AgentWorker` isolates
+  discovery, status and general reads. `LiveStateClock` shares discovery;
+  consumers coalesce updates independently.
   Status calls share a monotonic deadline across startup, queueing and fallback;
   cancellation stops their owned worker, without holding the state lock during I/O.
   Detached work (`convert start`, `serve`) uses its own session and is not stopped.
@@ -131,6 +131,7 @@ Behavior detail for each area is in the operator guide; this lists owners.
   `ComparisonOutputStore`. Views: `QuantView.swift`, `ComparePresentation.swift`,
   `CompareMediaViews.swift`, `ComparisonPromptEditorViews.swift`,
   `ComparisonPickerViews.swift`, `CompareSheets.swift`.
+  `EndpointSupervisor.confirmRolePromotion` owns reviewed role switches and recovery.
 - Client setup: `ClientSetupWizard`, `ClientSetupSession` and `AgentClientAdapters` use the existing wiring transaction for reviewed per-app setup. `CaviConnectionClient` embeds the published CAVI HTTP client in JavaScriptCore and uses `HostHTTPClient` for bounded loopback transport. Regenerate its pinned resource with `python3 scripts/vendor_api_client.py`; Node is needed only for regeneration.
 - Wire: `WiringCoordinator` (allowlisted client configs, endpoint-bound inference-key handoffs,
   owner-only writes and backups, content-digest rollback fences and persisted progress for partial rollback retries).

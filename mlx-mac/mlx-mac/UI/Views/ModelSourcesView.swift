@@ -99,9 +99,9 @@ enum ModelSourcesPresentation {
         return uses.map { ModelSourceFolder(path: $0.key, uses: $0.value.sorted()) }.sorted { $0.path < $1.path }
     }
 
-    static func rows(slots: [EndpointSlot], servers: [ServerInfo], snapshot: ServingInventorySnapshot,
+    static func rows(slots: [EndpointSlot], snapshot: ServingInventorySnapshot,
                      sourceID: String?, query: String) -> [ServingRow] {
-        ServingRows.build(slots: slots, servers: servers, snapshot: snapshot).filter { row in
+        ServingRows.build(slots: slots, snapshot: snapshot).filter { row in
             let service = ServingWorkspacePresentation.service(row)
             guard service?.modelID != "__inventory__" else { return false }
             if let sourceID {
@@ -204,7 +204,6 @@ struct ModelSourcesView: View {
     @ObservedObject private var hosts: ModelHostsCoordinator
     @ObservedObject private var inventory: ServingInventoryCoordinator
     @ObservedObject private var endpoint: EndpointSupervisor
-    @ObservedObject private var workflow: ModelWorkflowCoordinator
     @State private var foldersSelected = false
     @State private var sourceID: String?
     @State private var selectedID: String?
@@ -221,11 +220,10 @@ struct ModelSourcesView: View {
         _hosts = ObservedObject(wrappedValue: appHost.modelHosts)
         _inventory = ObservedObject(wrappedValue: appHost.servingInventory)
         _endpoint = ObservedObject(wrappedValue: appHost.endpoint)
-        _workflow = ObservedObject(wrappedValue: appHost.modelWorkflow)
     }
 
     private var rows: [ServingRow] {
-        ModelSourcesPresentation.rows(slots: endpoint.fleet.slots, servers: workflow.servers,
+        ModelSourcesPresentation.rows(slots: endpoint.fleet.slots,
                                       snapshot: inventory.snapshot, sourceID: sourceID, query: query)
     }
     private var catalog: [ModelSourceRow] { ModelSourceRow.rows(rows, models: appHost.librarySnapshot?.models ?? [], sortOrder: sortOrder) }
@@ -369,7 +367,7 @@ struct ModelSourcesView: View {
     }
     private var refresh: some View {
         Button {
-            Task { await workflow.refreshServers(); await inventory.refresh(refreshHosts: true, fresh: true) }
+            Task { await inventory.refresh(refreshHosts: true, fresh: true) }
         } label: { Image(systemName: "arrow.clockwise") }
             .help(inventory.isRefreshing ? "Refreshing…" : "Refresh")
             .accessibilityLabel("Refresh").disabled(inventory.isRefreshing).accessibilityIdentifier("sources-refresh")

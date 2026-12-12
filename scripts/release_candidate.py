@@ -1,7 +1,7 @@
 """Validate a signed disk image through the installed-build update path."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -18,16 +18,37 @@ import uuid
 TEST = "mlx-workbenchTests/ReleaseUpdaterTests/testLiveInstallFromANotarizedReleaseDiskImage"
 
 
-def validate_summary(summary):
-    expected = {"result": "Passed", "totalTestCount": 1, "passedTests": 1,
+def validate_summary(summary, expected_count=1):
+    expected = {"result": "Passed", "totalTestCount": expected_count, "passedTests": expected_count,
                 "failedTests": 0, "skippedTests": 0, "expectedFailures": 0}
-    if any(summary.get(key) != value for key, value in expected.items()):
+    if not isinstance(summary, dict) or any(
+        type(summary.get(key)) is not type(value) or summary[key] != value
+        for key, value in expected.items()
+    ):
         raise ValueError("Candidate acceptance must run and pass without skipped or failed tests")
 
 
 def file_digest(path):
     with path.open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def capture(command, *, cwd, env, log_path, timeout):
+    with log_path.open("w") as log:
+        with subprocess.Popen(command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT,
+                              start_new_session=True) as process:
+            try:
+                return process.wait(timeout=timeout)
+            except BaseException:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGTERM)
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=5)
+                # The group can still contain test processes after its leader exits.
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=5)
+                raise
 
 
 @contextmanager
@@ -87,20 +108,9 @@ def main():
                "-configuration", "Debug", "-destination", "platform=macOS",
                "-derivedDataPath", str(args.derived_data or repo / ".run/swift-build"),
                "-resultBundlePath", str(result), "-only-testing:" + TEST, "test"]
-    with serve_artifact(dmg) as url, (output / "test.log").open("w") as log:
+    with serve_artifact(dmg) as url:
         environment["TEST_RUNNER_MLX_WORKBENCH_RELEASE_DMG_URL"] = url
-        with subprocess.Popen(command, cwd=repo, env=environment, stdout=log, stderr=subprocess.STDOUT,
-                              start_new_session=True) as process:
-            try:
-                status = process.wait(timeout=900)
-            except BaseException:
-                os.killpg(process.pid, signal.SIGTERM)
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.wait(timeout=5)
-                raise
+        status = capture(command, cwd=repo, env=environment, log_path=output / "test.log", timeout=900)
         if status:
             with (output / "test.log").open("rb") as failure:
                 failure.seek(max(0, failure.seek(0, os.SEEK_END) - 16000))

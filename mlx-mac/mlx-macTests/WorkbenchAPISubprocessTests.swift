@@ -329,6 +329,49 @@ final class WorkbenchAPISubprocessTests: XCTestCase {
         XCTAssertFalse(recorder.values.contains { $0.argv.prefix(2) == ["convert", "start"] })
     }
 
+    func testServingPreviewFromAnEarlierEngineGenerationIsRefused() async throws {
+        let entered = expectation(description: "preview started")
+        let release = DispatchSemaphore(value: 0)
+        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/reviewed", command: { _, _, _, _ in
+            entered.fulfill()
+            _ = release.wait(timeout: .now() + 5)
+            return ["plan": ["runtime": "mlx_lm", "preview_hash": "old"]]
+        })
+        let preview = Task { try await api.servePreview(repo: "/models/one", runtime: "auto", port: 8766) }
+        await fulfillment(of: [entered], timeout: 2)
+        await api.setAgentPath("/other")
+        await api.setAgentPath("/reviewed")
+        release.signal()
+        do { _ = try await preview.value; XCTFail("Expected the old preview to be refused") }
+        catch let error as BridgeError { XCTAssertEqual(error.code, "engine_changed") }
+    }
+
+    func testHeavySubmissionsShareALimitAndDoNotBlockDiscovery() async throws {
+        let entered = expectation(description: "two heavy submissions started")
+        entered.expectedFulfillmentCount = 2
+        let release = DispatchSemaphore(value: 0)
+        let recorder = AgentCallRecorder()
+        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/fixture", command: { path, argv, scout, timeout in
+            recorder.record(path: path, argv: argv, isScout: scout, timeout: timeout)
+            if argv.starts(with: ["serve", "discover"]) { return ["schema_version": 1, "services": []] }
+            entered.fulfill()
+            _ = release.wait(timeout: .now() + 5)
+            return [:]
+        })
+        let serve = Task { try await api.raw(["serve", "start", "--confirm"]) }
+        let convert = Task { try await api.raw(["convert", "start", "--confirm"]) }
+        defer { release.signal(); release.signal() }
+        await fulfillment(of: [entered], timeout: 2)
+        let waiting = Task { try await api.raw(["lora", "start", "--confirm"], cancellable: true) }
+        _ = try await api.discoverServingServices()
+        waiting.cancel()
+        do { _ = try await waiting.value; XCTFail("Cancellation must remove a waiting launch") } catch is CancellationError {}
+        XCTAssertEqual(recorder.values.count, 3)
+        release.signal(); release.signal()
+        _ = try await serve.value
+        _ = try await convert.value
+    }
+
     func testCompanionFetchPreviewAndConfirmationUseTheSamePinnedSelection() async throws {
         let recorder = AgentCallRecorder()
         let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/fixture", receiptDirectory: "/state/workbench", command: { path, argv, scout, timeout in
@@ -733,16 +776,19 @@ final class WorkbenchAPISubprocessTests: XCTestCase {
         let receipt = root.appendingPathComponent(".mlx-agent-receipts/serve/9997.json")
         try FileManager.default.createDirectory(at: receipt.deletingLastPathComponent(), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let expected = ComparisonServerReceipt(port: 9997, pid: 131071, modelIdentity: "/Models/a", previewHash: "owned", startedAt: "original")
+        let expected = ComparisonServerReceipt(port: 9997, pid: 131071, modelIdentity: "/Models/a", previewHash: "owned",
+                                               startedAt: "original", processStartedAt: "original-birth")
         let original: [String: Any] = ["port": 9997, "pid": 131071, "path": "/Models/a", "preview_hash": "owned", "started_at": "original"]
         let base: [String: Any] = ["port": 9997, "pid": 131071, "path": "/Models/a", "started_at": "original",
             "receipt": receipt.path, "alive": true, "argv_match": true, "process_started_at": "original-birth"]
-        for scenario in 0..<9 {
+        for scenario in 0..<11 {
             var row = base, file = original
             if scenario == 1 { file["preview_hash"] = "different" }
             if scenario == 2 { row["started_at"] = "replacement" }
             if scenario == 6 { row["pid"] = 131072 }
             if scenario == 8 { file["started_at"] = "replacement" }
+            if scenario == 9 { row["process_started_at"] = "replacement-birth" }
+            if scenario == 10 { row.removeValue(forKey: "process_started_at") }
             try JSONSerialization.data(withJSONObject: file).write(to: receipt)
             let recorder = AgentCallRecorder()
             let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/fixture", receiptDirectory: root.path, command: { path, argv, scout, timeout in
@@ -754,7 +800,7 @@ final class WorkbenchAPISubprocessTests: XCTestCase {
                 if scenario == 4 { throw BridgeError.skillOutputUnreadable }
                 return ["status": "stopped"]
             })
-            let expectFailure = [1, 2, 5, 7, 8].contains(scenario)
+            let expectFailure = [1, 2, 5, 7, 8, 9, 10].contains(scenario)
             do {
                 try await api.recoverComparisonServer(expected, mayBeAlive: { _ in ![3, 4, 5, 6].contains(scenario) })
                 XCTAssertFalse(expectFailure, "scenario \(scenario)")

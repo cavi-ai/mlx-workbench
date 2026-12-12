@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import subprocess
@@ -17,6 +18,15 @@ RUNNER = ROOT / "scripts" / "native_gguf_acceptance.py"
 
 
 class NativeGGUFAcceptanceContractTests(unittest.TestCase):
+    def test_reviewed_manifest_digest_rejects_edits_before_launch(self):
+        with TemporaryDirectory() as directory:
+            path = self._runtime_fixture(Path(directory))
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            acceptance.load_manifest(str(path), expected_digest=digest)
+            path.write_text(path.read_text() + "\n")
+            with self.assertRaisesRegex(acceptance.ManifestError, "manifest changed after review"):
+                acceptance.load_manifest(str(path), expected_digest=digest)
+
     def test_status_bridge_runs_only_the_configured_read_only_query(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

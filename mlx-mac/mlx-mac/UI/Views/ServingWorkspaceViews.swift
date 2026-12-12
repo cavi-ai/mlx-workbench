@@ -94,7 +94,8 @@ enum ServingWorkspacePresentation {
     static func rows(_ rows: [ServingRow], includeAvailable: Bool) -> [ServingRow] {
         rows.filter { row in
             guard case .service(let service) = row else { return true }
-            guard !service.stale, service.modelID != "__inventory__" else { return false }
+            guard service.modelID != "__inventory__" else { return false }
+            if service.stale { return includeAvailable }
             if let server = service.server { return server.state == "running" }
             return includeAvailable || [.loaded, .loading, .unloading].contains(service.residency)
         }
@@ -112,11 +113,11 @@ enum ServingWorkspacePresentation {
         }
     }
     static func server(_ row: ServingRow) -> ServerInfo? {
-        if let observation = service(row), !observation.stale, let server = observation.server { return server }
+        if let observation = service(row) { return observation.stale ? nil : observation.server }
         switch row {
         case .endpoint(_, let server, _): return server
         case .server(let server, _): return server
-        case .service(let service): return service.server
+        case .service: return nil
         }
     }
     static func service(_ row: ServingRow) -> ServingServiceObservation? {
@@ -135,14 +136,14 @@ enum ServingWorkspacePresentation {
         if case .endpoint(let slot, _, _) = row {
             let state = states[slot.id]
             switch state {
-            case .modelMismatch, .degraded:
+            case .modelMismatch, .degraded, .statusUnavailable:
                 return state?.summary ?? "Needs attention"
             case .starting, .waitingForServer, .disabled:
                 return MenuBarPresentation.availability(slot, state: state, residency: nil)
             case .running, nil:
-                if !slot.enabled || server(row) == nil {
-                    return MenuBarPresentation.availability(slot, state: state, residency: nil)
-                }
+                if !slot.enabled { return "Stopped" }
+                if let service = service(row), service.stale { return service.statusText }
+                if server(row) == nil { return "Checking status…" }
             }
         }
         if let server = server(row) {
@@ -178,6 +179,7 @@ enum ServingWorkspacePresentation {
         if case .endpoint(let slot, _, _) = row {
             switch states[slot.id] {
             case .modelMismatch, .degraded: return WorkbenchColor.failure
+            case .statusUnavailable: return WorkbenchColor.warning
             case .starting, .waitingForServer, .disabled: return WorkbenchColor.muted
             case .running, nil:
                 if !slot.enabled { return WorkbenchColor.muted }

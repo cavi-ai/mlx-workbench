@@ -1945,6 +1945,96 @@ final class EndpointSupervisorTests: XCTestCase {
 
     // MARK: - Swap and disable
 
+    func testComparisonPromotionChangesOnlyTheChosenRoleAfterReadback() async throws {
+        enum Scenario: CaseIterable {
+            case confirmed, foreignReadback, preferenceWriteFailed, sourceReplaced, settingsEdited, stopReplyLost, startReplyLost, evidenceChanged
+        }
+        let first = EndpointSlot(enabled: true, port: 8766, modelPath: "/models/general", role: .general)
+        let target = EndpointSlot(enabled: true, port: 8767, modelPath: "/models/current", role: .coding)
+        let winner = "/models/winner"
+        for scenario in Scenario.allCases {
+            let root = try makeHome()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let fleet = JSONStore<EndpointFleetConfig>(fileURL: root.appendingPathComponent("fleet.json"))
+            try fleet.replaceAll([EndpointFleetConfig(slots: [first, target], installedAtLogin: false)])
+            let installed = OSAllocatedUnfairLock(initialState: [ServerInfo]())
+            let stopped = OSAllocatedUnfairLock(initialState: [Int]())
+            let put: @Sendable (String, Int, Int, String) throws -> ComparisonServerReceipt = { path, port, pid, hash in
+                let receipt = root.appendingPathComponent("\(pid).json")
+                let data: [String: Any] = ["path": path, "pid": pid, "port": port, "preview_hash": hash,
+                                           "started_at": "receipt-\(pid)"]
+                try JSONSerialization.data(withJSONObject: data).write(to: receipt)
+                let server = ServerInfo(path: path, runtime: "mlx_lm", port: port, pid: pid, state: "running",
+                    startedAt: "receipt-\(pid)", receipt: receipt.path, receiptsDirectory: root.path, processStartedAt: "process-\(pid)")
+                installed.withLock { $0.removeAll { $0.port == port }; $0.append(server) }
+                return .init(port: port, pid: pid, modelIdentity: path, previewHash: hash, startedAt: "receipt-\(pid)",
+                             processStartedAt: "process-\(pid)")
+            }
+            _ = try put(first.modelPath, first.port, 10, "first")
+            _ = try put(target.modelPath, target.port, 20, "original")
+            let lifecycle = ServeLifecycle(preview: { _, _ in "reviewed" },
+                start: { path, port, hash in _ = try put(path, port, 21, hash) },
+                stop: { _ in XCTFail("A role must never stop by port alone") },
+                stopObserved: { server in
+                    stopped.withLock { $0.append(server.pid ?? -1) }
+                    installed.withLock { $0.removeAll { $0.sameProcess(as: server) } }
+                    if scenario == .stopReplyLost { throw StubError.offline }
+                },
+                startWithReceipt: { path, port, hash in
+                    let launched = try put(path, port, 30, hash)
+                    if scenario == .foreignReadback { _ = try put(path, port, 31, hash) }
+                    if scenario == .startReplyLost { throw StubError.offline }
+                    return launched
+                })
+            let supervisor = EndpointSupervisor(lifecycle: lifecycle, statusProvider: { installed.withLock { $0 } },
+                store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")), fleetStore: fleet)
+            supervisor.managedReceiptsDirectory = root.path
+            let review = try await supervisor.previewRolePromotion(slotID: target.id, modelPath: winner, allowUnverified: true)
+            if scenario == .sourceReplaced { _ = try put(target.modelPath, target.port, 22, "changed") }
+            var persisted = EndpointFleetConfig(slots: [first, target], installedAtLogin: false)
+            if scenario == .settingsEdited {
+                persisted.slots[1].port = 8768
+                try fleet.replaceAll([persisted])
+            }
+            let preferenceURL = root.appendingPathComponent("preferences.json")
+            let preferences = JSONStore<RecommendationPreferences>(fileURL: preferenceURL)
+            try preferences.replaceAll([.defaults])
+            let failingStore = JSONStore<RecommendationPreferences>(fileURL: preferenceURL, replaceItem: { _, _ in throw StubError.offline })
+            let host = AppHost(config: Config.defaults(), preferencesStore: scenario == .preferenceWriteFailed ? failingStore : preferences)
+            var authorizationChecks = 0
+            do {
+                try await supervisor.confirmRolePromotion(review, allowUnverified: true, authorize: {
+                    authorizationChecks += 1
+                    if scenario == .evidenceChanged, authorizationChecks > 1 { throw StubError.offline }
+                }, savePreference: {
+                    XCTAssertTrue(installed.withLock { $0.contains { $0.pid == 30 } })
+                    try host.savePreferredModel(winner, for: .coding)
+                })
+                XCTAssertEqual(scenario, .confirmed)
+            } catch { XCTAssertNotEqual(scenario, .confirmed, AppHost.render(error)) }
+            let preferred = scenario == .confirmed ? winner : nil
+            XCTAssertEqual(host.recommendationPreferences.preferredModelIDs[.coding], preferred)
+            XCTAssertEqual(try preferences.load().first?.preferredModelIDs[.coding], preferred)
+            let savedFleet = try XCTUnwrap(fleet.load().first)
+            XCTAssertEqual(savedFleet.slots.first, first)
+            XCTAssertEqual(savedFleet.slots.last?.modelPath, scenario == .confirmed ? winner : target.modelPath)
+            XCTAssertEqual(savedFleet.slots.last?.port, persisted.slots.last?.port)
+            let expectedStops: [Int]
+            let expectedPID: Int
+            switch scenario {
+            case .confirmed: expectedStops = [20]; expectedPID = 30
+            case .foreignReadback: expectedStops = [20]; expectedPID = 31
+            case .sourceReplaced: expectedStops = []; expectedPID = 22
+            case .settingsEdited: expectedStops = []; expectedPID = 20
+            case .startReplyLost: expectedStops = [20]; expectedPID = 30
+            case .stopReplyLost: expectedStops = [20]; expectedPID = 21
+            case .preferenceWriteFailed, .evidenceChanged: expectedStops = [20, 30]; expectedPID = 21
+            }
+            XCTAssertEqual(stopped.withLock { $0 }, expectedStops, "\(scenario)")
+            XCTAssertEqual(installed.withLock { $0.sorted { ($0.port ?? 0) < ($1.port ?? 0) }.compactMap(\.pid) }, [10, expectedPID], "\(scenario)")
+        }
+    }
+
     func testSwapStopsCurrentAndStartsNewModelOnSamePort() async {
         let lifecycle = LifecycleRecorder()
         let world = FakeServeWorld()
@@ -2088,10 +2178,21 @@ final class EndpointSupervisorTests: XCTestCase {
             start: { _, _, _ in XCTFail("A matching adapter server must be adopted") }
         )
         await supervisor.addTrainedAdapterSlot(binding: binding, port: 8766, allowUnverified: true)
-        let id = try XCTUnwrap(supervisor.fleet.slots.first?.id)
-        guard case .running = supervisor.slotStates[id] else {
-            return XCTFail("Expected the pinned adapter server, got \(String(describing: supervisor.slotStates[id]))")
+        let slot = try XCTUnwrap(supervisor.fleet.slots.first)
+        guard case .running = supervisor.slotStates[slot.id] else {
+            return XCTFail("Expected the pinned adapter server, got \(String(describing: supervisor.slotStates[slot.id]))")
         }
+        let snapshot = ServingInventorySnapshot.make(engine: [adapter], hosts: [], managedReceipts: "/managed", capturedAt: Date())
+        let rows = ServingRows.build(slots: [slot], snapshot: snapshot)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(ServingWorkspacePresentation.server(try XCTUnwrap(rows.first)), adapter)
+
+        let base = ServerInfo(path: slot.modelPath, runtime: "mlx_lm", port: slot.port, pid: 78, state: "running",
+                              receiptsDirectory: "/managed")
+        let replacement = ServingInventorySnapshot.make(engine: [base], hosts: [], managedReceipts: "/managed", capturedAt: Date())
+        let replaced = ServingRows.build(slots: [slot], snapshot: replacement)
+        XCTAssertEqual(replaced.count, 2)
+        XCTAssertNil(ServingWorkspacePresentation.server(try XCTUnwrap(replaced.first)))
     }
 
     func testTrainedAdapterAuthenticationReviewsThePinnedReceipt() async throws {
@@ -2203,7 +2304,7 @@ final class EndpointSupervisorTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(supervisor.fleet.slots.last).usesJIT)
     }
 
-    func testReconcileStartsMultipleDownSlotsConcurrently() async throws {
+    func testReconcileStartsSixteenDownSlotsWithOneReadAndFourConcurrentLaunches() async throws {
         actor LaunchBarrier {
             private var inFlight = 0
             private var peak = 0
@@ -2212,7 +2313,7 @@ final class EndpointSupervisorTests: XCTestCase {
             func enterPreview() async {
                 inFlight += 1
                 if inFlight > peak { peak = inFlight }
-                if inFlight >= 2 {
+                if inFlight >= 4 {
                     let pending = waiters
                     waiters.removeAll()
                     pending.forEach { $0.resume() }
@@ -2238,11 +2339,11 @@ final class EndpointSupervisorTests: XCTestCase {
         }
 
         let barrier = LaunchBarrier()
-        let slotA = EndpointSlot(enabled: true, port: 8766, modelPath: "/Models/a", loadOnRequest: false)
-        let slotB = EndpointSlot(enabled: true, port: 8767, modelPath: "/Models/b", loadOnRequest: false)
+        let slots = (0..<16).map { EndpointSlot(enabled: true, port: 8766 + $0, modelPath: "/Models/test-\($0)", loadOnRequest: false) }
+        let reads = OSAllocatedUnfairLock(initialState: 0)
         let fleetURL = temporaryURL("concurrent-fleet.json")
         let fleetStore = JSONStore<EndpointFleetConfig>(fileURL: fleetURL)
-        try fleetStore.replaceAll([EndpointFleetConfig(slots: [slotA, slotB], installedAtLogin: false)])
+        try fleetStore.replaceAll([EndpointFleetConfig(slots: slots, installedAtLogin: false)])
 
         let lifecycle = ServeLifecycle(
             preview: { _, port in
@@ -2256,7 +2357,7 @@ final class EndpointSupervisorTests: XCTestCase {
         )
         let supervisor = EndpointSupervisor(
             lifecycle: lifecycle,
-            statusProvider: { [] },
+            statusProvider: { reads.withLock { $0 += 1 }; return [] },
             store: JSONStore<EndpointConfig>(fileURL: storeURL),
             fleetStore: fleetStore
         )
@@ -2265,12 +2366,58 @@ final class EndpointSupervisorTests: XCTestCase {
 
         let peak = await barrier.peakConcurrency
         let starts = await barrier.starts
-        XCTAssertEqual(peak, 2, "Down slots should run preview/start concurrently without blocking later slots")
-        XCTAssertEqual(Set(starts), Set([8766, 8767]))
-        XCTAssertEqual(supervisor.slotStates[slotA.id], .waitingForServer)
-        XCTAssertEqual(supervisor.slotStates[slotB.id], .waitingForServer)
-        XCTAssertEqual(supervisor.slotRestartAttempts[slotA.id], 1)
-        XCTAssertEqual(supervisor.slotRestartAttempts[slotB.id], 1)
+        XCTAssertEqual(reads.withLock { $0 }, 1)
+        XCTAssertEqual(peak, 4)
+        XCTAssertEqual(starts.sorted(), slots.map(\.port))
+        for slot in slots {
+            XCTAssertEqual(supervisor.slotStates[slot.id], .waitingForServer)
+            XCTAssertEqual(supervisor.slotRestartAttempts[slot.id], 1)
+        }
+    }
+
+    func testPartialDiscoveryCannotRestartAManagedEndpointOrAdoptAForeignProcess() async throws {
+        let root = "/receipts/workbench"
+        let slot = EndpointSlot(enabled: true, port: 8766, modelPath: "/Models/model", loadOnRequest: false)
+        let fleetStore = JSONStore<EndpointFleetConfig>(fileURL: temporaryURL("partial-fleet.json"))
+        try fleetStore.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false)])
+        let foreign = ServerInfo(path: slot.modelPath, port: slot.port, pid: 77, state: "running",
+                                 receiptsDirectory: "/receipts/external")
+        let coverage = OSAllocatedUnfairLock(initialState: true)
+        let supervisor = EndpointSupervisor(lifecycle: ServeLifecycle(
+            preview: { _, _ in XCTFail("Cannot preview a restart from this inventory"); return "" },
+            start: { _, _, _ in XCTFail("Cannot start this endpoint") },
+            stop: { _ in XCTFail("Cannot stop a foreign process") }
+        ), statusProvider: { [] }, store: JSONStore<EndpointConfig>(fileURL: storeURL), fleetStore: fleetStore)
+        supervisor.managedReceiptsDirectory = root
+        supervisor.reconcileStatus = { _ in
+            ServingEngineSnapshot(servers: [foreign], errors: coverage.withLock { partial in
+                partial ? ["engine:" + root: "source unavailable"] : [:]
+            })
+        }
+
+        await supervisor.reconcile()
+        XCTAssertEqual(supervisor.slotStates[slot.id], .statusUnavailable(reason: "Serving status unavailable: source unavailable"))
+        XCTAssertNil(supervisor.slotRestartAttempts[slot.id])
+
+        coverage.withLock { $0 = false }
+        await supervisor.reconcile(userRequestedSlotID: slot.id)
+        XCTAssertEqual(supervisor.slotStates[slot.id], .degraded(reason: "Port 8766 belongs to another serving location."))
+        XCTAssertNil(supervisor.slotRestartAttempts[slot.id])
+    }
+
+    func testDifferentDiscoverySourceFailureDoesNotHideManagedServer() async throws {
+        let root = "/receipts/workbench"
+        let slot = EndpointSlot(enabled: true, port: 8766, modelPath: "/Models/model", loadOnRequest: false)
+        let fleetStore = JSONStore<EndpointFleetConfig>(fileURL: temporaryURL("healthy-fleet.json"))
+        try fleetStore.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false)])
+        let owned = ServerInfo(path: slot.modelPath, port: slot.port, pid: 77, state: "running", receiptsDirectory: root)
+        let supervisor = EndpointSupervisor(lifecycle: FakeServeWorld().lifecycle, statusProvider: { [] },
+            store: JSONStore<EndpointConfig>(fileURL: storeURL), fleetStore: fleetStore)
+        supervisor.managedReceiptsDirectory = root
+        supervisor.reconcileStatus = { _ in ServingEngineSnapshot(servers: [owned], errors: ["engine:/receipts/other": "unavailable"]) }
+
+        await supervisor.reconcile()
+        XCTAssertEqual(supervisor.slotStates[slot.id], .running(modelPath: slot.modelPath, port: slot.port))
     }
 
     func testUserRequestedReconcileDuringActivePassQueuesAndRunsAfterActivePass() async throws {
@@ -2634,7 +2781,7 @@ final class EndpointSupervisorTests: XCTestCase {
         static var plan: [String: Any] { ["runtime": "mlx_lm", "port": 8766, "path": "/models/base", "adapter_path": "/adapters/tuned",
             "adapter_identity": identity, "training_binding": binding, "preview_hash": hash] }
         static func server() throws -> ServerInfo {
-            let row = plan.merging(["state": "running", "pid": 77]) { _, new in new }
+            let row = plan.merging(["state": "running", "pid": 77, "receipts_dir": "/managed"]) { _, new in new }
             return try XCTUnwrap(WorkbenchAPI.servers(from: ["servers": [row]])?.first)
         }
     }
