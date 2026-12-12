@@ -34,6 +34,14 @@ class AppHost {
         }
     }
     private var publishedLibrary: LibrarySnapshot?
+    /// Setup guidance is scoped to one review and the scan requested by it.
+    var setupScanVersion: UInt64?
+
+    func scanAfterSetup() {
+        setupScanVersion = librarySnapshotVersion
+        requestRescan()
+    }
+
     private(set) var librarySnapshotVersion: UInt64 = 0
     private var occupancyLibrary: [ModelOccupancy.LibraryPath] = []
 

@@ -133,6 +133,40 @@ final class ClientSetupSessionTests: XCTestCase {
         XCTAssertEqual(session.result?.answer, "CONNECTED")
     }
 
+    func testSavedProtocolAndTaskEvidenceStaySeparateAndExpireOnDrift() async throws {
+        for configDrift in [true, false] {
+            let home = try temporaryHome()
+            var servers = [server()]
+            var calls = 0
+            let session = ClientSetupSession(wiring: coordinator(home), servers: { servers }, test: { _, _, _ in
+                calls += 1
+                return ClientConnectionResult(protocolName: "Chat Completions", answer: "OK", toolCall: .timedOut)
+            }, detect: { _ in true })
+            await session.load(); await session.preview(); await session.apply()
+            XCTAssertNotNil(session.savedAt)
+            XCTAssertNil(session.checkedAt)
+            await session.test()
+            XCTAssertEqual(session.result?.toolCall, .timedOut)
+            XCTAssertNotNil(session.checkedAt)
+            XCTAssertTrue(session.taskStatus.contains("No task"))
+            XCTAssertEqual(session.checkedEndpoint?.modelName, "org/model")
+            await session.revalidate()
+            XCTAssertNotNil(session.checkedAt)
+            if configDrift {
+                let path = try XCTUnwrap(session.receipt?.configPath)
+                try "{}".write(toFile: path, atomically: true, encoding: .utf8)
+            } else {
+                servers = [ServerInfo(repo: "org/model", runtime: "mlx_lm", port: 8766, pid: 124, state: "running", jit: true)]
+            }
+            await session.revalidate()
+            XCTAssertTrue(session.outdated)
+            XCTAssertNil(session.result)
+            XCTAssertNil(session.checkedAt)
+            XCTAssertNil(session.exampleTarget)
+            XCTAssertEqual(calls, 1)
+        }
+    }
+
     func testUndoTargetsItsOwnTransaction() async throws {
         let home = try temporaryHome(), wiring = coordinator(home), server = server()
         let first = ClientSetupSession(wiring: wiring, client: .opencode, servers: { [server] }, detect: { _ in true })
