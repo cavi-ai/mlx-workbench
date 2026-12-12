@@ -550,7 +550,7 @@ struct LibraryRowStatus: Equatable {
         }
     }
 
-    var summary: String { title == "Unchecked" ? "Ready to try · Unchecked" : title }
+    var summary: String { title == "Unchecked" ? "Files ready · Unchecked" : title }
 
     static func resolve(readiness: ModelReadiness, verification: VerificationStatus) -> LibraryRowStatus {
         guard readiness == .ready else {

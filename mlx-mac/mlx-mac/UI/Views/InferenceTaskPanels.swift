@@ -36,12 +36,18 @@ struct InferenceTaskPanel: View {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
                 if model.item.task?.type == .classification {
                     classifier
+                    ImportRecipeButton(coordinator: coordinator, kind: .classification, path: model.item.path)
+                        .id(model.item.path)
                 } else if model.item.task?.type == .embedding {
                     embedding
                 } else if model.item.task?.type == .meshGeneration {
                     meshGeneration
                 } else if model.item.task?.type == .musicGeneration {
                     music
+                    if coordinator.musicDraft.purpose == .music {
+                        ImportRecipeButton(coordinator: coordinator, kind: .musicGeneration, path: model.item.path)
+                            .id(model.item.path)
+                    }
                 } else if model.item.task?.type == .speechToText {
                     transcribe
                 } else if model.item.task?.type == .textToSpeech {
@@ -670,6 +676,12 @@ struct RecentTaskList: View {
                 if task.kind == .classification,
                    let raw = coordinator.verifiedResult?.json {
                     ClassificationTaskAnswerSummary(projection: TaskResultProjection(raw: raw))
+                }
+                if (task.kind == .classification || task.kind == .musicGeneration),
+                   task.state == .succeeded, !task.cancelRequested, !task.executionUnresolved,
+                   coordinator.selectedStatusError == nil, coordinator.resultReadError == nil,
+                   coordinator.selectedResult?.task.id == task.id {
+                    TaskRecipePanel(task: task, coordinator: coordinator).id(task.id)
                 }
                 if task.kind == .embedding, let result = coordinator.embeddingResult {
                     SectionTitle(text: "Text embeddings")
