@@ -377,7 +377,7 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         // domain (UserDefaults launch arguments never persist).
         app.launchArguments = ["-mlx-workbench.setupCompleted.v1", "YES", "-library.groupMode", "list"]
         app.launch()
-        app.activate()
+        if app.state == .runningBackground { app.activate() }
         if !app.windows.firstMatch.waitForExistence(timeout: 5) {
             app.typeKey("n", modifierFlags: .command)
             _ = app.windows.firstMatch.waitForExistence(timeout: 10)
@@ -398,6 +398,8 @@ final class GGUFToRunRealDataUITests: XCTestCase {
     }
 
     private func restartAndReconcile(sourcePath: String, destinationPath: String, receipt: String) {
+        app.buttons["Library"].click()
+        XCTAssertTrue(app.staticTexts["Library"].waitForExistence(timeout: 20))
         app.terminate()
         launchConfiguredApp()
 
