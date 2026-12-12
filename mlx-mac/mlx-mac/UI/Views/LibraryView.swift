@@ -163,24 +163,30 @@ enum LibraryPresentation {
     struct SearchIndex {
         private struct Variant {
             let model: LibraryModel
-            let terms: [String]
+            let text: String
         }
 
         private let groups: [(source: ModelGroup, variants: [Variant])]
 
         init(_ snapshot: LibrarySnapshot) {
             groups = orderedGroups(snapshot.groups).map { group in
-                (group, orderedVariants(in: group).map { Variant(model: $0, terms: searchTerms($0)) })
+                (group, orderedVariants(in: group).map {
+                    Variant(model: $0, text: searchTerms($0).joined(separator: "\n"))
+                })
             }
         }
 
         func groupsMatching(search: String, readiness: ModelReadiness?, quantization: String?) -> [LibraryGroupViewModel] {
             let query = search.trimmingCharacters(in: .whitespacesAndNewlines).localizedLowercase
+            // Search once per model. A multiline paste may contain the separator,
+            // so check individual fields for that case to avoid joining two matches.
+            let multiline = query.utf8.contains(10)
             return groups.compactMap { group in
                 let variants = group.variants.compactMap { variant -> LibraryModel? in
                     guard matchesReadiness(variant.model, readiness: readiness),
                           matchesQuantization(variant.model, quantization: quantization),
-                          query.isEmpty || variant.terms.contains(where: { $0.contains(query) }) else { return nil }
+                          query.isEmpty || (multiline ? matchesSearch(variant.model, query: query)
+                                                     : variant.text.contains(query)) else { return nil }
                     return variant.model
                 }
                 guard !variants.isEmpty else { return nil }
@@ -325,6 +331,7 @@ enum LibraryPresentation {
 
 struct LibraryBrowseProjection {
     private let groups: [LibraryGroupViewModel]
+    private let positionByPath: [String: (group: Int, variant: Int)]
     let rows: [LibraryRow]
     let visiblePaths: [String]
     static let empty = Self(snapshot: nil, search: "", readiness: nil, quantization: nil, sidebarFilter: .all,
@@ -359,19 +366,28 @@ struct LibraryBrowseProjection {
         case .family:
             rows = LibraryTablePresentation.rows(groups: groups, sortOrder: sortOrder, contextTokens: contextTokens)
         }
-        visiblePaths = groups.flatMap { $0.variants.map(\.item.path) }
+        var paths: [String] = []
+        var positions: [String: (Int, Int)] = [:]
+        for (groupIndex, group) in groups.enumerated() {
+            for (variantIndex, model) in group.variants.enumerated() {
+                let path = model.item.path
+                paths.append(path)
+                if positions[path] == nil { positions[path] = (groupIndex, variantIndex) }
+            }
+        }
+        visiblePaths = paths
+        positionByPath = positions
     }
+
+    func contains(path: String) -> Bool { positionByPath[path] != nil }
 
     /// A single-model heading has the same actions as its only child. A
     /// multi-model family never silently chooses a variant for deletion.
     func contextModel(for id: String?) -> LibraryModel? {
         guard let id else { return nil }
         if let path = LibraryTablePresentation.modelPath(forSelection: id) {
-            for group in groups {
-                if let model = group.variants.first(where: { $0.item.path == path }) {
-                    return model
-                }
-            }
+            guard let position = positionByPath[path] else { return nil }
+            return groups[position.group].variants[position.variant]
         }
         guard let row = LibraryTablePresentation.row(withID: id, in: rows) else { return nil }
         let models = row.fitModels
@@ -627,43 +643,43 @@ actor LibraryProjectionWorker {
     }
 }
 
-private final class LibraryViewCache {
-    struct SnapshotKey: Equatable {
-        let generatedAt: Date?
-        let modelCount: Int
-        let totalBytes: Int64
-        let reclaimableBytes: Int64
+/// A short per-window history lets a backspace restore a completed result in
+/// the same edit. Bound both the query count and the number of retained models.
+struct LibraryRecentProjections {
+    typealias Key = LibraryProjectionWorker.ProjectionKey
+    private var entries: [(key: Key, result: LibraryBrowseProjection)] = []
 
-        init(_ snapshot: LibrarySnapshot) {
-            self.generatedAt = snapshot.generatedAt
-            self.modelCount = snapshot.models.count
-            self.totalBytes = snapshot.totalBytes
-            self.reclaimableBytes = snapshot.reclaimableBytes
-        }
+    func result(for key: Key) -> LibraryBrowseProjection? {
+        entries.first { $0.key == key }?.result
     }
 
-    private var cachedSummary: (key: SnapshotKey, summary: LibrarySummary)?
-    private var cachedQuantizations: (key: SnapshotKey, options: [String])?
-    let worker = LibraryProjectionWorker()
+    mutating func remember(_ result: LibraryBrowseProjection, for key: Key) {
+        if entries.first?.key.snapshotVersion != key.snapshotVersion { entries.removeAll() }
+        guard result.visiblePaths.count <= 256, key.search.utf8.count <= 512 else { return }
+        entries.removeAll { $0.key == key }
+        if entries.count == 6 { entries.removeFirst() }
+        entries.append((key, result))
+    }
+}
 
-    func summary(for snapshot: LibrarySnapshot) -> LibrarySummary {
-        let key = SnapshotKey(snapshot)
-        if let cachedSummary, cachedSummary.key == key {
-            return cachedSummary.summary
-        }
+private final class LibraryViewCache {
+    private var cachedSummary: (version: UInt64, summary: LibrarySummary)?
+    private var cachedQuantizations: (version: UInt64, options: [String])?
+    let worker = LibraryProjectionWorker()
+    var recent = LibraryRecentProjections()
+
+    func summary(for snapshot: LibrarySnapshot, version: UInt64) -> LibrarySummary {
+        if let cachedSummary, cachedSummary.version == version { return cachedSummary.summary }
         let familyCount = Set(snapshot.models.map(ComparePresentation.familyLabel)).count
         let built = LibraryPresentation.summary(for: snapshot, familyCount: familyCount)
-        cachedSummary = (key: key, summary: built)
+        cachedSummary = (version, built)
         return built
     }
 
-    func quantizationOptions(for snapshot: LibrarySnapshot) -> [String] {
-        let key = SnapshotKey(snapshot)
-        if let cachedQuantizations, cachedQuantizations.key == key {
-            return cachedQuantizations.options
-        }
+    func quantizationOptions(for snapshot: LibrarySnapshot, version: UInt64) -> [String] {
+        if let cachedQuantizations, cachedQuantizations.version == version { return cachedQuantizations.options }
         let built = LibraryPresentation.quantizationOptions(in: snapshot)
-        cachedQuantizations = (key: key, options: built)
+        cachedQuantizations = (version, built)
         return built
     }
 }
@@ -778,7 +794,7 @@ struct LibraryView: View {
 
     private var quantizationOptions: [String] {
         guard let snapshot else { return [] }
-        return viewCache.quantizationOptions(for: snapshot)
+        return viewCache.quantizationOptions(for: snapshot, version: appHost.librarySnapshotVersion)
     }
 
     private var usesInspectorColumn: Bool { LibraryInspectorPresentation.usesColumn(in: viewport) }
@@ -790,10 +806,12 @@ struct LibraryView: View {
                 set: { showInspector = $0 })
     }
 
-    private var currentProjectionKey: LibraryProjectionWorker.ProjectionKey {
+    private var currentProjectionKey: LibraryProjectionWorker.ProjectionKey { projectionKey(for: search) }
+
+    private func projectionKey(for query: String) -> LibraryProjectionWorker.ProjectionKey {
         LibraryProjectionWorker.ProjectionKey(
             snapshotVersion: appHost.librarySnapshotVersion,
-            search: searchIsLink ? "" : search,
+            search: IntakeCoordinator.looksLikeHFLink(query) ? "" : query,
             readiness: readinessFilter,
             quantization: quantizationFilter,
             sidebarFilter: LibrarySidebarFilter(rawValue: sidebarFilterRaw),
@@ -810,54 +828,57 @@ struct LibraryView: View {
         let refreshing = snapshot != nil && visibleProjection?.key != projectionKey
         let selectedModel = projection.contextModel(for: selection)
 
-        HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                searchBar
-                if let version = appHost.setupScanVersion, isRouteActive {
-                    SetupNextStepView(appHost: appHost, workflow: appHost.modelWorkflow, endpoint: appHost.endpoint,
-                                      verification: appHost.verification, startVersion: version, navigate: onRouteSelection)
-                }
-                if let errors = appHost.scanResult?.rootErrors, !errors.isEmpty {
-                    DisclosureGroup(errors.count == 1 ? "1 model folder could not be scanned" : "\(errors.count) model folders could not be scanned") {
-                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                            ForEach(errors, id: \.path) { error in
-                                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                                    Text(error.path).font(WorkbenchTypography.compactValue)
-                                    Text(error.message).font(WorkbenchTypography.secondary)
-                                }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            Button("Review model folders in Settings") { onRouteSelection(.settings) }
-                                .buttonStyle(.borderless)
-                        }.padding(.top, WorkbenchSpacing.xs)
+        VStack(spacing: 0) {
+            searchBar
+            Divider()
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    if let version = appHost.setupScanVersion, isRouteActive {
+                        SetupNextStepView(appHost: appHost, workflow: appHost.modelWorkflow, endpoint: appHost.endpoint,
+                                          verification: appHost.verification, startVersion: version, navigate: onRouteSelection)
                     }
-                    .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.warning)
-                    .padding(.horizontal, WorkbenchSpacing.pageInset)
-                    .padding(.top, sourceSelection == nil ? WorkbenchSpacing.pageInset : 0)
-                    .padding(.bottom, WorkbenchSpacing.xs)
-                    .accessibilityIdentifier("library-root-errors")
-                }
-                if let revealError {
-                    InlineMessage(kind: .warning, text: revealError,
-                        action: (title: "Dismiss", perform: { self.revealError = nil }))
-                        .padding([.horizontal, .top], WorkbenchSpacing.pageInset)
-                        .accessibilityIdentifier("library-reveal-error")
-                }
-                if snapshot != nil, visibleProjection?.key.snapshotVersion != projectionKey.snapshotVersion {
-                    ProgressView("Preparing Library…").frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    content(projection, selectedModel: selectedModel)
-                        .disabled(refreshing)
-                        .overlay(alignment: .topTrailing) {
-                            if refreshing { ProgressView().controlSize(.small).padding(WorkbenchSpacing.sm) }
+                    if let errors = appHost.scanResult?.rootErrors, !errors.isEmpty {
+                        DisclosureGroup(errors.count == 1 ? "1 model folder could not be scanned" : "\(errors.count) model folders could not be scanned") {
+                            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                                ForEach(errors, id: \.path) { error in
+                                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                                        Text(error.path).font(WorkbenchTypography.compactValue)
+                                        Text(error.message).font(WorkbenchTypography.secondary)
+                                    }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                Button("Review model folders in Settings") { onRouteSelection(.settings) }
+                                    .buttonStyle(.borderless)
+                            }.padding(.top, WorkbenchSpacing.xs)
                         }
+                        .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.warning)
+                        .padding(.horizontal, WorkbenchSpacing.pageInset)
+                        .padding(.top, sourceSelection == nil ? WorkbenchSpacing.pageInset : 0)
+                        .padding(.bottom, WorkbenchSpacing.xs)
+                        .accessibilityIdentifier("library-root-errors")
+                    }
+                    if let revealError {
+                        InlineMessage(kind: .warning, text: revealError,
+                            action: (title: "Dismiss", perform: { self.revealError = nil }))
+                            .padding([.horizontal, .top], WorkbenchSpacing.pageInset)
+                            .accessibilityIdentifier("library-reveal-error")
+                    }
+                    if snapshot != nil, visibleProjection?.key.snapshotVersion != projectionKey.snapshotVersion {
+                        ProgressView("Preparing Library…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        content(projection, selectedModel: selectedModel)
+                            .disabled(refreshing)
+                            .overlay(alignment: .topTrailing) {
+                                if refreshing { ProgressView().controlSize(.small).padding(WorkbenchSpacing.sm) }
+                            }
+                    }
                 }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if showInspector && selection != nil && usesInspectorColumn {
-                Divider()
-                inspector(projection, selectedModel: selectedModel)
-                    .disabled(refreshing)
-                    .frame(width: inspectorIdealWidth).frame(maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if showInspector && selection != nil && usesInspectorColumn {
+                    Divider()
+                    inspector(projection, selectedModel: selectedModel)
+                        .disabled(refreshing)
+                        .frame(width: inspectorIdealWidth).frame(maxHeight: .infinity)
+                }
             }
         }
             .sheet(isPresented: Binding(get: { reclaim.libraryTrashPlan != nil && isRouteActive }, set: { if !$0 { reclaim.cancelLibraryTrash() } })) {
@@ -940,19 +961,8 @@ struct LibraryView: View {
                 guard isRouteActive, let snapshot, visibleProjection?.key != projectionKey,
                       let projected = await viewCache.worker.projection(for: projectionKey, snapshot: snapshot),
                       !Task.isCancelled, projectionKey == currentProjectionKey else { return }
-                // Publish the selection and rows together so the inspector never
-                // has to render an intermediate result with the old selection.
-                if visibleProjection?.value.visiblePaths != projected.visiblePaths {
-                    syncSelection(in: projected.visiblePaths)
-                }
-                visibleProjection = (projectionKey, projected)
-#if DEBUG
-                if !projectionKey.search.isEmpty, let first = projected.rows.first {
-                    VisibleTiming.published("search", target: first.id)
-                }
-#endif
+                publish(projected, for: projectionKey)
             }
-            .toolbar { libraryToolbar }
             .onAppear {
                 showInspector = usesInspectorColumn && showDetails
                 if appHost.librarySnapshot == nil, !appHost.isScanning {
@@ -967,7 +977,7 @@ struct LibraryView: View {
             }
             .onChange(of: appHost.selectedModelPath) { _, path in
                 // Follow explicit model changes without dropping the Library query.
-                if let path, projection.visiblePaths.contains(path), selection != path {
+                if let path, projection.contains(path: path), selection != path {
                     selection = path
                 }
             }
@@ -1023,7 +1033,7 @@ struct LibraryView: View {
                     }
                 }
                 Divider()
-                footer(viewCache.summary(for: snapshot))
+                footer(viewCache.summary(for: snapshot, version: appHost.librarySnapshotVersion))
             }
         } else if loadState == .scanning {
             ProgressView("Scanning local library…")
@@ -1059,9 +1069,13 @@ struct LibraryView: View {
 
     /// Filters the table, or takes a pasted Hugging Face link to intake.
     private var searchBar: some View {
-        LibrarySearchLayout {
-            sourcePicker
-            searchControls
+        HStack(spacing: WorkbenchSpacing.md) {
+            LibrarySearchLayout {
+                sourcePicker
+                searchControls
+            }
+            Divider().frame(height: 18)
+            libraryActions.fixedSize()
         }
         .padding(.horizontal, WorkbenchSpacing.pageInset)
         .padding(.vertical, WorkbenchSpacing.sm)
@@ -1088,6 +1102,11 @@ struct LibraryView: View {
                 if !value.isEmpty, value != search { VisibleTiming.begin("search") }
 #endif
                 search = value
+                let key = projectionKey(for: value)
+                if isRouteActive, snapshot != nil, visibleProjection?.key != key,
+                   let cached = viewCache.recent.result(for: key) {
+                    publish(cached, for: key)
+                }
             }))
                 .textFieldStyle(.roundedBorder)
                 .focused($searchFocused)
@@ -1348,72 +1367,63 @@ struct LibraryView: View {
         }
     }
 
-    // MARK: - Toolbar
-
-    @ToolbarContentBuilder
-    private var libraryToolbar: some ToolbarContent {
-        if isRouteActive {
-            if appHost.isScanning {
-                ToolbarItem(id: "library.progress", placement: .automatic) {
-                    ProgressView()
-                        .controlSize(.small)
-                }
-            }
-            ToolbarItem(id: "library.options", placement: .automatic) {
-                Menu {
-                    Toggle("View as table", isOn: $viewAsTable)
-                    Divider()
-                    Picker("Group by", selection: $groupModeRaw) {
-                        ForEach(LibraryGroupMode.allCases) { mode in
-                            Text(mode.title).tag(mode.rawValue)
-                        }
+    // Keep local controls mounted beside the query. Switching between Library
+    // and Serving no longer inserts and removes window toolbar items.
+    private var libraryActions: some View {
+        HStack(spacing: WorkbenchSpacing.md) {
+            if appHost.isScanning { ProgressView().controlSize(.small) }
+            Menu {
+                Toggle("View as table", isOn: $viewAsTable)
+                Divider()
+                Picker("Group by", selection: $groupModeRaw) {
+                    ForEach(LibraryGroupMode.allCases) { mode in
+                        Text(mode.title).tag(mode.rawValue)
                     }
-                    Picker("Readiness", selection: $readinessFilter) {
-                        Text("All readiness").tag(ModelReadiness?.none)
-                        ForEach(ModelReadiness.allCases) { readiness in
-                            Text(readiness.title).tag(Optional(readiness))
-                        }
+                }
+                Picker("Readiness", selection: $readinessFilter) {
+                    Text("All readiness").tag(ModelReadiness?.none)
+                    ForEach(ModelReadiness.allCases) { readiness in
+                        Text(readiness.title).tag(Optional(readiness))
                     }
-                    Picker("Quantization", selection: $quantizationFilter) {
-                        Text("All quantization").tag(String?.none)
-                        ForEach(quantizationOptions, id: \.self) { option in
-                            Text(option).tag(Optional(option))
-                        }
+                }
+                Picker("Quantization", selection: $quantizationFilter) {
+                    Text("All quantization").tag(String?.none)
+                    ForEach(quantizationOptions, id: \.self) { option in
+                        Text(option).tag(Optional(option))
                     }
-                } label: {
-                    Label("View options", systemImage: readinessFilter == nil && quantizationFilter == nil
-                          ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
                 }
-                .accessibilityIdentifier("library-view-options")
-                .help("Group the Library and filter by readiness or quantization")
+            } label: {
+                Label("View options", systemImage: readinessFilter == nil && quantizationFilter == nil
+                      ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
             }
-            ToolbarItem(id: "library.tasks", placement: .primaryAction) {
-                Button { showRecentTasks = true } label: {
-                    Label("Recent tasks", systemImage: "clock.arrow.circlepath")
-                }
-                .accessibilityIdentifier("task-history-open")
-                .help("Review recent classification and music tasks")
+            .menuStyle(.borderlessButton)
+            .accessibilityIdentifier("library-view-options")
+            .help("Group the Library and filter by readiness or quantization")
+            Button { showRecentTasks = true } label: {
+                Label("Recent tasks", systemImage: "clock.arrow.circlepath")
             }
-            ToolbarItem(id: "library.refresh", placement: .primaryAction) {
-                Button {
-                    appHost.requestRescan()
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-                .disabled(appHost.isScanning)
-                .help("Refresh library scan")
+            .accessibilityIdentifier("task-history-open")
+            .help("Review recent classification and music tasks")
+            Button {
+                appHost.requestRescan()
+            } label: {
+                Label("Refresh", systemImage: "arrow.clockwise")
             }
-            ToolbarItem(id: "library.inspector", placement: .primaryAction) {
-                Button {
-                    showInspector.toggle()
-                    if usesInspectorColumn { showDetails = showInspector }
-                } label: {
-                    Label("Inspector", systemImage: "sidebar.trailing")
-                }
-                .keyboardShortcut("i", modifiers: [.command, .option])
-                .help(showInspector ? "Hide the model inspector (⌥⌘I)" : "Show the model inspector (⌥⌘I)")
+            .disabled(appHost.isScanning)
+            .accessibilityIdentifier("library-refresh")
+            .help("Refresh library scan")
+            Button {
+                showInspector.toggle()
+                if usesInspectorColumn { showDetails = showInspector }
+            } label: {
+                Label("Inspector", systemImage: "sidebar.trailing")
             }
+            .keyboardShortcut(isRouteActive ? KeyboardShortcut("i", modifiers: [.command, .option]) : nil)
+            .accessibilityIdentifier("library-inspector")
+            .help(showInspector ? "Hide the model inspector (⌥⌘I)" : "Show the model inspector (⌥⌘I)")
         }
+        .buttonStyle(.borderless)
+        .labelStyle(.iconOnly)
     }
 
     // MARK: - Footer
@@ -1433,6 +1443,21 @@ struct LibraryView: View {
     }
 
     // MARK: - Helpers
+
+    private func publish(_ projected: LibraryBrowseProjection, for projectionKey: LibraryProjectionWorker.ProjectionKey) {
+        viewCache.recent.remember(projected, for: projectionKey)
+        // Publish the selection and rows together so the inspector never
+        // has to render an intermediate result with the old selection.
+        if visibleProjection?.value.visiblePaths != projected.visiblePaths {
+            syncSelection(in: projected.visiblePaths)
+        }
+        visibleProjection = (projectionKey, projected)
+#if DEBUG
+        if !projectionKey.search.isEmpty, let first = projected.rows.first {
+            VisibleTiming.published("search", target: first.id)
+        }
+#endif
+    }
 
     private func syncSelection(in visiblePaths: [String]) {
         // Apply explicit navigation before normal table reconciliation.

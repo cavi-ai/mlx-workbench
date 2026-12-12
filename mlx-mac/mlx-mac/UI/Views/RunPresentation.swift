@@ -415,6 +415,13 @@ enum RunFleet {
 
 /// Run's width thresholds, derived from the width the page is offered, never from its content.
 struct RunLayout: Equatable {
+    static let loadColumnWidth: CGFloat = 320
+    static let inferenceColumnMinimum: CGFloat = 420
+
+    var fitsSetupColumns: Bool {
+        innerWidth >= Self.loadColumnWidth + WorkbenchSpacing.lg + Self.inferenceColumnMinimum
+    }
+
     let innerWidth: CGFloat
     let isCompact: Bool
     let isTwoLine: Bool

@@ -7,7 +7,18 @@ import SwiftUI
 enum VisibleTiming {
     static let enabled = ProcessInfo.processInfo.environment["MLX_WORKBENCH_VISIBLE_TIMING"] == "1"
     private static var generation = 0
-    private static var pending: (kind: String, start: Double, published: Double?, target: String?)?
+    private struct Event {
+        let kind: String
+        let start: Double
+        let startCPU: Double
+        var published: Double?
+        var publishedCPU: Double?
+        var target: String?
+    }
+
+    private static var pending: Event?
+    // Main thread time excludes descheduling, worker work and waits for presentation.
+    private static var cpu: Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1_000_000 }
     private static var now: Double { ProcessInfo.processInfo.systemUptime * 1000 }
 
     private static var started = false
@@ -88,12 +99,13 @@ enum VisibleTiming {
         guard enabled else { return }
         if pending != nil { finish(cancelled: true) }
         generation += 1
-        pending = (kind, now, nil, nil)
+        pending = Event(kind: kind, start: now, startCPU: cpu)
     }
 
     static func published(_ kind: String, target: String) {
         guard pending?.kind == kind, pending?.published == nil else { return }
         pending?.published = now
+        pending?.publishedCPU = cpu
         pending?.target = target
     }
 
@@ -105,7 +117,11 @@ enum VisibleTiming {
     private static func finish(cancelled: Bool) {
         guard let event = pending else { return }
         let end = now
+        let endCPU = cpu
         pending = nil
+        if !cancelled, let publishedCPU = event.publishedCPU {
+            print("WB_CPU \(generation) \(event.kind) \(event.startCPU) \(publishedCPU) \(endCPU)")
+        }
         print("WB_TIMING \(generation) \(event.kind) \(event.start) \(event.published ?? -1) \(end) \(cancelled ? "cancelled" : "drawn")")
         fflush(stdout)
     }

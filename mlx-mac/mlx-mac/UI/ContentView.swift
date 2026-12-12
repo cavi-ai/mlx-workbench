@@ -115,7 +115,10 @@ struct ContentView: View {
         return GeometryReader { pane in
             ZStack(alignment: .topLeading) {
                 ForEach(routes, id: \.self) { route in
-                    DestinationViewport(isActive: active == route, size: pane.size, windowSize: viewport) {
+                    // Serving divides this pane again into an endpoint list and a form.
+                    // The navigation sidebar is already outside the offered width.
+                    DestinationViewport(isActive: active == route, size: pane.size,
+                                        windowSize: route == .run ? pane.size : viewport) {
                         routeDestination(route)
                             .disabled(active != route && route != .terminal)
                             .timingSurface("route", target: active == route ? route.rawValue : nil)
@@ -203,14 +206,21 @@ struct ContentView: View {
         ToolbarItem(id: "workbench.resources", placement: .automatic) {
             ToolbarResourceWrapper(appHost: appHost, onNavigate: navigate)
         }
-        ToolbarItem(id: "workbench.activity", placement: .primaryAction) {
-            ToolbarActivityWrapper(
-                appHost: appHost,
-                selectedRoute: selectedRoute,
-                compact: viewport.width < 920,
-                onNavigate: navigate
-            )
+        // AppKit retains the toolbar item's fitting width. Replace the item only
+        // when its label changes between the icon and the full Activity button.
+        if viewport.width < 920 {
+            ToolbarItem(id: "workbench.activity.compact", placement: .primaryAction) {
+                activityButton(compact: true)
+            }
+        } else {
+            ToolbarItem(id: "workbench.activity", placement: .primaryAction) {
+                activityButton(compact: false)
+            }
         }
+    }
+
+    private func activityButton(compact: Bool) -> some View {
+        ToolbarActivityWrapper(appHost: appHost, selectedRoute: selectedRoute, compact: compact, onNavigate: navigate)
     }
 }
 
