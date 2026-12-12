@@ -22,12 +22,14 @@ struct TextComparisonPanel: View {
 }
 
 struct TextComparisonEditor: View {
+    private struct InputRequest: Equatable { let run: ComparisonRun; let prompt: String }
     let run: ComparisonRun
     let store: ComparisonOutputStore
     let name: (String) -> String
     let onReview: (String, Int?) -> Void
     let reviewError: String?
     let workspaceWidth: CGFloat?
+    @State private var checkedInput: (ComparisonRun, String, ComparisonViewLogic.InputEvidence)?
     @State private var promptID: String
     @State private var leftPath: String?
     @State private var rightPath: String?
@@ -105,18 +107,26 @@ struct TextComparisonEditor: View {
                 Text(entry.text).font(WorkbenchTypography.secondary).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                 if run.effectiveMode.inputKind != nil {
-                    let evidence = ComparisonViewLogic.inputEvidence(for: run, entry: entry, store: store)
+                    let evidence = checkedInput?.0 == run && checkedInput?.1 == entry.id
+                        ? checkedInput?.2 ?? .unavailable("Checking input…") : .unavailable("Checking input…")
                     HStack(spacing: WorkbenchSpacing.sm) {
                         Text(entry.inputDisplayName.map { "\(evidence.label) · \($0)" } ?? evidence.label)
                             .font(WorkbenchTypography.metadata)
+                            .task(id: InputRequest(run: run, prompt: entry.id)) {
+                                let latest = await ComparisonFiles.inspect(run, store: store)
+                                if !Task.isCancelled, let state = latest.inputs[entry.id] { checkedInput = (run, entry.id, state) }
+                            }
                             .foregroundStyle(evidence.url == nil ? WorkbenchColor.warning : WorkbenchColor.muted)
                             .fixedSize(horizontal: false, vertical: true)
                         if evidence.url != nil {
                             Button("Show input in Finder") {
                                 // Recheck availability at the action boundary; never fall
                                 // back to a changed original when a saved copy disappeared.
-                                if let url = ComparisonViewLogic.inputEvidence(for: run, entry: entry, store: store).url {
-                                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                                Task {
+                                    let latest = await ComparisonFiles.inspect(run, store: store)
+                                    if let url = latest.inputs[entry.id]?.url, url == evidence.url {
+                                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                                    } else { checkedInput = nil }
                                 }
                             }
                             .font(WorkbenchTypography.metadata).buttonStyle(.borderless)

@@ -178,6 +178,7 @@ struct VideoComparisonSheet: View {
         let urls: [URL]
     }
     let run: ComparisonRun
+    let files: ComparisonFiles
     let store: ComparisonOutputStore
     let name: (String) -> String
     let onReview: (String, Int?) -> Void
@@ -188,11 +189,12 @@ struct VideoComparisonSheet: View {
     @State private var rightPath: String?
     @StateObject private var transport: VideoComparisonPlayer
 
-    init(run: ComparisonRun, store: ComparisonOutputStore, selection: ImageInspectionSelection,
+    init(run: ComparisonRun, store: ComparisonOutputStore, files: ComparisonFiles, selection: ImageInspectionSelection,
          name: @escaping (String) -> String, onReview: @escaping (String, Int?) -> Void,
          reviewError: String? = nil, transport: VideoComparisonPlayer? = nil) {
+        self.files = files
         self.run = run; self.store = store; self.name = name; self.onReview = onReview; self.reviewError = reviewError
-        let clips = ComparisonViewLogic.videoClips(for: run, store: store, promptID: selection.promptID)
+        let clips = files.clips[selection.promptID] ?? []
         let left = clips.first(where: { $0.modelPath == selection.modelPath })?.modelPath ?? clips.first?.modelPath
         _promptID = State(initialValue: selection.promptID)
         _leftPath = State(initialValue: left)
@@ -201,7 +203,7 @@ struct VideoComparisonSheet: View {
     }
 
     private var clips: [ComparisonViewLogic.OutputClip] {
-        ComparisonViewLogic.videoClips(for: run, store: store, promptID: promptID)
+        files.clips[promptID] ?? []
     }
     private var selected: [ComparisonViewLogic.OutputClip] {
         [leftPath, rightPath].compactMap { path in clips.first { $0.modelPath == path } }
@@ -280,7 +282,7 @@ struct VideoComparisonSheet: View {
                 }.labelsHidden().frame(maxWidth: .infinity)
             }
             if let clip {
-                TaskQualityRating(run: run, modelPath: clip.modelPath, modelName: name(clip.modelPath), store: store, onReview: onReview)
+                TaskQualityRating(run: run, modelPath: clip.modelPath, modelName: name(clip.modelPath), store: store, onReview: onReview, files: files)
                 if let index = transport.urls.firstIndex(of: clip.url), transport.players.indices.contains(index) {
                     SharedVideoPane(player: transport.players[index]).accessibilityLabel("Video \(title) from \(name(clip.modelPath))")
                 } else {

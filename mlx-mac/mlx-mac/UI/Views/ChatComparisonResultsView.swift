@@ -35,6 +35,7 @@ struct ChatComparisonLayout {
 /// A prompt-outcome matrix and one reading inspector share recorded identities.
 struct ChatComparisonResultsView<Actions: View>: View {
     let run: ComparisonRun
+    private let index: ComparisonMediaIndex
     let store: ComparisonOutputStore
     let contentWidth: CGFloat
     let name: (String) -> String
@@ -56,6 +57,7 @@ struct ChatComparisonResultsView<Actions: View>: View {
          reviewError: String?, onPromote: @escaping (VariantResult) -> Void, allowsPromotion: Bool = true,
          onHealth: (() -> Void)? = nil,
          @ViewBuilder laneActions: @escaping (CompareLane) -> Actions) {
+        index = ComparisonMediaIndex(run)
         self.run = run; self.store = store; self.contentWidth = contentWidth; self.name = name
         self.onReview = onReview; self.reviewError = reviewError; self.onPromote = onPromote; self.laneActions = laneActions
         self.allowsPromotion = allowsPromotion; self.onHealth = onHealth
@@ -173,7 +175,7 @@ struct ChatComparisonResultsView<Actions: View>: View {
     }
 
     private func matrixRow(_ lane: CompareLane) -> some View {
-        let result = run.results.first { $0.id == lane.resultKey }
+        let result = index.results[lane.resultKey]
         return HStack(spacing: WorkbenchSpacing.xs) {
             HStack(spacing: WorkbenchSpacing.xs) {
                 LetterChip(letter: lane.letter)
@@ -188,7 +190,8 @@ struct ChatComparisonResultsView<Actions: View>: View {
             }
             .frame(width: layout.modelColumn, height: WorkbenchSize.Compare.boardRowHeight, alignment: .leading)
             ForEach(Array(prompts.enumerated()), id: \.element.id) { index, prompt in
-                let outcome = ChatComparisonPresentation.outcome(result, prompt: prompt, in: run)
+                let matching = self.index.matching(lane: lane.resultKey, prompt: prompt.id)
+                let outcome = ChatComparisonPresentation.outcome(result, prompt: prompt, in: run, matching: matching)
                 Button { inspect(lane, prompt: prompt.id) } label: {
                     Label(outcome.label, systemImage: outcome.symbol)
                         .fixedSize(horizontal: false, vertical: true)
@@ -198,7 +201,7 @@ struct ChatComparisonResultsView<Actions: View>: View {
                 .buttonStyle(.plain).foregroundStyle(outcome.color)
                 .accessibilityLabel("Model \(lane.letter), prompt \(index + 1): \(outcome.label)")
                 .accessibilityIdentifier("comparison-cell-\(lane.index)-\(index)")
-                .help(result?.error ?? result?.samples.first { $0.promptID == prompt.id }?.error ?? prompt.text)
+                .help(result?.error ?? matching.first?.error ?? prompt.text)
             }
             VStack(alignment: .trailing, spacing: WorkbenchSpacing.xxs) {
                 Text(result.flatMap { run.metricValue(of: $0) }.map { String(format: "%.1f tok/s", $0) } ?? "—")
@@ -297,7 +300,7 @@ struct ChatComparisonResultsView<Actions: View>: View {
 
     @ViewBuilder private func output(_ id: String?, prompt: PromptEntry, first: Bool) -> some View {
         if let lane = lanes.first(where: { $0.resultKey == id }) {
-            ChatInspectorOutput(run: run, lane: lane, result: run.results.first { $0.id == id }, prompt: prompt,
+            ChatInspectorOutput(run: run, lane: lane, result: index.results[lane.resultKey], prompt: prompt,
                 name: name, lanes: lanes, onSelect: { selected in
                     if first {
                         if selected.resultKey == secondID { secondID = firstID }
