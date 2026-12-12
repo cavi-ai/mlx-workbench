@@ -129,7 +129,7 @@ struct ServeView: View {
 
     private var effectiveViewportWidth: CGFloat {
         let width = viewport.width > 0 ? viewport.width : (WorkbenchSize.assumedContentWidth + WorkbenchSpacing.pageInset * 2)
-        return width - (width >= WorkbenchSize.Serving.splitMinimum ? WorkbenchSize.Serving.sidebar : 0)
+        return width - (width >= WorkbenchSize.Serving.splitMinimum ? WorkbenchSize.Serving.sidebar + 1 : 0)
     }
 
     private var layout: RunLayout { RunLayout(viewportWidth: effectiveViewportWidth) }
@@ -1814,11 +1814,11 @@ struct ServeView: View {
             designedState(symbol: "square.stack.3d.up.slash", text: "Endpoint cap reached (\(EndpointFleetConfig.maxSlots)). Remove one to add another.")
         } else {
             let unverified = selectedModel.map { !appHost.isModelVerified($0.item.path) } ?? false
-            if effectiveViewportWidth >= 780 {
+            if layout.fitsSetupColumns {
                 HStack(alignment: .top, spacing: WorkbenchSpacing.lg) {
-                    addEndpointLoadColumn.frame(width: 320, alignment: .topLeading)
+                    addEndpointLoadColumn.frame(width: RunLayout.loadColumnWidth, alignment: .topLeading)
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) { inferenceSettings }
-                        .frame(minWidth: 420, maxWidth: 620, alignment: .topLeading)
+                        .frame(minWidth: RunLayout.inferenceColumnMinimum, maxWidth: 620, alignment: .topLeading)
                 }
             } else {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {

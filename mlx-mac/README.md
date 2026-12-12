@@ -486,3 +486,8 @@ Keep the log, build configuration, guest resources and inventory size with the
 summary. Compare like configurations only. The checker drops two warmups per
 condition and requires 30 further draws. Cancellations, missing data and p95
 above 100 ms for search or 150 ms for Serving fail the check.
+
+For builds that emit `WB_CPU` records, the summary also reports
+`main_thread_cpu_ms` over the same draws. This counts CPU time on the main
+thread between input and draw, excluding background work and waits. Use it to
+investigate rendering costs. The budgets always use elapsed time.

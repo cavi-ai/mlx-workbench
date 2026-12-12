@@ -1010,6 +1010,15 @@ extension RunRemodelTests {
         return (host, gate)
     }
 
+    func testSetupColumnsFitOnlyAfterBothInsetsAndTheColumnGap() {
+        let required = WorkbenchSpacing.pageInset * 2 + WorkbenchSize.Run.surfaceChrome
+            + RunLayout.loadColumnWidth + WorkbenchSpacing.lg + RunLayout.inferenceColumnMinimum
+        XCTAssertFalse(RunLayout(viewportWidth: required - 1).fitsSetupColumns)
+        XCTAssertTrue(RunLayout(viewportWidth: required).fitsSetupColumns)
+        XCTAssertFalse(RunLayout(viewportWidth: 1150 - WorkbenchSize.sidebarIdeal
+                                 - WorkbenchSize.Serving.sidebar).fitsSetupColumns)
+    }
+
     func testLayoutThresholdsFollowTheOfferedViewportWidth() {
         let narrow = RunLayout(viewportWidth: 540)
         XCTAssertEqual(narrow.innerWidth, 452)

@@ -34,3 +34,17 @@ class VisibleTimingTests(unittest.TestCase):
         trace[4] = "WB_TIMING 4 search 0 -1 40 cancelled"
         with self.assertRaises(ValueError):
             summarize(trace)
+
+    def test_cpu_matches_draws_and_never_relaxes_wall_time_budget(self):
+        trace = ["WB_MODELS 100"]
+        for line in self.trace(101)[1:-1]:
+            _, seq, kind, *_ = line.split()
+            trace.extend([f"WB_CPU {seq} {kind} 20 21 {90 if int(seq) <= 2 else 26}", line])
+        trace.append("WB_FINISHED")
+        report = summarize(trace)
+        self.assertFalse(report["passed"])
+        self.assertEqual(report["main_thread_cpu_ms"]["search"], dict(n=30, p50=6, p95=6, maximum=6))
+        for invalid in ([], ["WB_CPU 1 route 20 21 26"], ["WB_CPU 1 search 20 21 19"],
+                        ["WB_CPU 2 search 20 21 26"], [trace[1], trace[1]]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                summarize(trace[:1] + invalid + trace[2:])

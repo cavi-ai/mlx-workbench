@@ -7,8 +7,23 @@ from pathlib import Path
 BUDGET_MS = {"search": 100, "route": 150}
 
 
+def _duration(start, publish, end):
+    start, publish, end = map(float, (start, publish, end))
+    if not 0 <= start <= publish <= end or not math.isfinite(end):
+        raise ValueError("Unordered event, publication or draw")
+    return end - start
+
+
+def _stats(values):
+    warm = sorted(values[2:])
+    n = len(warm)
+    return dict(n=n, p50=warm[math.ceil(.50 * n) - 1], p95=warm[math.ceil(.95 * n) - 1], maximum=warm[-1])
+
+
 def summarize(lines):
     samples = {key: [] for key in BUDGET_MS}
+    cpu = {key: [] for key in BUDGET_MS}
+    pending_cpu = None
     cancelled = dict.fromkeys(BUDGET_MS, 0)
     generation = models = 0
     finished = False
@@ -17,32 +32,47 @@ def summarize(lines):
             models = int(line.split()[1])
         if line.strip() == "WB_FINISHED":
             finished = True
+        if line.startswith("WB_CPU "):
+            _, seq, kind, start, publish, end = line.split()
+            if pending_cpu or finished or int(seq) != generation + 1:
+                raise ValueError("Unexpected CPU sample")
+            pending_cpu = (kind, _duration(start, publish, end))
+            continue
         if not line.startswith("WB_TIMING "):
             continue
         _, seq, kind, start, publish, end, state = line.split()
         generation += 1
         if int(seq) != generation or kind not in samples or finished:
             raise ValueError("Invalid generation or condition")
+        if pending_cpu:
+            if state != "drawn" or pending_cpu[0] != kind:
+                raise ValueError("Mismatched CPU sample")
+            cpu[kind].append(pending_cpu[1])
+            pending_cpu = None
         if state == "cancelled":
             cancelled[kind] += 1
             continue
-        start, publish, end = map(float, (start, publish, end))
-        if state != "drawn" or not 0 <= start <= publish <= end or not math.isfinite(end):
-            raise ValueError("Unordered event, publication or draw")
-        samples[kind].append(end - start)
-    if not finished or models < 2:
+        if state != "drawn":
+            raise ValueError("Invalid draw state")
+        samples[kind].append(_duration(start, publish, end))
+    if not finished or models < 2 or pending_cpu:
         raise ValueError("Incomplete run or no populated inventory")
     result = {}
     for key, values in samples.items():
-        warm = sorted(values[2:])
-        if len(warm) < 30:
+        if len(values) < 32:
             raise ValueError(f"Need 30 warm {key} draws after warmup")
         budget = BUDGET_MS[key]
-        p95 = warm[math.ceil(.95 * len(warm)) - 1]
-        result[key] = dict(n=len(warm), p50=warm[math.ceil(.50 * len(warm)) - 1], p95=p95,
-                           maximum=warm[-1], budget=budget, cancelled=cancelled[key],
-                           misses=sum(v > budget for v in warm), passed=p95 <= budget and not cancelled[key])
-    return {"models": models, "milliseconds": result, "passed": all(i["passed"] for i in result.values())}
+        stats = _stats(values)
+        result[key] = dict(stats, budget=budget, cancelled=cancelled[key],
+                           misses=sum(v > budget for v in values[2:]),
+                           passed=stats["p95"] <= budget and not cancelled[key])
+    report = {"models": models, "milliseconds": result, "passed": all(i["passed"] for i in result.values())}
+    # Older Debug builds only recorded wall time. Never compare partial CPU runs.
+    if any(cpu.values()):
+        if any(len(cpu[k]) != len(samples[k]) for k in samples):
+            raise ValueError("Incomplete CPU samples")
+        report["main_thread_cpu_ms"] = {k: _stats(values) for k, values in cpu.items()}
+    return report
 
 
 if __name__ == "__main__":

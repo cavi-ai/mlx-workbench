@@ -27,6 +27,52 @@ final class LibraryViewTests: XCTestCase {
         XCTAssertEqual(refreshed?.visiblePaths, ["/models/assistant-runtime.gguf"])
     }
 
+    func testRecentResultsRequireTheSameScanAndDisplaySettingsAndEvictOldEdits() async {
+        let snapshot = makeMultiVariantSnapshot()
+        let worker = LibraryProjectionWorker()
+        var recent = LibraryRecentProjections()
+        func key(_ search: String, version: UInt64 = 1, filter: String? = nil,
+                 group: LibraryGroupMode = .list, context: Int = 512) -> LibraryProjectionWorker.ProjectionKey {
+            .init(snapshotVersion: version, search: search, readiness: nil, quantization: filter,
+                  sidebarFilter: .all, groupMode: group, sortOrder: [], contextTokens: context)
+        }
+        for text in ["a", "as", "ass", "assi", "assis", "assist", "assista"] {
+            guard let result = await worker.projection(for: key(text), snapshot: snapshot) else {
+                return XCTFail("Missing result for \(text)")
+            }
+            recent.remember(result, for: key(text))
+        }
+        XCTAssertNil(recent.result(for: key("a")))
+        XCTAssertEqual(recent.result(for: key("assist"))?.visiblePaths.count, 2)
+        XCTAssertNil(recent.result(for: key("assist", filter: "Q8_0")))
+        XCTAssertNil(recent.result(for: key("assist", group: .family)))
+        XCTAssertNil(recent.result(for: key("assist", context: 2048)))
+        let next = key("assist", version: 2)
+        XCTAssertNil(recent.result(for: next))
+        if let refreshed = await worker.projection(for: next, snapshot: makeSnapshot()) {
+            recent.remember(refreshed, for: next)
+        }
+        XCTAssertNotNil(recent.result(for: next))
+        XCTAssertNil(recent.result(for: key("assist")))
+    }
+
+    func testIndexedSearchRespectsFieldBoundariesAndHiddenModels() {
+        let snapshot = makeMultiVariantSnapshot()
+        let index = LibraryPresentation.SearchIndex(snapshot)
+        for query in ["  aSsIsTanT  ", "Q8_0", "Bravo\nbravo", "gguf\nassistant", "/vault/"] {
+            let actual = index.groupsMatching(search: query, readiness: nil, quantization: nil)
+                .flatMap(\.variants).map(\.item.path)
+            let expected = snapshot.models.filter { LibraryPresentation.matchesSearch($0, query: query) }
+            XCTAssertEqual(actual.sorted(), expected.map(\.item.path).sorted(), query)
+        }
+        let filtered = LibraryBrowseProjection(snapshot: snapshot, search: "assistant", readiness: .ready,
+            quantization: nil, sidebarFilter: .all, groupMode: .type, sortOrder: [], contextTokens: 512,
+            searchIndex: index)
+        XCTAssertFalse(filtered.contains(path: "/models/assistant-runtime.gguf"))
+        XCTAssertNil(filtered.contextModel(for: "/models/assistant-runtime.gguf"))
+        XCTAssertEqual(filtered.contextModel(for: "/models/assistant-ready.gguf")?.item.name, "Assistant")
+    }
+
     func testSearchAndSelectionInFiveThousandModels() {
         let models = (0..<5_000).map { index in
             let name = "sample-\(index)"
