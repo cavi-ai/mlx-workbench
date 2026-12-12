@@ -154,11 +154,12 @@ struct SetupNextStep: Equatable {
         if partial { return Self(action: .partial) }
         guard !models.isEmpty else { return Self(action: .sources) }
         for slot in slots where slot.enabled {
-            guard let model = models.first(where: { $0.item.path == slot.modelPath }),
-                  let mode = UseMode.modes(for: model).first else { continue }
+            guard let model = models.first(where: { $0.item.path == slot.modelPath }) else { continue }
             let current = servers.filter { $0.port == slot.port && $0.state == "running" }
             guard current.count == 1, let server = current.first,
-                  UseChatClient.matches(server, modelPath: slot.modelPath),
+                  UseChatClient.matches(server, modelPath: slot.modelPath) else { continue }
+            let mode: UseMode = server.runtime == "tasks" ? .tasks : .chat
+            guard UseMode.modes(for: model).contains(mode),
                   mode == .chat ? UseChatClient.supports(server) : (try? ServedTaskOrigin(server: server)) != nil
             else { continue }
             return Self(action: .use, path: slot.modelPath, server: server)
