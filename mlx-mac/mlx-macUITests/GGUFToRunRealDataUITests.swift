@@ -334,12 +334,16 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         let serving = app.buttons["Serving"].firstMatch
         XCTAssertTrue(serving.waitForExistence(timeout: 20))
         serving.click()
-        let row = app.descendants(matching: .any).matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@",
-            "serving-model-server-engine:", ":\(server.pid):\(server.processStart):\(server.port):\(server.repo)"
-        )).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 30), "Serving did not discover the new process generation.")
-        row.click()
+        let port = ":\(server.port)"
+        let addresses = app.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", port, port))
+        guard addresses.firstMatch.waitForExistence(timeout: 30), addresses.count == 1 else {
+            capture("serving-endpoint-selection-failed", note: "Serving did not show one row for the receipt's port.")
+            XCTFail("Expected one visible Serving row for \(port).")
+            return
+        }
+        let back = app.buttons["Back to endpoints"]
+        if back.exists { back.click() }
+        addresses.firstMatch.click()
         let baseURL = "http://127.0.0.1:\(server.port)/v1"
         let address = app.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", baseURL, baseURL)).firstMatch
         XCTAssertTrue(address.waitForExistence(timeout: 20))
@@ -354,8 +358,15 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         XCTAssertTrue(stop.waitForExistence(timeout: 20))
         XCTAssertTrue(waitForButtonEnabled("Stop server…", timeout: 20))
         stop.click()
-        let confirm = app.buttons["serving-action-confirm"].firstMatch
+        let sheet = app.sheets.firstMatch
+        let confirm = sheet.buttons["serving-action-confirm"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 20))
+        for identity in ["PID \(server.pid)", server.repo] {
+            let field = sheet.descendants(matching: .any)
+                .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", identity, identity)).firstMatch
+            XCTAssertTrue(field.exists, "Stop review did not display \(identity).")
+        }
+        capture("09-reviewed-stop", note: "The Stop review identified the receipt-owned model and PID.")
         confirm.click()
         let stopped = XCTNSPredicateExpectation(predicate: NSPredicate { [weak self] _, _ in
             guard let servers = try? self?.authoritativeServerReceipts() else { return false }
