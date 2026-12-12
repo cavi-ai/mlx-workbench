@@ -470,3 +470,68 @@ private extension String {
         return trimmed.isEmpty ? nil : trimmed
     }
 }
+
+/// Built once on the scan worker. Positions preserve the first match without
+/// copying a model into every path and repository lookup.
+struct LibraryModelIndex {
+    let occupancyPaths: [ModelOccupancy.LibraryPath]
+    let sidebarCounts: LibrarySidebarCounts
+    let readyEndpointModels: [LibraryModel]
+    private let models: [LibraryModel]
+    private let byPath: [String: Int]
+    private let byRepository: [String: Int]
+    private let readyResolvedPaths: Set<String>
+
+    init(models: [LibraryModel]) {
+        self.models = models
+        sidebarCounts = LibrarySidebarCounts(models: models)
+        var paths: [ModelOccupancy.LibraryPath] = []
+        var files: [String: Int] = [:]
+        var repositories: [String: Int] = [:]
+        var ready: [LibraryModel] = []
+        var resolved = Set<String>()
+        paths.reserveCapacity(models.count)
+        files.reserveCapacity(models.count)
+        for (i, model) in models.enumerated() {
+            let path = model.item.path
+            let identity = HFRepoID.Identity(path)
+            paths.append(.init(path: path, key: identity))
+            if files[path] == nil { files[path] = i }
+            if identity.repoKey != (identity.resolvedPath ?? path),
+               repositories[identity.repoKey] == nil {
+                repositories[identity.repoKey] = i
+            }
+            for output in model.outputPaths {
+                if files[output] == nil { files[output] = i }
+                if let repo = HFRepoID.forPath(output), repositories[repo] == nil { repositories[repo] = i }
+            }
+            if model.readiness == .ready {
+                resolved.insert(identity.resolvedPath ?? Quarantine.resolve(path))
+                if ModelTaskPresentation.supportsEndpoint(model) { ready.append(model) }
+            }
+        }
+        occupancyPaths = paths
+        byPath = files
+        byRepository = repositories
+        readyEndpointModels = ready
+        readyResolvedPaths = resolved
+    }
+
+    /// Explicit selection must not substitute a different revision of a repository.
+    func model(at path: String) -> LibraryModel? {
+        byPath[path].map { models[$0] }
+    }
+
+    func model(for identity: String) -> LibraryModel? {
+        guard !identity.isEmpty else { return nil }
+        if let direct = model(at: identity) { return direct }
+        if let position = byRepository[identity] { return models[position] }
+        if let repo = HFRepoID.forPath(identity), let position = byRepository[repo] { return models[position] }
+        return RunModels.model(for: identity, in: models)
+    }
+
+    func containsReadyResolvedPath(_ path: String?) -> Bool {
+        guard let path else { return false }
+        return readyResolvedPaths.contains(Quarantine.resolve(path))
+    }
+}

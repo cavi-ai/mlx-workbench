@@ -30,7 +30,7 @@ class AppHost {
         get { publishedLibrary }
         set {
             HFRepoID.forgetResolvedPaths()
-            publishLibrary(newValue, paths: Self.indexLibraryPaths(newValue))
+            publishLibrary(newValue, index: LibraryModelIndex(models: newValue?.models ?? []))
         }
     }
     private var publishedLibrary: LibrarySnapshot?
@@ -43,16 +43,10 @@ class AppHost {
     }
 
     private(set) var librarySnapshotVersion: UInt64 = 0
-    private var occupancyLibrary: [ModelOccupancy.LibraryPath] = []
+    private(set) var libraryIndex = LibraryModelIndex(models: [])
 
-    private nonisolated static func indexLibraryPaths(_ snapshot: LibrarySnapshot?) -> [ModelOccupancy.LibraryPath] {
-        (snapshot?.models ?? []).map {
-            ModelOccupancy.LibraryPath(path: $0.item.path, key: HFRepoID.Identity($0.item.path))
-        }
-    }
-
-    private func publishLibrary(_ snapshot: LibrarySnapshot?, paths: [ModelOccupancy.LibraryPath]) {
-        occupancyLibrary = paths
+    private func publishLibrary(_ snapshot: LibrarySnapshot?, index: LibraryModelIndex) {
+        libraryIndex = index
         librarySnapshotVersion &+= 1
         publishedLibrary = snapshot
     }
@@ -922,7 +916,7 @@ class AppHost {
             let scan = try await scanOperation(roots, mlxRoots, scanConfig.signatures, limit, compareAssets, exclusions)
             try Task.checkCancellation()
             let builder = libraryBuildOperation, hardware = hardwareProfile, capturedAt = now()
-            let (snapshot, identityPaths) = try await WorkbenchIO.perform { Result {
+            let (snapshot, index) = try await WorkbenchIO.perform { Result {
                 let reported = Set((scan.assetScan?.excludedRoots ?? []).map(Quarantine.resolve))
                 guard exclusions.allSatisfy({ reported.contains(Quarantine.resolve($0)) }) else {
                     throw BridgeError.remote(code: "engine_update_required", message: "This engine did not confirm the quarantine exclusion.",
@@ -930,7 +924,7 @@ class AppHost {
                 }
                 HFRepoID.forgetResolvedPaths()
                 let snapshot = builder(scan, hardware, capturedAt)
-                return (snapshot, Self.indexLibraryPaths(snapshot))
+                return (snapshot, LibraryModelIndex(models: snapshot.models))
             } }.get()
             try Task.checkCancellation()
             guard config == scanConfig else {
@@ -946,7 +940,7 @@ class AppHost {
             scanResult = scan
             scanError = nil
             scannedRoots = ScanRoots(gguf: roots, mlx: mlxRoots)
-            publishLibrary(snapshot, paths: identityPaths)
+            publishLibrary(snapshot, index: index)
             lastError = nil
             return snapshot
         } catch {
@@ -1633,7 +1627,7 @@ class AppHost {
             return cached.value
         }
 
-        var occupancy = ModelOccupancy(library: occupancyLibrary)
+        var occupancy = ModelOccupancy(library: libraryIndex.occupancyPaths)
         occupancy.add(runningServers, for: .runningServer)
         occupancy.add(endpointSlots, for: .endpoint)
         occupancy.add(preferredModels.values, for: .preference)

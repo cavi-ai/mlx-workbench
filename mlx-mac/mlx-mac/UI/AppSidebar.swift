@@ -55,9 +55,14 @@ enum ModelCategory: String, CaseIterable, Identifiable {
         }
     }
 
+    private static let categoriesByType = Dictionary(
+        allCases.flatMap { category in category.types.map { ($0, category) } },
+        uniquingKeysWith: { first, _ in first }
+    )
+
     /// The category listing a type; a type no category lists belongs to Other.
     static func of(_ type: ModelTaskType) -> ModelCategory {
-        allCases.first { $0.types.contains(type) } ?? .other
+        categoriesByType[type] ?? .other
     }
 }
 
@@ -112,8 +117,7 @@ struct AppSidebar: View {
     @Binding var selectedRoute: AppRoute
 
     var badges: [AppRoute: String] = [:]
-    /// Local models, used for the per-filter counts.
-    var models: [LibraryModel] = []
+    let counts: LibrarySidebarCounts
     @AppStorage(LibrarySidebarFilter.storageKey) private var filterRaw = ""
     @AppStorage("sidebar.workspacesExpanded") private var workspacesExpanded = true
     @AppStorage("sidebar.systemExpanded") private var systemExpanded = true
@@ -145,7 +149,6 @@ struct AppSidebar: View {
     }
 
     var body: some View {
-        let counts = LibrarySidebarCounts(models: models)
         List(selection: selection) {
             Section(AppRoute.Group.workspaces.rawValue) {
                 filterRow(.all, title: AppRoute.library.label, symbol: AppRoute.library.symbolName, total: counts.all)
@@ -242,7 +245,7 @@ struct AppSidebar: View {
     }
 }
 
-private struct LibrarySidebarCounts {
+struct LibrarySidebarCounts: Equatable {
     var all = 0
     var needsConversion = 0
     var categories: [ModelCategory: Int] = [:]

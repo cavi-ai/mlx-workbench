@@ -54,7 +54,6 @@ struct ServeView: View {
     @State private var requireAPIKey = false
     @State private var splashPresets: [SplashPreset] = []
     @State private var loadedSplashPresets = false
-    @State private var modelIndexCache = ServeModelIndexCache()
     @State private var agentMemoryBudget: AgentMemoryBudget?
     @State private var selectedSplashPresetName = ""
     @State private var showingSplashEditor = false
@@ -116,7 +115,7 @@ struct ServeView: View {
 
     private var selectedModel: LibraryModel? {
         guard let path = RunPresentation.shownModelPath(workflow: modelWorkflow.workflow, selectedModelPath: appHost.selectedModelPath) else { return nil }
-        return models.first(where: { $0.item.path == path || $0.outputPaths.contains(path) })
+        return appHost.libraryIndex.model(at: path)
     }
 
     private var presentation: RunPresentation {
@@ -141,10 +140,9 @@ struct ServeView: View {
     private var runningServers: [ServerInfo] { appHost.servingInventory.structural.snapshot.liveServers }
 
     var body: some View {
-        let presentation = presentation
         let structural = appHost.servingInventory.structural
         let allModels = models
-        let modelIndex = modelIndexCache.index(for: allModels)
+        let modelIndex = appHost.libraryIndex
         let allRows = ServingRows.build(slots: endpoint.fleet.slots, snapshot: structural.snapshot)
         let rows = ServingWorkspacePresentation.rows(allRows, includeAvailable: includesAvailable)
         let isWideSplit = viewport.width >= WorkbenchSize.Serving.splitMinimum
@@ -352,7 +350,7 @@ struct ServeView: View {
         rows: [ServingRow],
         selectedRow: ServingRow?,
         structural: ServingInventoryCoordinator.StructuralState,
-        modelIndex: ServeModelIndex
+        modelIndex: LibraryModelIndex
     ) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
@@ -382,7 +380,7 @@ struct ServeView: View {
         rows: [ServingRow],
         selectedRow: ServingRow?,
         structural: ServingInventoryCoordinator.StructuralState,
-        modelIndex: ServeModelIndex
+        modelIndex: LibraryModelIndex
     ) -> some View {
         ScrollViewReader { proxy in
             workspaceContent(rows: rows, selectedRow: selectedRow, structural: structural, modelIndex: modelIndex)
@@ -398,7 +396,7 @@ struct ServeView: View {
         rows: [ServingRow],
         selectedRow: ServingRow?,
         structural: ServingInventoryCoordinator.StructuralState,
-        modelIndex: ServeModelIndex
+        modelIndex: LibraryModelIndex
     ) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
@@ -471,7 +469,7 @@ struct ServeView: View {
     }
 
     /// The selected row's runtime: the running server's, else the endpoint's model and profile.
-    private func workspaceContext(_ row: ServingRow, modelIndex: ServeModelIndex) -> ServingInferenceContext {
+    private func workspaceContext(_ row: ServingRow, modelIndex: LibraryModelIndex) -> ServingInferenceContext {
         let server = ServingWorkspacePresentation.server(row)
         if case .endpoint(let slot, _, _) = row {
             return ServingInferenceContext.resolve(model: modelIndex.model(for: slot.modelPath),
@@ -605,7 +603,7 @@ struct ServeView: View {
         _ row: ServingRow,
         rows: [ServingRow],
         structural: ServingInventoryCoordinator.StructuralState,
-        modelIndex: ServeModelIndex
+        modelIndex: LibraryModelIndex
     ) -> some View {
         var slot: EndpointSlot?
         if case .endpoint(let value, _, _) = row { slot = value }
@@ -617,7 +615,7 @@ struct ServeView: View {
             sections: sections,
             endpoint: endpoint, slot: slot, context: context,
             onManageProfile: { profile in
-                guard let slot, let model = models.first(where: { $0.item.path == slot.modelPath || $0.outputPaths.contains(slot.modelPath) }),
+                guard let slot, let model = appHost.libraryIndex.model(at: slot.modelPath),
                       model.readiness == .ready else { return }
                 appHost.selectedModelPath = model.item.path
                 modelWorkflow.prepareServe(model: model)
@@ -642,7 +640,7 @@ struct ServeView: View {
         _ row: ServingRow,
         rows: [ServingRow],
         structural: ServingInventoryCoordinator.StructuralState,
-        modelIndex: ServeModelIndex
+        modelIndex: LibraryModelIndex
     ) -> some View {
         let server = ServingWorkspacePresentation.server(row)
         let name = ServingWorkspacePresentation.name(row, models: models)
@@ -825,7 +823,7 @@ struct ServeView: View {
     }
 
     @ViewBuilder
-    private func tasksSection(_ row: ServingRow, modelIndex: ServeModelIndex) -> some View {
+    private func tasksSection(_ row: ServingRow, modelIndex: LibraryModelIndex) -> some View {
         if let server = ServingWorkspacePresentation.server(row), server.runtime == "tasks",
            let model = modelIndex.model(for: server.modelIdentity), let origin = try? ServedTaskOrigin(server: server) {
             TaskDestinationPanel(appHost: appHost, model: model, initialOrigin: origin)
@@ -839,7 +837,7 @@ struct ServeView: View {
     private func loadSection(
         _ row: ServingRow,
         structural: ServingInventoryCoordinator.StructuralState,
-        modelIndex: ServeModelIndex
+        modelIndex: LibraryModelIndex
     ) -> some View {
         let server = ServingWorkspacePresentation.server(row)
         let context = workspaceContext(row, modelIndex: modelIndex)
@@ -1470,7 +1468,7 @@ struct ServeView: View {
         agentMemoryBudget = budget
     }
 
-    private func fleetBudgetSummary(modelIndex: ServeModelIndex) -> FleetFitAdvisor.BudgetSummary? {
+    private func fleetBudgetSummary(modelIndex: LibraryModelIndex) -> FleetFitAdvisor.BudgetSummary? {
         let enabledSlots = endpoint.fleet.slots.filter { $0.enabled && !$0.modelPath.isEmpty }
         guard !enabledSlots.isEmpty, let memory = appHost.resources.memory else { return nil }
         let estimates = enabledSlots.map { slot -> FleetFitAdvisor.Estimate in
@@ -1507,7 +1505,7 @@ struct ServeView: View {
     }
 
     @ViewBuilder
-    private func fleetCoResidencyBudgetBar(modelIndex: ServeModelIndex) -> some View {
+    private func fleetCoResidencyBudgetBar(modelIndex: LibraryModelIndex) -> some View {
         if let summary = fleetBudgetSummary(modelIndex: modelIndex) {
             let tint: Color = {
                 switch summary.verdict {
@@ -1578,7 +1576,7 @@ struct ServeView: View {
     }
 
     @ViewBuilder
-    private func taskButton(_ server: ServerInfo, modelIndex: ServeModelIndex) -> some View {
+    private func taskButton(_ server: ServerInfo, modelIndex: LibraryModelIndex) -> some View {
         if (try? ServedTaskOrigin(server: server)) != nil,
            modelIndex.containsReadyResolvedPath(server.path) {
             Button("Run a task…") { inspectorScroll = .tasks }
@@ -1609,7 +1607,7 @@ struct ServeView: View {
     }
 
     @ViewBuilder
-    private func promptButtons(_ server: ServerInfo, name: String, modelIndex: ServeModelIndex) -> some View {
+    private func promptButtons(_ server: ServerInfo, name: String, modelIndex: LibraryModelIndex) -> some View {
         useButton(server)
         taskButton(server, modelIndex: modelIndex)
         if EndpointTestCoordinator.supports(server) {
@@ -1708,7 +1706,7 @@ struct ServeView: View {
                 Button("Unload model…") { Task { await appHost.servingInventory.prepare(.unload, service: service) } }
                     .disabled(structural.isChanging || !appHost.servingInventory.mayChange(service))
             }
-            if models.contains(where: { $0.item.path == slot.modelPath || $0.outputPaths.contains(slot.modelPath) }) {
+            if appHost.libraryIndex.model(at: slot.modelPath) != nil {
                 Button("Show in Library") { revealModel(slot.modelPath) }
             }
             Divider()
@@ -2322,7 +2320,7 @@ struct EndpointChanges {
     }
 
     func review(slot: EndpointSlot, remove: Bool) -> EndpointChangeReview {
-        EndpointChangeReview(model: models.first { $0.item.path == slot.modelPath || $0.outputPaths.contains(slot.modelPath) },
+        EndpointChangeReview(model: appHost.libraryIndex.model(at: slot.modelPath),
             slot: slot, port: slot.port, role: slot.role, loadOnRequest: slot.usesJIT, keepLoaded: false, requireKey: false,
             memoryWarning: remove ? nil : memoryWarning(for: slot.modelPath),
             unverified: !remove && !appHost.isModelVerified(slot.modelPath), remove: remove)
@@ -2871,71 +2869,5 @@ private struct ServeQuickConnectDisclosure: View {
             }
         }
         .accessibilityIdentifier("serving-connection-examples")
-    }
-}
-
-struct ServeModelIndex {
-    private let models: [LibraryModel]
-    private let exactLookup: [String: LibraryModel]
-    private let readyResolvedPaths: Set<String>
-    let readyEndpointModels: [LibraryModel]
-
-    init(models: [LibraryModel] = []) {
-        self.models = models
-        var lookup: [String: LibraryModel] = [:]
-        var resolvedReady = Set<String>()
-        var endpointReady: [LibraryModel] = []
-        for model in models {
-            lookup[model.item.path] = lookup[model.item.path] ?? model
-            if let repo = HFRepoID.forPath(model.item.path) {
-                lookup[repo] = lookup[repo] ?? model
-            }
-            for output in model.outputPaths {
-                lookup[output] = lookup[output] ?? model
-                if let repo = HFRepoID.forPath(output) {
-                    lookup[repo] = lookup[repo] ?? model
-                }
-            }
-            if model.readiness == .ready {
-                resolvedReady.insert(Quarantine.resolve(model.item.path))
-                if ModelTaskPresentation.supportsEndpoint(model) {
-                    endpointReady.append(model)
-                }
-            }
-        }
-        self.exactLookup = lookup
-        self.readyResolvedPaths = resolvedReady
-        self.readyEndpointModels = endpointReady
-    }
-
-    func matches(models other: [LibraryModel]) -> Bool {
-        models == other
-    }
-
-    func model(for identity: String) -> LibraryModel? {
-        guard !identity.isEmpty else { return nil }
-        if let direct = exactLookup[identity] { return direct }
-        if let repo = HFRepoID.forPath(identity), let matched = exactLookup[repo] { return matched }
-        return RunModels.model(for: identity, in: models)
-    }
-
-    func containsReadyResolvedPath(_ path: String?) -> Bool {
-        guard let path else { return false }
-        return readyResolvedPaths.contains(Quarantine.resolve(path))
-    }
-}
-
-final class ServeModelIndexCache {
-    private var cached = ServeModelIndex()
-    private var initialized = false
-
-    func index(for models: [LibraryModel]) -> ServeModelIndex {
-        if initialized && cached.matches(models: models) {
-            return cached
-        }
-        let rebuilt = ServeModelIndex(models: models)
-        cached = rebuilt
-        initialized = true
-        return rebuilt
     }
 }
