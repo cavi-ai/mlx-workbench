@@ -10,6 +10,29 @@ Choose **Check JSON** on a recorded reply. Name up to 32 distinct top-level fiel
 
 The check is optional and local. It does not change generation settings, send another prompt or persist the checks.
 
+## Ask about a text file
+
+Open a chat with a selected server. Choose **Text file** and select one regular
+UTF-8 text or Markdown file up to 256 KiB. Choose the first and last lines.
+Review the destination and the exact text, including its filename and line
+numbers. A selection can contain up to 8 KiB. **Attach excerpt** saves a copy
+of the selection and its original location with the local draft. You can
+expand it to see the byte range and file digest, reveal the original in
+Finder, replace it or detach it before sending. No folders are indexed.
+
+**Send** includes the reviewed text with this question. The combined message
+must fit within 32 KiB. Later questions omit the attachment. The earlier
+question and answer still appear in conversation context and can include
+quoted material. Workbench checks the whole file and destination again before
+sending or retrying. If either changed, select the text again for a new
+message. If the file is missing, the saved excerpt remains readable offline.
+A matching source confirms the selected bytes. Check the answer against the
+passage yourself.
+
+Markdown and JSON conversation exports include the selected text and
+filename, including an unsent attachment. Both omit the original source
+directory. Review the contents before sharing.
+
 ## Conversations
 
 Choose a running connection in **Server**, enter a message and choose **Send**
@@ -82,6 +105,28 @@ Conversations support 100 turns and 8 MB of recorded text, with prompts of up to
 32 KB. When a limit is reached, export the work and start a new conversation.
 Partial or interrupted replies are not silently added to the next request's
 conversation context. Replies do not establish verification or comparison results.
+
+## Reuse a task recipe
+
+Open a successful classification or music result. Use **Check a decision and
+copy recipe** to compare a named choice with an expected label. For a music
+result, play the WAV and use **Listening review and recipe** to rate how well
+it matches its description from 1 to 5. Choose **Save review**. A saved score
+describes that recording alone. On reopening, expand the review to check the
+task, input and output again. **Recheck saved review** repeats those checks.
+
+Expand **Recipe inputs** and inspect the JSON. **Copy recipe JSON** includes
+the task inputs, such as text, instructions, caption or lyrics, and any
+expected label. It omits the model path, task ID, output and listening score.
+Only copy content you can share with the destination. The Workbench recipe
+supports up to 64 KiB of JSON and requires a complete music request or a
+classification request with a named choice.
+
+In a matching task form, choose **Review copied recipe…**, check the inputs
+and model, and choose **Replace draft**. Starting the task remains a separate
+action. During this session a new result with identical classification inputs
+can use the imported expectation. Saved reviews take precedence. Other task
+types and incomplete evidence cannot produce a recipe verdict.
 
 ## Model tasks
 
