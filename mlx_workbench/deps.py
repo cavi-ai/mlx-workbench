@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import shutil
+import sysconfig
 
 
 CONVERT_MODULES = ("torch", "transformers", "gguf", "accelerate")
@@ -17,7 +18,7 @@ def _module_present(name):
 
 
 def _executable_present(name):
-    return shutil.which(name) is not None
+    return shutil.which(name, path=sysconfig.get_path("scripts")) is not None or shutil.which(name) is not None
 
 
 def missing_modules(names=CONVERT_MODULES):
