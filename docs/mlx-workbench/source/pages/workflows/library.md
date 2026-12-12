@@ -20,6 +20,8 @@ navigate or stage a preview; they never start conversion, installation or servin
 
 The search field searches name, path, key and evidence, plus each model's type, sidebar category and use cases: "Image and video", "speech", "tts", "stt", "vlm", "embedding" or "3D" finds those models. Paste a Hugging Face link there and press Return, or choose **Add**, to open intake for that model; **Add** with no link opens intake empty. Opening intake does not download a model.
 
+Switch directly between **Library** (⌘1) and **Serving** (⌘2) to keep the current source, search and filters in place. Opening a different workspace releases the two pages. A new search shows the matching rows and their selected model together.
+
 The **Source** menu offers **All local models** and each saved model host, including Ollama, LM Studio and ComfyUI. Host choices use their saved identity and show their provider; connections with matching names and providers include their address to distinguish them. Adding, editing or removing a saved connection updates the menu. **Hosted models** opens host selection and connection setup. The separate **Local files** group contains **LM Studio files**.
 
 Switching sources preserves the main table's filters and selected model without refreshing a host, changing configuration or starting conversion or serving. Selecting a host shows that exact connection. If it is removed, Library returns to hosted selection rather than displaying another host.
