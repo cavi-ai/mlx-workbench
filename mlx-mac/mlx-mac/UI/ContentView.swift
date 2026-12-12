@@ -30,7 +30,7 @@ struct ContentView: View {
         NavigationSplitView {
             SidebarContainerView(appHost: appHost, selectedRoute: selectedRouteBinding)
         } detail: {
-            activeDestination
+            detailPane
                 .modifier(InventoryReviewSheetModifier(servingInventory: appHost.servingInventory, hosts: appHost.modelHosts))
                 .workbenchScrollEdge()
                 .navigationTitle(selectedRoute.label)
@@ -59,18 +59,16 @@ struct ContentView: View {
         .onChange(of: appHost.setupScanVersion) { _, version in
             if version != nil { selectedRouteID = AppRoute.library.rawValue }
         }
-        .onChange(of: selectedRouteID) { _, _ in
+        .onChange(of: selectedRoute, initial: true) { _, route in
 #if DEBUG
             VisibleTiming.published("route", target: selectedRoute.rawValue)
 #endif
-            visitedRoutes.insert(selectedRoute)
+            let mounted = Set(Self.mountedRoutes(for: visitedRoutes, selecting: route))
+            if visitedRoutes != mounted { visitedRoutes = mounted }
         }
-        .onAppear {
 #if DEBUG
-            VisibleTiming.startIfRequested(appHost)
+        .onAppear { VisibleTiming.startIfRequested(appHost) }
 #endif
-            visitedRoutes.insert(selectedRoute)
-        }
         .modifier(WorkflowOutcomeAcknowledger(modelWorkflow: appHost.modelWorkflow, selectedRoute: selectedRoute))
         .modifier(SetupSheetModifier(appHost: appHost, setup: appHost.setup))
     }
@@ -97,32 +95,35 @@ struct ContentView: View {
     static let shortcutRoutes: [AppRoute] =
         Array(AppRoute.grouped.flatMap(\.routes).filter { $0 != .settings }.prefix(9)) + [.settings]
 
-    /// Keeps a destination mounted after its first visit, preserving local
-    /// view state without eagerly constructing every feature view.
-    static func mountedRoutes(for visitedRoutes: Set<AppRoute>) -> [AppRoute] {
-        let destinations = Set(visitedRoutes.map(\.navigationDestination))
-        return AppRoute.allCases.filter { destinations.contains($0) }
+    /// Keep a live Terminal session, and reuse Library and Serving only during
+    /// a direct round trip. Visiting any other workspace releases the pair.
+    static func mountedRoutes(for visited: Set<AppRoute>, selecting selection: AppRoute) -> [AppRoute] {
+        let active = selection.navigationDestination
+        var routes: Set<AppRoute> = [active]
+        if visited.contains(.terminal) { routes.insert(.terminal) }
+        if active == .library || active == .run {
+            routes.formUnion(visited.map(\.navigationDestination).filter { $0 == .library || $0 == .run })
+        }
+        return AppRoute.allCases.filter { routes.contains($0) }
     }
 
-    @ViewBuilder
-    private var activeDestination: some View {
-        ZStack(alignment: .topLeading) {
-            if visitedRoutes.contains(.terminal) {
-                DestinationViewport(isActive: selectedRoute == .terminal, windowSize: viewport) {
-                    TerminalWorkspaceView(appHost: appHost, onRouteSelection: navigate)
+    private var detailPane: some View {
+        let active = selectedRoute
+        let routes = Self.mountedRoutes(for: visitedRoutes, selecting: active)
+        // The split view already knows the available space. A hidden page’s
+        // ideal size must not push the visible inspector outside the window.
+        return GeometryReader { pane in
+            ZStack(alignment: .topLeading) {
+                ForEach(routes, id: \.self) { route in
+                    DestinationViewport(isActive: active == route, size: pane.size, windowSize: viewport) {
+                        routeDestination(route)
+                            .disabled(active != route && route != .terminal)
+                            .timingSurface("route", target: active == route ? route.rawValue : nil)
+                    }
                 }
             }
-            if selectedRoute != .terminal {
-                routeDestination(selectedRoute)
-                    .timingSurface("route", target: selectedRoute.rawValue)
-                    .id(selectedRoute)
-                    .environment(\.isRouteActive, true)
-                    .environment(\.workbenchViewport, viewport)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .zIndex(1)
-            }
+            .frame(width: pane.size.width, height: pane.size.height, alignment: .topLeading)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     @ViewBuilder
@@ -411,7 +412,7 @@ private struct ToolbarActivityWrapper: View {
 /// selected page receives changing window dimensions during a resize.
 struct DestinationViewport<Content: View>: View {
     let isActive: Bool
-    var size: CGSize? = nil
+    let size: CGSize
     let windowSize: CGSize
     @ViewBuilder let content: () -> Content
 
@@ -419,27 +420,21 @@ struct DestinationViewport<Content: View>: View {
     @State private var lastWindowSize: CGSize?
 
     var body: some View {
-        let baseView = content()
+        let proposed = isActive ? size : lastSize ?? size
+        content()
             .environment(\.isRouteActive, isActive)
             .environment(\.workbenchViewport, isActive ? windowSize : lastWindowSize ?? windowSize)
-        Group {
-            if let size {
-                let proposedSize = isActive ? size : lastSize ?? size
-                baseView.frame(width: proposedSize.width, height: proposedSize.height, alignment: .topLeading)
-            } else {
-                baseView.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .frame(width: proposed.width, height: proposed.height, alignment: .topLeading)
+            .opacity(isActive ? 1 : 0)
+            .allowsHitTesting(isActive)
+            .accessibilityHidden(!isActive)
+            .zIndex(isActive ? 1 : 0)
+            .onChange(of: isActive, initial: true) { _, active in
+                if !active {
+                    lastSize = size
+                    lastWindowSize = windowSize
+                }
             }
-        }
-        .opacity(isActive ? 1 : 0)
-        .allowsHitTesting(isActive)
-        .accessibilityHidden(!isActive)
-        .zIndex(isActive ? 1 : 0)
-        .onChange(of: isActive, initial: true) { _, active in
-            if !active {
-                lastSize = size
-                lastWindowSize = windowSize
-            }
-        }
     }
 }
 

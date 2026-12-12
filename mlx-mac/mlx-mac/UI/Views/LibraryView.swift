@@ -480,6 +480,7 @@ struct LibraryWorkspace: View {
         }
         .onChange(of: source) { _, selected in visitedSources.insert(selected.workspace) }
         .onChange(of: lmStudioRequested) { _, requested in
+            guard isRouteActive else { return }
             if requested { source = .lmStudio; visitedSources.insert(.lmStudio) }
             else if source == .lmStudio { source = .allModels; visitedSources.insert(.allModels) }
         }
@@ -597,7 +598,9 @@ private struct LibrarySourcePicker: View {
     }
 }
 
-private final class LibraryViewCache {
+/// Each Library owns its index. A cancelled query waiting on the worker
+/// can leave without filtering, and another window never waits behind it.
+actor LibraryProjectionWorker {
     struct ProjectionKey: Equatable {
         let snapshotVersion: UInt64
         let search: String
@@ -607,9 +610,23 @@ private final class LibraryViewCache {
         let groupMode: LibraryGroupMode
         let sortOrder: [KeyPathComparator<LibraryRow>]
         let contextTokens: Int
-
     }
 
+    private var searchIndex: (version: UInt64, index: LibraryPresentation.SearchIndex)?
+
+    func projection(for key: ProjectionKey, snapshot: LibrarySnapshot) -> LibraryBrowseProjection? {
+        guard !Task.isCancelled else { return nil }
+        if searchIndex?.version != key.snapshotVersion {
+            searchIndex = (key.snapshotVersion, LibraryPresentation.SearchIndex(snapshot))
+        }
+        guard !Task.isCancelled else { return nil }
+        return LibraryBrowseProjection(snapshot: snapshot, search: key.search, readiness: key.readiness,
+            quantization: key.quantization, sidebarFilter: key.sidebarFilter, groupMode: key.groupMode,
+            sortOrder: key.sortOrder, contextTokens: key.contextTokens, searchIndex: searchIndex?.index)
+    }
+}
+
+private final class LibraryViewCache {
     struct SnapshotKey: Equatable {
         let generatedAt: Date?
         let modelCount: Int
@@ -626,16 +643,7 @@ private final class LibraryViewCache {
 
     private var cachedSummary: (key: SnapshotKey, summary: LibrarySummary)?
     private var cachedQuantizations: (key: SnapshotKey, options: [String])?
-    private var searchIndex: (version: UInt64, index: LibraryPresentation.SearchIndex?)?
-
-    func projection(for key: ProjectionKey, snapshot: LibrarySnapshot?) -> LibraryBrowseProjection {
-        if searchIndex?.version != key.snapshotVersion {
-            searchIndex = (key.snapshotVersion, snapshot.map(LibraryPresentation.SearchIndex.init))
-        }
-        return LibraryBrowseProjection(snapshot: snapshot, search: key.search, readiness: key.readiness,
-            quantization: key.quantization, sidebarFilter: key.sidebarFilter, groupMode: key.groupMode,
-            sortOrder: key.sortOrder, contextTokens: key.contextTokens, searchIndex: searchIndex?.index)
-    }
+    let worker = LibraryProjectionWorker()
 
     func summary(for snapshot: LibrarySnapshot) -> LibrarySummary {
         let key = SnapshotKey(snapshot)
@@ -656,6 +664,30 @@ private final class LibraryViewCache {
         let built = LibraryPresentation.quantizationOptions(in: snapshot)
         cachedQuantizations = (key: key, options: built)
         return built
+    }
+}
+
+/// One editor keeps focus as its placeholder changes to the typed query.
+/// Only the picker and the available width determine when the row wraps.
+private struct LibrarySearchLayout: Layout {
+    private func layout(width: CGFloat?, subviews: Subviews) -> AnyLayout {
+        if subviews.count == 2, let width,
+           width < subviews[0].sizeThatFits(.unspecified).width + WorkbenchSpacing.sm + 250 {
+            return AnyLayout(VStackLayout(alignment: .leading, spacing: WorkbenchSpacing.xs))
+        }
+        return AnyLayout(HStackLayout(spacing: WorkbenchSpacing.sm))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let stack = layout(width: proposal.width, subviews: subviews)
+        var childCache = stack.makeCache(subviews: subviews)
+        return stack.sizeThatFits(proposal: proposal, subviews: subviews, cache: &childCache)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let stack = layout(width: bounds.width, subviews: subviews)
+        var childCache = stack.makeCache(subviews: subviews)
+        stack.placeSubviews(in: bounds, proposal: proposal, subviews: subviews, cache: &childCache)
     }
 }
 
@@ -683,8 +715,7 @@ struct LibraryView: View {
     @State private var contextTokens = FitAdvisor.defaultContextTokens
     @State private var servingModelPaths: Set<String>
     @State private var viewCache = LibraryViewCache()
-    @State private var visibleProjection: (key: LibraryViewCache.ProjectionKey, value: LibraryBrowseProjection)?
-    private static let projectionQueue = DispatchQueue(label: "mlx-workbench.library-projection", qos: .userInitiated)
+    @State private var visibleProjection: (key: LibraryProjectionWorker.ProjectionKey, value: LibraryBrowseProjection)?
     @AppStorage("library.groupMode") private var groupModeRaw = LibraryGroupMode.family.rawValue
     @AppStorage("library.viewAsTable") private var viewAsTable = false
     @AppStorage("library.showDetails") private var showDetails = true
@@ -740,8 +771,8 @@ struct LibraryView: View {
                 set: { showInspector = $0 })
     }
 
-    var body: some View {
-        let projectionKey = LibraryViewCache.ProjectionKey(
+    private var currentProjectionKey: LibraryProjectionWorker.ProjectionKey {
+        LibraryProjectionWorker.ProjectionKey(
             snapshotVersion: appHost.librarySnapshotVersion,
             search: searchIsLink ? "" : search,
             readiness: readinessFilter,
@@ -751,6 +782,10 @@ struct LibraryView: View {
             sortOrder: sortOrder,
             contextTokens: contextTokens
         )
+    }
+
+    var body: some View {
+        let projectionKey = currentProjectionKey
         let projection = visibleProjection?.key.snapshotVersion == projectionKey.snapshotVersion
             ? visibleProjection?.value ?? .empty : .empty
         let refreshing = snapshot != nil && visibleProjection?.key != projectionKey
@@ -799,7 +834,7 @@ struct LibraryView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if showInspector && selection != nil && isRouteActive && usesInspectorColumn {
+            if showInspector && selection != nil && usesInspectorColumn {
                 Divider()
                 inspector(projection, selectedModel: selectedModel)
                     .disabled(refreshing)
@@ -875,28 +910,28 @@ struct LibraryView: View {
                 showInspector = isWide && showDetails
             }
             .onChange(of: isRouteActive) { _, isActive in
-                if !isActive, !usesInspectorColumn { showInspector = false }
+                if !isActive {
+                    searchFocused = false
+                    if !usesInspectorColumn { showInspector = false }
+                }
             }
             .onReceive(appHost.resources.$contextTokens.removeDuplicates()) { contextTokens = $0 }
             .onReceive(appHost.servingInventory.$snapshot.map(Self.servingPaths(in:)).removeDuplicates()) { servingModelPaths = $0 }
             .task(id: isRouteActive ? projectionKey : nil) {
-                guard isRouteActive, visibleProjection?.key != projectionKey else { return }
-                let input = snapshot
-                let cache = viewCache
-                let cancellation = CLIInvocationCancellation()
-                let projected = await withTaskCancellationHandler {
-                    await WorkbenchIO.perform(on: Self.projectionQueue) {
-                        cancellation.isRequested ? nil : cache.projection(for: projectionKey, snapshot: input)
-                    }
-                } onCancel: { cancellation.cancel() }
-                if let projected, !Task.isCancelled {
-                    visibleProjection = (projectionKey, projected)
-#if DEBUG
-                    if !projectionKey.search.isEmpty, let first = projected.rows.first {
-                        VisibleTiming.published("search", target: first.id)
-                    }
-#endif
+                guard isRouteActive, let snapshot, visibleProjection?.key != projectionKey,
+                      let projected = await viewCache.worker.projection(for: projectionKey, snapshot: snapshot),
+                      !Task.isCancelled, projectionKey == currentProjectionKey else { return }
+                // Publish the selection and rows together so the inspector never
+                // has to render an intermediate result with the old selection.
+                if visibleProjection?.value.visiblePaths != projected.visiblePaths {
+                    syncSelection(in: projected.visiblePaths)
                 }
+                visibleProjection = (projectionKey, projected)
+#if DEBUG
+                if !projectionKey.search.isEmpty, let first = projected.rows.first {
+                    VisibleTiming.published("search", target: first.id)
+                }
+#endif
             }
             .toolbar { libraryToolbar }
             .onAppear {
@@ -906,17 +941,13 @@ struct LibraryView: View {
                 }
                 if visibleProjection != nil { syncSelection(in: projection.visiblePaths) }
             }
-            .onChange(of: projection.visiblePaths) { _, paths in
-                guard visibleProjection?.key.snapshotVersion == projectionKey.snapshotVersion else { return }
-                syncSelection(in: paths)
-            }
             .onChange(of: selection) { _, newValue in
                 if let path = LibraryTablePresentation.modelPath(forSelection: newValue) {
                     appHost.selectedModelPath = path
                 }
             }
             .onChange(of: appHost.selectedModelPath) { _, path in
-                // Other tabs (Activity, Overview) can select a model; follow them.
+                // Follow explicit model changes without dropping the Library query.
                 if let path, projection.visiblePaths.contains(path), selection != path {
                     selection = path
                 }
@@ -1009,23 +1040,19 @@ struct LibraryView: View {
 
     /// Filters the table, or takes a pasted Hugging Face link to intake.
     private var searchBar: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: WorkbenchSpacing.sm) {
-                sourcePicker
-                searchControls.frame(minWidth: 250)
-            }
-            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                sourcePicker
-                searchControls
-            }
+        LibrarySearchLayout {
+            sourcePicker
+            searchControls
         }
         .padding(.horizontal, WorkbenchSpacing.pageInset)
         .padding(.vertical, WorkbenchSpacing.sm)
         .background {
-            Button("") { searchFocused = true }
-                .keyboardShortcut("f", modifiers: .command)
-                .hidden()
-                .accessibilityHidden(true)
+            if isRouteActive {
+                Button("") { searchFocused = true }
+                    .keyboardShortcut("f", modifiers: .command)
+                    .hidden()
+                    .accessibilityHidden(true)
+            }
         }
     }
 
@@ -1069,7 +1096,7 @@ struct LibraryView: View {
             OutlineGroup(projection.rows, children: \.children) { row in
                 HStack {
                     LibraryNameCell(row: row, isSelected: selection == row.id, plain: groupMode == .list)
-                        .timingSurface("search", target: row.id)
+                        .timingSurface("search", target: row.id == projection.rows.first?.id ? row.id : nil)
                     Spacer(minLength: WorkbenchSpacing.xs)
                     if row.isLeaf {
                         LibraryTypeCell(row: row)
@@ -1115,7 +1142,7 @@ struct LibraryView: View {
         }), sortOrder: $sortOrder, columnCustomization: $columnCustomization) {
             TableColumn("Name", value: \.name) { row in
                 LibraryNameCell(row: row, isSelected: selection == row.id, inlineStatus: tier.showsStatus ? nil : inlineStatus(row), plain: isList)
-                    .timingSurface("search", target: row.id)
+                    .timingSurface("search", target: row.id == projection.rows.first?.id ? row.id : nil)
             }
             .width(min: WorkbenchSize.Library.modelMinimum, ideal: WorkbenchSize.Library.modelIdeal)
             .customizationID("model")

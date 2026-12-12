@@ -265,10 +265,8 @@ struct ServeView: View {
             onTask: { await loadSplashPresets() },
             onRouteTask: {
                 async let discovery: Void = refreshDiscovery()
-                async let budget: Void = refreshAgentMemoryBudget()
                 await modelWorkflow.refreshServers()
                 await discovery
-                await budget
             },
             onRouteActiveChanged: { active in
                 if active { focusShownModel(); focusRequestedServer(); applyRequestedRuntime(); reopenPrompt() }
@@ -1467,7 +1465,9 @@ struct ServeView: View {
     }
 
     private func refreshAgentMemoryBudget() async {
-        agentMemoryBudget = try? await appHost.api.agentMemoryBudget()
+        let budget = try? await appHost.api.agentMemoryBudget()
+        guard !Task.isCancelled else { return }
+        agentMemoryBudget = budget
     }
 
     private func fleetBudgetSummary(modelIndex: ServeModelIndex) -> FleetFitAdvisor.BudgetSummary? {
@@ -1552,6 +1552,11 @@ struct ServeView: View {
             .padding(WorkbenchSpacing.sm)
             .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
             .accessibilityIdentifier("serving-coresidency-budget-bar")
+            .task(id: isRouteActive) {
+                // This read starts an engine process. Only the visible budget
+                // bar needs it, including when the first slot becomes enabled.
+                if isRouteActive { await refreshAgentMemoryBudget() }
+            }
         }
     }
 
