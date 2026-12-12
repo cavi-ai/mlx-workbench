@@ -479,6 +479,7 @@ struct LibraryModelIndex {
     let readyEndpointModels: [LibraryModel]
     private let models: [LibraryModel]
     private let byPath: [String: Int]
+    private let byResolvedPath: [String: Int]
     private let byRepository: [String: Int]
     private let readyResolvedPaths: Set<String>
 
@@ -487,6 +488,7 @@ struct LibraryModelIndex {
         sidebarCounts = LibrarySidebarCounts(models: models)
         var paths: [ModelOccupancy.LibraryPath] = []
         var files: [String: Int] = [:]
+        var resolvedFiles: [String: Int] = [:]
         var repositories: [String: Int] = [:]
         var ready: [LibraryModel] = []
         var resolved = Set<String>()
@@ -497,12 +499,19 @@ struct LibraryModelIndex {
             let identity = HFRepoID.Identity(path)
             paths.append(.init(path: path, key: identity))
             if files[path] == nil { files[path] = i }
+            if let resolvedPath = identity.resolvedPath, resolvedFiles[resolvedPath] == nil {
+                resolvedFiles[resolvedPath] = i
+            }
             if identity.repoKey != (identity.resolvedPath ?? path),
                repositories[identity.repoKey] == nil {
                 repositories[identity.repoKey] = i
             }
             for output in model.outputPaths {
                 if files[output] == nil { files[output] = i }
+                let resolvedOutput = HFRepoID.serveIdentity(for: output)
+                if resolvedOutput.hasPrefix("/"), resolvedFiles[resolvedOutput] == nil {
+                    resolvedFiles[resolvedOutput] = i
+                }
                 if let repo = HFRepoID.forPath(output), repositories[repo] == nil { repositories[repo] = i }
             }
             if model.readiness == .ready {
@@ -512,6 +521,7 @@ struct LibraryModelIndex {
         }
         occupancyPaths = paths
         byPath = files
+        byResolvedPath = resolvedFiles
         byRepository = repositories
         readyEndpointModels = ready
         readyResolvedPaths = resolved
@@ -525,8 +535,10 @@ struct LibraryModelIndex {
     func model(for identity: String) -> LibraryModel? {
         guard !identity.isEmpty else { return nil }
         if let direct = model(at: identity) { return direct }
+        if identity.hasPrefix("/") || identity.hasPrefix("~") {
+            return byResolvedPath[HFRepoID.serveIdentity(for: identity)].map { models[$0] }
+        }
         if let position = byRepository[identity] { return models[position] }
-        if let repo = HFRepoID.forPath(identity), let position = byRepository[repo] { return models[position] }
         return RunModels.model(for: identity, in: models)
     }
 
