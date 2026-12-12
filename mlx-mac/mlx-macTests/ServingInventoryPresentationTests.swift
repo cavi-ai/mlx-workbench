@@ -17,6 +17,8 @@ final class ServingInventoryPresentationTests: XCTestCase {
         XCTAssertEqual(index.model(at: second.item.path), second)
         XCTAssertNil(index.model(at: revision("missing").item.path))
         XCTAssertNil(index.model(at: "example/chat"))
+        XCTAssertEqual(index.model(for: "/models/models--example--chat/snapshots/../snapshots/two"), second)
+        XCTAssertNil(index.model(for: revision("missing").item.path))
         XCTAssertEqual(index.model(for: "example/chat"), first)
         XCTAssertEqual(index.occupancyPaths.map(\.path), [first.item.path, second.item.path])
     }
