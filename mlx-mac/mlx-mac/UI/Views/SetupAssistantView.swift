@@ -5,7 +5,7 @@ import SwiftUI
 // First-launch guided setup. Each step renders state the app already probes
 // (agent health, runtime report, discovered roots); the only mutations are
 // the guided runtime install (RuntimeInstaller) and saving confirmed roots
-// through AppHost.saveConfig. Never blocks: every step can be skipped, and
+// through AppHost.saveSetupRoots. Never blocks: every step can be skipped, and
 // dismissing without finishing returns the assistant next launch.
 
 struct SetupAssistantView: View {
@@ -39,7 +39,7 @@ struct SetupAssistantView: View {
         }
         .padding(WorkbenchSpacing.pageInset)
         .frame(width: WorkbenchSize.SetupAssistant.sheetWidth, height: WorkbenchSize.SetupAssistant.sheetHeight)
-        .interactiveDismissDisabled(runtimePreparation.isPreparing)
+        .interactiveDismissDisabled(runtimePreparation.isPreparing || coordinator.saving)
     }
 
     private var header: some View {
@@ -117,33 +117,51 @@ struct SetupAssistantView: View {
 
     private var rootsStep: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-            Text("The library scans these folders for models. Discovered roots on this Mac:")
+            Text("The library scans these folders for models. Model folders on this Mac")
                 .font(WorkbenchTypography.body)
                 .foregroundStyle(WorkbenchColor.muted)
                 .fixedSize(horizontal: false, vertical: true)
-            if appHost.discoveredRoots.isEmpty {
+            let folders = selectedFolders
+            if folders.isEmpty {
                 guidance("No model folders were discovered.", detail: "You can add roots later in Settings.")
             } else {
-                ForEach(appHost.discoveredRoots, id: \.self) { root in
+                ForEach(folders, id: \.self) { root in
                     Text(root).font(WorkbenchTypography.value)
                         .foregroundStyle(WorkbenchColor.ink)
                         .textSelection(.enabled)
                 }
-                if appHost.config.ggufRoots.isEmpty {
-                    Button("Use these roots") {
-                        var next = appHost.config
-                        next.ggufRoots = appHost.discoveredRoots
-                        Task { _ = await appHost.saveConfig(next) }
+                switch coordinator.roots {
+                case .saving:
+                    ProgressView("Saving folders…").controlSize(.small)
+                case .saved:
+                    Label("Folders saved", systemImage: "checkmark.circle")
+                case .failed(_, let reason):
+                    Text(reason).foregroundStyle(WorkbenchColor.warning).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Retry") { save(folders) }
+                        Button("Skip these folders") { coordinator.skipFolders() }
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                } else {
-                    Text("Roots are already configured; edit them in Settings.")
-                        .font(WorkbenchTypography.body)
-                        .foregroundStyle(WorkbenchColor.muted)
+                case .idle:
+                    if appHost.config.ggufRoots.isEmpty {
+                        Button("Use these roots") { save(folders) }
+                            .buttonStyle(.bordered).controlSize(.small)
+                    } else {
+                        Text("Edit configured folders in Settings.").foregroundStyle(WorkbenchColor.muted)
+                    }
                 }
             }
         }
+    }
+
+    private var selectedFolders: [String] {
+        switch coordinator.roots {
+        case .idle: return appHost.config.ggufRoots.isEmpty ? appHost.discoveredRoots : appHost.config.ggufRoots
+        case .failed(let paths, _), .saving(let paths), .saved(let paths): return paths
+        }
+    }
+
+    private func save(_ folders: [String]) {
+        Task { await coordinator.chooseRoots(folders, save: appHost.saveSetupRoots) }
     }
 
     private var doneStep: some View {
@@ -194,11 +212,12 @@ struct SetupAssistantView: View {
                 .buttonStyle(.workbenchPrimary)
             } else {
                 Button("Continue") { coordinator.advance() }
+                    .disabled(coordinator.needsRetry && coordinator.step == .roots)
                     .buttonStyle(.workbenchPrimary)
             }
         }
         .buttonStyle(.bordered)
-        .disabled(runtimePreparation.isPreparing)
+        .disabled(runtimePreparation.isPreparing || coordinator.saving)
     }
 
     /// `isLiteral` details are paths or commands and stay monospaced; prose reads in the secondary face.

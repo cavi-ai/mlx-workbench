@@ -212,6 +212,22 @@ struct ConfigModule: Sendable {
         try save(value, preserving: [])
     }
 
+    func saveSetupRoots(_ value: Config) throws -> Config {
+        let url = URL(fileURLWithPath: configPath())
+        if FileManager.default.fileExists(atPath: url.path) {
+            let current = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+            if let old = current?["gguf_roots"] as? [String], !old.isEmpty, old != value.ggufRoots {
+                throw WorkflowEvidenceError.invalid("The configured folders changed. Review Settings.")
+            }
+        }
+        _ = try save(value, preserving: Set(encode(value).keys).subtracting(["gguf_roots"]))
+        guard let stored = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
+              stored["gguf_roots"] as? [String] == value.ggufRoots else {
+            throw WorkflowEvidenceError.invalid("Could not confirm the saved model folders.")
+        }
+        return coerce(stored)
+    }
+
     func saveSettings(_ value: Config) throws -> Config {
         try save(value, preserving: ["host", "port"])
     }

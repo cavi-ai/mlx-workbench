@@ -26,7 +26,12 @@ struct WorkbenchCommands: Commands {
             ForEach(AppRoute.grouped, id: \.group) { entry in
                 ForEach(entry.routes) { route in
                     if let key = Self.shortcutKey(for: route) {
-                        Button(route.label) { selectedRouteID = route.rawValue }
+                        Button(route.label) {
+#if DEBUG
+                            if route == .run && selectedRouteID != route.rawValue { VisibleTiming.begin("route") }
+#endif
+                            selectedRouteID = route.rawValue
+                        }
                             .keyboardShortcut(key, modifiers: .command)
                     } else {
                         Button(route.label) { selectedRouteID = route.rawValue }

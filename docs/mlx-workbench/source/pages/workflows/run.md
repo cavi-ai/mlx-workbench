@@ -2,6 +2,8 @@
 
 **Serving** serves supported local models on loopback ports. Text and vision-language endpoints use the OpenAI chat API. Classification, text embeddings, speech, music, image generation, video generation and 3D generation use typed model jobs. The installed backend must implement the selected architecture.
 
+Saved endpoints and discovered servers appear separately. Select a discovered server to inspect its address. Filtering searches both sections. **Clear filter** restores the list and keeps your selection.
+
 Typed model servers offer **Run a task…** when their ready model is in Library.
 The task form opens with that server selected and uses its existing worker,
 inference authentication and memory policy. Recent jobs and verified artifacts

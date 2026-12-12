@@ -114,3 +114,54 @@ final class SetupCoordinatorTests: XCTestCase {
     }
 
 }
+
+extension SetupCoordinatorTests {
+    func testFolderSelectionWaitsForReadbackAndRecoversAfterFailure() async throws {
+        let c = SetupCoordinator(defaults: defaults)
+        c.advance()
+        c.advance()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("config.json")
+        let module = ConfigModule(pathOverride: file.path)
+        let folders = ["/models/chosen"]
+        let config = Config.defaults(ggufRoots: folders)
+        try Data().write(to: dir)
+        await c.chooseRoots(folders) { _ in
+            c.advance()
+            c.retreat()
+            c.finish()
+            c.dismiss()
+            XCTAssertEqual(c.step, .roots)
+            XCTAssertTrue(c.isPresented)
+            XCTAssertTrue(c.saving)
+            return try module.saveSetupRoots(config).ggufRoots
+        }
+        c.advance()
+        XCTAssertEqual(c.step, .roots)
+        guard case .failed(let retained, _) = c.roots else { return XCTFail("Expected a failed save") }
+        XCTAssertEqual(retained, folders)
+        try FileManager.default.removeItem(at: dir)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        try Data(#"{"extra":"preserved","gguf_roots":[]}"#.utf8).write(to: file)
+        await c.chooseRoots(retained) { _ in try module.saveSetupRoots(config).ggufRoots }
+        XCTAssertEqual(c.roots, .saved(folders))
+        XCTAssertEqual(ConfigModule(pathOverride: file.path).load().ggufRoots, folders)
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("preserved"))
+        XCTAssertThrowsError(try module.saveSetupRoots(Config.defaults(ggufRoots: ["/different"])))
+        XCTAssertEqual(module.load().ggufRoots, folders)
+        c.advance()
+        XCTAssertEqual(c.step, .done)
+    }
+
+    func testFailedSelectionCanBeExplicitlySkipped() async {
+        let c = SetupCoordinator(defaults: defaults)
+        c.advance()
+        c.advance()
+        await c.chooseRoots(["/models"]) { _ in [] }
+        XCTAssertTrue(c.needsRetry)
+        c.skipFolders()
+        XCTAssertEqual(c.step, .done)
+        XCTAssertEqual(c.roots, .idle)
+    }
+}

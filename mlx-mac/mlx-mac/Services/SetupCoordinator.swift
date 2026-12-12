@@ -66,37 +66,73 @@ final class SetupCoordinator: ObservableObject {
         self.isPresented = !defaults.bool(forKey: Self.completionKey)
     }
 
+    enum RootSave: Equatable {
+        case idle, saving([String]), saved([String]), failed([String], String)
+    }
+
+    @Published private(set) var roots: RootSave = .idle
+    var saving: Bool { if case .saving = roots { return true }; return false }
+    var needsRetry: Bool { if case .failed = roots { return true }; return false }
+
+    func chooseRoots(_ selection: [String], save: @MainActor ([String]) async throws -> [String]) async {
+        guard step == .roots, !saving, !selection.isEmpty else { return }
+        roots = .saving(selection)
+        do {
+            let stored = try await save(selection)
+            guard stored == selection else {
+                roots = .failed(selection, "The saved folders changed. Review them before continuing.")
+                return
+            }
+            roots = .saved(stored)
+        } catch {
+            roots = .failed(selection, error.localizedDescription)
+        }
+    }
+
+    func skipFolders() {
+        guard step == .roots, needsRetry else { return }
+        roots = .idle
+        advance()
+    }
+
     var isFirst: Bool { step == .agent }
     var isLast: Bool { step == .done }
 
     func advance() {
+        guard !saving, !needsRetry else { return }
         guard let next = Step(rawValue: step.rawValue + 1) else { return }
         step = next
     }
 
     func retreat() {
+        guard !saving else { return }
         guard let previous = Step(rawValue: step.rawValue - 1) else { return }
         step = previous
     }
 
     /// Record that the assistant was reviewed; readiness remains owned by live probes.
     func finish() {
+        guard !saving, !needsRetry else { return }
         defaults.set(true, forKey: Self.completionKey)
         isPresented = false
     }
 
     /// Dismiss without completing; the assistant returns next launch.
     func dismiss() {
+        guard !saving else { return }
         isPresented = false
     }
 
     func revisit(_ earlier: Step) {
+        guard !saving else { return }
         guard earlier.rawValue < step.rawValue else { return }
         step = earlier
     }
 
     /// Re-open from Health ("Run setup assistant again").
     func presentAgain() {
+        guard !saving else { return }
+        roots = .idle
         step = .agent
         isPresented = true
     }

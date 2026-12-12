@@ -465,3 +465,22 @@ emptied in Finder, not when a file enters quarantine.
 - The endpoint and probes bind loopback only.
 
 Feature specs and the packaging rationale live in `docs/premium/`.
+
+### Visible interaction timings
+
+Use a disposable macOS VM with an active desktop, the Debug app and a working
+checkout engine. Set up two distinct inventory entries named `canaryalpha` and
+`canarybeta` in an isolated Library. Finish setup, select Library, clear filters
+and quit. Launch the Debug executable in that guest with
+`MLX_WORKBENCH_VISIBLE_TIMING=1 MLX_WORKBENCH_TIMING_DRIVE=1` and capture stdout.
+Leave route preferences writable. The driver uses the search field editor and
+Go menu inside the app. It never starts inference. It records the event, state
+publication and first visible matching row or Serving surface draw. That last
+timestamp does not measure screen compositing or endpoint readiness.
+
+After `WB_FINISHED`, run
+`python3 scripts/visible_timing.py app.log --revision "$(git rev-parse HEAD)" --date "$(date -u +%F)"`.
+Keep the log, build configuration, guest resources and inventory size with the
+summary. Compare like configurations only. The checker drops two warmups per
+condition and requires 30 further draws. Cancellations, missing data and p95
+above 100 ms for search or 150 ms for Serving fail the check.

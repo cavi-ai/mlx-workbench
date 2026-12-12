@@ -581,7 +581,10 @@ struct ModelDetailsView: View {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
                 header
                 HStack(spacing: WorkbenchSpacing.sm) {
-                    StatusBadge(state: model.readiness.rawValue)
+                    let status = LibraryRowStatus.resolve(readiness: model.readiness, verification: verificationStatus)
+                    Label(status.summary, systemImage: status.symbol)
+                        .foregroundStyle(status.color).font(WorkbenchTypography.emphasis)
+                        .fixedSize(horizontal: false, vertical: true)
                     if let runtimeName {
                         Text(runtimeName)
                             .font(WorkbenchTypography.secondary)

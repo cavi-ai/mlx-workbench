@@ -528,7 +528,7 @@ final class ModelLibraryBuilderTests: XCTestCase {
         XCTAssertEqual(verified.tone, .success)
         XCTAssertEqual(failed.title, "Failed checks")
         XCTAssertEqual(failed.tone, .failure)
-        XCTAssertEqual(LibraryRowStatus.resolve(readiness: .ready, verification: .unverified).title, "Ready")
+        XCTAssertEqual(LibraryRowStatus.resolve(readiness: .ready, verification: .unverified).summary, "Ready to try · Unchecked")
         XCTAssertEqual(LibraryRowStatus.resolve(readiness: .ready, verification: .inProgress).title, "Verifying…")
         let runtime = LibraryRowStatus.resolve(readiness: .needsRuntime, verification: .verified(report(outcome: .passed)))
         XCTAssertEqual(runtime.title, ModelReadiness.needsRuntime.title)

@@ -14,6 +14,7 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 ### Changed
 
+- Setup confirms saved folders before continuing. Serving distinguishes discovered servers from saved endpoints, and Library identifies unchecked models.
 - Workbench asks MLX Agent to create serving keys. First setup also accepts an existing private key file verified by the CLI. Saved keys continue to work.
 
 ## [0.16.0] - 2026-12-11
