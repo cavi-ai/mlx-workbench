@@ -51,6 +51,9 @@ if __name__ == "__main__":
     parser.add_argument("--revision", required=True)
     parser.add_argument("--date", required=True)
     args = parser.parse_args()
-    report = summarize(args.trace.read_text(errors="replace").splitlines())
+    try:
+        report = summarize(args.trace.read_text(errors="replace").splitlines())
+    except ValueError as error:
+        report = {"passed": False, "error": str(error)}
     print(json.dumps(dict(report, revision=args.revision, date=args.date), indent=2))
     raise SystemExit(0 if report["passed"] else 1)

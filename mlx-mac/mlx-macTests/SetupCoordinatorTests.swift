@@ -196,3 +196,18 @@ extension SetupCoordinatorTests {
         XCTAssertEqual(select([model], [endpoint], partial: true).action, .partial)
     }
 }
+
+extension SetupCoordinatorTests {
+    func testPurposeReusesOnlyConfirmedTools() {
+        let serving = SetupReadiness(agentReady: true, convertReady: false, serveReady: true)
+        XCTAssertEqual(SetupRequirements.resolve(serving, purpose: .use, checking: false), .reusable)
+        XCTAssertEqual(SetupRequirements.resolve(serving, purpose: .use, checking: true), .checking)
+        XCTAssertNotEqual(SetupRequirements.resolve(serving, purpose: .both, checking: false), .reusable)
+        let missing = SetupReadiness(agentReady: false, convertReady: true, serveReady: true)
+        XCTAssertEqual(SetupRequirements.resolve(missing, purpose: .both, checking: false), .engine)
+        let tools = SetupReadiness(agentReady: true, convertReady: false, serveReady: false)
+        for purpose in SetupPurpose.allCases {
+            XCTAssertNotEqual(SetupRequirements.resolve(tools, purpose: purpose, checking: false), .reusable)
+        }
+    }
+}

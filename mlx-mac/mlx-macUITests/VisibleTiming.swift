@@ -31,17 +31,18 @@ enum VisibleTiming {
             guard let window = NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }),
                   let content = window.contentView else { return }
             try? await Task.sleep(for: .seconds(2))
-            for index in 0..<32 {
+            // Start with a different first row. A row already at the top need not redraw.
+            for index in 0..<34 {
                 guard let field = searchField(content), window.makeFirstResponder(field),
                       let editor = field.currentEditor() as? NSTextView else {
                     print("WB_ERROR Search field unavailable"); fflush(stdout); return
                 }
                 editor.selectAll(nil)
-                editor.insertText(index.isMultiple(of: 2) ? "canaryalpha" : "canarybeta",
+                editor.insertText(index.isMultiple(of: 2) ? "canarybeta" : "canaryalpha",
                                   replacementRange: editor.selectedRange())
                 await settle()
             }
-            for _ in 0..<32 {
+            for _ in 0..<34 {
                 guard go("2", in: window) else { print("WB_ERROR Serving unavailable"); fflush(stdout); return }
                 await settle()
                 guard go("1", in: window) else { print("WB_ERROR Library unavailable"); fflush(stdout); return }
