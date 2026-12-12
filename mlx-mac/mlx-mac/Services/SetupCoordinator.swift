@@ -137,3 +137,42 @@ final class SetupCoordinator: ObservableObject {
         isPresented = true
     }
 }
+
+/// One suggestion from the committed scan. Never infer an endpoint from a port alone.
+struct SetupNextStep: Equatable {
+    enum Action: Equatable { case pending, retry, partial, sources, use, check, repair, inspect }
+    let action: Action
+    var path: String? = nil
+    var server: ServerInfo? = nil
+
+    static func select(scanning: Bool, failed: Bool, partial: Bool, models: [LibraryModel]?,
+                       slots: [EndpointSlot], servers: [ServerInfo],
+                       status: (LibraryModel) -> VerificationStatus) -> Self {
+        if scanning { return Self(action: .pending) }
+        if failed { return Self(action: .retry) }
+        guard let models else { return Self(action: .pending) }
+        if partial { return Self(action: .partial) }
+        guard !models.isEmpty else { return Self(action: .sources) }
+        for slot in slots where slot.enabled {
+            guard let model = models.first(where: { $0.item.path == slot.modelPath }),
+                  let mode = UseMode.modes(for: model).first else { continue }
+            let current = servers.filter { $0.port == slot.port && $0.state == "running" }
+            guard current.count == 1, let server = current.first,
+                  UseChatClient.matches(server, modelPath: slot.modelPath),
+                  mode == .chat ? UseChatClient.supports(server) : (try? ServedTaskOrigin(server: server)) != nil
+            else { continue }
+            return Self(action: .use, path: slot.modelPath, server: server)
+        }
+        for model in models where !UseMode.modes(for: model).isEmpty {
+            switch status(model) {
+            case .unverified, .stale: return Self(action: .check, path: model.item.path)
+            case .verified: return Self(action: .use, path: model.item.path)
+            default: continue
+            }
+        }
+        if let model = models.first(where: { $0.readiness == .needsRuntime }) {
+            return Self(action: .repair, path: model.item.path)
+        }
+        return Self(action: .inspect, path: models.first?.item.path)
+    }
+}

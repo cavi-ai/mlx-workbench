@@ -475,6 +475,9 @@ struct LibraryWorkspace: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: appHost.setupScanVersion, initial: true) { _, version in
+            if version != nil { source = .allModels; visitedSources.insert(.allModels) }
+        }
         .onChange(of: source) { _, selected in visitedSources.insert(selected.workspace) }
         .onChange(of: lmStudioRequested) { _, requested in
             if requested { source = .lmStudio; visitedSources.insert(.lmStudio) }
@@ -756,6 +759,10 @@ struct LibraryView: View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 searchBar
+                if let version = appHost.setupScanVersion, isRouteActive {
+                    SetupNextStepView(appHost: appHost, workflow: appHost.modelWorkflow, endpoint: appHost.endpoint,
+                                      verification: appHost.verification, startVersion: version, navigate: onRouteSelection)
+                }
                 if let errors = appHost.scanResult?.rootErrors, !errors.isEmpty {
                     DisclosureGroup(errors.count == 1 ? "1 model folder could not be scanned" : "\(errors.count) model folders could not be scanned") {
                         VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
@@ -1417,5 +1424,81 @@ struct LibraryServingLinks: View {
             .accessibilityIdentifier("library-serving-connections")
             Divider()
         }
+    }
+}
+
+private struct SetupNextStepView: View {
+    let appHost: AppHost
+    @ObservedObject var workflow: ModelWorkflowCoordinator
+    @ObservedObject var endpoint: EndpointSupervisor
+    @ObservedObject var verification: VerificationCoordinator
+    let startVersion: UInt64
+    let navigate: (AppRoute) -> Void
+
+    private var step: SetupNextStep {
+        SetupNextStep.select(scanning: appHost.isScanning, failed: appHost.scanError != nil,
+            partial: !(appHost.scanResult?.rootErrors ?? []).isEmpty,
+            models: startVersion == appHost.librarySnapshotVersion ? nil : appHost.librarySnapshot?.models,
+            slots: endpoint.fleet.slots, servers: workflow.serversError == nil ? workflow.servers : []) {
+                verification.status(for: $0.item.path, signature: $0.item.signature)
+            }
+    }
+
+    var body: some View {
+        let current = step
+        let model = appHost.librarySnapshot?.models.first { $0.item.path == current.path }
+        let name = model?.displayName ?? "this model"
+        let copy: (String, String) = switch current.action {
+        case .pending: ("Checking your model folders…", "")
+        case .retry: ("The scan failed. Your folders are still saved.", "Try again")
+        case .partial: ("Some folders were unavailable. Review the scan errors below.", "Scan again")
+        case .sources: ("No models found. Add a folder or review connected sources.", "Model sources")
+        case .use: (current.server == nil ? "\(name) passed its checks." : "\(name) is running on a saved endpoint.", "Open in Use")
+        case .check: ("\(name) needs a quality check. Select Verify now in its details.", "Review model")
+        case .repair: ("\(name) needs a runtime before you can use it.", "Review runtime")
+        case .inspect: ("Review the requirements for \(name).", "Show details")
+        }
+        ViewThatFits(in: .horizontal) {
+            HStack { Text(copy.0).fixedSize(); Spacer(); controls(current, model, copy.1) }
+            VStack(alignment: .leading) {
+                Text(copy.0).fixedSize(horizontal: false, vertical: true)
+                HStack { controls(current, model, copy.1) }
+            }
+        }
+        .font(WorkbenchTypography.secondary)
+        .padding(WorkbenchSpacing.sm)
+        .background(WorkbenchColor.surface, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+        .padding(.horizontal, WorkbenchSpacing.md)
+        .accessibilityIdentifier("setup-next-step")
+    }
+
+    @ViewBuilder
+    private func controls(_ current: SetupNextStep, _ model: LibraryModel?, _ title: String) -> some View {
+        if current.action == .pending {
+            ProgressView().controlSize(.small)
+        } else {
+            Button(title) {
+                guard current == step else { return }
+                switch current.action {
+                case .pending: return
+                case .retry, .partial: appHost.scanAfterSetup(); return
+                case .sources: navigate(.sources)
+                case .use:
+                    guard let path = current.path else { return }
+                    appHost.handoffs.send(UseModelRequest(modelPath: path, server: current.server), as: .useModel)
+                    navigate(.use)
+                case .repair:
+                    if let model, ModelRuntimeRecoveryRequest(model: model) != nil {
+                        ModelActions(appHost: appHost, model: model, onRouteSelection: navigate).repairRuntime()
+                    } else { navigate(.health) }
+                case .check, .inspect:
+                    guard let path = current.path else { return }
+                    appHost.handoffs.send(LibraryRevealRequest(modelPath: path), as: .revealModel)
+                }
+                appHost.setupScanVersion = nil
+            }.buttonStyle(.workbenchPrimary).controlSize(.small)
+        }
+        Button("Dismiss suggestion", systemImage: "xmark") { appHost.setupScanVersion = nil }
+            .labelStyle(.iconOnly).buttonStyle(.plain).help("Dismiss suggestion")
     }
 }

@@ -7,6 +7,7 @@ struct ClientSetupWizard: View {
     @StateObject private var session: ClientSetupSession
     @ObservedObject private var wiring: WiringCoordinator
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var operation: Task<Void, Never>?
 
     init(appHost: AppHost, client: ServingClient = .opencode, server: ServerInfo? = nil, prefersFrontDoor: Bool = false,
@@ -50,13 +51,16 @@ struct ClientSetupWizard: View {
         .frame(width: 700, height: 620)
         .interactiveDismissDisabled(session.busy)
         .task { await session.load() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, session.stage == .saved { run { await session.revalidate() } }
+        }
         .onDisappear { operation?.cancel() }
     }
     private var stageTitle: String {
         switch session.stage {
         case .choose: "Choose your app and model"
         case .review: "Review setup"
-        case .saved: session.result == nil ? "Configuration saved" : "Connection tested"
+        case .saved: session.outdated ? "Review connection" : "Connection checks"
         }
     }
     private var selection: some View {
@@ -166,13 +170,26 @@ struct ClientSetupWizard: View {
     private var saved: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             if let receipt = session.receipt {
-                Label("\(session.client.title) configuration saved", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(WorkbenchColor.success).accessibilityIdentifier("connect-app-saved")
+                Label(session.outdated ? "Saved setup needs review" : "\(session.client.title) configuration saved",
+                      systemImage: session.outdated ? "exclamationmark.triangle" : "checkmark.circle.fill")
+                    .foregroundStyle(session.outdated ? WorkbenchColor.warning : WorkbenchColor.success).accessibilityIdentifier("connect-app-saved")
+                if let date = session.savedAt {
+                    Text(date, format: .dateTime.month().day().hour().minute().second())
+                        .font(WorkbenchTypography.metadata)
+                }
                 Text(receipt.configPath).font(WorkbenchTypography.compactValue).textSelection(.enabled)
+            }
+            if let endpoint = session.checkedEndpoint {
+                Text("\(endpoint.modelName) · \(endpoint.baseURL)")
+                    .font(WorkbenchTypography.compactValue).textSelection(.enabled)
             }
             if let result = session.result {
                 Label("Server responded over \(result.protocolName)", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(WorkbenchColor.success).accessibilityIdentifier("connect-app-tested")
+                if let date = session.checkedAt {
+                    Text(date, format: .dateTime.month().day().hour().minute().second())
+                        .font(WorkbenchTypography.metadata)
+                }
                 if let toolCall = result.toolCall {
                     let title: String = switch toolCall {
                     case .passed: "Tool call verified"
@@ -189,8 +206,14 @@ struct ClientSetupWizard: View {
                 Text("Open a new \(session.client.title) session to use this model. Project settings or launch options can override user settings.")
                     .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             } else {
+                Label("Endpoint response unconfirmed", systemImage: "circle.dashed")
                 Text(session.client == .opencode ? "Test checks for a text reply and a tool call. It may load the model." : "Test sends one short prompt using this client’s API protocol and the endpoint’s inference key. It may load the selected model.")
                     .font(WorkbenchTypography.secondary)
+            }
+            Label(session.taskStatus, systemImage: "app.dashed")
+                .font(WorkbenchTypography.secondary).accessibilityIdentifier("connect-app-task-status")
+            if let target = session.exampleTarget {
+                DisclosureGroup("Copy an API example") { QuickConnectStrip(target: target) }
             }
             if session.client == .openclaw {
                 Text("Restart an existing OpenClaw gateway to reload its configuration.").font(WorkbenchTypography.secondary)
@@ -224,7 +247,7 @@ struct ClientSetupWizard: View {
                     Button("Test again") { run { await session.test() } }.accessibilityIdentifier("connect-app-test")
                     Button("Done") { dismiss() }.buttonStyle(.workbenchPrimary).keyboardShortcut(.defaultAction)
                 } else {
-                    Button("Test connection") { run { await session.test() } }
+                    Button(session.error == nil ? "Test connection" : "Retry connection") { run { await session.test() } }
                         .buttonStyle(.workbenchPrimary).accessibilityIdentifier("connect-app-test")
                 }
             }

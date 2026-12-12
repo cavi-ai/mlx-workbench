@@ -14,6 +14,8 @@ Open **Settings** and confirm:
 
 In setup, **Use these roots** waits for the chosen folders to be saved and read back. If saving fails, use **Retry** or **Skip these folders**. The scan uses the saved folders.
 
+After **Scan my library**, Library suggests one next step. Open an eligible running model in **Use**, review an unchecked file, repair a missing runtime or visit **Model sources**. A failed or partial scan offers another scan. You can dismiss the suggestion. It starts no model, download or installation.
+
 **Library** lists every model under your roots with its quantization, size, readiness and whether it fits in memory now (**Fits**, **Tight** or **Won't fit**). Select a model for its details and lineage. If a model you want is already here, skip to step 4.
 
 ## 3. Add a model from Hugging Face
