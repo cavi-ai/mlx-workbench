@@ -56,6 +56,61 @@ final class LibraryViewTests: XCTestCase {
         XCTAssertNil(recent.result(for: key("assist")))
     }
 
+    func testFlatSearchReusesRowsWithoutChangingSortSelectionOrFilterScope() async throws {
+        let worker = LibraryProjectionWorker()
+        let snapshot = makeMultiVariantSnapshot()
+        let order = [KeyPathComparator(\LibraryRow.bytes, order: .reverse)]
+        func key(_ search: String, version: UInt64 = 1, readiness: ModelReadiness? = nil,
+                 sidebar: LibrarySidebarFilter = .all, sorted: Bool = true) -> LibraryProjectionWorker.ProjectionKey {
+            .init(snapshotVersion: version, search: search, readiness: readiness, quantization: nil,
+                  sidebarFilter: sidebar, groupMode: .list, sortOrder: sorted ? order : [], contextTokens: 512)
+        }
+
+        let original = await worker.projection(for: key(""), snapshot: snapshot)
+        var recent = LibraryRecentProjections()
+        recent.remember(try XCTUnwrap(original), for: key(""))
+        for text in ["a", "as", "ass", "assi", "assis", "assist", "  ASSISTANT  ", "Q8_0", "missing!", "/vault/"] {
+            let result = try XCTUnwrap(recent.result(for: key(text)), text)
+            let expected = await worker.projection(for: key(text), snapshot: snapshot)
+            XCTAssertEqual(result.rows.map(\.id), expected?.rows.map(\.id), text)
+            XCTAssertEqual(result.visiblePaths, expected?.visiblePaths, text)
+            for path in snapshot.models.map(\.item.path) {
+                XCTAssertEqual(result.contextModel(for: path)?.item.path, expected?.contextModel(for: path)?.item.path, text)
+            }
+            recent.remember(result, for: key(text))
+        }
+        XCTAssertNil(recent.result(for: key("bravo", version: 2)))
+        XCTAssertNil(recent.result(for: key("assistant", readiness: .ready)))
+        XCTAssertNil(recent.result(for: key("bravo", sidebar: .needsConversion)))
+        XCTAssertNil(recent.result(for: key("a", sorted: false)))
+        XCTAssertNil(recent.result(for: key("Bravo\nbravo")))
+        XCTAssertNil(recent.result(for: key(String(repeating: "a", count: 129))))
+    }
+
+    func testExpandableGroupsAndOversizedOrAmbiguousIndexesRequireWorkerSearch() {
+        func rows(_ snapshot: LibrarySnapshot, _ mode: LibraryGroupMode) -> LibraryBrowseProjection {
+            .init(snapshot: snapshot, search: "", readiness: nil, quantization: nil, sidebarFilter: .all,
+                  groupMode: mode, sortOrder: [], contextTokens: 512)
+        }
+        let singletons = rows(makeSnapshot(), .family)
+        XCTAssertFalse(singletons.hasDisclosureRows)
+        XCTAssertEqual(singletons.filteringRows(for: "bravo")?.visiblePaths, ["/vault/bravo-ready.gguf"])
+        for mode in [LibraryGroupMode.family, .type] {
+            let grouped = rows(makeMultiVariantSnapshot(), mode)
+            XCTAssertTrue(grouped.hasDisclosureRows)
+            XCTAssertNil(grouped.filteringRows(for: "assistant"))
+        }
+        let model = makeSnapshot().models[0]
+        let large = makeLibraryModel(path: "/models/large", name: "Large", modelKey: "large",
+                                     quantization: nil, status: "ready", signature: String(repeating: "x", count: 65_537))
+        for variants in [[model, model], [large]] {
+            let snapshot = LibrarySnapshot(models: variants,
+                groups: [ModelGroup(variants: variants, normalizedModelKey: "sample")],
+                hardware: makeSnapshot().hardware, generatedAt: Date())
+            XCTAssertNil(rows(snapshot, .list).filteringRows(for: "a"))
+        }
+    }
+
     func testIndexedSearchRespectsFieldBoundariesAndHiddenModels() {
         let snapshot = makeMultiVariantSnapshot()
         let index = LibraryPresentation.SearchIndex(snapshot)
@@ -84,6 +139,7 @@ final class LibraryViewTests: XCTestCase {
             hardware: HardwareProfile(chip: nil, model: nil, memoryBytes: nil, macOSVersion: nil),
             totalBytes: Int64(models.count), reclaimableBytes: 0, generatedAt: Date())
         let searchIndex = LibraryPresentation.SearchIndex(snapshot)
+        XCTAssertNil(searchIndex.smallSearchTerms())
         let milliseconds = (4_980..<5_000).map { index in
             let start = ProcessInfo.processInfo.systemUptime
             let projection = LibraryBrowseProjection(snapshot: snapshot, search: "sample-\(index)", readiness: .ready,
