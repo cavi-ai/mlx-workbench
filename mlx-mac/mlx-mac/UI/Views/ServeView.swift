@@ -22,6 +22,91 @@ enum RunPortInput: Equatable {
     }
 }
 
+/// AppKit can draw the current choice without laying out every ready model
+/// on the first visit to Serving. Build the full menu on its first opening.
+struct ServingModelPicker: NSViewRepresentable {
+    let models: [LibraryModel]
+    let version: UInt64
+    let selectedPath: String?
+    let choose: (String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSPopUpButton { context.coordinator.button }
+
+    func updateNSView(_ button: NSPopUpButton, context: Context) {
+        context.coordinator.update(self)
+        button.isEnabled = context.environment.isEnabled && !models.isEmpty
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        let button = NSPopUpButton(frame: .zero, pullsDown: false)
+        private var picker: ServingModelPicker?
+        private var expanded = false
+
+        override init() {
+            super.init()
+            button.setAccessibilityIdentifier("serving-model-picker")
+            button.setAccessibilityLabel("Model")
+            button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            button.target = self
+            button.action = #selector(selectModel)
+            button.menu?.autoenablesItems = false
+            NotificationCenter.default.addObserver(self, selector: #selector(populate),
+                name: NSPopUpButton.willPopUpNotification, object: button)
+        }
+
+        func update(_ next: ServingModelPicker) {
+            let previous = picker
+            picker = next
+            if previous?.version != next.version {
+                if expanded { button.menu?.cancelTrackingWithoutAnimation() }
+                expanded = false
+            } else if previous?.selectedPath == next.selectedPath {
+                return
+            }
+            if expanded {
+                selectCurrent()
+            } else {
+                button.menu?.removeAllItems()
+                let selected = next.selectedPath.flatMap { path in
+                    next.models.first { $0.item.path == path }
+                }
+                add(selected)
+            }
+        }
+
+        @objc private func populate() {
+            guard !expanded, let picker else { return }
+            expanded = true
+            button.menu?.removeAllItems()
+            add(nil)
+            for model in picker.models { add(model) }
+            selectCurrent()
+        }
+
+        private func add(_ model: LibraryModel?) {
+            let item = NSMenuItem(title: model?.displayName ?? "Choose a ready model", action: nil, keyEquivalent: "")
+            item.representedObject = model?.item.path
+            item.toolTip = model?.item.path
+            item.isEnabled = model != nil
+            button.menu?.addItem(item)
+        }
+
+        private func selectCurrent() {
+            let path = picker?.selectedPath ?? ""
+            let index = button.indexOfItem(withRepresentedObject: path)
+            button.selectItem(at: max(0, index))
+        }
+
+        @objc private func selectModel() {
+            guard let path = button.selectedItem?.representedObject as? String else { return }
+            picker?.choose(path)
+        }
+    }
+}
+
 private struct ServingPortReview: Identifiable {
     let id = UUID()
     let slot: EndpointSlot
@@ -446,18 +531,17 @@ struct ServeView: View {
                 Spacer()
                 if hasRows { Button("Back to endpoints") { showsServerSetup = false } }
             }
-            Picker("Model", selection: Binding(get: { selectedModel?.item.path ?? "" }, set: { path in
-                guard let model = readyModels.first(where: { $0.item.path == path })
-                        ?? models.first(where: { $0.item.path == path }) else { return }
-                appHost.selectedModelPath = path
-                modelWorkflow.prepareServe(model: model)
-                showsServerSetup = true
-            })) {
-                Text("Choose a ready model").tag("")
-                ForEach(readyModels, id: \.item.path) { model in
-                    Text(model.displayName).tag(model.item.path)
+            HStack {
+                Text("Model")
+                ServingModelPicker(models: readyModels, version: appHost.librarySnapshotVersion,
+                                   selectedPath: selectedModel?.item.path) { path in
+                    let current = appHost.libraryIndex.readyEndpointModels
+                    guard let model = current.first(where: { $0.item.path == path }) else { return }
+                    appHost.selectedModelPath = path
+                    modelWorkflow.prepareServe(model: model)
+                    showsServerSetup = true
                 }
-            }.accessibilityIdentifier("serving-model-picker")
+            }
             if selectedModel != nil {
                 serveSection(presentation)
             } else {
