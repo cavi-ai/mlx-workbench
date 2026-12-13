@@ -22,7 +22,9 @@ The search field searches name, path, key and evidence, plus each model's type, 
 
 The sidebar counts and the **Serving** model picker update together when a scan finishes. During a refresh, both keep the last successful scan. A model can move to a different category or become unavailable for serving even if its folder stays the same.
 
-Switch directly between **Library** (⌘1) and **Serving** (⌘2) to keep the current source, search and filters in place. Opening a different workspace releases the two pages. A new search shows the matching rows and their selected model together. Backspacing can restore a recent result directly when the scan, filters, grouping, sort order and fit context still match. While a search is pending, the previous result stays visible with its actions disabled.
+Switch directly between **Library** (⌘1) and **Serving** (⌘2) to keep the current source, search and filters in place. When you switch, the field you were editing stops accepting input. Press ⌘F in Library to resume searching. Opening a different workspace releases the two pages.
+
+A new search shows the matching rows and their selected model together. Backspacing can restore a recent result directly when the scan, filters, grouping, sort order and fit context still match. While a search is pending, the previous result stays visible with its actions disabled.
 
 The **Source** menu offers **All local models** and each saved model host, including Ollama, LM Studio and ComfyUI. Host choices use their saved identity and show their provider; connections with matching names and providers include their address to distinguish them. Adding, editing or removing a saved connection updates the menu. **Hosted models** opens host selection and connection setup. The separate **Local files** group contains **LM Studio files**.
 
