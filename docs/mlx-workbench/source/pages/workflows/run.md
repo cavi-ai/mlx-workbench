@@ -28,7 +28,7 @@ The setup form places **Load** and **Inference** side by side when both fit.
 In a narrower pane, scroll past **Load** to reach **Inference**. Widen the
 window or collapse the navigation sidebar to give the form more room.
 
-1. Select a ready model in Library, then open **Serving**, or use **+** in the endpoint list. Choose the model in the setup form. Supported standalone model types can serve without a conversion record; speculative drafters remain paired with their target.
+1. Select a ready model in Library, then open **Serving**, or use **+** in the endpoint list. Open **Model** in the setup form to see the ready models from the last successful scan. If two names match, pause over a choice to check its path. Choosing a model updates the form without starting a server. Supported standalone model types can serve without a conversion record. Speculative drafters remain paired with their target.
 2. **Save as endpoint** keeps a stable loopback port. Review the port, authentication, residency and inference settings, then confirm. **Start now** offers a temporary server with a runtime preview before confirmation.
 
 **Start now** can serve a local MLX-LM folder without a Hugging Face cache.

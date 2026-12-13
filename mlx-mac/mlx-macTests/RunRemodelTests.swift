@@ -107,6 +107,47 @@ private enum Fixture {
 
 @MainActor
 final class RunRemodelTests: XCTestCase {
+    func testModelMenuDefersChoicesAndInvalidatesPathsOnSameSizeRescan() throws {
+        let first = ServingWorld.model("Same", path: "/models/a")
+        let second = ServingWorld.model("Same", path: "/other/a")
+        let replacement = ServingWorld.model("New", path: "/models/b")
+        var choices: [String] = []
+        let coordinator = ServingModelPicker.Coordinator()
+        let button = coordinator.button
+        func update(_ models: [LibraryModel], _ version: UInt64, _ selection: String?) {
+            coordinator.update(ServingModelPicker(models: models, version: version, selectedPath: selection) {
+                choices.append($0)
+            })
+        }
+        func openMenu() {
+            NotificationCenter.default.post(name: NSPopUpButton.willPopUpNotification, object: button)
+        }
+
+        update([first, second], 1, first.item.path)
+        XCTAssertEqual(button.numberOfItems, 1)
+        XCTAssertEqual(button.selectedItem?.representedObject as? String, first.item.path)
+        openMenu()
+        openMenu()
+        XCTAssertEqual(button.numberOfItems, 3)
+        XCTAssertEqual(button.item(at: 2)?.toolTip, second.item.path)
+        XCTAssertEqual(button.indexOfSelectedItem, 1)
+        button.selectItem(at: 2)
+        XCTAssertTrue(button.sendAction(try XCTUnwrap(button.action), to: button.target))
+        XCTAssertEqual(choices, [second.item.path])
+
+        update([first, second], 1, second.item.path)
+        update([first, second], 1, first.item.path)
+        XCTAssertEqual(button.indexOfSelectedItem, 1)
+        update([replacement, second], 2, first.item.path)
+        XCTAssertEqual(button.numberOfItems, 1)
+        XCTAssertNil(button.selectedItem?.representedObject)
+        openMenu()
+        XCTAssertEqual(button.indexOfSelectedItem, 0)
+        XCTAssertFalse(try XCTUnwrap(button.selectedItem).isEnabled)
+        XCTAssertEqual(button.itemArray.compactMap { $0.representedObject as? String }, [replacement.item.path, second.item.path])
+        XCTAssertEqual(choices, [second.item.path])
+    }
+
     func testDiscoveredEndpointUsesLibraryModelName() throws {
         let path = "/cache/models--mlx-community--Qwen3-4B-4bit/snapshots/abc123"
         let model = LibraryModel(item: Fixture.model(path: path).item, displayName: "mlx-community/Qwen3-4B-4bit")

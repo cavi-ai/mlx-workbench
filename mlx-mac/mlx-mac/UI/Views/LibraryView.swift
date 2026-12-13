@@ -176,6 +176,24 @@ enum LibraryPresentation {
             }
         }
 
+        /// Share the worker's normalized strings only when a text edit can
+        /// inspect a bounded amount of data. A path must identify a single row.
+        func smallSearchTerms() -> [String: String]? {
+            let limit = LibraryRecentProjections.modelLimit
+            guard groups.count <= limit else { return nil }
+            var terms: [String: String] = [:]
+            var bytes = 0
+            for group in groups {
+                for variant in group.variants {
+                    bytes += variant.text.utf8.count
+                    let path = variant.model.item.path
+                    guard terms.count < limit, bytes <= 64 * 1024, terms[path] == nil else { return nil }
+                    terms[path] = variant.text
+                }
+            }
+            return terms
+        }
+
         func groupsMatching(search: String, readiness: ModelReadiness?, quantization: String?) -> [LibraryGroupViewModel] {
             let query = search.trimmingCharacters(in: .whitespacesAndNewlines).localizedLowercase
             // Search once per model. A multiline paste may contain the separator,
@@ -331,9 +349,11 @@ enum LibraryPresentation {
 
 struct LibraryBrowseProjection {
     private let groups: [LibraryGroupViewModel]
-    private let positionByPath: [String: (group: Int, variant: Int)]
-    let rows: [LibraryRow]
-    let visiblePaths: [String]
+    private var positionByPath: [String: (group: Int, variant: Int)]
+    private var searchTerms: [String: String]?
+    private(set) var rows: [LibraryRow]
+    private(set) var visiblePaths: [String]
+    let hasDisclosureRows: Bool
     static let empty = Self(snapshot: nil, search: "", readiness: nil, quantization: nil, sidebarFilter: .all,
                             groupMode: .family, sortOrder: [], contextTokens: 0)
 
@@ -377,6 +397,26 @@ struct LibraryBrowseProjection {
         }
         visiblePaths = paths
         positionByPath = positions
+        hasDisclosureRows = rows.contains(where: \.isFamily)
+        if search.isEmpty && !hasDisclosureRows && !rows.isEmpty {
+            searchTerms = index?.smallSearchTerms()
+        }
+    }
+
+    var canFilterRows: Bool { searchTerms != nil }
+
+    /// Subsetting the unsearched result preserves its display order and its
+    /// separate selection order. Never build a row or resolve a path here.
+    func filteringRows(for search: String) -> Self? {
+        guard let searchTerms, search.utf8.count <= 128, !search.utf8.contains(10) else { return nil }
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines).localizedLowercase
+        guard !query.isEmpty else { return self }
+        var result = self
+        result.searchTerms = nil
+        result.positionByPath = positionByPath.filter { searchTerms[$0.key]?.contains(query) == true }
+        result.rows = rows.filter { result.contains(path: $0.id) }
+        result.visiblePaths = visiblePaths.filter { result.contains(path: $0) }
+        return result
     }
 
     func contains(path: String) -> Bool { positionByPath[path] != nil }
@@ -620,7 +660,7 @@ private struct LibrarySourcePicker: View {
 actor LibraryProjectionWorker {
     struct ProjectionKey: Equatable {
         let snapshotVersion: UInt64
-        let search: String
+        var search: String
         let readiness: ModelReadiness?
         let quantization: String?
         let sidebarFilter: LibrarySidebarFilter
@@ -646,19 +686,31 @@ actor LibraryProjectionWorker {
 /// A short per-window history lets a backspace restore a completed result in
 /// the same edit. Bound both the query count and the number of retained models.
 struct LibraryRecentProjections {
+    static let modelLimit = 256
     typealias Key = LibraryProjectionWorker.ProjectionKey
     private var entries: [(key: Key, result: LibraryBrowseProjection)] = []
+    // Reserve one entry for the source rows, even through a long edit.
+    private var unsearched: (key: Key, result: LibraryBrowseProjection)?
 
     func result(for key: Key) -> LibraryBrowseProjection? {
-        entries.first { $0.key == key }?.result
+        if let exact = entries.first(where: { $0.key == key }) { return exact.result }
+        var base = key
+        base.search = ""
+        guard let unsearched, unsearched.key == base else { return nil }
+        return unsearched.result.filteringRows(for: key.search)
     }
 
     mutating func remember(_ result: LibraryBrowseProjection, for key: Key) {
+        if unsearched?.key.snapshotVersion != key.snapshotVersion { unsearched = nil }
         if entries.first?.key.snapshotVersion != key.snapshotVersion { entries.removeAll() }
-        guard result.visiblePaths.count <= 256, key.search.utf8.count <= 512 else { return }
+        guard result.visiblePaths.count <= Self.modelLimit, key.search.utf8.count <= 512 else { return }
         entries.removeAll { $0.key == key }
-        if entries.count == 6 { entries.removeFirst() }
-        entries.append((key, result))
+        if key.search.isEmpty && result.canFilterRows {
+            unsearched = (key, result)
+        } else {
+            entries.append((key, result))
+        }
+        if entries.count > (unsearched == nil ? 6 : 5) { entries.removeFirst() }
     }
 }
 
@@ -1131,17 +1183,16 @@ struct LibraryView: View {
             selection = $0
             if !usesInspectorColumn { showInspector = $0 != nil }
         })) {
-            OutlineGroup(projection.rows, children: \.children) { row in
-                HStack {
-                    LibraryNameCell(row: row, isSelected: selection == row.id, plain: groupMode == .list)
-                        .timingSurface("search", target: row.id == projection.rows.first?.id ? row.id : nil)
-                    Spacer(minLength: WorkbenchSpacing.xs)
-                    if row.isLeaf {
-                        LibraryTypeCell(row: row)
-                        LibraryReadinessCell(row: row, verification: appHost.verification, isServing: isServing(row))
-                    }
+            if projection.hasDisclosureRows {
+                OutlineGroup(projection.rows, children: \.children) { row in
+                    modelLine(row, firstID: projection.rows.first?.id)
                 }
-                .tag(row.id)
+            } else {
+                // OutlineGroup visits every row to reconcile disclosure state
+                // even on the way out of Library. A flat list has none.
+                ForEach(projection.rows) { row in
+                    modelLine(row, firstID: projection.rows.first?.id)
+                }
             }
         }
         .listStyle(.inset)
@@ -1164,6 +1215,19 @@ struct LibraryView: View {
             if usesInspectorColumn { showDetails = true }
             return .handled
         }
+    }
+
+    private func modelLine(_ row: LibraryRow, firstID: String?) -> some View {
+        HStack {
+            LibraryNameCell(row: row, isSelected: selection == row.id, plain: groupMode == .list)
+                .timingSurface("search", target: row.id == firstID ? row.id : nil)
+            Spacer(minLength: WorkbenchSpacing.xs)
+            if row.isLeaf {
+                LibraryTypeCell(row: row)
+                LibraryReadinessCell(row: row, verification: appHost.verification, isServing: isServing(row))
+            }
+        }
+        .tag(row.id)
     }
 
     private func inlineStatus(_ row: LibraryRow) -> LibraryRowStatus? {
