@@ -2,6 +2,43 @@ import CoreGraphics
 import Foundation
 import SwiftUI
 
+/// Keep the exact Library path even when two ready models have the same title.
+struct ReadyModelSearch {
+    struct Choice: Identifiable, Equatable {
+        let id: String
+        let name: String
+        let quantization: String?
+    }
+
+    private let choices: [Choice]
+    private(set) var query = ""
+    private(set) var matches: [Choice]
+    private(set) var index = 0
+    var highlighted: Choice? { matches.indices.contains(index) ? matches[index] : nil }
+
+    init(models: [LibraryModel], selectedPath: String?) {
+        choices = models.map { Choice(id: $0.item.path, name: $0.displayName, quantization: $0.item.quantization) }
+        matches = choices
+        index = choices.firstIndex { $0.id == selectedPath } ?? 0
+    }
+
+    mutating func filter(_ text: String) {
+        // The field editor can submit its value again on Return. Keep any arrow selection.
+        guard text != query else { return }
+        query = text
+        let term = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        matches = term.isEmpty ? choices : choices.filter {
+            $0.name.localizedStandardContains(term) || $0.id.localizedStandardContains(term)
+                || $0.quantization?.localizedStandardContains(term) == true
+        }
+        index = 0
+    }
+
+    mutating func move(by offset: Int) {
+        index = max(0, min(matches.count - 1, index + offset))
+    }
+}
+
 // MARK: - Eligibility
 
 /// The one owner of what Run shows and which serve actions it offers.
@@ -417,6 +454,11 @@ enum RunFleet {
 struct RunLayout: Equatable {
     static let loadColumnWidth: CGFloat = 320
     static let inferenceColumnMinimum: CGFloat = 420
+    static let summaryColumnMinimum: CGFloat = 240
+
+    var fitsSummaryColumns: Bool {
+        innerWidth >= Self.loadColumnWidth + WorkbenchSpacing.md + Self.summaryColumnMinimum
+    }
 
     var fitsSetupColumns: Bool {
         innerWidth >= Self.loadColumnWidth + WorkbenchSpacing.lg + Self.inferenceColumnMinimum

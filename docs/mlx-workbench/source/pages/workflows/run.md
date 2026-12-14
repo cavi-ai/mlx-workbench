@@ -24,14 +24,17 @@ They reuse the existing music API, worker and memory policy.
 
 ## Serve a model
 
-The setup form places **Load** and **Inference** side by side when both fit.
-In a narrower pane, scroll past **Load** to reach **Inference**. Widen the
-window or collapse the navigation sidebar to give the form more room.
+For a new text or vision endpoint using defaults, the setup form puts **Load** first.
+Choose **Customize settings** to edit **Inference** and **Experimental**. In a narrow
+window, scroll below **Load** to see them. Custom values, profiles, presets and
+preview details keep the full form open. **Hide settings** returns to the shorter
+form when no overrides need review.
 
-1. Select a ready model in Library, then open **Serving**, or use **+** in the endpoint list. Open **Model** in the setup form to see the ready models from the last successful scan. If two names match, pause over a choice to check its path. Choosing a model updates the form without starting a server. Supported standalone model types can serve without a conversion record. Speculative drafters remain paired with their target.
+1. Select a ready model in Library, then open **Serving**, or use **+** in the endpoint list. Open **Model** to see ready models from the last successful scan. With up to 16 choices, use the menu and pause over a name to check its path. With more choices, type part of a name, folder path or quantization. Use ↑ and ↓ to highlight a result, Return to choose it or Escape to cancel. You can also click a result. Check the path under the name when two models share a title. Choosing a model updates the form without starting a server. Supported standalone model types can serve without a conversion record. Speculative drafters remain paired with their target.
 2. **Save as endpoint** keeps a stable loopback port. Review the port, authentication, residency and inference settings, then confirm. **Start now** offers a temporary server with a runtime preview before confirmation.
 
-**Start now** can serve a local MLX-LM folder without a Hugging Face cache.
+   **Start now** can serve a local MLX-LM folder without a Hugging Face cache.
+
 3. Select an endpoint to work in one scrolling form. A bar pinned above the form keeps the endpoint in view while you scroll: its state and model, the base URL with a copy button, the port with **Change…**, a lock that turns Workbench key protection on or off, and **Start server…** or **Stop server**. The sections are **Status** (model, role, state, model ID), **Load** (runtime, system headroom, load on request, residency, memory check and reserve, execution wait, Splash preset, with **Review memory policy…**, **Model router…** and the login item in one row), **Inference** and **Experimental** (chat roles only), **Server** (API key, Tailscale share, app setup) and **Tasks** (typed roles only). Hover a control for a plain-English explanation and its valid range. **Preview settings** and **Discard changes** are available only while an inference setting differs from what the endpoint serves with.
 
 To replace the model on a saved endpoint, select it in **Serving** and choose
