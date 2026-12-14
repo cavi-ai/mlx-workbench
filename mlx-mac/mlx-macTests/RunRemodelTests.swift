@@ -107,6 +107,33 @@ private enum Fixture {
 
 @MainActor
 final class RunRemodelTests: XCTestCase {
+    func testReadyModelSearchNavigatesDuplicatesAndClearsAStaleMatch() {
+        let first = ServingWorld.model("Same", path: "/models/one")
+        let second = ServingWorld.model("Same", path: "/archive/two")
+        var search = ReadyModelSearch(models: [first, second], selectedPath: second.item.path)
+        XCTAssertEqual(search.highlighted?.id, second.item.path)
+        search.filter("  SAME  ")
+        XCTAssertEqual(search.matches.map(\.id), [first.item.path, second.item.path])
+        search.move(by: -1)
+        XCTAssertEqual(search.highlighted?.id, first.item.path)
+        search.move(by: 1)
+        search.move(by: 1)
+        search.filter("  SAME  ")
+        XCTAssertEqual(search.highlighted?.id, second.item.path)
+
+        search.filter("one")
+        XCTAssertEqual(search.highlighted?.id, first.item.path)
+        search.filter("absent")
+        search.move(by: 1)
+        XCTAssertNil(search.highlighted)
+        search.filter("ARCHIVE")
+        XCTAssertEqual(search.matches.map(\.id), [second.item.path])
+        search.filter("4-bit")
+        XCTAssertEqual(search.matches.map(\.id), [first.item.path, second.item.path])
+        search.filter("")
+        XCTAssertEqual(search.matches.count, 2)
+    }
+
     func testModelMenuDefersChoicesAndInvalidatesPathsOnSameSizeRescan() throws {
         let first = ServingWorld.model("Same", path: "/models/a")
         let second = ServingWorld.model("Same", path: "/other/a")
@@ -1056,6 +1083,11 @@ extension RunRemodelTests {
             + RunLayout.loadColumnWidth + WorkbenchSpacing.lg + RunLayout.inferenceColumnMinimum
         XCTAssertFalse(RunLayout(viewportWidth: required - 1).fitsSetupColumns)
         XCTAssertTrue(RunLayout(viewportWidth: required).fitsSetupColumns)
+        let summary = WorkbenchSpacing.pageInset * 2 + WorkbenchSize.Run.surfaceChrome
+            + RunLayout.loadColumnWidth + WorkbenchSpacing.md + RunLayout.summaryColumnMinimum
+        XCTAssertFalse(RunLayout(viewportWidth: summary - 1).fitsSummaryColumns)
+        XCTAssertTrue(RunLayout(viewportWidth: summary).fitsSummaryColumns)
+        XCTAssertFalse(RunLayout(viewportWidth: summary).fitsSetupColumns)
         XCTAssertFalse(RunLayout(viewportWidth: 1150 - WorkbenchSize.sidebarIdeal
                                  - WorkbenchSize.Serving.sidebar).fitsSetupColumns)
     }

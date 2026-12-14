@@ -28,15 +28,25 @@ final class ExistingEndpointRealUITests: XCTestCase {
         XCTAssertTrue(serving.waitForExistence(timeout: 20)); serving.click()
         let add = application.buttons["serving-add-model"].firstMatch
         XCTAssertTrue(add.waitForExistence(timeout: 30)); add.click()
-        let picker = application.popUpButtons["serving-model-picker"].firstMatch
-        XCTAssertTrue(picker.waitForExistence(timeout: 30)); picker.click()
-        let model = picker.menuItems["mlx-community/Qwen3-4B-4bit"].firstMatch
+        let modelName = "mlx-community/Qwen3-4B-4bit"
+        let picker = application.descendants(matching: .any)["serving-model-picker"].firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 30))
+        let isMenu = picker.elementType == .popUpButton
+        picker.click()
+        let model: XCUIElement
+        if isMenu {
+            model = picker.menuItems[modelName].firstMatch
+        } else {
+            let search = application.textFields["serving-ready-search"].firstMatch
+            XCTAssertTrue(search.waitForExistence(timeout: 10))
+            search.typeText(modelName)
+            model = application.buttons[modelName].firstMatch
+        }
         XCTAssertTrue(model.waitForExistence(timeout: 20)); XCTAssertTrue(model.isHittable); model.click()
         let selectedTabs = application.descendants(matching: .any)["serving-inspector"].firstMatch
         XCTAssertTrue(selectedTabs.waitForExistence(timeout: 15)); add.click()
-        let selectedPicker = application.popUpButtons["serving-model-picker"].firstMatch
-        XCTAssertTrue(selectedPicker.waitForExistence(timeout: 10))
-        XCTAssertEqual(selectedPicker.value as? String, "mlx-community/Qwen3-4B-4bit")
+        XCTAssertTrue(picker.waitForExistence(timeout: 10))
+        XCTAssertEqual(picker.value as? String, modelName)
         let start = application.radioButtons["Start now"].firstMatch
         XCTAssertTrue(start.waitForExistence(timeout: 10)); start.click()
         let preview = application.buttons["Preview serve"].firstMatch

@@ -346,6 +346,138 @@ private struct ServingModelRow: View {
     }
 }
 
+/// Keep the standard pop-up for short menus. Build the searchable choices only
+/// when someone opens the picker, so a scan never lays out one view per model.
+struct ReadyModelPicker: View {
+    private static let menuLimit = 16
+    let models: [LibraryModel]
+    let version: UInt64
+    let selectedPath: String?
+    let choose: (String) -> Void
+    @State private var presented = false
+    @FocusState private var pickerFocused: Bool
+    @Environment(\.isRouteActive) private var isRouteActive
+
+    var body: some View {
+        if models.count <= Self.menuLimit {
+            ServingModelPicker(models: models, version: version, selectedPath: selectedPath, choose: choose)
+        } else {
+            let selected = models.first { $0.item.path == selectedPath }
+            let title = selected?.displayName ?? "Choose a ready model"
+            Button {
+                presented = true
+            } label: {
+                HStack(spacing: WorkbenchSpacing.sm) {
+                    Text(title).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: WorkbenchSpacing.xs)
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .focused($pickerFocused)
+            .accessibilityIdentifier("serving-model-picker")
+            .accessibilityLabel("Search ready models")
+            .accessibilityValue(title)
+            .help(selected?.item.path ?? "Search ready models")
+            .popover(isPresented: $presented, arrowEdge: .bottom) {
+                ReadyModelResults(search: ReadyModelSearch(models: models, selectedPath: selectedPath),
+                                  selectedPath: selectedPath) { path in
+                    presented = false
+                    choose(path)
+                }
+            }
+            .onChange(of: presented) { _, open in
+                if !open && isRouteActive { pickerFocused = true }
+            }
+            .onChange(of: version) { presented = false }
+            .onChange(of: isRouteActive) { if !isRouteActive { presented = false } }
+        }
+    }
+}
+
+private struct ReadyModelResults: View {
+    @State var search: ReadyModelSearch
+    let selectedPath: String?
+    let choose: (String) -> Void
+    @FocusState private var focused: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+            HStack {
+                Text("Ready models").font(WorkbenchTypography.cardTitle)
+                Spacer()
+                Text("\(search.matches.count)").monospacedDigit().foregroundStyle(.secondary)
+            }
+            TextField("Search by name, path or quantization", text: Binding(
+                get: { search.query }, set: { search.filter($0) }
+            ))
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+                .accessibilityIdentifier("serving-ready-search")
+                .onSubmit { if let match = search.highlighted { choose(match.id) } }
+                .onKeyPress(.upArrow) { search.move(by: -1); return .handled }
+                .onKeyPress(.downArrow) { search.move(by: 1); return .handled }
+            if search.matches.isEmpty {
+                ContentUnavailableView {
+                    Label("No matching models", systemImage: "magnifyingglass")
+                } actions: {
+                    Button("Clear search") { search.filter(""); focused = true }
+                        .accessibilityIdentifier("serving-ready-clear")
+                }
+                .frame(height: 248)
+            } else {
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        LazyVStack(spacing: WorkbenchSpacing.xxs) {
+                            ForEach(search.matches) { choice in
+                                row(choice)
+                            }
+                        }
+                    }
+                    .frame(height: 248)
+                    .onChange(of: search.highlighted?.id, initial: true) { _, path in
+                        if let path { scroll.scrollTo(path) }
+                    }
+                }
+            }
+        }
+        .padding(WorkbenchSpacing.md)
+        .frame(width: 420)
+        .onAppear { focused = true }
+        .onExitCommand { dismiss() }
+    }
+
+    private func row(_ choice: ReadyModelSearch.Choice) -> some View {
+        let highlighted = search.highlighted?.id == choice.id
+        return Button { choose(choice.id) } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                    Text(choice.name).font(WorkbenchTypography.emphasis)
+                    Text(choice.id).font(WorkbenchTypography.metadata).foregroundStyle(.secondary)
+                }.lineLimit(1).truncationMode(.middle)
+                Spacer()
+                if let quant = choice.quantization {
+                    Text(quant).font(WorkbenchTypography.metadata).foregroundStyle(.secondary)
+                }
+                if selectedPath == choice.id {
+                    Image(systemName: "checkmark").foregroundStyle(WorkbenchColor.accent)
+                }
+            }
+            .padding(WorkbenchSpacing.sm)
+            .background(highlighted ? Color.accentColor.opacity(0.15) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(choice.id)
+        .accessibilityLabel(choice.name)
+        .accessibilityValue(choice.id)
+        .accessibilityHint(selectedPath == choice.id ? "Current model" : "")
+        .accessibilityAddTraits(highlighted ? .isSelected : [])
+    }
+}
+
 struct ServingModelChangeButton: View {
     let slot: EndpointSlot
     let models: [LibraryModel]
