@@ -152,6 +152,7 @@ struct ServeView: View {
     private let onEndpointSelection: (String?) -> Void
     @State private var runtime = "auto"
     @State private var inferenceOptions = LocalInferenceOptions()
+    @State private var showsSetupOptions = false
     @State private var revealInferenceRevision = UUID()
     @State private var promptPresentation: EndpointTestPresentation?
     @State private var clientSetupServer: ServerInfo?
@@ -533,8 +534,8 @@ struct ServeView: View {
             }
             HStack {
                 Text("Model")
-                ServingModelPicker(models: readyModels, version: appHost.librarySnapshotVersion,
-                                   selectedPath: selectedModel?.item.path) { path in
+                ReadyModelPicker(models: readyModels, version: appHost.librarySnapshotVersion,
+                                 selectedPath: selectedModel?.item.path) { path in
                     let current = appHost.libraryIndex.readyEndpointModels
                     guard let model = current.first(where: { $0.item.path == path }) else { return }
                     appHost.selectedModelPath = path
@@ -1898,18 +1899,7 @@ struct ServeView: View {
             designedState(symbol: "square.stack.3d.up.slash", text: "Endpoint cap reached (\(EndpointFleetConfig.maxSlots)). Remove one to add another.")
         } else {
             let unverified = selectedModel.map { !appHost.isModelVerified($0.item.path) } ?? false
-            if layout.fitsSetupColumns {
-                HStack(alignment: .top, spacing: WorkbenchSpacing.lg) {
-                    addEndpointLoadColumn.frame(width: RunLayout.loadColumnWidth, alignment: .topLeading)
-                    VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) { inferenceSettings }
-                        .frame(minWidth: RunLayout.inferenceColumnMinimum, maxWidth: 620, alignment: .topLeading)
-                }
-            } else {
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-                    addEndpointLoadColumn
-                    inferenceSettings
-                }
-            }
+            endpointSetupControls
             if unverified {
                 InlineMessage(kind: .warning, text: "This model has not passed verification. Confirm only if you intend to serve it unverified.")
             }
@@ -1922,6 +1912,61 @@ struct ServeView: View {
                     baseDisabled: !presentation.canAddEndpoint || endpoint.isChanging || inferenceOptions.validationError != nil || (modelWorkflow.servingProfile.map { !$0.hasPassedVerification } ?? false)
                 ) {
                     prepareAddEndpoint()
+                }
+            }
+        }
+    }
+
+    /// The full form owns profile and preset selection, customized values,
+    /// validation errors and preview evidence. Never collapse those controls.
+    private var canSummarizeSetup: Bool {
+        let context = inferenceContext
+        return (context.isText || context.isVision) && !inferenceOptions.requested
+            && modelWorkflow.servingProfile == nil && modelWorkflow.inferenceEvidence.isEmpty
+            && selectedSplashPresetName.isEmpty
+            && !ServingInferenceContext.supportsSavedSplashPreset(model: selectedModel, profile: nil)
+    }
+
+    @ViewBuilder
+    private var endpointSetupControls: some View {
+        let canSummarize = canSummarizeSetup
+        if canSummarize && !showsSetupOptions {
+            let split = layout.fitsSummaryColumns
+            let stack = split ? AnyLayout(HStackLayout(alignment: .top, spacing: WorkbenchSpacing.md))
+                              : AnyLayout(VStackLayout(alignment: .leading, spacing: WorkbenchSpacing.sm))
+            stack {
+                addEndpointLoadCard.frame(width: split ? RunLayout.loadColumnWidth : nil)
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+                    Label("Inference and experiments", systemImage: "slider.horizontal.3")
+                        .font(WorkbenchTypography.cardTitle)
+                    Text(inferenceContext.isVision
+                         ? "Use the defaults or configure image feature reuse."
+                         : "Use the defaults or adjust output length, reasoning and acceleration.")
+                        .font(WorkbenchTypography.secondary)
+                        .foregroundStyle(WorkbenchColor.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Customize settings") { showsSetupOptions = true }
+                        .accessibilityIdentifier("serve-setup-options")
+                }
+                .padding(WorkbenchSpacing.md)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+            }
+        } else {
+            if canSummarize {
+                Button("Hide settings") { showsSetupOptions = false }
+                    .accessibilityIdentifier("serve-hide-options")
+            }
+            if layout.fitsSetupColumns {
+                HStack(alignment: .top, spacing: WorkbenchSpacing.lg) {
+                    addEndpointLoadColumn.frame(width: RunLayout.loadColumnWidth, alignment: .topLeading)
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) { inferenceSettings }
+                        .frame(minWidth: RunLayout.inferenceColumnMinimum, maxWidth: 620, alignment: .topLeading)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+                    addEndpointLoadColumn
+                    inferenceSettings
                 }
             }
         }
