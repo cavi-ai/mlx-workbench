@@ -25,6 +25,9 @@ final class LibraryViewTests: XCTestCase {
         XCTAssertNil(cancelled)
         let refreshed = await worker.projection(for: next, snapshot: updated)
         XCTAssertEqual(refreshed?.visiblePaths, ["/models/assistant-runtime.gguf"])
+        // A filtered table still describes the complete inventory for this version.
+        XCTAssertEqual(refreshed?.summary, LibraryPresentation.summary(for: updated,
+            familyCount: Set(updated.models.map(ComparePresentation.familyLabel)).count))
     }
 
     func testRecentResultsRequireTheSameScanAndDisplaySettingsAndEvictOldEdits() async {

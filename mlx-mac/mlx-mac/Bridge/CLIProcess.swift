@@ -225,11 +225,14 @@ struct CLIProcess {
         let capturesScan = false
         #endif
 
+        let discoveryStart = LibraryRefreshTiming.enabled && argv.starts(with: ["convert", "scan"])
+            ? DispatchTime.now().uptimeNanoseconds : nil
         if useWorker, !capturesScan, AgentWorker.handles(argv), onChildLaunched == nil,
            let reply = try worker.run(python: pythonURL, agentRoot: script.deletingLastPathComponent().deletingLastPathComponent(),
                 argv: Array(command[2...]), environment: environment, deadline: deadline, cancellation: cancellation, registry: registry) {
             if cancellation?.isRequested == true { throw CancellationError() }
             if reply.stdout.count >= Self.maxOutputBytes { throw BridgeError.skillOutputTooLarge }
+            LibraryRefreshTiming.commandFinished(since: discoveryStart)
             let stderrText = String(decoding: reply.stderr, as: UTF8.self)
             return try evaluateResponse(
                 exitReason: .exit,
@@ -348,6 +351,7 @@ struct CLIProcess {
             throw BridgeError.skillOutputTooLarge
         }
 
+        LibraryRefreshTiming.commandFinished(since: discoveryStart)
         let stderrText = String(decoding: stderrData, as: UTF8.self)
         return try evaluateResponse(
             exitReason: process.terminationReason,

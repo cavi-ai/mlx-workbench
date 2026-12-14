@@ -1,4 +1,5 @@
 import Foundation
+import os
 import XCTest
 
 @testable import mlx_workbench
@@ -19,6 +20,32 @@ final class ModelLibraryBuilderTests: XCTestCase {
         await fulfillment(of: [checked], timeout: 2)
         XCTAssertEqual(host.runtimeReport, report)
         XCTAssertFalse(host.isCheckingRuntime)
+    }
+
+    @MainActor
+    func testWindowAndStartupShareOneInitialScanWithoutQueueingAnother() async {
+        let scan = makeFixtureScan(), gate = LibraryBuildGate(started: expectation(description: "building"))
+        let captured = LibraryScanRootsRecorder()
+        let host = AppHost(config: makeConfig(), runtimeReport: makeRuntimeReport(),
+            scanOperation: { roots, _, _, _, _, exclusions in
+                await captured.record(roots)
+                return scan.reportingExclusions(exclusions)
+            },
+            libraryBuildOperation: { scan, hardware, date in
+                gate.pauseOnce()
+                return ModelLibraryBuilder.build(scan: scan, hardware: hardware, now: date)
+            })
+        let first = host.loadLibraryIfNeeded()
+        defer { gate.release.signal() }
+        await fulfillment(of: [gate.started], timeout: 3)
+        await host.loadLibraryIfNeeded().value
+        gate.release.signal()
+        await first.value
+        await host.loadLibraryIfNeeded().value
+        let roots = await captured.values
+        XCTAssertEqual(roots.count, 1)
+        XCTAssertEqual(host.librarySnapshotVersion, 1)
+        XCTAssertFalse(host.isScanning)
     }
 
     @MainActor
@@ -389,6 +416,33 @@ final class ModelLibraryBuilderTests: XCTestCase {
         XCTAssertEqual(snapshot.totalBytes, 2_048)
     }
 
+    func testUnevenOutputBatchesPreserveEveryFoldersMetadata() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let outputs = try (1...35).map { i -> MLXOutput in
+            let folder = root.appendingPathComponent("sample-\(i)")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data(repeating: 1, count: i).write(to: folder.appendingPathComponent("model.safetensors"))
+            try Data("{\"model_type\":\"variant\(i)\"}".utf8).write(to: folder.appendingPathComponent("config.json"))
+            return MLXOutput(path: folder.path, name: folder.lastPathComponent, modelKey: nil,
+                             quantization: nil, provenance: nil)
+        }
+        func build(_ outputs: [MLXOutput]) -> [LibraryModel] {
+            let scan = ScanResult(roots: nil, models: [], outputs: outputs, pending: [], duplicates: [],
+                                  totals: ScanTotals(gguf: 0, pending: 0, converted: outputs.count,
+                                                     unreadable: 0, bytes: 0, reclaimableBytes: 0))
+            return ModelLibraryBuilder.build(scan: scan, hardware: fixtureHardware, now: fixtureDate).models
+        }
+        let models = build(outputs)
+        XCTAssertEqual(models.count, outputs.count)
+        XCTAssertEqual(build(outputs.reversed()), models)
+        for output in outputs {
+            let model = try XCTUnwrap(models.first { $0.item.path == output.path })
+            XCTAssertEqual([model], build([output]))
+            XCTAssertNotNil(model.item.signature)
+        }
+    }
+
     func testOutputsCarryModifiedTimeAndNeedRuntimeWhenTheirBackendIsMissing() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("mlx-workbench-outputs-\(UUID().uuidString)", isDirectory: true)
@@ -477,14 +531,14 @@ final class ModelLibraryBuilderTests: XCTestCase {
             )
         }
 
-        var footprintCalls = 0
+        let footprintCalls = OSAllocatedUnfairLock(initialState: 0)
         let buildSnapshot: (ScanResult) -> LibrarySnapshot = { scan in
             ModelLibraryBuilder.build(
                 scan: scan,
                 hardware: self.fixtureHardware,
                 now: self.fixtureDate,
                 footprint: { path in
-                    footprintCalls += 1
+                    footprintCalls.withLock { $0 += 1 }
                     return ModelLibraryBuilder.directoryFootprint(at: path)
                 },
                 computeSignature: { try ManagedModelInstallStore.signature(path: $0) }
@@ -493,7 +547,7 @@ final class ModelLibraryBuilderTests: XCTestCase {
 
         let first = buildSnapshot(makeScan(storageBytes: 4_096))
         let second = buildSnapshot(makeScan(storageBytes: 4_096))
-        XCTAssertEqual(footprintCalls, 0, "Non-zero scan storage bytes should skip recursive directoryFootprint walks")
+        XCTAssertEqual(footprintCalls.withLock { $0 }, 0, "Non-zero scan storage bytes should skip recursive directoryFootprint walks")
         XCTAssertEqual(first.models.first?.item.bytes, 4_096)
         XCTAssertNotNil(first.models.first?.item.modifiedAt)
         XCTAssertEqual(first.models.first?.item.signature, second.models.first?.item.signature)
@@ -509,20 +563,20 @@ final class ModelLibraryBuilderTests: XCTestCase {
         XCTAssertNotEqual(edited.models.first?.item.signature, first.models.first?.item.signature)
 
         let bytesChanged = buildSnapshot(makeScan(storageBytes: 8_192))
-        XCTAssertEqual(footprintCalls, 0)
+        XCTAssertEqual(footprintCalls.withLock { $0 }, 0)
         XCTAssertEqual(bytesChanged.models.first?.item.bytes, 8_192)
 
         try Data(repeating: 9, count: 64).write(to: outputDir.appendingPathComponent("tokenizer.json"))
         let dirChanged = buildSnapshot(makeScan(storageBytes: 8_192))
-        XCTAssertEqual(footprintCalls, 0)
+        XCTAssertEqual(footprintCalls.withLock { $0 }, 0)
         XCTAssertNotEqual(dirChanged.models.first?.item.signature, edited.models.first?.item.signature)
 
         let noStorage = buildSnapshot(makeScan(storageBytes: nil))
-        XCTAssertEqual(footprintCalls, 1, "Nil scan storage must fall back to directoryFootprint")
+        XCTAssertEqual(footprintCalls.withLock { $0 }, 1, "Nil scan storage must fall back to directoryFootprint")
         XCTAssertGreaterThan(noStorage.models.first?.item.bytes ?? 0, 0)
 
         let zeroStorage = buildSnapshot(makeScan(storageBytes: 0))
-        XCTAssertEqual(footprintCalls, 2, "Zero scan storage bytes must fall back to directoryFootprint")
+        XCTAssertEqual(footprintCalls.withLock { $0 }, 2, "Zero scan storage bytes must fall back to directoryFootprint")
         XCTAssertEqual(zeroStorage.models.first?.item.bytes, noStorage.models.first?.item.bytes)
         try FileManager.default.removeItem(at: outputDir)
         XCTAssertNil(buildSnapshot(makeScan(storageBytes: 8_192)).models.first?.item.signature)

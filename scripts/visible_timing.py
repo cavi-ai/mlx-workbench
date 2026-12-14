@@ -75,14 +75,73 @@ def summarize(lines):
     return report
 
 
+REFRESH_MARKS = ("start", "discovery", "received", "snapshot", "indexed", "published",
+                 "projecting", "rows", "drawn")
+
+
+def summarize_refresh(lines):
+    """Split committed refreshes by monotonic boundaries. Never pair a stale draw with a new scan."""
+    pending, commands, samples = {}, [], []
+    cancelled = 0
+    for line in lines:
+        if line.startswith("WB_DISCOVERY "):
+            _, start, end = line.split()
+            commands.append((int(start), int(end)))
+            continue
+        if not line.startswith("WB_REFRESH "):
+            continue
+        _, token, phase, stamp = line.split()
+        if phase == "start" and token not in pending:
+            pending[token] = {}
+        if token not in pending:
+            raise ValueError("Unknown refresh attempt")
+        if phase == "cancelled":
+            pending.pop(token)
+            cancelled += 1
+            continue
+        marks = pending[token]
+        if len(marks) >= len(REFRESH_MARKS) or phase != REFRESH_MARKS[len(marks)]:
+            raise ValueError("Incomplete or out-of-order refresh")
+        marks[phase] = int(stamp)
+        if phase != "drawn":
+            continue
+
+        pending.pop(token)
+        bounds = list(marks.values())
+        if bounds[0] < 0 or bounds != sorted(bounds):
+            raise ValueError("Invalid refresh clock")
+        spans = [(a, b) for a, b in commands if marks["discovery"] <= a <= b <= marks["received"]]
+        if len(spans) != 1:
+            raise ValueError("Expected one matching discovery command")
+        start, end = spans[0]
+        commands.remove((start, end))
+        samples.append(dict(
+            attempt=token,
+            prepare=(start - marks["start"]) / 1e6,
+            engine=(end - start) / 1e6,
+            decode=(marks["received"] - end) / 1e6,
+            snapshot=(marks["snapshot"] - marks["received"]) / 1e6,
+            index=(marks["indexed"] - marks["snapshot"]) / 1e6,
+            publish=(marks["projecting"] - marks["indexed"]) / 1e6,
+            projection=(marks["rows"] - marks["projecting"]) / 1e6,
+            draw=(marks["drawn"] - marks["rows"]) / 1e6,
+            total=(marks["drawn"] - marks["start"]) / 1e6,
+        ))
+    if pending or not samples:
+        raise ValueError("Missing refresh draw")
+    return dict(passed=not cancelled, cancelled=cancelled, milliseconds=samples)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--date", required=True)
+    parser.add_argument("--refresh", action="store_true", help="Report Library scan and first draw phases")
     args = parser.parse_args()
     try:
-        report = summarize(args.trace.read_text(errors="replace").splitlines())
+        lines = args.trace.read_text(errors="replace").splitlines()
+        report = summarize_refresh(lines) if args.refresh else summarize(lines)
     except ValueError as error:
         report = {"passed": False, "error": str(error)}
     print(json.dumps(dict(report, revision=args.revision, date=args.date), indent=2))

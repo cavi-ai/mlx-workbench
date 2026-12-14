@@ -127,9 +127,46 @@ enum VisibleTiming {
     }
 }
 
+#endif
+
+/// Opt in to phase boundaries without recording paths, search text or model identities.
+/// A timestamp identifies each attempt, even if a root change supersedes it.
+struct LibraryRefreshTiming: Sendable {
+    enum Phase: String {
+        case start, discovery, received, snapshot, indexed, published, projecting, rows, drawn, cancelled
+    }
+
+#if DEBUG || LIBRARY_REFRESH_TIMING
+    static let enabled = ProcessInfo.processInfo.environment["MLX_WORKBENCH_REFRESH_TIMING"] == "1"
+#else
+    static let enabled = false
+#endif
+
+    private let id: UInt64
+
+    static func begin() -> Self? {
+        guard enabled else { return nil }
+        let timing = Self(id: DispatchTime.now().uptimeNanoseconds)
+        timing.mark(.start)
+        return timing
+    }
+
+    func mark(_ phase: Phase) {
+        print("WB_REFRESH \(id) \(phase.rawValue) \(DispatchTime.now().uptimeNanoseconds)")
+        fflush(stdout)
+    }
+
+    /// The worker and fallback CLI both return raw output before the bridge decodes it.
+    static func commandFinished(since start: UInt64?) {
+        guard let start else { return }
+        print("WB_DISCOVERY \(start) \(DispatchTime.now().uptimeNanoseconds)")
+        fflush(stdout)
+    }
+}
+
+#if DEBUG || LIBRARY_REFRESH_TIMING
 private struct VisibleDraw: NSViewRepresentable {
-    let kind: String
-    let target: String
+    let onDraw: () -> Void
 
     final class Surface: NSView {
         var report: (() -> Void)?
@@ -142,7 +179,7 @@ private struct VisibleDraw: NSViewRepresentable {
 
     func makeNSView(context: Context) -> Surface { Surface() }
     func updateNSView(_ surface: Surface, context: Context) {
-        surface.report = { VisibleTiming.drawn(kind, target: target) }
+        surface.report = onDraw
         surface.needsDisplay = true
     }
 }
@@ -154,7 +191,23 @@ extension View {
         if VisibleTiming.enabled {
             // Changing the observed row or route must preserve the content's identity.
             background {
-                if let target { VisibleDraw(kind: kind, target: target).allowsHitTesting(false) }
+                if let target { VisibleDraw { VisibleTiming.drawn(kind, target: target) }.allowsHitTesting(false) }
+            }
+        } else { self }
+#else
+        self
+#endif
+    }
+}
+
+extension View {
+    @ViewBuilder func refreshTimingSurface(_ host: AppHost, version: UInt64?) -> some View {
+#if DEBUG || LIBRARY_REFRESH_TIMING
+        if LibraryRefreshTiming.enabled {
+            background {
+                if let version {
+                    VisibleDraw { host.recordLibraryDraw(version: version) }.allowsHitTesting(false)
+                }
             }
         } else { self }
 #else
