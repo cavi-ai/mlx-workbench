@@ -24,7 +24,7 @@ The sidebar counts and the **Serving** model picker update together when a scan 
 
 Switch directly between **Library** (⌘1) and **Serving** (⌘2) to keep the current source, search and filters in place. When you switch, the field you were editing stops accepting input. Press ⌘F in Library to resume searching. Opening a different workspace releases the two pages.
 
-Short searches in a small list with no expandable rows can filter the rows already on screen. Families with multiple variants keep their disclosure controls. Backspacing can restore a recent result when the scan, filters, grouping, sort order and fit context still match. While a search is pending, the previous result stays visible with its actions disabled. The new rows and selection appear together.
+In a flat list, use ↑ and ↓ to move between models and update the inspector. Short searches in small lists can filter the rows already on screen. Families with multiple variants keep their disclosure controls. Backspacing can restore a recent result when the scan, filters, grouping, sort order and fit context still match. While a search is pending, the previous result stays visible with its actions disabled. The new rows and selection appear together.
 
 The **Source** menu offers **All local models** and each saved model host, including Ollama, LM Studio and ComfyUI. Host choices use their saved identity and show their provider; connections with matching names and providers include their address to distinguish them. Adding, editing or removing a saved connection updates the menu. **Hosted models** opens host selection and connection setup. The separate **Local files** group contains **LM Studio files**.
 

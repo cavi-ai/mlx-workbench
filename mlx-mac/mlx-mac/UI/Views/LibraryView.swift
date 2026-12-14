@@ -1179,23 +1179,25 @@ struct LibraryView: View {
     // MARK: - Table
 
     private func modelList(_ projection: LibraryBrowseProjection, selectedModel: LibraryModel?) -> some View {
-        List(selection: Binding(get: { selection }, set: {
+        let selected = Binding<String?>(get: { selection }, set: {
             selection = $0
             if !usesInspectorColumn { showInspector = $0 != nil }
-        })) {
+        })
+        let firstID = projection.rows.first?.id
+        return Table(of: LibraryRow.self, selection: selected) {
+            TableColumn("Model") { row in
+                modelLine(row, firstID: firstID)
+            }
+        } rows: {
             if projection.hasDisclosureRows {
-                OutlineGroup(projection.rows, children: \.children) { row in
-                    modelLine(row, firstID: projection.rows.first?.id)
-                }
+                tableRows(projection.rows)
             } else {
-                // OutlineGroup visits every row to reconcile disclosure state
-                // even on the way out of Library. A flat list has none.
-                ForEach(projection.rows) { row in
-                    modelLine(row, firstID: projection.rows.first?.id)
-                }
+                // Flat inventories need no disclosure sizing or child updates.
+                ForEach(projection.rows) { TableRow($0) }
             }
         }
-        .listStyle(.inset)
+        .tableColumnHeaders(.hidden)
+        .tableStyle(.inset(alternatesRowBackgrounds: false))
         .scrollContentBackground(.hidden)
         .contextMenu(forSelectionType: LibraryRow.ID.self) { ids in
             if let model = projection.contextModel(for: ids.first) {
