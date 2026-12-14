@@ -6,24 +6,30 @@ import SwiftUI
 struct ReadyModelSearch {
     typealias Choice = ReadyModelCatalog.Choice
 
-    private let choices: [Choice]
+    private let catalog: ReadyModelCatalog
     private(set) var query = ""
     private(set) var matches: [Choice]
     private(set) var index = 0
     var highlighted: Choice? { matches.indices.contains(index) ? matches[index] : nil }
 
     init(catalog: ReadyModelCatalog, selectedPath: String?) {
-        choices = catalog.choices
-        matches = choices
+        self.catalog = catalog
+        matches = catalog.choices
         index = selectedPath.flatMap(catalog.position) ?? 0
     }
 
     mutating func filter(_ text: String) {
         // The field editor can submit its value again on Return. Keep any arrow selection.
         guard text != query else { return }
+        let previous = query.trimmingCharacters(in: .whitespacesAndNewlines)
         query = text
         let term = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        matches = term.isEmpty ? choices : choices.filter {
+        // A localized match can appear only after another letter, e.g. “ss” for “ß”.
+        // Narrow previous results only for plain ASCII extensions of an ASCII search.
+        let narrowing = catalog.hasOnlyASCII && term.utf8.allSatisfy { $0 < 128 }
+            && term.hasPrefix(previous)
+        let candidates = narrowing ? matches : catalog.choices
+        matches = term.isEmpty ? catalog.choices : candidates.filter {
             $0.name.localizedStandardContains(term) || $0.id.localizedStandardContains(term)
                 || $0.quantization?.localizedStandardContains(term) == true
         }

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct ServingDoctorSheet: View {
@@ -353,18 +354,20 @@ struct ReadyModelPicker: View {
     let version: UInt64
     let selectedPath: String?
     let choose: (String) -> Void
-    @State private var presented = false
+    @StateObject private var presenter = ReadyModelPopover()
     @FocusState private var pickerFocused: Bool
     @Environment(\.isRouteActive) private var isRouteActive
 
     var body: some View {
-        if catalog.models.count <= Self.menuLimit {
-            ServingModelPicker(models: catalog.models, version: version, selectedPath: selectedPath, choose: choose)
+        if catalog.choices.count <= Self.menuLimit {
+            ServingModelPicker(catalog: catalog, version: version, selectedPath: selectedPath, choose: choose)
         } else {
-            let selected = selectedPath.flatMap(catalog.model)
-            let title = selected?.displayName ?? "Choose a ready model"
+            let selected = selectedPath.flatMap(catalog.choice)
+            let title = selected?.name ?? "Choose a ready model"
             Button {
-                presented = true
+                presenter.open(catalog: catalog, selectedPath: selectedPath, choose: choose) { [focus = $pickerFocused] in
+                    focus.wrappedValue = true
+                }
             } label: {
                 HStack(spacing: WorkbenchSpacing.sm) {
                     Text(title).lineLimit(1).truncationMode(.middle)
@@ -379,29 +382,73 @@ struct ReadyModelPicker: View {
             .accessibilityIdentifier("serving-model-picker")
             .accessibilityLabel("Search ready models")
             .accessibilityValue(title)
-            .help(selected?.item.path ?? "Search ready models")
-            .popover(isPresented: $presented, arrowEdge: .bottom) {
-                ReadyModelResults(search: ReadyModelSearch(catalog: catalog, selectedPath: selectedPath),
-                                  selectedPath: selectedPath) { path in
-                    presented = false
-                    choose(path)
-                }
-            }
-            .onChange(of: presented) { _, open in
-                if !open && isRouteActive { pickerFocused = true }
-            }
-            .onChange(of: version) { presented = false }
-            .onChange(of: isRouteActive) { if !isRouteActive { presented = false } }
+            .help(selected?.id ?? "Search ready models")
+            .background { ReadyModelAnchor(presenter: presenter) }
+            .onChange(of: version) { presenter.close() }
+            .onChange(of: isRouteActive) { if !isRouteActive { presenter.close(restoreFocus: false) } }
+            .onDisappear { presenter.close(restoreFocus: false) }
         }
+    }
+}
+
+private struct ReadyModelAnchor: NSViewRepresentable {
+    let presenter: ReadyModelPopover
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        presenter.anchor = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
+}
+
+/// Present during the button action so the field can take the next keystroke
+/// without waiting for a second SwiftUI update or a window animation.
+@MainActor
+private final class ReadyModelPopover: NSObject, ObservableObject, NSPopoverDelegate {
+    weak var anchor: NSView?
+    private var popover: NSPopover?
+    private var onClose: (() -> Void)?
+
+    func open(catalog: ReadyModelCatalog, selectedPath: String?,
+              choose: @escaping (String) -> Void, onClose: @escaping () -> Void) {
+        guard popover == nil, let anchor, anchor.window != nil else { return }
+        let panel = NSPopover()
+        panel.behavior = .transient
+        panel.animates = false
+        panel.delegate = self
+        let results = ReadyModelResults(search: ReadyModelSearch(catalog: catalog, selectedPath: selectedPath),
+                                        selectedPath: selectedPath, dismiss: { [weak panel] in panel?.close() },
+                                        choose: { [weak panel] path in
+            panel?.close()
+            choose(path)
+        })
+        panel.contentViewController = NSHostingController(rootView: results)
+        self.onClose = onClose
+        popover = panel
+        panel.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+    }
+
+    func close(restoreFocus: Bool = true) {
+        if !restoreFocus { onClose = nil }
+        popover?.close()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        popover = nil
+        let restore = onClose
+        onClose = nil
+        restore?()
     }
 }
 
 private struct ReadyModelResults: View {
     @State var search: ReadyModelSearch
     let selectedPath: String?
+    let dismiss: () -> Void
     let choose: (String) -> Void
     @FocusState private var focused: Bool
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
