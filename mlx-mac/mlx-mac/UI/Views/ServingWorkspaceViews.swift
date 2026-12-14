@@ -346,11 +346,10 @@ private struct ServingModelRow: View {
     }
 }
 
-/// Keep the standard pop-up for short menus. Build the searchable choices only
-/// when someone opens the picker, so a scan never lays out one view per model.
+/// Keep the standard pop-up for short menus. Reuse the scan for larger lists.
 struct ReadyModelPicker: View {
     private static let menuLimit = 16
-    let models: [LibraryModel]
+    let catalog: ReadyModelCatalog
     let version: UInt64
     let selectedPath: String?
     let choose: (String) -> Void
@@ -359,10 +358,10 @@ struct ReadyModelPicker: View {
     @Environment(\.isRouteActive) private var isRouteActive
 
     var body: some View {
-        if models.count <= Self.menuLimit {
-            ServingModelPicker(models: models, version: version, selectedPath: selectedPath, choose: choose)
+        if catalog.models.count <= Self.menuLimit {
+            ServingModelPicker(models: catalog.models, version: version, selectedPath: selectedPath, choose: choose)
         } else {
-            let selected = models.first { $0.item.path == selectedPath }
+            let selected = selectedPath.flatMap(catalog.model)
             let title = selected?.displayName ?? "Choose a ready model"
             Button {
                 presented = true
@@ -370,17 +369,19 @@ struct ReadyModelPicker: View {
                 HStack(spacing: WorkbenchSpacing.sm) {
                     Text(title).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: WorkbenchSpacing.xs)
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    Image(systemName: "magnifyingglass")
+                    Text("⌘K").font(WorkbenchTypography.metadata).foregroundStyle(.secondary)
                 }
                 .contentShape(Rectangle())
             }
+            .keyboardShortcut(isRouteActive ? KeyboardShortcut("k", modifiers: .command) : nil)
             .focused($pickerFocused)
             .accessibilityIdentifier("serving-model-picker")
             .accessibilityLabel("Search ready models")
             .accessibilityValue(title)
             .help(selected?.item.path ?? "Search ready models")
             .popover(isPresented: $presented, arrowEdge: .bottom) {
-                ReadyModelResults(search: ReadyModelSearch(models: models, selectedPath: selectedPath),
+                ReadyModelResults(search: ReadyModelSearch(catalog: catalog, selectedPath: selectedPath),
                                   selectedPath: selectedPath) { path in
                     presented = false
                     choose(path)
@@ -425,32 +426,32 @@ private struct ReadyModelResults: View {
                     Button("Clear search") { search.filter(""); focused = true }
                         .accessibilityIdentifier("serving-ready-clear")
                 }
-                .frame(height: 248)
+                .frame(height: ReadyModelRowsLayout.height)
             } else {
+                let matches = search.matches
                 ScrollViewReader { scroll in
                     ScrollView {
-                        LazyVStack(spacing: WorkbenchSpacing.xxs) {
-                            ForEach(search.matches) { choice in
-                                row(choice)
+                        LazyVStack(spacing: 0) {
+                            ForEach(matches.indices, id: \.self) { index in
+                                row(matches[index], highlighted: index == search.index)
+                                    .frame(height: ReadyModelRowsLayout.rowHeight)
                             }
                         }
                     }
-                    .frame(height: 248)
-                    .onChange(of: search.highlighted?.id, initial: true) { _, path in
-                        if let path { scroll.scrollTo(path) }
-                    }
+                    .defaultScrollAnchor(ReadyModelRowsLayout.anchor(index: search.index, count: matches.count))
+                    .frame(height: ReadyModelRowsLayout.height)
+                    .onChange(of: search.highlighted?.id) { scroll.scrollTo(search.index) }
                 }
             }
         }
         .padding(WorkbenchSpacing.md)
-        .frame(width: 420)
+        .frame(width: ReadyModelRowsLayout.width)
         .onAppear { focused = true }
         .onExitCommand { dismiss() }
     }
 
-    private func row(_ choice: ReadyModelSearch.Choice) -> some View {
-        let highlighted = search.highlighted?.id == choice.id
-        return Button { choose(choice.id) } label: {
+    private func row(_ choice: ReadyModelSearch.Choice, highlighted: Bool) -> some View {
+        Button { choose(choice.id) } label: {
             HStack {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
                     Text(choice.name).font(WorkbenchTypography.emphasis)
@@ -475,6 +476,21 @@ private struct ReadyModelResults: View {
         .accessibilityValue(choice.id)
         .accessibilityHint(selectedPath == choice.id ? "Current model" : "")
         .accessibilityAddTraits(highlighted ? .isSelected : [])
+    }
+}
+
+private enum ReadyModelRowsLayout {
+    static let width: CGFloat = 420
+    static let rowHeight: CGFloat = 62
+    static let visibleRows = 4
+    static let height = rowHeight * CGFloat(visibleRows)
+
+    /// A fixed row height makes the initial offset predictable without scrolling
+    /// through the rows before the selection. Keep one row of context above it.
+    static func anchor(index: Int, count: Int) -> UnitPoint {
+        guard count > visibleRows else { return .top }
+        let offset = min(max(index - 1, 0), count - visibleRows)
+        return UnitPoint(x: 0.5, y: CGFloat(offset) / CGFloat(count - visibleRows))
     }
 }
 
