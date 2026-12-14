@@ -67,6 +67,8 @@ Sharing lasts while Workbench runs, including after you close the wizard. While 
 
 **Monitor** is a separate workspace for active model servers from the shared inventory.
 
+**Refresh** and **Manage endpoints** stay at the top while you scroll. In a wide window, the endpoint list stays above system memory on the left while you scroll the selected endpoint’s details on the right. In a narrow window, the details and system memory share a scroll area below the list. The list scrolls separately when more than six endpoints are running, or four in a narrow window.
+
 **Memory** shows available and total memory, then one bar that splits physical memory into the categories Activity Monitor uses: app memory, wired, compressed, cached files and free. Hover a category for what it holds. **Using the most** lists the six processes with the largest physical footprint, read when Monitor opens and on **Refresh**; a process that serves a listed model is tagged with that model. **All processes…** opens the full list.
 
 Three tiles follow: live endpoints and how many are loaded, the memory of the processes that serve them, and completed requests with output tokens since each gateway started. The endpoint list shows provider, status, known memory and the last request's decode speed. Models that need attention come first; their **Needs attention** status, here and in Serving, opens the engine's reason in place, and the selected endpoint's header repeats it.

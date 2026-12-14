@@ -852,13 +852,15 @@ extension View {
         modifier(LivePulse(isActive: isActive))
     }
 
-    /// On macOS 26 the toolbar floats over scrolled content; a hard edge keeps
-    /// the window title legible above dense text instead of overlapping it.
+    /// Clip scrolled rows below the window controls. The opaque window canvas
+    /// and sidebar can then back the toolbar without a floating scroll edge.
     @ViewBuilder
-    func workbenchScrollEdge() -> some View {
+    func workbenchScrollBoundary() -> some View {
 #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
-            scrollEdgeEffectStyle(.hard, for: .top)
+            clipped()
+                .scrollEdgeEffectHidden(true, for: .top)
+                .toolbarBackground(.hidden, for: .windowToolbar)
         } else {
             self
         }
