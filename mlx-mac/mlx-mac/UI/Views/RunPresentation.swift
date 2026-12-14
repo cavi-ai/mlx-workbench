@@ -4,11 +4,7 @@ import SwiftUI
 
 /// Keep the exact Library path even when two ready models have the same title.
 struct ReadyModelSearch {
-    struct Choice: Identifiable, Equatable {
-        let id: String
-        let name: String
-        let quantization: String?
-    }
+    typealias Choice = ReadyModelCatalog.Choice
 
     private let choices: [Choice]
     private(set) var query = ""
@@ -16,10 +12,10 @@ struct ReadyModelSearch {
     private(set) var index = 0
     var highlighted: Choice? { matches.indices.contains(index) ? matches[index] : nil }
 
-    init(models: [LibraryModel], selectedPath: String?) {
-        choices = models.map { Choice(id: $0.item.path, name: $0.displayName, quantization: $0.item.quantization) }
+    init(catalog: ReadyModelCatalog, selectedPath: String?) {
+        choices = catalog.choices
         matches = choices
-        index = choices.firstIndex { $0.id == selectedPath } ?? 0
+        index = selectedPath.flatMap(catalog.position) ?? 0
     }
 
     mutating func filter(_ text: String) {
