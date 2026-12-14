@@ -428,8 +428,20 @@ private struct ReadyModelResults: View {
                 }
                 .frame(height: ReadyModelRowsLayout.height)
             } else {
-                ReadyModelRows(search: search, row: row)
+                let matches = search.matches
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(matches.indices, id: \.self) { index in
+                                row(matches[index], highlighted: index == search.index)
+                                    .frame(height: ReadyModelRowsLayout.rowHeight)
+                            }
+                        }
+                    }
+                    .defaultScrollAnchor(ReadyModelRowsLayout.anchor(index: search.index, count: matches.count))
                     .frame(height: ReadyModelRowsLayout.height)
+                    .onChange(of: search.highlighted?.id) { scroll.scrollTo(search.index) }
+                }
             }
         }
         .padding(WorkbenchSpacing.md)
@@ -470,85 +482,15 @@ private struct ReadyModelResults: View {
 private enum ReadyModelRowsLayout {
     static let width: CGFloat = 420
     static let rowHeight: CGFloat = 62
-    static let height = rowHeight * 4
-}
+    static let visibleRows = 4
+    static let height = rowHeight * CGFloat(visibleRows)
 
-/// Fixed heights let AppKit scroll to the selection without measuring preceding models.
-private struct ReadyModelRows<Row: View>: NSViewRepresentable {
-    let search: ReadyModelSearch
-    let row: (ReadyModelSearch.Choice, Bool) -> Row
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let width = ReadyModelRowsLayout.width - 2 * WorkbenchSpacing.md
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: width, height: ReadyModelRowsLayout.height))
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = false
-        let table = context.coordinator.table
-        table.frame.size.width = scroll.contentSize.width
-        table.autoresizingMask = [.width]
-        scroll.documentView = table
-        return scroll
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        context.coordinator.update(self)
-    }
-
-    @MainActor
-    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
-        let table = NSTableView()
-        private var results: ReadyModelRows
-        private var previousIndex: Int?
-        private let cellID = NSUserInterfaceItemIdentifier("ReadyModel")
-
-        init(_ results: ReadyModelRows) {
-            self.results = results
-            super.init()
-            table.headerView = nil
-            table.style = .plain
-            table.backgroundColor = .clear
-            table.intercellSpacing = .zero
-            table.rowHeight = ReadyModelRowsLayout.rowHeight
-            table.selectionHighlightStyle = .none
-            table.addTableColumn(NSTableColumn(identifier: cellID))
-            table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
-            table.dataSource = self
-            table.delegate = self
-        }
-
-        func update(_ next: ReadyModelRows) {
-            let changed = previousIndex == nil || results.search.query != next.search.query
-            let index = next.search.index
-            results = next
-            guard changed || previousIndex != index else { return }
-            if changed {
-                table.reloadData()
-            } else if let previousIndex {
-                table.reloadData(forRowIndexes: IndexSet([previousIndex, index]), columnIndexes: IndexSet(integer: 0))
-            }
-            previousIndex = index
-            table.scrollRowToVisible(index)
-        }
-
-        func numberOfRows(in tableView: NSTableView) -> Int { results.search.matches.count }
-
-        func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
-
-        func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
-            guard results.search.matches.indices.contains(row) else { return nil }
-            let content = results.row(results.search.matches[row], row == results.search.index)
-            if let view = tableView.makeView(withIdentifier: cellID, owner: nil) as? NSHostingView<Row> {
-                view.rootView = content
-                return view
-            }
-            let view = NSHostingView(rootView: content)
-            view.sizingOptions = []
-            view.identifier = cellID
-            return view
-        }
+    /// A fixed row height makes the initial offset predictable without scrolling
+    /// through the rows before the selection. Keep one row of context above it.
+    static func anchor(index: Int, count: Int) -> UnitPoint {
+        guard count > visibleRows else { return .top }
+        let offset = min(max(index - 1, 0), count - visibleRows)
+        return UnitPoint(x: 0.5, y: CGFloat(offset) / CGFloat(count - visibleRows))
     }
 }
 
