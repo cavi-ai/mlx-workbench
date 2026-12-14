@@ -480,20 +480,26 @@ struct ReadyModelCatalog {
         let quantization: String?
     }
 
-    private(set) var models: [LibraryModel] = []
     private(set) var choices: [Choice] = []
-    private var positions: [String: Int] = [:]
+    private(set) var hasOnlyASCII = true
+    private var positions: [String: (row: Int, source: Int)] = [:]
 
-    mutating func append(_ model: LibraryModel) {
+    fileprivate mutating func append(_ model: LibraryModel, at source: Int) {
         let path = model.item.path
         guard positions[path] == nil else { return }
-        positions[path] = models.count
-        models.append(model)
-        choices.append(Choice(id: path, name: model.displayName, quantization: model.item.quantization))
+        positions[path] = (choices.count, source)
+        let choice = Choice(id: path, name: model.displayName, quantization: model.item.quantization)
+        choices.append(choice)
+        if hasOnlyASCII {
+            hasOnlyASCII = choice.name.utf8.allSatisfy { $0 < 128 }
+                && path.utf8.allSatisfy { $0 < 128 }
+                && (choice.quantization ?? "").utf8.allSatisfy { $0 < 128 }
+        }
     }
 
-    func position(of path: String) -> Int? { positions[path] }
-    func model(at path: String) -> LibraryModel? { positions[path].map { models[$0] } }
+    func position(of path: String) -> Int? { positions[path]?.row }
+    func choice(at path: String) -> Choice? { position(of: path).map { choices[$0] } }
+    fileprivate func sourceIndex(of path: String) -> Int? { positions[path]?.source }
 }
 
 /// Built once on the scan worker. Positions preserve the first match without
@@ -541,7 +547,7 @@ struct LibraryModelIndex {
             }
             if model.readiness == .ready {
                 resolved.insert(identity.resolvedPath ?? Quarantine.resolve(path))
-                if ModelTaskPresentation.supportsEndpoint(model) { ready.append(model) }
+                if ModelTaskPresentation.supportsEndpoint(model) { ready.append(model, at: i) }
             }
         }
         occupancyPaths = paths
@@ -550,6 +556,12 @@ struct LibraryModelIndex {
         byRepository = repositories
         readyEndpoints = ready
         readyResolvedPaths = resolved
+    }
+
+    /// Resolve the first eligible row directly in this scan. The general path
+    /// index also accepts conversion outputs, which can name another model.
+    func readyEndpoint(at path: String) -> LibraryModel? {
+        readyEndpoints.sourceIndex(of: path).map { models[$0] }
     }
 
     /// Explicit selection must not substitute a different revision of a repository.

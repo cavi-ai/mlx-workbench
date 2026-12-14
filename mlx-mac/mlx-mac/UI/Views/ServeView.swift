@@ -25,7 +25,7 @@ enum RunPortInput: Equatable {
 /// AppKit can draw the current choice without laying out every ready model
 /// on the first visit to Serving. Build the full menu on its first opening.
 struct ServingModelPicker: NSViewRepresentable {
-    let models: [LibraryModel]
+    let catalog: ReadyModelCatalog
     let version: UInt64
     let selectedPath: String?
     let choose: (String) -> Void
@@ -36,7 +36,7 @@ struct ServingModelPicker: NSViewRepresentable {
 
     func updateNSView(_ button: NSPopUpButton, context: Context) {
         context.coordinator.update(self)
-        button.isEnabled = context.environment.isEnabled && !models.isEmpty
+        button.isEnabled = context.environment.isEnabled && !catalog.choices.isEmpty
     }
 
     @MainActor
@@ -70,10 +70,7 @@ struct ServingModelPicker: NSViewRepresentable {
                 selectCurrent()
             } else {
                 button.menu?.removeAllItems()
-                let selected = next.selectedPath.flatMap { path in
-                    next.models.first { $0.item.path == path }
-                }
-                add(selected)
+                add(next.selectedPath.flatMap(next.catalog.choice))
             }
         }
 
@@ -82,14 +79,14 @@ struct ServingModelPicker: NSViewRepresentable {
             expanded = true
             button.menu?.removeAllItems()
             add(nil)
-            for model in picker.models { add(model) }
+            for model in picker.catalog.choices { add(model) }
             selectCurrent()
         }
 
-        private func add(_ model: LibraryModel?) {
-            let item = NSMenuItem(title: model?.displayName ?? "Choose a ready model", action: nil, keyEquivalent: "")
-            item.representedObject = model?.item.path
-            item.toolTip = model?.item.path
+        private func add(_ model: ReadyModelCatalog.Choice?) {
+            let item = NSMenuItem(title: model?.name ?? "Choose a ready model", action: nil, keyEquivalent: "")
+            item.representedObject = model?.id
+            item.toolTip = model?.id
             item.isEnabled = model != nil
             button.menu?.addItem(item)
         }
@@ -559,7 +556,7 @@ struct ServeView: View {
                 Text("Model")
                 ReadyModelPicker(catalog: readyModels, version: appHost.librarySnapshotVersion,
                                  selectedPath: selectedModel?.item.path) { path in
-                    guard let model = appHost.libraryIndex.readyEndpoints.model(at: path) else { return }
+                    guard let model = appHost.libraryIndex.readyEndpoint(at: path) else { return }
                     appHost.selectedModelPath = path
                     modelWorkflow.prepareServe(model: model)
                     showsServerSetup = true

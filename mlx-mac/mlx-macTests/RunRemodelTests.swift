@@ -110,9 +110,7 @@ final class RunRemodelTests: XCTestCase {
     func testReadyModelSearchNavigatesDuplicatesAndClearsAStaleMatch() {
         let first = ServingWorld.model("Same", path: "/models/one")
         let second = ServingWorld.model("Same", path: "/archive/two")
-        var catalog = ReadyModelCatalog()
-        catalog.append(first)
-        catalog.append(second)
+        let catalog = LibraryModelIndex(models: [first, second]).readyEndpoints
         var search = ReadyModelSearch(catalog: catalog, selectedPath: second.item.path)
         XCTAssertEqual(search.highlighted?.id, second.item.path)
         search.filter("  SAME  ")
@@ -137,17 +135,50 @@ final class RunRemodelTests: XCTestCase {
         XCTAssertEqual(search.matches.count, 2)
     }
 
+    func testRefiningEditingAndClearingSearchPreserveLocalizedMatches() {
+        let first = ServingWorld.model("Sample 10", path: "/group/a")
+        let second = ServingWorld.model("Sample 20", path: "/group/b")
+        let third = ServingWorld.model("Straße", path: "/résumé")
+        for models in [[first, second], [first, second, third]] {
+            let catalog = LibraryModelIndex(models: models).readyEndpoints
+            var search = ReadyModelSearch(catalog: catalog, selectedPath: nil)
+            for term in ["Sample 1", "Sample 10", "Sample", "Sample 2", "/group", "4-bi", "4-bit",
+                         "stras", "strass", "resume", ""] {
+                search.filter(term)
+                let expected = models.filter {
+                    term.isEmpty || $0.displayName.localizedStandardContains(term)
+                        || $0.item.path.localizedStandardContains(term)
+                        || $0.item.quantization?.localizedStandardContains(term) == true
+                }
+                XCTAssertEqual(search.matches.map(\.id), expected.map(\.item.path), term)
+            }
+        }
+    }
+
+    func testReadyEndpointSkipsIneligibleRowsAndOutputAliases() {
+        let ready = ServingWorld.model("Result", path: "/models/ready")
+        let source = LibraryModel(item: Fixture.model(path: "/models/input", status: "pending").item,
+                                  outputPaths: [ready.item.path])
+        let draft = Fixture.model(path: ready.item.path, type: .speculativeDraft)
+        let index = LibraryModelIndex(models: [source, draft, ready])
+        XCTAssertEqual(index.model(at: ready.item.path), source)
+        XCTAssertNil(index.readyEndpoint(at: source.item.path))
+        XCTAssertEqual(index.readyEndpoints.choices.map(\.name), [ready.displayName])
+        XCTAssertEqual(index.readyEndpoint(at: ready.item.path), ready)
+    }
+
     func testReadyModelSearchReopensAtExactPathAfterFilteringALargeCatalog() {
-        var catalog = ReadyModelCatalog()
-        for number in 0..<1_000 {
-            catalog.append(ServingWorld.model("Variant \(number)", path: "/models/group/\(number)"))
+        var models = (0..<1_000).map { number in
+            ServingWorld.model("Variant \(number)", path: "/models/group/\(number)")
         }
         let last = "/models/group/999"
-        catalog.append(ServingWorld.model("Duplicate path", path: last))
+        models.append(ServingWorld.model("Duplicate path", path: last))
+        let index = LibraryModelIndex(models: models)
+        let catalog = index.readyEndpoints
         var first = ReadyModelSearch(catalog: catalog, selectedPath: last)
         XCTAssertEqual(first.index, 999)
         XCTAssertEqual(first.highlighted?.name, "Variant 999")
-        XCTAssertEqual(catalog.model(at: last)?.displayName, first.highlighted?.name)
+        XCTAssertEqual(index.readyEndpoint(at: last)?.displayName, first.highlighted?.name)
         first.filter("group/998")
         XCTAssertEqual(first.highlighted?.id, "/models/group/998")
 
@@ -165,7 +196,8 @@ final class RunRemodelTests: XCTestCase {
         let coordinator = ServingModelPicker.Coordinator()
         let button = coordinator.button
         func update(_ models: [LibraryModel], _ version: UInt64, _ selection: String?) {
-            coordinator.update(ServingModelPicker(models: models, version: version, selectedPath: selection) {
+            let catalog = LibraryModelIndex(models: models).readyEndpoints
+            coordinator.update(ServingModelPicker(catalog: catalog, version: version, selectedPath: selection) {
                 choices.append($0)
             })
         }

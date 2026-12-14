@@ -95,7 +95,8 @@ final class ModelLibraryBuilderTests: XCTestCase {
         let models = try XCTUnwrap(host.librarySnapshot?.models)
         XCTAssertEqual(host.libraryIndex.sidebarCounts, LibrarySidebarCounts(models: models))
         XCTAssertEqual(host.libraryIndex.occupancyPaths.map(\.path), models.map(\.item.path))
-        XCTAssertEqual(host.libraryIndex.readyEndpoints.models, models.filter {
+        let endpoints = host.libraryIndex.readyEndpoints.choices.compactMap { host.libraryIndex.readyEndpoint(at: $0.id) }
+        XCTAssertEqual(endpoints, models.filter {
             $0.readiness == .ready && ModelTaskPresentation.supportsEndpoint($0)
         })
         XCTAssertEqual(host.scanResult, scan.reportingExclusions([makeConfig().quarantineDir]))
@@ -625,21 +626,21 @@ final class ModelLibraryBuilderTests: XCTestCase {
             (try await script.next()).reportingExclusions(exclusions)
         })
         await host.rescan()
-        let original = host.libraryIndex.readyEndpoints
-        XCTAssertEqual(original.choices.map(\.name), ["Text model"])
-        XCTAssertEqual(original.model(at: "/models/reclassified")?.displayName, "Text model")
+        let original = host.libraryIndex
+        XCTAssertEqual(original.readyEndpoints.choices.map(\.name), ["Text model"])
+        XCTAssertEqual(original.readyEndpoint(at: "/models/reclassified")?.displayName, "Text model")
         XCTAssertEqual(host.libraryIndex.sidebarCounts.categories, [.chat: 1])
 
         await host.rescan()
         XCTAssertEqual(host.libraryIndex.model(for: "/models/reclassified")?.displayName, "Draft model")
         XCTAssertTrue(host.libraryIndex.readyEndpoints.choices.isEmpty)
-        XCTAssertNil(host.libraryIndex.readyEndpoints.model(at: "/models/reclassified"))
+        XCTAssertNil(host.libraryIndex.readyEndpoint(at: "/models/reclassified"))
 
         await host.rescan()
         XCTAssertEqual(host.libraryIndex.sidebarCounts.categories, [.image: 1])
         XCTAssertEqual(host.libraryIndex.readyEndpoints.choices.map(\.name), ["Image model"])
-        XCTAssertEqual(host.libraryIndex.readyEndpoints.model(at: "/models/reclassified")?.displayName, "Image model")
-        XCTAssertEqual(original.model(at: "/models/reclassified")?.displayName, "Text model")
+        XCTAssertEqual(host.libraryIndex.readyEndpoint(at: "/models/reclassified")?.displayName, "Image model")
+        XCTAssertEqual(original.readyEndpoint(at: "/models/reclassified")?.displayName, "Text model")
     }
 
     private func makeFixtureScan() -> ScanResult {
