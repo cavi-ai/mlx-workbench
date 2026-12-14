@@ -1,6 +1,6 @@
 import unittest
 
-from scripts.visible_timing import summarize
+from scripts.visible_timing import summarize, summarize_refresh
 
 
 class VisibleTimingTests(unittest.TestCase):
@@ -48,3 +48,38 @@ class VisibleTimingTests(unittest.TestCase):
                         ["WB_CPU 2 search 20 21 26"], [trace[1], trace[1]]):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 summarize(trace[:1] + invalid + trace[2:])
+
+
+class LibraryRefreshTimingTests(unittest.TestCase):
+    sample = [
+        "WB_REFRESH 7 start 1000000",
+        "WB_REFRESH 7 discovery 2000000",
+        "WB_DISCOVERY 4000000 14000000",
+        "WB_REFRESH 7 received 15000000",
+        "WB_REFRESH 7 snapshot 19000000",
+        "WB_REFRESH 7 indexed 21000000",
+        "WB_REFRESH 7 published 22000000",
+        "WB_REFRESH 7 projecting 24000000",
+        "WB_REFRESH 7 rows 28000000",
+        "WB_REFRESH 7 drawn 34000000",
+    ]
+
+    def test_refresh_separates_engine_and_rendering_without_counting_waits_twice(self):
+        report = summarize_refresh(self.sample)
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["milliseconds"], [dict(
+            attempt="7", prepare=3, engine=10, decode=1, snapshot=4, index=2,
+            publish=3, projection=4, draw=6, total=33)])
+
+    def test_refresh_rejects_stale_draw_missing_or_ambiguous_discovery_and_bad_clocks(self):
+        for bad in (self.sample[:-1], self.sample[:-1] + ["WB_REFRESH 6 drawn 34000000"],
+                    self.sample[:2] + self.sample[3:], self.sample[:3] + self.sample[2:],
+                    self.sample[:-1] + ["WB_REFRESH 7 drawn 27000000"]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                summarize_refresh(bad)
+
+    def test_superseded_refresh_is_never_reported_as_a_fast_sample(self):
+        report = summarize_refresh(["WB_REFRESH 4 start 100", "WB_REFRESH 4 cancelled 123"] + self.sample)
+        self.assertEqual(report["cancelled"], 1)
+        self.assertFalse(report["passed"])
+        self.assertEqual(len(report["milliseconds"]), 1)

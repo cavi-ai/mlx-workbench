@@ -42,13 +42,25 @@ class AppHost {
         requestRescan()
     }
 
+    @ObservationIgnored private(set) var libraryRefreshTiming: LibraryRefreshTiming?
+
+    func recordLibraryDraw(version: UInt64) {
+        guard version == librarySnapshotVersion, let timing = libraryRefreshTiming else { return }
+        timing.mark(.drawn)
+        libraryRefreshTiming = nil
+    }
+
     private(set) var librarySnapshotVersion: UInt64 = 0
     private(set) var libraryIndex = LibraryModelIndex(models: [])
 
-    private func publishLibrary(_ snapshot: LibrarySnapshot?, index: LibraryModelIndex) {
+    private func publishLibrary(_ snapshot: LibrarySnapshot?, index: LibraryModelIndex,
+                                timing: LibraryRefreshTiming? = nil) {
+        libraryRefreshTiming?.mark(.cancelled)
+        libraryRefreshTiming = timing
         libraryIndex = index
         librarySnapshotVersion &+= 1
         publishedLibrary = snapshot
+        timing?.mark(.published)
     }
     /// The effective roots `librarySnapshot` was scanned from; nil until a scan succeeds.
     var scannedRoots: ScanRoots?
@@ -642,6 +654,16 @@ class AppHost {
         return requested
     }
 
+    /// Window appearance and live service startup can race. Check inside the
+    /// scheduled task so neither queues another discovery behind the first.
+    @discardableResult
+    func loadLibraryIfNeeded() -> Task<Void, Never> {
+        Task {
+            guard librarySnapshot == nil, !isScanning else { return }
+            await rescan()
+        }
+    }
+
     func requestRescan() {
         if isScanning { rescanRequested = true; return }
         Task { await self.rescan() }
@@ -892,6 +914,7 @@ class AppHost {
         scanError = nil
         isScanning = true
         var superseded = false
+        let timing = LibraryRefreshTiming.begin()
         defer {
             if !superseded {
                 isScanning = false
@@ -913,8 +936,10 @@ class AppHost {
                 return (roots, Self.scanMLXRoots(scanConfig, ggufRoots: roots))
             }
             let exclusions = [scanConfig.quarantineDir].filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            timing?.mark(.discovery)
             let scan = try await scanOperation(roots, mlxRoots, scanConfig.signatures, limit, compareAssets, exclusions)
             try Task.checkCancellation()
+            timing?.mark(.received)
             let builder = libraryBuildOperation, hardware = hardwareProfile, capturedAt = now()
             let (snapshot, index) = try await WorkbenchIO.perform { Result {
                 let reported = Set((scan.assetScan?.excludedRoots ?? []).map(Quarantine.resolve))
@@ -924,10 +949,14 @@ class AppHost {
                 }
                 HFRepoID.forgetResolvedPaths()
                 let snapshot = builder(scan, hardware, capturedAt)
-                return (snapshot, LibraryModelIndex(models: snapshot.models))
+                timing?.mark(.snapshot)
+                let index = LibraryModelIndex(models: snapshot.models)
+                timing?.mark(.indexed)
+                return (snapshot, index)
             } }.get()
             try Task.checkCancellation()
             guard config == scanConfig else {
+                timing?.mark(.cancelled)
                 if compareAssets {
                     scanError = "Model folders changed. Compare files again using the current folders."
                     return nil
@@ -940,10 +969,11 @@ class AppHost {
             scanResult = scan
             scanError = nil
             scannedRoots = ScanRoots(gguf: roots, mlx: mlxRoots)
-            publishLibrary(snapshot, index: index)
+            publishLibrary(snapshot, index: index, timing: timing)
             lastError = nil
             return snapshot
         } catch {
+            timing?.mark(.cancelled)
             if !(error is CancellationError) && !Task.isCancelled {
                 scanError = Self.render(error)
                 lastError = Self.render(error)
@@ -1711,7 +1741,7 @@ class AppHost {
             Task { @MainActor in liveClock.visibilityChanged(); resources.wake() }
         }
         liveClock.start()
-        requestRescan()
+        loadLibraryIfNeeded()
         return startup
     }
 
