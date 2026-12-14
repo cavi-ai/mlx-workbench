@@ -471,12 +471,37 @@ private extension String {
     }
 }
 
+/// Lightweight rows and exact-path positions shared across picker openings.
+/// A search can change its highlights and matches without changing the scan.
+struct ReadyModelCatalog {
+    struct Choice: Identifiable, Equatable {
+        let id: String
+        let name: String
+        let quantization: String?
+    }
+
+    private(set) var models: [LibraryModel] = []
+    private(set) var choices: [Choice] = []
+    private var positions: [String: Int] = [:]
+
+    mutating func append(_ model: LibraryModel) {
+        let path = model.item.path
+        guard positions[path] == nil else { return }
+        positions[path] = models.count
+        models.append(model)
+        choices.append(Choice(id: path, name: model.displayName, quantization: model.item.quantization))
+    }
+
+    func position(of path: String) -> Int? { positions[path] }
+    func model(at path: String) -> LibraryModel? { positions[path].map { models[$0] } }
+}
+
 /// Built once on the scan worker. Positions preserve the first match without
 /// copying a model into every path and repository lookup.
 struct LibraryModelIndex {
     let occupancyPaths: [ModelOccupancy.LibraryPath]
     let sidebarCounts: LibrarySidebarCounts
-    let readyEndpointModels: [LibraryModel]
+    let readyEndpoints: ReadyModelCatalog
     private let models: [LibraryModel]
     private let byPath: [String: Int]
     private let byResolvedPath: [String: Int]
@@ -490,7 +515,7 @@ struct LibraryModelIndex {
         var files: [String: Int] = [:]
         var resolvedFiles: [String: Int] = [:]
         var repositories: [String: Int] = [:]
-        var ready: [LibraryModel] = []
+        var ready = ReadyModelCatalog()
         var resolved = Set<String>()
         paths.reserveCapacity(models.count)
         files.reserveCapacity(models.count)
@@ -523,7 +548,7 @@ struct LibraryModelIndex {
         byPath = files
         byResolvedPath = resolvedFiles
         byRepository = repositories
-        readyEndpointModels = ready
+        readyEndpoints = ready
         readyResolvedPaths = resolved
     }
 
