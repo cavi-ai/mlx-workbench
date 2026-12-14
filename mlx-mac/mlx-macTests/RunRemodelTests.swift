@@ -110,7 +110,10 @@ final class RunRemodelTests: XCTestCase {
     func testReadyModelSearchNavigatesDuplicatesAndClearsAStaleMatch() {
         let first = ServingWorld.model("Same", path: "/models/one")
         let second = ServingWorld.model("Same", path: "/archive/two")
-        var search = ReadyModelSearch(models: [first, second], selectedPath: second.item.path)
+        var catalog = ReadyModelCatalog()
+        catalog.append(first)
+        catalog.append(second)
+        var search = ReadyModelSearch(catalog: catalog, selectedPath: second.item.path)
         XCTAssertEqual(search.highlighted?.id, second.item.path)
         search.filter("  SAME  ")
         XCTAssertEqual(search.matches.map(\.id), [first.item.path, second.item.path])
@@ -132,6 +135,26 @@ final class RunRemodelTests: XCTestCase {
         XCTAssertEqual(search.matches.map(\.id), [first.item.path, second.item.path])
         search.filter("")
         XCTAssertEqual(search.matches.count, 2)
+    }
+
+    func testReadyModelSearchReopensAtExactPathAfterFilteringALargeCatalog() {
+        var catalog = ReadyModelCatalog()
+        for number in 0..<1_000 {
+            catalog.append(ServingWorld.model("Variant \(number)", path: "/models/group/\(number)"))
+        }
+        let last = "/models/group/999"
+        catalog.append(ServingWorld.model("Duplicate path", path: last))
+        var first = ReadyModelSearch(catalog: catalog, selectedPath: last)
+        XCTAssertEqual(first.index, 999)
+        XCTAssertEqual(first.highlighted?.name, "Variant 999")
+        XCTAssertEqual(catalog.model(at: last)?.displayName, first.highlighted?.name)
+        first.filter("group/998")
+        XCTAssertEqual(first.highlighted?.id, "/models/group/998")
+
+        let reopened = ReadyModelSearch(catalog: catalog, selectedPath: last)
+        XCTAssertEqual(reopened.matches.count, 1_000)
+        XCTAssertEqual(reopened.highlighted?.id, last)
+        XCTAssertEqual(first.matches.count, 1)
     }
 
     func testModelMenuDefersChoicesAndInvalidatesPathsOnSameSizeRescan() throws {
