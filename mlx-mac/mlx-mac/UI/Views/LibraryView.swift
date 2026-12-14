@@ -1184,25 +1184,20 @@ struct LibraryView: View {
             if !usesInspectorColumn { showInspector = $0 != nil }
         })
         let firstID = projection.rows.first?.id
-        return Group {
+        return Table(of: LibraryRow.self, selection: selected) {
+            TableColumn("Model") { row in
+                modelLine(row, firstID: firstID)
+            }
+        } rows: {
             if projection.hasDisclosureRows {
-                List(selection: selected) {
-                    OutlineGroup(projection.rows, children: \.children) { row in
-                        modelLine(row, firstID: firstID)
-                    }
-                }
-                .listStyle(.inset)
+                tableRows(projection.rows)
             } else {
-                // A flat inventory needs no outline updates or disclosure sizing.
-                Table(projection.rows, selection: selected) {
-                    TableColumn("Model") { row in
-                        modelLine(row, firstID: firstID)
-                    }
-                }
-                .tableColumnHeaders(.hidden)
-                .tableStyle(.inset(alternatesRowBackgrounds: false))
+                // Flat inventories need no disclosure sizing or child updates.
+                ForEach(projection.rows) { TableRow($0) }
             }
         }
+        .tableColumnHeaders(.hidden)
+        .tableStyle(.inset(alternatesRowBackgrounds: false))
         .scrollContentBackground(.hidden)
         .contextMenu(forSelectionType: LibraryRow.ID.self) { ids in
             if let model = projection.contextModel(for: ids.first) {
