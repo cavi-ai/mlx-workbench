@@ -1146,7 +1146,7 @@ struct LibraryView: View {
 
     private var searchControls: some View {
         HStack(spacing: WorkbenchSpacing.xs) {
-            TextField("Search name, type or category, or paste a Hugging Face link", text: Binding(get: { search }, set: { value in
+            TextField("Search or paste a link", text: Binding(get: { search }, set: { value in
 #if DEBUG
                 if !value.isEmpty, value != search { VisibleTiming.begin("search") }
 #endif
@@ -1160,6 +1160,8 @@ struct LibraryView: View {
                 .textFieldStyle(.roundedBorder)
                 .focused($searchFocused)
                 .onSubmit { if searchIsLink { addModel() } }
+                .accessibilityLabel("Search by name, type or category, or paste a Hugging Face link")
+                .help("Search by name, type or category, or paste a Hugging Face link")
                 .accessibilityIdentifier("library-search")
             Button { addModel() } label: { Label("Add", systemImage: "plus") }
                 .help(searchIsLink ? "Add this Hugging Face model" : "Add a model from Hugging Face")
