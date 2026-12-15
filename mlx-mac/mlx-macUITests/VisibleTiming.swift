@@ -133,7 +133,7 @@ enum VisibleTiming {
 /// A timestamp identifies each attempt, even if a root change supersedes it.
 struct LibraryRefreshTiming: Sendable {
     enum Phase: String {
-        case start, discovery, received, snapshot, indexed, published, projecting, rows, drawn, cancelled
+        case start, resolvingRoots, resolvedRoots, discovery, received, snapshot, indexed, published, projecting, rows, drawn, cancelled
     }
 
 #if DEBUG || LIBRARY_REFRESH_TIMING
