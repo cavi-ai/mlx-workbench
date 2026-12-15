@@ -860,7 +860,9 @@ extension View {
         if #available(macOS 26.0, *) {
             clipped()
                 .scrollEdgeEffectHidden(true, for: .top)
-                .toolbarBackground(.hidden, for: .windowToolbar)
+                // AppKit can detach the title bar from the canvas in full screen.
+                .toolbarBackground(WorkbenchColor.canvas, for: .windowToolbar)
+                .toolbarBackground(.visible, for: .windowToolbar)
         } else {
             self
         }

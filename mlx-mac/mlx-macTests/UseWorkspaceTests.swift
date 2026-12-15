@@ -836,6 +836,15 @@ final class UseWorkspaceTests: XCTestCase {
         }
     }
 
+    func testFirstVisitGivesTheModelChooserTheEntireContentWidth() {
+        for width: CGFloat in [500, 1200, 2000] {
+            let initial = UseWorkspaceLayout.columns(forWidth: width, mode: nil, hasSessions: false)
+            XCTAssertFalse(initial.showHistory)
+            XCTAssertFalse(initial.showHistoryButton)
+            XCTAssertFalse(initial.showContext)
+        }
+    }
+
     func testWideUseWorkspaceKeepsHistoryVisibleEvenInChatMode() {
         let compact = UseWorkspaceLayout.columns(forWidth: WorkbenchSize.Use.historyBreakpoint - 1, mode: .chat)
         XCTAssertFalse(compact.showHistory)

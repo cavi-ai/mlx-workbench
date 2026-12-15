@@ -4,6 +4,8 @@
 
 ## Browse candidates
 
+If the catalog cannot be reached, check your connection and choose **Discover** to retry. Open **Details** for the original network message.
+
 **Discover** runs the engine's `discover` command and lists ranked MLX candidates from remote catalog metadata. The first visit after launch loads **Most downloaded**, four per role, without selecting **Discover**.
 
 1. Choose an order: **Most downloaded**, **Trending**, or **Newest** (new uploads from trusted publishers such as mlx-community and lmstudio-community). Changing it searches again.

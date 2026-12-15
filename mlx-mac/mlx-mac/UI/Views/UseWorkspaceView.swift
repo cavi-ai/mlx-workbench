@@ -66,7 +66,7 @@ struct UseWorkspaceView: View {
         GeometryReader { geometry in
             let layout = UseWorkspaceLayout.columns(
                 forWidth: geometry.size.width,
-                mode: coordinator.selected?.mode
+                mode: coordinator.selected?.mode, hasSessions: !coordinator.sessions.isEmpty
             )
             HStack(spacing: 0) {
                 if layout.showHistory {
@@ -80,7 +80,16 @@ struct UseWorkspaceView: View {
                     if let session = coordinator.selected {
                         if session.mode == .chat { chat(session, index: index) }
                         else { tasks(session, index: index) }
-                    } else { emptyState }
+                    } else if !coordinator.hasLoaded && coordinator.error == nil {
+                        ProgressView("Opening work sessions…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if index.usable.isEmpty {
+                        emptyState.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        UseModelChooser(models: index.usable, choose: { model in
+                            Task { await create(model) }
+                        }, openLibrary: { onRouteSelection(.library) })
+                        .disabled(!coordinator.canChange)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 if layout.showContext, let session = coordinator.selected {
@@ -134,7 +143,7 @@ struct UseWorkspaceView: View {
                     }
                 }
                 Spacer(minLength: WorkbenchSpacing.xs)
-                newMenu(index)
+                if coordinator.selected != nil { newMenu(index) }
                 if coordinator.selected?.mode == .chat {
                     if !showContext {
                         Button { showSettings = true } label: { Image(systemName: "slider.horizontal.3") }
@@ -195,7 +204,10 @@ struct UseWorkspaceView: View {
                 }.tag(session.id).padding(.vertical, WorkbenchSpacing.xxs)
                     .accessibilityIdentifier("use-session-\(session.id)")
             }
-        }.listStyle(.sidebar).disabled(!coordinator.canChange)
+        }.listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+            .background(WorkbenchColor.canvas)
+            .disabled(!coordinator.canChange)
             .accessibilityIdentifier("use-session-list")
     }
     private var emptyState: some View {
@@ -895,6 +907,65 @@ enum UseChatServerSetup {
     }
 }
 
+private struct UseModelChooser: View {
+    let models: [LibraryModel]
+    let choose: (LibraryModel) -> Void
+    let openLibrary: () -> Void
+    @State private var query = ""
+
+    var body: some View {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let choices = term.isEmpty ? models : models.filter {
+            $0.displayName.localizedCaseInsensitiveContains(term) || $0.item.path.localizedCaseInsensitiveContains(term)
+        }
+        VStack(spacing: WorkbenchSpacing.md) {
+            HStack {
+                TextField("Find a ready model", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("use-model-search")
+                    .onSubmit { if choices.count == 1, let only = choices.first { choose(only) } }
+                Button("Open Library", action: openLibrary)
+            }
+            if choices.isEmpty {
+                ContentUnavailableView {
+                    Label("No matching models", systemImage: "magnifyingglass")
+                } actions: {
+                    Button("Clear search") { query = "" }
+                }
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(choices, id: \.item.path) { model in
+                            Button { choose(model) } label: {
+                                HStack(spacing: WorkbenchSpacing.md) {
+                                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                                        Text(model.displayName).font(WorkbenchTypography.emphasis)
+                                        Text(model.item.path).font(WorkbenchTypography.metadata)
+                                            .foregroundStyle(WorkbenchColor.muted).truncationMode(.middle)
+                                    }
+                                    .lineLimit(1)
+                                    Spacer()
+                                    Text(UseMode.modes(for: model).first?.title ?? "Use")
+                                    Image(systemName: "chevron.right").foregroundStyle(WorkbenchColor.muted)
+                                }
+                                .padding(.vertical, WorkbenchSpacing.sm)
+                                .padding(.horizontal, WorkbenchSpacing.xs)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(model.item.path)
+                            Divider()
+                        }
+                    }
+                }
+            }
+        }
+        .padding(WorkbenchSpacing.md)
+        .frame(maxWidth: 860)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+}
+
 /// Column visibility policy for `UseWorkspaceView`.
 enum UseWorkspaceLayout {
     struct Columns: Equatable {
@@ -903,9 +974,9 @@ enum UseWorkspaceLayout {
         let showHistoryButton: Bool
     }
 
-    static func columns(forWidth width: CGFloat, mode: UseMode?) -> Columns {
+    static func columns(forWidth width: CGFloat, mode: UseMode?, hasSessions: Bool = true) -> Columns {
         let wide = width >= WorkbenchSize.Use.historyBreakpoint
         let showContext = width >= WorkbenchSize.Use.historyBreakpoint + 280 && mode == .chat
-        return Columns(showHistory: wide, showContext: showContext, showHistoryButton: !wide)
+        return Columns(showHistory: wide && hasSessions, showContext: showContext, showHistoryButton: !wide && hasSessions)
     }
 }
