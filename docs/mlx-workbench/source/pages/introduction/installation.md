@@ -1,6 +1,8 @@
 # Installation
 
-MLX Workbench uses the native app, local MLX Agent sources and a Python environment. Distribution builds include the engine sources; Python dependencies are installed separately.
+To try the installed app before setting up Python, open [Quick chat](../workflows/use.md) in Setup Assistant. The **On device** option needs macOS 26 or later with Apple Intelligence enabled and the system model ready. **Local server** uses a compatible server you already run on this Mac.
+
+To manage models, Workbench uses local MLX Agent sources and a Python environment. Distribution builds include the engine sources. Install the Python dependencies separately.
 
 ## Reuse an existing environment
 
@@ -13,7 +15,7 @@ When tools are missing, review Python and installer prerequisites before confirm
 - macOS 14 or newer on Apple Silicon
 - Apple's Command Line Tools (`xcode-select --install`) for the runtime installer
 - Git with submodule support, when using a source checkout
-- Python 3.12; [uv](https://docs.astral.sh/uv/getting-started/installation/) is recommended. If Homebrew is already installed, `brew install python@3.12` is another option.
+- Python 3.12 for model management. [uv](https://docs.astral.sh/uv/getting-started/installation/) is recommended. If Homebrew is already installed, `brew install python@3.12` is another option.
 - Xcode, for source builds only
 - Disk space for source weights, converted outputs, comparison outputs and quarantine
 

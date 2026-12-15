@@ -1225,6 +1225,90 @@ extension UseWorkspaceTests {
         XCTAssertEqual(requests.last?.first?["content"], .string("Second question"))
     }
 
+    @MainActor
+    func testQuickChatUsesReadinessOnlyForTheInitialDestination() {
+        for status in [OnDeviceChat.Availability.olderSystem, .unsupported, .disabled, .preparing, .unavailable] {
+            let chat = QuickChatSession()
+            chat.updateAvailability(status)
+            XCTAssertEqual(chat.destination, .server)
+            chat.select(.device)
+            chat.prompt = "Private draft"
+            XCTAssertNil(chat.submit())
+            chat.updateAvailability(.ready)
+            XCTAssertTrue(chat.canSend)
+            chat.updateAvailability(status)
+            XCTAssertEqual(chat.destination, .device)
+            XCTAssertFalse(chat.canSend)
+            XCTAssertEqual(chat.prompt, "Private draft")
+            chat.select(.server)
+            chat.updateAvailability(.ready)
+            XCTAssertEqual(chat.destination, .server)
+            XCTAssertFalse(chat.busy)
+        }
+    }
+
+    @MainActor
+    func testQuickChatKeepsDraftsSeparateAndRequiresServerModelSelection() async throws {
+        let chat = QuickChatSession()
+        chat.updateAvailability(.ready)
+        XCTAssertEqual(chat.destination, .device)
+        chat.prompt = "On-device question"
+        XCTAssertTrue(chat.canSend)
+        XCTAssertNil(chat.submit(checkOnly: true))
+        chat.select(.server)
+        XCTAssertEqual(chat.prompt, "")
+        chat.prompt = "Server question"
+        chat.address = "https://example.invalid"
+        chat.structured = true
+        chat.definition = "value: integer"
+        XCTAssertNil(chat.submit())
+        let check = try XCTUnwrap(chat.submit(checkOnly: true))
+        await check.value
+        XCTAssertNotNil(chat.issue)
+        chat.select(.device)
+        XCTAssertNil(chat.issue)
+        XCTAssertEqual(chat.prompt, "On-device question")
+        XCTAssertTrue(chat.canSend)
+        chat.select(.server)
+        XCTAssertEqual(chat.prompt, "Server question")
+        XCTAssertTrue(chat.structured)
+        XCTAssertEqual(chat.definition, "value: integer")
+        XCTAssertFalse(chat.canSend)
+    }
+
+    @MainActor
+    func testQuickChatStopDiscardsPendingWorkBeforeItCanSend() async throws {
+        let chat = QuickChatSession()
+        chat.updateAvailability(.ready)
+        chat.prompt = "Draft"
+        let attempt = try XCTUnwrap(chat.submit())
+        XCTAssertNil(chat.submit())
+        chat.select(.server)
+        XCTAssertEqual(chat.destination, .device)
+        chat.stop()
+        chat.select(.server)
+        await attempt.value
+        XCTAssertFalse(chat.busy)
+        XCTAssertTrue(attempt.isCancelled)
+        XCTAssertNil(chat.issue)
+        XCTAssertTrue(chat.reply.isEmpty)
+        XCTAssertTrue(chat.prompt.isEmpty)
+    }
+
+    func testQuickChatChecksUTF8SizeBeforeModelAccess() async {
+        XCTAssertThrowsError(try LocalChat.validatePrompt("  \n"))
+        let limit = String(repeating: "é", count: 4096)
+        XCTAssertNoThrow(try LocalChat.validatePrompt(limit))
+        do {
+            _ = try await OnDeviceChat.reply(to: limit + "!") { _ in XCTFail("Unexpected reply") }
+            XCTFail("Expected an input error")
+        } catch LocalChat.Issue.prompt {
+            // The same input limit applies before any on-device or server request.
+        } catch {
+            XCTFail("Expected a prompt error, got \(error)")
+        }
+    }
+
     func testQuickChatLimitsInventoryToUnambiguousModelIDsAndRequiresCompleteResponses() throws {
         XCTAssertThrowsError(try LocalChat(address: "https://example.invalid/v1"))
         XCTAssertThrowsError(try LocalChat(address: "http://user@localhost/v1"))
