@@ -142,8 +142,7 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         }
 
         let server = try startSelectedModel(destinationPath)
-        let reply = try await requestCompletion(from: server)
-        XCTAssertFalse(reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        try await requireReadyReply(from: server)
         capture("09-real-completion", note: "The converted model answered a chat request.")
         try stopOwnedServer(server)
         XCTAssertTrue(FileManager.default.fileExists(atPath: sourcePath))
@@ -231,6 +230,7 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "training-inspect-")).firstMatch.waitForExistence(timeout: 30))
     }
 
+    @MainActor
     func testRealMLXToRunningGoldenPath() async throws {
         let sourcePath = try XCTUnwrap(runtimeValues["TASK6_SOURCE_PATH"])
         let query = try XCTUnwrap(runtimeValues["TASK6_MODEL_QUERY"])
@@ -268,15 +268,15 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         capture("02-model-verified", note: "The real canary suite passed in the native app.")
         app.buttons["Serve"].click()
         let server = try startSelectedModel(sourcePath)
-        let reply = try await requestCompletion(from: server)
-        XCTAssertTrue(reply.contains("READY"))
+        try await requireReadyReply(from: server)
         capture("03-real-completion", note: "The native-confirmed server answered an HTTP completion request.")
 
         try stopOwnedServer(server)
         capture("04-server-stopped", note: "Native Stop removed the test-owned server receipt.")
     }
 
-    private func requestCompletion(from server: ServerReceiptEvidence) async throws -> String {
+    @MainActor
+    private func requireReadyReply(from server: ServerReceiptEvidence) async throws {
         guard try authoritativeServerReceipts().contains(server), receiptIsBoundToObservedServer(server) else {
             throw HarnessError.serverStatusFailed("The test-owned process changed before inference.")
         }
@@ -285,19 +285,30 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         request.timeoutInterval = 90
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "model": server.repo, "messages": [["role": "user", "content": "Reply with exactly the word READY."]],
+            "model": server.repo, "messages": [["role": "user", "content": "Reply with exactly this token and nothing else: READY"]],
             "max_tokens": 32, "temperature": 0, "stream": false,
         ])
         let (data, response) = try await URLSession.shared.data(for: request)
+        attachCompletion(data)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let choices = try XCTUnwrap(payload["choices"] as? [[String: Any]])
-        let message = try XCTUnwrap(choices.first?["message"] as? [String: Any])
+        let choice = try XCTUnwrap(choices.first)
+        let message = try XCTUnwrap(choice["message"] as? [String: Any])
+        // A partial response can mention READY inside unfinished reasoning.
+        XCTAssertEqual(choice["finish_reason"] as? String, "stop")
+        let content = try XCTUnwrap(message["content"] as? String)
+        let answer = InlineReasoning.split(content)?.answer ?? content
+        let word = answer.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        XCTAssertTrue(word.uppercased() == "READY", "Expected the one-word answer READY.")
+    }
+
+    private func attachCompletion(_ data: Data) {
+        // After a suspension there may be no current XCTContext activity.
         let completion = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
         completion.name = "real-completion.json"
         completion.lifetime = .keepAlways
         add(completion)
-        return try XCTUnwrap(message["content"] as? String)
     }
 
     private func startSelectedModel(_ destinationPath: String) throws -> ServerReceiptEvidence {
@@ -305,6 +316,15 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         XCTAssertTrue(startMode.waitForExistence(timeout: 30), "Completed model did not route into Serving.")
         startMode.click()
         XCTAssertTrue(app.buttons["Preview serve"].waitForExistence(timeout: 30))
+        // Keep the short probe within its output limit on reasoning-capable models.
+        let off = app.radioGroups["serve-thinking"].radioButtons["Off"]
+        if off.exists {
+            let scroll = app.scrollViews["serving-model-workspace"]
+            for _ in 0..<4 where !scroll.frame.contains(off.frame) {
+                scroll.scroll(byDeltaX: 0, deltaY: -120)
+            }
+            clickVisibleButton(off)
+        }
         capture("07-run-model-selected", note: "Serving displayed Start now for the selected MLX model.")
 
         let servePreview = app.buttons["Preview serve"]
