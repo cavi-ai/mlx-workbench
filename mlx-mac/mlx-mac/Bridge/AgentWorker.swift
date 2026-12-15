@@ -97,7 +97,8 @@ final class AgentWorker: Sendable {
                 var chunk = [UInt8](repeating: 0, count: 4096)
                 while true {
                     var request = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-                    let ready = poll(&request, 1, 50)
+                    // EOF closes the drain. No timer is needed while a worker is quiet.
+                    let ready = poll(&request, 1, -1)
                     if ready < 0 {
                         if errno == EINTR { continue }
                         break
@@ -147,6 +148,7 @@ final class AgentWorker: Sendable {
 
     private struct State: Sendable {
         var running: Running?
+        var lastReply: DispatchTime?
         var unavailableUntil: [String: TimeInterval] = [:]
         var failureCounts: [String: Int] = [:]
     }
@@ -154,6 +156,7 @@ final class AgentWorker: Sendable {
     private final class LaneWorker: Sendable {
         private let script: URL?
         private let replyTimeout: TimeInterval
+        private let idleTimeout: TimeInterval
         private let initialCooldown: TimeInterval
         private let maxCooldown: TimeInterval
         private let now: @Sendable () -> TimeInterval
@@ -164,6 +167,7 @@ final class AgentWorker: Sendable {
         init(
             script: URL?,
             replyTimeout: TimeInterval,
+            idleTimeout: TimeInterval,
             initialCooldown: TimeInterval,
             maxCooldown: TimeInterval,
             now: @escaping @Sendable () -> TimeInterval,
@@ -171,6 +175,7 @@ final class AgentWorker: Sendable {
         ) {
             self.script = script
             self.replyTimeout = replyTimeout
+            self.idleTimeout = idleTimeout
             self.initialCooldown = initialCooldown
             self.maxCooldown = maxCooldown
             self.now = now
@@ -253,12 +258,27 @@ final class AgentWorker: Sendable {
                         )
                     }
                 }
-                state.withLock { $0.running = current }
+                let completed = DispatchTime.now()
+                state.withLock {
+                    $0.running = current
+                    $0.lastReply = completed
+                }
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: completed + idleTimeout) { [weak self] in
+                    self?.expireIdleWorker(lastReply: completed)
+                }
                 return Reply(exitCode: exitCode, stdout: stdoutData, stderr: Data(stderr.utf8))
             } catch {
                 stopRunning()
                 throw error
             }
+        }
+
+        /// An active call owns the lane until it either stops the worker or schedules a new expiry.
+        private func expireIdleWorker(lastReply: DispatchTime) {
+            guard invocation.wait(timeout: .now()) == .success else { return }
+            defer { invocation.signal() }
+            guard state.withLock({ $0.lastReply == lastReply }) else { return }
+            stopRunning()
         }
 
         func stop() {
@@ -282,7 +302,7 @@ final class AgentWorker: Sendable {
         /// The invocation lease owns pipe I/O; the state lock only protects short snapshots.
         private func stopRunning() {
             let current = state.withLock { state -> Running? in
-                defer { state.running = nil }
+                defer { state.running = nil; state.lastReply = nil }
                 return state.running
             }
             guard let current else { return }
@@ -307,6 +327,7 @@ final class AgentWorker: Sendable {
 
     init(
         script: URL? = Bundle.main.url(forResource: "agent-worker", withExtension: "py"),
+        idleTimeout: TimeInterval = 90,
         initialCooldown: TimeInterval = AgentWorker.defaultInitialCooldown,
         maxCooldown: TimeInterval = AgentWorker.defaultMaxCooldown,
         now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
@@ -319,6 +340,7 @@ final class AgentWorker: Sendable {
         self.statusWorker = LaneWorker(
             script: script,
             replyTimeout: Self.statusReplyTimeout,
+            idleTimeout: idleTimeout,
             initialCooldown: initialCooldown,
             maxCooldown: maxCooldown,
             now: now,
@@ -327,6 +349,7 @@ final class AgentWorker: Sendable {
         self.discoveryWorker = LaneWorker(
             script: script,
             replyTimeout: Self.statusReplyTimeout,
+            idleTimeout: idleTimeout,
             initialCooldown: initialCooldown,
             maxCooldown: maxCooldown,
             now: now,
@@ -335,6 +358,7 @@ final class AgentWorker: Sendable {
         self.generalWorker = LaneWorker(
             script: script,
             replyTimeout: Self.generalReplyTimeout,
+            idleTimeout: idleTimeout,
             initialCooldown: initialCooldown,
             maxCooldown: maxCooldown,
             now: now,

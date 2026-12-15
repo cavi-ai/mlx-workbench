@@ -90,6 +90,16 @@ class LibraryRefreshTimingTests(unittest.TestCase):
             attempt="7", prepare=3, engine=10, decode=1, snapshot=4, index=2,
             publish=3, projection=4, draw=6, total=33)])
 
+    def test_scan_root_wait_and_resolution_partition_prepare_for_new_traces(self):
+        roots = ["WB_REFRESH 7 resolvingRoots 1250000", "WB_REFRESH 7 resolvedRoots 1750000"]
+        sample = self.sample[:1] + roots + self.sample[1:]
+        record = summarize_refresh(sample)["milliseconds"][0]
+        self.assertEqual(record["prepare_breakdown"], dict(queue=.25, resolve=.5, dispatch=2.25))
+        self.assertEqual(record["prepare"], sum(record["prepare_breakdown"].values()))
+        for invalid in (roots[:1], roots[1:], roots[::-1], roots[:1] + ["WB_REFRESH 7 resolvedRoots 1100000"]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                summarize_refresh(self.sample[:1] + invalid + self.sample[1:])
+
     def test_refresh_rejects_stale_draw_missing_or_ambiguous_discovery_and_bad_clocks(self):
         for bad in (self.sample[:-1], self.sample[:-1] + ["WB_REFRESH 6 drawn 34000000"],
                     self.sample[:2] + self.sample[3:], self.sample[:3] + self.sample[2:],

@@ -69,26 +69,27 @@ struct ServingModelPicker: NSViewRepresentable {
             if expanded {
                 selectCurrent()
             } else {
-                button.menu?.removeAllItems()
-                add(next.selectedPath.flatMap(next.catalog.choice))
+                button.menu?.items = [item(for: next.selectedPath.flatMap(next.catalog.choice))]
             }
         }
 
         @objc private func populate() {
             guard !expanded, let picker else { return }
             expanded = true
-            button.menu?.removeAllItems()
-            add(nil)
-            for model in picker.catalog.choices { add(model) }
+            // Replace the choices together so AppKit can update the button once.
+            var items = [item(for: nil)]
+            items.reserveCapacity(picker.catalog.choices.count + 1)
+            for model in picker.catalog.choices { items.append(item(for: model)) }
+            button.menu?.items = items
             selectCurrent()
         }
 
-        private func add(_ model: ReadyModelCatalog.Choice?) {
+        private func item(for model: ReadyModelCatalog.Choice?) -> NSMenuItem {
             let item = NSMenuItem(title: model?.name ?? "Choose a ready model", action: nil, keyEquivalent: "")
             item.representedObject = model?.id
             item.toolTip = model?.id
             item.isEnabled = model != nil
-            button.menu?.addItem(item)
+            return item
         }
 
         private func selectCurrent() {
