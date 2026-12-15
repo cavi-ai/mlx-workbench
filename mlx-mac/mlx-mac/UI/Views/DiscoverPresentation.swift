@@ -370,7 +370,13 @@ struct DiscoverStatePresentation: Equatable {
             return candidates.isEmpty
                 ? DiscoverStatePresentation(kind: .empty, symbol: state.symbol, sentence: state.message)
                 : DiscoverStatePresentation(kind: .populated, symbol: state.symbol, sentence: "")
-        case .failed:
+        case .failed(let reason):
+            let networkErrors = ["nodename nor servname provided", "name or service not known",
+                                 "temporary failure in name resolution", "network is unreachable", "not connected to the internet"]
+            if networkErrors.contains(where: { reason.localizedCaseInsensitiveContains($0) }) {
+                return DiscoverStatePresentation(kind: .failed, symbol: state.symbol,
+                    sentence: "Couldn’t reach Hugging Face. Check your connection and select Discover to retry.\n\(reason)")
+            }
             return DiscoverStatePresentation(kind: .failed, symbol: state.symbol, sentence: state.message)
         }
     }
