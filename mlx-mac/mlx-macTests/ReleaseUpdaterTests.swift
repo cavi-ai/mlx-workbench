@@ -145,6 +145,31 @@ final class ReleaseUpdaterTests: XCTestCase {
         XCTAssertNil(ReleaseFeed.installRefusal(bundle: writable))
     }
 
+    func testBuiltAppIncludesMacPrivacyDisclosures() throws {
+        try checkPrivacyDisclosures(in: Bundle.main.bundleURL)
+    }
+
+    private func checkPrivacyDisclosures(in app: URL) throws {
+        let contents = app.appendingPathComponent("Contents")
+        let info = try XCTUnwrap(NSDictionary(contentsOf: contents.appendingPathComponent("Info.plist")))
+        for location in ["DesktopFolder", "DocumentsFolder", "DownloadsFolder", "NetworkVolumes", "RemovableVolumes"] {
+            let key = "NS\(location)UsageDescription"
+            let description = try XCTUnwrap(info[key] as? String, key)
+            XCTAssertFalse(description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, key)
+        }
+
+        let data = try Data(contentsOf: contents.appendingPathComponent("Resources/PrivacyInfo.xcprivacy"))
+        let manifest = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        XCTAssertEqual(manifest["NSPrivacyTracking"] as? Bool, false)
+        let declarations = try XCTUnwrap(manifest["NSPrivacyAccessedAPITypes"] as? [[String: Any]])
+        for category in ["UserDefaults", "SystemBootTime", "FileTimestamp", "DiskSpace"] {
+            let entries = declarations.filter { $0["NSPrivacyAccessedAPIType"] as? String == "NSPrivacyAccessedAPICategory\(category)" }
+            XCTAssertEqual(entries.count, 1, category)
+            let reasons = try XCTUnwrap(entries.first?["NSPrivacyAccessedAPITypeReasons"] as? [String], category)
+            XCTAssertFalse(reasons.isEmpty, category)
+        }
+    }
+
     // MARK: - Live install (opt-in)
 
     /// Set TEST_RUNNER_MLX_WORKBENCH_RELEASE_DMG to a notarized release DMG.
@@ -183,6 +208,7 @@ final class ReleaseUpdaterTests: XCTestCase {
         let build = try await installer.install(ReleaseOffer(target: "release", asset: asset), replacing: bundle, log: { _ in })
         XCTAssertFalse(build.version.isEmpty)
         XCTAssertNoThrow(try ReleaseFeed.verifySignature(of: bundle))
+        try checkPrivacyDisclosures(in: bundle)
         let installedInfo = NSDictionary(contentsOf: plist) as? [String: Any] ?? [:]
         XCTAssertEqual(InstalledBuild.from(infoDictionary: installedInfo).version, build.version)
         XCTAssertTrue(FileManager.default.fileExists(atPath: discarded.appendingPathComponent("MLX Workbench (previous).app").path))

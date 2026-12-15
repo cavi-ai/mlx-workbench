@@ -308,6 +308,7 @@ build-swift-dist: prepare-runtime-bundle
 DEVELOPER_TEAM ?=
 DEVELOPER_ID_IDENTITY ?=
 NOTARY_ATTEMPTS ?= 40
+NOTARY_PROFILE ?=
 MLX_DIST_ARCHIVE   = $(MLX_DIST_DD)/mlx-workbench.xcarchive
 MLX_DIST_NOTARIZED = $(MLX_DIST_DD)/notarized/mlx-workbench.app
 ASC_KEY_PATH  ?=
@@ -367,10 +368,28 @@ dmg: $(if $(DEVELOPER_TEAM),build-swift-devid,build-swift-dist)
 		codesign --force --deep --sign - "$(DMG_DIR)/stage/$(DMG_APP)"; \
 	fi
 	@ln -s /Applications "$(DMG_DIR)/stage/Applications"
-	@hdiutil create -volname "$(DMG_VOLUME)" \
-		-srcfolder "$(DMG_DIR)/stage" \
-		-format UDZO -ov -fs HFS+J \
-		"$(DMG_OUTPUT)"
+	@set -e; \
+		work=$$(mktemp -d "$(DMG_DIR)/.image.XXXXXX"); \
+		image="$$work/candidate.dmg"; \
+		trap 'rm -f "$$image"; rmdir "$$work"' EXIT; \
+		hdiutil create -volname "$(DMG_VOLUME)" -srcfolder "$(DMG_DIR)/stage" \
+			-format UDZO -fs HFS+J "$$image"; \
+		if [ -n "$(DEVELOPER_TEAM)" ]; then \
+			codesign --sign "$(DEVELOPER_ID_IDENTITY)" --timestamp \
+				--identifier com.cavi.mlxworkbench.dmg "$$image"; \
+			if [ -n "$(ASC_KEY_PATH)" ]; then \
+				set -- --key "$(ASC_KEY_PATH)" --key-id "$(ASC_KEY_ID)" --issuer "$(ASC_ISSUER_ID)"; \
+			elif [ -n "$(NOTARY_PROFILE)" ]; then \
+				set -- --keychain-profile "$(NOTARY_PROFILE)"; \
+			else \
+				echo "Disk image notarization requires an App Store Connect API key or NOTARY_PROFILE." >&2; exit 2; \
+			fi; \
+			xcrun notarytool submit "$$image" "$$@" --wait --timeout 20m --no-progress; \
+			xcrun stapler staple "$$image"; \
+			xcrun stapler validate "$$image"; \
+			codesign --verify --strict "$$image"; \
+		fi; \
+		mv -f "$$image" "$(DMG_OUTPUT)"
 	@rm -rf "$(DMG_DIR)/stage"
 	@echo "DMG ready: $(DMG_OUTPUT)"
 
