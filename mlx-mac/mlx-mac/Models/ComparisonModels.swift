@@ -1267,6 +1267,14 @@ struct ChatRecordedText: Equatable {
     let hasInlineReasoning: Bool
 
     init(_ raw: String) {
+        // Ordinary replies have no tags. Avoid copying and scanning the full
+        // reply as a Unicode substring for each cell and run summary.
+        guard raw.utf8.contains(0x3C) else {
+            answer = raw
+            reasoning = nil
+            hasInlineReasoning = false
+            return
+        }
         var remaining = raw[...], answer = "", thoughts: [String] = []
         while let opening = remaining.range(of: "<think>") {
             answer += remaining[..<opening.lowerBound]
@@ -1334,9 +1342,10 @@ enum ChatComparisonPresentation {
             return finish == "tool_calls" && (sample.toolCalls ?? 0) > 0 && sample.toolCallsValid == sample.toolCalls
                 ? .finished : .incomplete
         }
-        let hasAnswer = sample.historyAnswerPresent ?? !ChatRecordedText(sample.fullOutput ?? sample.outputExcerpt).answer
-            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return sample.hasCompletedAnswer && hasAnswer ? .finished : .incomplete
+        guard sample.hasCompletedAnswer else { return .incomplete }
+        let hasAnswer = sample.historyAnswerPresent ?? ChatRecordedText(sample.fullOutput ?? sample.outputExcerpt)
+            .answer.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+        return hasAnswer ? .finished : .incomplete
     }
 
     struct Completion: Equatable {
@@ -1351,7 +1360,13 @@ enum ChatComparisonPresentation {
               Set(prompts.map(\.id)).count == prompts.count else {
             return Completion(finished: 0, total: nil, label: result.error == nil ? "Completion unknown" : "Blocked", isComplete: false)
         }
-        let finished = prompts.filter { outcome(result, prompt: $0, in: run) == .finished }.count
+        // Group once. Duplicate samples must still count as an unknown outcome.
+        let samples = Dictionary(grouping: result.samples, by: \.promptID)
+        let finished = prompts.reduce(into: 0) { count, prompt in
+            if outcome(result, prompt: prompt, in: run, matching: samples[prompt.id] ?? []) == .finished {
+                count += 1
+            }
+        }
         let complete = result.error == nil && finished == prompts.count && result.samples.count == prompts.count
         let label: String
         if result.error != nil { label = "Blocked" }

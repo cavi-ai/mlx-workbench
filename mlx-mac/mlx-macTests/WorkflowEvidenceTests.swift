@@ -58,12 +58,35 @@ final class WorkflowEvidenceTests: XCTestCase {
     private func record() -> WorkflowEvidence {
         WorkflowEvidence(id: UUID(), harness: "opencode", workloadID: "coding", useCase: .coding, modelPath: "/models/a", modelSignature: "weights", environmentFingerprint: "mac|chip|1", measuredAt: Date(timeIntervalSince1970: 1_700_000_000.123), sampleCount: 3, totalSeconds: 10, source: "session:one")
     }
+    func testHistoryPagesPreserveTiedRecordsAndClampAfterAChange() {
+        let records = (0..<(2 * WorkflowHistoryPage.size + 1)).map { _ in record() }
+        let pages = (0...2).map { WorkflowHistoryPage(records, page: $0) }
+        XCTAssertEqual(pages.flatMap(\.rows), records)
+        XCTAssertEqual(pages[0].rows.count, WorkflowHistoryPage.size)
+        XCTAssertEqual(pages[2].rows.count, 1)
+        XCTAssertEqual(WorkflowHistoryPage([records[0]], page: 2).index, 0)
+        XCTAssertTrue(WorkflowHistoryPage([], page: 1).rows.isEmpty)
+    }
+
     private func store() throws -> JSONStore<WorkflowEvidence> {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("workflow-report-tests-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         return JSONStore(fileURL: root.appendingPathComponent("reports.json"))
     }
+    func testMixedISO8601DatesAndCaptureKeysAreCheckedDuringDecode() throws {
+        let encoded = try WorkflowEvidenceStore.encode(WorkflowReport(schemaVersion: 1, records: [record(), record()]))
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        var records = try XCTUnwrap(object["records"] as? [[String: Any]])
+        records[0]["measuredAt"] = "2023-11-14T22:13:20.123Z"
+        records[1]["measuredAt"] = "2023-11-15T00:13:20+02:00"
+        object["records"] = records
+        let report = try WorkflowEvidenceStore.decode(JSONSerialization.data(withJSONObject: object))
+        XCTAssertEqual(report.records[0].measuredAt.timeIntervalSince(report.records[1].measuredAt), 0.123, accuracy: 0.000001)
+        object["reportDraft"] = NSNull()
+        XCTAssertThrowsError(try WorkflowEvidenceStore.decode(JSONSerialization.data(withJSONObject: object)))
+    }
+
     func testImportRestartIdempotencyAndConflictingIDs() async throws {
         let disk = try store()
         let evidence = WorkflowEvidenceStore(store: disk)
@@ -247,6 +270,32 @@ final class WorkflowEvidenceTests: XCTestCase {
         XCTAssertEqual(frozenCount, 1)
         XCTAssertEqual(try disk.load(), [fact], "Confirm saves exactly the observations reviewed, not changed file contents")
     }
+    func testFileImportAtCapacitySurvivesReopenAndRecognizesDuplicates() async throws {
+        for count in [0, 100, WorkflowEvidenceStore.maxRecords] {
+            let disk = try store()
+            let store = WorkflowEvidenceStore(store: disk)
+            let url = disk.url.appendingPathExtension("input")
+            let records = (0..<count).map { _ in record() }
+            try WorkflowEvidenceStore.encode(WorkflowReport(schemaVersion: 1, records: records)).write(to: url)
+            await store.waitUntilLoaded()
+            let start = ContinuousClock.now
+            let preview = try await store.previewFile(url)
+            let reviewed = ContinuousClock.now
+            XCTAssertTrue(preview.newRecords == records)
+            XCTAssertTrue(try disk.load().isEmpty)
+            let confirm = ContinuousClock.now
+            let imported = try await store.confirmImport(preview)
+            let saved = ContinuousClock.now
+            print("Evidence records \(count), preview \(reviewed - start), commit \(saved - confirm)")
+            XCTAssertEqual(imported, count)
+            let reopened = WorkflowEvidenceStore(store: disk)
+            let next = try await reopened.previewFile(url)
+            XCTAssertTrue(reopened.records == records)
+            XCTAssertEqual(next.duplicateCount, count)
+            XCTAssertTrue(next.newRecords.isEmpty)
+        }
+    }
+
     func testBoundedMergeAndCancellationPreserveOriginalRecords() async throws {
         let disk = try store()
         let existing = (0..<1_999).map { _ in record() }

@@ -84,7 +84,8 @@ final class CompareRemodelTests: XCTestCase {
         run.laneConfigurations = nil
         XCTAssertNotNil(run.winner)
         for samples in [[sample("length")], [sample(nil)], [], [sample("stop"), sample("stop")],
-                        [sample("stop", output: "")], [sample("stop", output: "<think>Still thinking")]] {
+                        [sample("stop", output: "")], [sample("stop", output: "<think>Still thinking")],
+                        [sample("stop", output: "\u{2003}\n<think>internal</think>\t")]] {
             run.results = [result(samples, speed: 200)]
             XCTAssertFalse(ChatComparisonPresentation.completion(run.results[0], in: run).isComplete)
             XCTAssertNil(run.winner)
