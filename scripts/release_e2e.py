@@ -14,8 +14,12 @@ from scripts.release_candidate import capture, file_digest, validate_summary
 
 REPO = Path(__file__).resolve().parent.parent
 ENGINE = REPO / "vendor/mlx-agent"
-SUITE = "mlx-workbenchTests/CrossBoundaryE2ETests"
-CONTRACT_CASES = 3
+CONTRACT_TESTS = (
+    "CrossBoundaryE2ETests/testRealMLXAgentCLISubprocessArgparseParity",
+    "CrossBoundaryE2ETests/testRealEndpointMemoryPolicyResetAndReadbackRoundTrip",
+    "WorkbenchKeySetupTests/testPinnedAgentCreatesAndInspectsServingKeysWithoutChangingTheSelectedFile",
+)
+CONTRACT_CASES = len(CONTRACT_TESTS)
 EVIDENCE_NAME = "mlx-workbench-e2e.json"
 
 
@@ -101,7 +105,9 @@ def main(argv=None):
              "-project", "mlx-mac/mlx-mac.xcodeproj", "-scheme", "mlx-workbench",
              "-configuration", "Debug", "-destination", "platform=macOS,arch=arm64",
              "-derivedDataPath", str(args.derived_data.resolve()), "-resultBundlePath", str(result),
-             "-parallel-testing-enabled", "NO", f"-only-testing:{SUITE}", "test"], output, "swift-contract", env)
+             "-parallel-testing-enabled", "NO",
+             *(f"-only-testing:mlx-workbenchTests/{test}" for test in CONTRACT_TESTS),
+             "test"], output, "swift-contract", env)
         summary = json.loads(command_output("xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result)))
         stages["swift_contract"] = counters(summary, CONTRACT_CASES)
         if not args.contract_only:
