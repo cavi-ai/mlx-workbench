@@ -358,6 +358,7 @@
 		E71200000000000000000F04 /* ServingInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = E71200000000000000000F03 /* ServingInspector.swift */; };
 
 		24ABLD001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 24AREF001 /* Assets.xcassets */; };
+		DE0B0C2D908B432FA3F95F67 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = AE4EED57B7F44E43AE265763 /* PrivacyInfo.xcprivacy */; };
 		5A1E5E770000000000000042 /* agent-worker.py in Resources */ = {isa = PBXBuildFile; fileRef = 5A1E5E770000000000000041 /* agent-worker.py */; };
 		5A1E5E770000000000000044 /* AgentWorker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E5E770000000000000043 /* AgentWorker.swift */; };
 		5A1E5E770000000000000046 /* AgentWorkerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E5E770000000000000045 /* AgentWorkerTests.swift */; };
@@ -793,6 +794,7 @@
 		24FREF01B /* XCTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = XCTest.framework; path = System/Library/Frameworks/XCTest.framework; sourceTree = SDKROOT; };
 
 		24AREF001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = Assets.xcassets; sourceTree = "<group>"; };
+		AE4EED57B7F44E43AE265763 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = PrivacyInfo.xcprivacy; path = Resources/PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		5A1E5E770000000000000041 /* agent-worker.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; name = "agent-worker.py"; path = "Resources/agent-worker.py"; sourceTree = "<group>"; };
 		5A1E5E770000000000000043 /* AgentWorker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentWorker.swift; path = Bridge/AgentWorker.swift; sourceTree = "<group>"; };
 		5A1E5E770000000000000045 /* AgentWorkerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentWorkerTests.swift; sourceTree = "<group>"; };
@@ -1184,6 +1186,7 @@
 				24FREF000019 /* WireView.swift */,
 				CLSETF01 /* ClientSetupDoctorView.swift */,
 				24AREF001 /* Assets.xcassets */,
+				AE4EED57B7F44E43AE265763 /* PrivacyInfo.xcprivacy */,
 				5A1E5E770000000000000041 /* agent-worker.py */,
 				5A1E5E770000000000000043 /* AgentWorker.swift */,
 				24IREF001 /* Info.plist */,
@@ -1476,6 +1479,7 @@
 
 
 				24ABLD001 /* Assets.xcassets in Resources */,
+				DE0B0C2D908B432FA3F95F67 /* PrivacyInfo.xcprivacy in Resources */,
 				5A1E5E770000000000000042 /* agent-worker.py in Resources */,
 
 			);

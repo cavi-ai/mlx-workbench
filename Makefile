@@ -301,13 +301,15 @@ build-swift-dist: prepare-runtime-bundle
 	@xcodebuild -skipPackagePluginValidation -project mlx-mac/mlx-mac.xcodeproj -scheme mlx-workbench \
 		-configuration Release -arch arm64 \
 		-derivedDataPath $(MLX_DIST_DD) $(DIST_IDENTITY) $(RUNTIME_BUNDLE_SETTINGS) \
-		OTHER_SWIFT_FLAGS='$$(inherited) -DMLX_WORKBENCH_DISTRIBUTION' build
+		DEPLOYMENT_POSTPROCESSING=YES DEPLOYMENT_LOCATION=NO \
+		ENABLE_CODE_COVERAGE=NO OTHER_SWIFT_FLAGS='$$(inherited) -DMLX_WORKBENCH_DISTRIBUTION' build
 
 # Developer ID archives use an installed certificate identity. Only notarization
 # uses App Store Connect authentication; archiving never provisions certificates.
 DEVELOPER_TEAM ?=
 DEVELOPER_ID_IDENTITY ?=
 NOTARY_ATTEMPTS ?= 40
+NOTARY_PROFILE ?=
 MLX_DIST_ARCHIVE   = $(MLX_DIST_DD)/mlx-workbench.xcarchive
 MLX_DIST_NOTARIZED = $(MLX_DIST_DD)/notarized/mlx-workbench.app
 ASC_KEY_PATH  ?=
@@ -334,7 +336,8 @@ build-swift-devid: prepare-runtime-bundle
 		DEVELOPMENT_TEAM="$(DEVELOPER_TEAM)" CODE_SIGN_STYLE=Manual \
 		CODE_SIGN_IDENTITY="$(DEVELOPER_ID_IDENTITY)" ENABLE_HARDENED_RUNTIME=YES \
 		CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO $(DIST_IDENTITY) $(RUNTIME_BUNDLE_SETTINGS) \
-		OTHER_SWIFT_FLAGS='$$(inherited) -DMLX_WORKBENCH_DISTRIBUTION'
+		DEPLOYMENT_POSTPROCESSING=YES \
+		ENABLE_CODE_COVERAGE=NO OTHER_SWIFT_FLAGS='$$(inherited) -DMLX_WORKBENCH_DISTRIBUTION'
 	@xcodebuild -exportArchive -archivePath "$(MLX_DIST_ARCHIVE)" \
 		-exportOptionsPlist "$(MLX_DIST_DD)/ExportOptions.plist" \
 		-exportPath "$(MLX_DIST_DD)/upload" $(XCODE_AUTH)
@@ -366,11 +369,34 @@ dmg: $(if $(DEVELOPER_TEAM),build-swift-devid,build-swift-dist)
 		ditto "$(MLX_DIST_APP)" "$(DMG_DIR)/stage/$(DMG_APP)" && \
 		codesign --force --deep --sign - "$(DMG_DIR)/stage/$(DMG_APP)"; \
 	fi
+	# Coverage symbols can embed the build machine's absolute source paths.
+	@if LC_ALL=C grep -aFq -e "$(CURDIR)/" -e '___profc_/' \
+		"$(DMG_DIR)/stage/$(DMG_APP)/Contents/MacOS/mlx-workbench"; then \
+		echo "Distribution contains local build paths" >&2; exit 1; \
+	else test "$$?" -eq 1; fi
 	@ln -s /Applications "$(DMG_DIR)/stage/Applications"
-	@hdiutil create -volname "$(DMG_VOLUME)" \
-		-srcfolder "$(DMG_DIR)/stage" \
-		-format UDZO -ov -fs HFS+J \
-		"$(DMG_OUTPUT)"
+	@set -e; \
+		work=$$(mktemp -d "$(DMG_DIR)/.image.XXXXXX"); \
+		image="$$work/candidate.dmg"; \
+		trap 'rm -f "$$image"; rmdir "$$work"' EXIT; \
+		hdiutil create -volname "$(DMG_VOLUME)" -srcfolder "$(DMG_DIR)/stage" \
+			-format UDZO -fs HFS+J "$$image"; \
+		if [ -n "$(DEVELOPER_TEAM)" ]; then \
+			codesign --sign "$(DEVELOPER_ID_IDENTITY)" --timestamp \
+				--identifier com.cavi.mlxworkbench.dmg "$$image"; \
+			if [ -n "$(ASC_KEY_PATH)" ]; then \
+				set -- --key "$(ASC_KEY_PATH)" --key-id "$(ASC_KEY_ID)" --issuer "$(ASC_ISSUER_ID)"; \
+			elif [ -n "$(NOTARY_PROFILE)" ]; then \
+				set -- --keychain-profile "$(NOTARY_PROFILE)"; \
+			else \
+				echo "Disk image notarization requires an App Store Connect API key or NOTARY_PROFILE." >&2; exit 2; \
+			fi; \
+			xcrun notarytool submit "$$image" "$$@" --wait --timeout 20m --no-progress; \
+			xcrun stapler staple "$$image"; \
+			xcrun stapler validate "$$image"; \
+			codesign --verify --strict "$$image"; \
+		fi; \
+		mv -f "$$image" "$(DMG_OUTPUT)"
 	@rm -rf "$(DMG_DIR)/stage"
 	@echo "DMG ready: $(DMG_OUTPUT)"
 
