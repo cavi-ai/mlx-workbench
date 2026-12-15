@@ -77,6 +77,7 @@ def summarize(lines):
 
 REFRESH_MARKS = ("start", "discovery", "received", "snapshot", "indexed", "published",
                  "projecting", "rows", "drawn")
+ROOT_MARKS = ("start", "resolvingRoots", "resolvedRoots", *REFRESH_MARKS[1:])
 
 
 def summarize_refresh(lines):
@@ -100,7 +101,8 @@ def summarize_refresh(lines):
             cancelled += 1
             continue
         marks = pending[token]
-        if len(marks) >= len(REFRESH_MARKS) or phase != REFRESH_MARKS[len(marks)]:
+        phases = ROOT_MARKS if "resolvingRoots" in marks or phase == "resolvingRoots" else REFRESH_MARKS
+        if len(marks) >= len(phases) or phase != phases[len(marks)]:
             raise ValueError("Incomplete or out-of-order refresh")
         marks[phase] = int(stamp)
         if phase != "drawn":
@@ -127,6 +129,13 @@ def summarize_refresh(lines):
             draw=(marks["drawn"] - marks["rows"]) / 1e6,
             total=(marks["drawn"] - marks["start"]) / 1e6,
         ))
+        if "resolvingRoots" in marks:
+            # These are parts of prepare, not extra elapsed time.
+            samples[-1]["prepare_breakdown"] = dict(
+                queue=(marks["resolvingRoots"] - marks["start"]) / 1e6,
+                resolve=(marks["resolvedRoots"] - marks["resolvingRoots"]) / 1e6,
+                dispatch=(start - marks["resolvedRoots"]) / 1e6,
+            )
     if pending or not samples:
         raise ValueError("Missing refresh draw")
     return dict(passed=not cancelled, cancelled=cancelled, milliseconds=samples)

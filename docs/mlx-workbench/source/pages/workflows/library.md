@@ -2,6 +2,10 @@
 
 ## Overview
 
+Workbench reuses engine processes for read-only checks. After 90 seconds without a request,
+an idle process exits. The next check starts it again. Running scans, model servers and
+conversion jobs keep running.
+
 - **Workspaces** opens Library (the default), Serving, Compare and Activity (⌘1–⌘4). Select **Library** to clear the model-kind filter.
 - **Models** lists model kinds and **To convert** above Model sources, Discover, Convert and Disk space. ⌘5–⌘9 open Overview, Use, Model sources, Discover and Convert; ⌘0 opens Settings.
 - **Overview** shows the Mac's model budget, the selected model's progress and [Watch alerts](health.md).

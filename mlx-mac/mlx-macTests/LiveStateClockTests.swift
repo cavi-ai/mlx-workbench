@@ -78,6 +78,26 @@ final class LiveStateClockTests: XCTestCase {
         func release() { open = true; waiter?.resume(); waiter = nil }
     }
 
+    func testNavigationBurstJoinsPendingReadAndPublishesOnce() async throws {
+        let fetches = Counter(), reads = Counter()
+        let gate = Gate()
+        let clock = LiveStateClock(fetch: {
+            fetches.bump()
+            await gate.wait()
+            return ServingEngineSnapshot(servers: [])
+        })
+        clock.addConsumer { reads.bump() }
+        let original = Task { try await clock.snapshot() }
+        await waitUntil("pending discovery") { fetches.count == 1 }
+        let navigations = (0..<12).map { _ in Task { await clock.activate() } }
+        for _ in 0..<30 { await Task.yield() }
+        await gate.release()
+        _ = try await original.value
+        for navigation in navigations { await navigation.value }
+        XCTAssertEqual(fetches.count, 1)
+        XCTAssertEqual(reads.count, 1)
+    }
+
     func testForcedTickDuringFetchDeliversANewerFetchToConsumers() async throws {
         let fetches = Counter()
         let gate = Gate()
@@ -125,8 +145,10 @@ final class LiveStateClockTests: XCTestCase {
         await waitUntil("the first sleep") { sleeps.values.count >= 1 }
         XCTAssertEqual(fetches.count, 1)
         XCTAssertEqual(sleeps.values, ["60"])
+        XCTAssertFalse(clock.visibilityChanged())
         visible.value = true
-        clock.visibilityChanged()
+        XCTAssertTrue(clock.visibilityChanged())
+        XCTAssertFalse(clock.visibilityChanged())
         await waitUntil("the second sleep") { sleeps.values.count >= 2 }
         XCTAssertEqual(fetches.count, 2)
         XCTAssertEqual(sleeps.values, ["60", "10"])

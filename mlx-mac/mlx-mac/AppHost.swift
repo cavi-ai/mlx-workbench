@@ -908,6 +908,9 @@ class AppHost {
         _ = await scanLibrary(limit: nil, compareAssets: true)
     }
 
+    // A foreground refresh should not queue behind utility work such as history migration.
+    private static let libraryRootsQueue = DispatchQueue(label: "workbench.library.roots", qos: .userInitiated)
+
     private func scanLibrary(limit: Int?, compareAssets: Bool = false) async -> LibrarySnapshot? {
         guard !isScanning else { return nil }
         if let scanError, lastError == scanError { lastError = nil }
@@ -927,13 +930,16 @@ class AppHost {
         let scanConfig = config
 
         do {
-            let (roots, mlxRoots) = await WorkbenchIO.perform {
+            let (roots, mlxRoots) = await WorkbenchIO.perform(on: Self.libraryRootsQueue) {
+                timing?.mark(.resolvingRoots)
                 var roots = scanConfig.ggufRoots
                 let managed = scanConfig.outputDir.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !managed.isEmpty, !roots.contains(where: { Self.isPath(managed, within: $0, fileIdentity: Self.fileIdentity) }) {
                     roots.append(managed)
                 }
-                return (roots, Self.scanMLXRoots(scanConfig, ggufRoots: roots))
+                let mlxRoots = Self.scanMLXRoots(scanConfig, ggufRoots: roots)
+                timing?.mark(.resolvedRoots)
+                return (roots, mlxRoots)
             }
             let exclusions = [scanConfig.quarantineDir].filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             timing?.mark(.discovery)
@@ -1738,7 +1744,9 @@ class AppHost {
         liveClock.addConsumer { [weak modelWorkflow] in await modelWorkflow?.refreshServers() }
         occlusionObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeOcclusionStateNotification, object: nil, queue: .main) { [liveClock, resources] _ in
-            Task { @MainActor in liveClock.visibilityChanged(); resources.wake() }
+            Task { @MainActor in
+                if liveClock.visibilityChanged() { resources.wake() }
+            }
         }
         liveClock.start()
         loadLibraryIfNeeded()
