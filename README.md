@@ -26,9 +26,11 @@ The native Library keeps model readiness and memory fit beside the selected mode
 
 ## Install
 
-Requires macOS 14 or newer on Apple Silicon, Python 3.12 ([uv](https://github.com/astral-sh/uv) recommended) and Apple's Command Line Tools (`xcode-select --install`). Git is needed when using a source checkout.
+MLX Workbench requires macOS 14 or newer on Apple Silicon. Download `mlx-workbench-<version>.dmg` from the [latest release](https://github.com/cavi-ai/mlx-workbench/releases/latest) and drag **MLX Workbench** into **Applications**.
 
-Download `mlx-workbench-<version>.dmg` from the [latest release](https://github.com/cavi-ai/mlx-workbench/releases/latest) and drag **MLX Workbench** into **Applications**. In Setup Assistant, choose **Use bundled engine…**, confirm **Prepare engine**, then use **Install Runtime…** to install its Python dependencies. Preparing the engine copies the packaged sources; it does not install packages or download models.
+For a first reply, open **Quick chat** in Setup Assistant. On macOS 26 or later with Apple’s on-device model ready, type a message and choose **Send**. Quick chat also works with an existing local server. Neither option requires a Python installation.
+
+For model management, use Python 3.12 ([uv](https://github.com/astral-sh/uv) recommended) and Apple's Command Line Tools (`xcode-select --install`). In Setup Assistant, choose **Use bundled engine…**, confirm **Prepare engine**, then use **Install Runtime…** to install its Python dependencies. Preparing the engine copies the packaged sources without downloading packages or models. Git is needed for a source checkout.
 
 You can also use a source checkout:
 
