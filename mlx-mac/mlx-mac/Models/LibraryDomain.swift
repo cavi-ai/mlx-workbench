@@ -537,7 +537,8 @@ struct LibraryModelIndex {
                repositories[identity.repoKey] == nil {
                 repositories[identity.repoKey] = i
             }
-            for output in model.outputPaths {
+            // A native MLX output is also its own source. Reuse the identity above.
+            for output in model.outputPaths where output != path {
                 if files[output] == nil { files[output] = i }
                 let resolvedOutput = HFRepoID.serveIdentity(for: output)
                 if resolvedOutput.hasPrefix("/"), resolvedFiles[resolvedOutput] == nil {

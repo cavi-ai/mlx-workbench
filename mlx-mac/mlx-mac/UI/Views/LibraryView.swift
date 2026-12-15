@@ -167,8 +167,11 @@ enum LibraryPresentation {
         }
 
         private let groups: [(source: ModelGroup, variants: [Variant])]
+        let summary: LibrarySummary
 
         init(_ snapshot: LibrarySnapshot) {
+            let familyCount = Set(snapshot.models.lazy.map(ComparePresentation.familyLabel)).count
+            summary = LibraryPresentation.summary(for: snapshot, familyCount: familyCount)
             groups = orderedGroups(snapshot.groups).map { group in
                 (group, orderedVariants(in: group).map {
                     Variant(model: $0, text: searchTerms($0).joined(separator: "\n"))
@@ -353,6 +356,7 @@ struct LibraryBrowseProjection {
     private var searchTerms: [String: String]?
     private(set) var rows: [LibraryRow]
     private(set) var visiblePaths: [String]
+    let summary: LibrarySummary?
     let hasDisclosureRows: Bool
     static let empty = Self(snapshot: nil, search: "", readiness: nil, quantization: nil, sidebarFilter: .all,
                             groupMode: .family, sortOrder: [], contextTokens: 0)
@@ -369,6 +373,7 @@ struct LibraryBrowseProjection {
         searchIndex: LibraryPresentation.SearchIndex? = nil
     ) {
         let index = searchIndex ?? snapshot.map(LibraryPresentation.SearchIndex.init)
+        summary = index?.summary
         let filtered = index?.groupsMatching(search: search, readiness: readiness, quantization: quantization) ?? []
         if sidebarFilter == .all {
             groups = filtered
@@ -715,18 +720,9 @@ struct LibraryRecentProjections {
 }
 
 private final class LibraryViewCache {
-    private var cachedSummary: (version: UInt64, summary: LibrarySummary)?
     private var cachedQuantizations: (version: UInt64, options: [String])?
     let worker = LibraryProjectionWorker()
     var recent = LibraryRecentProjections()
-
-    func summary(for snapshot: LibrarySnapshot, version: UInt64) -> LibrarySummary {
-        if let cachedSummary, cachedSummary.version == version { return cachedSummary.summary }
-        let familyCount = Set(snapshot.models.map(ComparePresentation.familyLabel)).count
-        let built = LibraryPresentation.summary(for: snapshot, familyCount: familyCount)
-        cachedSummary = (version, built)
-        return built
-    }
 
     func quantizationOptions(for snapshot: LibrarySnapshot, version: UInt64) -> [String] {
         if let cachedQuantizations, cachedQuantizations.version == version { return cachedQuantizations.options }
@@ -875,8 +871,9 @@ struct LibraryView: View {
 
     var body: some View {
         let projectionKey = currentProjectionKey
-        let projection = visibleProjection?.key.snapshotVersion == projectionKey.snapshotVersion
-            ? visibleProjection?.value ?? .empty : .empty
+        // Keep the existing table and inspector mounted but disabled while
+        // the worker prepares the replacement rows and their footer together.
+        let projection = snapshot == nil ? .empty : visibleProjection?.value ?? .empty
         let refreshing = snapshot != nil && visibleProjection?.key != projectionKey
         let selectedModel = projection.contextModel(for: selection)
 
@@ -914,10 +911,11 @@ struct LibraryView: View {
                             .padding([.horizontal, .top], WorkbenchSpacing.pageInset)
                             .accessibilityIdentifier("library-reveal-error")
                     }
-                    if snapshot != nil, visibleProjection?.key.snapshotVersion != projectionKey.snapshotVersion {
+                    if snapshot != nil, visibleProjection == nil {
                         ProgressView("Preparing Library…").frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         content(projection, selectedModel: selectedModel)
+                            .refreshTimingSurface(appHost, version: refreshing ? nil : projectionKey.snapshotVersion)
                             .disabled(refreshing)
                             .overlay(alignment: .topTrailing) {
                                 if refreshing { ProgressView().controlSize(.small).padding(WorkbenchSpacing.sm) }
@@ -1010,17 +1008,16 @@ struct LibraryView: View {
             .onReceive(appHost.resources.$contextTokens.removeDuplicates()) { contextTokens = $0 }
             .onReceive(appHost.servingInventory.$snapshot.map(Self.servingPaths(in:)).removeDuplicates()) { servingModelPaths = $0 }
             .task(id: isRouteActive ? projectionKey : nil) {
-                guard isRouteActive, let snapshot, visibleProjection?.key != projectionKey,
-                      let projected = await viewCache.worker.projection(for: projectionKey, snapshot: snapshot),
+                guard isRouteActive, let snapshot, visibleProjection?.key != projectionKey else { return }
+                appHost.libraryRefreshTiming?.mark(.projecting)
+                guard let projected = await viewCache.worker.projection(for: projectionKey, snapshot: snapshot),
                       !Task.isCancelled, projectionKey == currentProjectionKey else { return }
                 publish(projected, for: projectionKey)
             }
             .onAppear {
                 showInspector = usesInspectorColumn && showDetails
-                if appHost.librarySnapshot == nil, !appHost.isScanning {
-                    appHost.requestRescan()
-                }
-                if visibleProjection != nil { syncSelection(in: projection.visiblePaths) }
+                appHost.loadLibraryIfNeeded()
+                if !refreshing, visibleProjection != nil { syncSelection(in: projection.visiblePaths) }
             }
             .onChange(of: selection) { _, newValue in
                 if let path = LibraryTablePresentation.modelPath(forSelection: newValue) {
@@ -1068,7 +1065,7 @@ struct LibraryView: View {
                 }
                 if projection.rows.isEmpty {
                     LibraryEmptyView(
-                        presentation: LibraryEmptyPresentation(modelCount: snapshot.models.count, search: search,
+                        presentation: LibraryEmptyPresentation(modelCount: projection.summary?.models ?? snapshot.models.count, search: search,
                             readiness: readinessFilter, quantization: quantizationFilter),
                         intake: appHost.intake,
                         isScanning: appHost.isScanning,
@@ -1085,7 +1082,7 @@ struct LibraryView: View {
                     }
                 }
                 Divider()
-                footer(viewCache.summary(for: snapshot, version: appHost.librarySnapshotVersion))
+                if let summary = projection.summary { footer(summary) }
             }
         } else if loadState == .scanning {
             ProgressView("Scanning local library…")
@@ -1518,6 +1515,7 @@ struct LibraryView: View {
             syncSelection(in: projected.visiblePaths)
         }
         visibleProjection = (projectionKey, projected)
+        appHost.libraryRefreshTiming?.mark(.rows)
 #if DEBUG
         if !projectionKey.search.isEmpty, let first = projected.rows.first {
             VisibleTiming.published("search", target: first.id)

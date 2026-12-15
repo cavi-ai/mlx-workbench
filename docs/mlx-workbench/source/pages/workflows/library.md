@@ -49,7 +49,7 @@ Managed downloads display their repository, checkpoint and shortened revision in
 
 Scans stay within the selected model locations and managed output folder. A missing or unreadable root is reported separately while readable roots keep their results. Empty root lists do not enable automatic searches of other model folders.
 
-Model-folder metadata is read in the background. The previous inventory stays visible until the complete replacement is ready; a cancelled refresh cannot publish its result. Repeated refresh requests do not start overlapping scans.
+Opening Library during startup shares the initial scan. **Refresh** reads the folders again, including model changes inside existing folders. The table and inspector stay visible while Workbench prepares the updated rows in the background. Their actions pause briefly while the rows, selection and footer update together. A cancelled refresh keeps the previous inventory. Repeated requests never run overlapping scans.
 The last successful inventory stays visible during retries. A retry clears the
 previous scan error while it runs. If scanning times out repeatedly, check the
 model folders in **Settings** for unavailable drives or unnecessarily broad folders.

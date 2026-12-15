@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 enum ModelLibraryBuilder {
     static func build(scan: ScanResult, hardware: HardwareProfile, now: Date) -> LibrarySnapshot {
@@ -16,8 +17,8 @@ enum ModelLibraryBuilder {
         scan: ScanResult,
         hardware: HardwareProfile,
         now: Date,
-        footprint: (String) -> (bytes: Int64, modifiedAt: Int?),
-        computeSignature: (String) throws -> String
+        footprint: @Sendable (String) -> (bytes: Int64, modifiedAt: Int?),
+        computeSignature: @Sendable (String) throws -> String
     ) -> LibrarySnapshot {
         let duplicatePaths = redundantDuplicatePaths(in: scan.duplicates)
         let pendingPaths = Set(scan.pending)
@@ -51,8 +52,8 @@ enum ModelLibraryBuilder {
         scan: ScanResult,
         duplicatePaths: Set<String>,
         pendingPaths: Set<String>,
-        footprint: (String) -> (bytes: Int64, modifiedAt: Int?),
-        computeSignature: (String) throws -> String
+        footprint: @Sendable (String) -> (bytes: Int64, modifiedAt: Int?),
+        computeSignature: @Sendable (String) throws -> String
     ) -> [LibraryModel] {
         var storageBytesByPath: [String: Int64] = [:]
         if let items = scan.storage?.items {
@@ -100,10 +101,11 @@ enum ModelLibraryBuilder {
                 projectorOutputPaths: projectorOutputs
             )
         }
-        let outputModels = scan.outputs.map { output in
+        let storedBytes = storageBytesByPath
+        let outputModels = buildOutputs(scan.outputs) { output in
             let config = configObject(at: output.path)
             let resolvedFootprint: (bytes: Int64, modifiedAt: Int?)
-            if let scannedBytes = scannedOutputBytes(for: output.path, in: storageBytesByPath), scannedBytes > 0 {
+            if let scannedBytes = scannedOutputBytes(for: output.path, in: storedBytes), scannedBytes > 0 {
                 resolvedFootprint = (bytes: scannedBytes, modifiedAt: directoryModifiedAt(at: output.path))
             } else {
                 resolvedFootprint = footprint(output.path)
@@ -150,6 +152,23 @@ enum ModelLibraryBuilder {
         }
 
         return (ggufModels + outputModels).sorted(by: modelSort)
+    }
+
+    /// Each output needs fresh config, footprint and signature reads. Bound
+    /// disk concurrency and merge in scan order so ties remain deterministic.
+    private static func buildOutputs(
+        _ outputs: [MLXOutput], make: @Sendable (MLXOutput) -> LibraryModel
+    ) -> [LibraryModel] {
+        let workers = min(4, ProcessInfo.processInfo.activeProcessorCount, outputs.count / 8)
+        guard workers > 1 else { return outputs.map(make) }
+        let batches = OSAllocatedUnfairLock(initialState: [[LibraryModel]](repeating: [], count: workers))
+        DispatchQueue.concurrentPerform(iterations: workers) { worker in
+            let start = worker * outputs.count / workers
+            let end = (worker + 1) * outputs.count / workers
+            let models = autoreleasepool { outputs[start..<end].map(make) }
+            batches.withLock { $0[worker] = models }
+        }
+        return batches.withLock { $0.flatMap { $0 } }
     }
 
     private static func buildGroups(from models: [LibraryModel]) -> [ModelGroup] {
