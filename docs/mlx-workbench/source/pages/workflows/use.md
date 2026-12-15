@@ -2,7 +2,7 @@
 
 **Use** keeps conversations and model tasks in the workbench. Select a ready
 model in Library and choose **Chat** (or **Use** for a task model), or choose **Use…** beside a running
-server in Serving. **New** starts another work session with a ready model. Wide windows keep the session history list visible beside the conversation.
+server in Serving. **New** starts another work session with a ready model. Before your first session, search ready models by name or path and select one. Press Return to open a single match. Once you have saved sessions, wide windows keep history beside the conversation.
 
 ## Check a JSON reply
 

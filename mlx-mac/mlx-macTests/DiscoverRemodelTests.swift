@@ -463,6 +463,15 @@ final class DiscoverStateAndControlTests: XCTestCase {
         for state in [idle, running, empty, failed, populated] { XCTAssertFalse(state.symbol.isEmpty) }
     }
 
+    func testConnectionFailureOffersRecoveryAndPreservesDetails() {
+        let reason = "Hugging Face query failed [Errno 8] nodename nor servname provided, or not known"
+        let result = DiscoverStatePresentation.make(.failed(reason))
+        XCTAssertEqual(result.kind, .failed)
+        XCTAssertTrue(ComparePresentation.firstLine(of: result.sentence).contains("Discover to retry"))
+        XCTAssertFalse(ComparePresentation.firstLine(of: result.sentence).contains("Errno"))
+        XCTAssertTrue(result.sentence.hasSuffix(reason))
+    }
+
     func testTheLimitIsBoundedAndPerRole() {
         XCTAssertEqual(DiscoverLimit.range, 1...50)
         XCTAssertEqual(DiscoverLimit.clamped(0), 1)
