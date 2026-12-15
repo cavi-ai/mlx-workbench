@@ -6,10 +6,17 @@ enum InlineReasoning {
     private static let open = "<think>"
     private static let close = "</think>"
 
-    /// Splits text that starts with an inline reasoning block; nil when it has none.
+    /// Splits completed replies with inline reasoning or an empty reasoning section.
     /// Reasoning cut off before its closing tag leaves an empty answer.
     static func split(_ text: String) -> (reasoning: String, answer: String)? {
         let body = text.drop(while: \.isWhitespace)
+        // Some MLX-LM replies include only the closing delimiter of the
+        // disabled reasoning section. Require both boundaries to preserve literal tags.
+        let emptyReasoning = close + "\n\n"
+        let turnEnd = "<|im_end|>"
+        if body.hasPrefix(emptyReasoning), body.hasSuffix(turnEnd) {
+            return ("", String(body.dropFirst(emptyReasoning.count).dropLast(turnEnd.count)))
+        }
         guard body.hasPrefix(open) else { return nil }
         let inner = body.dropFirst(open.count)
         guard let end = inner.range(of: close) else { return (String(inner), "") }

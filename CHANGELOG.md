@@ -32,6 +32,7 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 ### Fixed
 
+- Completed MLX-LM replies hide the paired control markers that can appear when reasoning is off.
 - Monitor and the sidebar stay within the window. Full-screen toolbar controls remain readable, and the memory popover fits its contents.
 - The model picker keeps the first keystroke when it opens. Serving preserves exact model paths when matching endpoints.
 - Serving now lists Qwen3-VL as the model family that supports image feature reuse.
