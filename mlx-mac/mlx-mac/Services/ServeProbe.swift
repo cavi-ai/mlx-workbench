@@ -885,9 +885,13 @@ struct OpenAIEndpointProber: EndpointProbing {
         request.timeoutInterval = requestTimeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let bearerToken { request.setValue("Bearer " + bearerToken, forHTTPHeaderField: "Authorization") }
-        let body: [String: JSONValue] = ["model": .string(model), "messages": .array(messages.map(JSONValue.object)),
+        var body: [String: JSONValue] = ["model": .string(model), "messages": .array(messages.map(JSONValue.object)),
             "max_tokens": .number(Double(settings.maximumTokens)), "temperature": .number(settings.temperature),
             "stream": .bool(true), "stream_options": .object(["include_usage": .bool(true)])]
+        if let schema = settings.schema {
+            let format = try JSONSerialization.data(withJSONObject: schema.responseFormat())
+            body["response_format"] = try JSONDecoder().decode(JSONValue.self, from: format)
+        }
         request.httpBody = try JSONEncoder().encode(body)
         guard request.httpBody!.count <= 16_777_216 else { throw UseSessionError.requestTooLarge }
         return try await streamCompletion(request: request, tool: nil, onUpdate: onUpdate)

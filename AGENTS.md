@@ -124,7 +124,10 @@ Behavior detail for each area is in the operator guide; this lists owners.
   `WorkbenchAPIRowView` on Serving presents start, stop, copy and setup; `FrontDoorEditor` in Settings holds the port; `ClientSetupSession` offers it to OpenCode as one address for every routed model.
   `QuickConnectSnippets` builds the copyable curl and Python calls shown by `QuickConnectStrip`; protected routes reference `MLX_AGENT_API_KEY`.
 - Use: `UseWorkspaceCoordinator`, `UseSessionStore` (`RecordArchive` on a serial I/O queue),
-  `UseChatClient` and `UseImageStore`; `UseWorkspaceView` composes conversation views and the
+  `UseChatClient` and `UseImageStore`; `LocalTextDocument` extracts reviewed text and PDF excerpts.
+  `LocalChat` uses `HostHTTPClient` for one unsaved exchange with an explicit loopback endpoint.
+  `ReplySchema` defines the strict JSON request and checks completed outputs in both paths.
+  `UseWorkspaceView` composes conversation views and the
   existing typed-task panels. `AppHost.handoffs` carries model/server selection. Chat owns
   only its HTTP request; task execution and artifacts remain engine-owned. The app delegate
   waits for the work-session quit save before termination.

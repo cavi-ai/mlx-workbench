@@ -76,6 +76,12 @@ struct SetupAssistantView: View {
                 .font(WorkbenchTypography.body)
                 .foregroundStyle(WorkbenchColor.muted)
                 .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Text("Already running a local server? Skip Python setup for a single message.")
+                    .font(WorkbenchTypography.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                LocalChatButton()
+            }
             switch appHost.agentHealth {
             case .ready(let path, _):
                 StatusBadge(status: .ready)

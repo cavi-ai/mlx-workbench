@@ -1,5 +1,9 @@
 # Your first model
 
+Already running a local OpenAI-compatible server? Choose **Quick chat** in
+the first setup step to [send a message](../workflows/use.md) without a
+Python installation. The server must accept requests without a key.
+
 This walkthrough takes one model from Hugging Face Hub to a verified loopback endpoint that your coding tools use. It assumes [Installation](installation.md) is done.
 
 ## 1. Check Settings
