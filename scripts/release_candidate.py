@@ -17,6 +17,19 @@ import uuid
 
 TEST = "mlx-workbenchTests/ReleaseUpdaterTests/testLiveInstallFromANotarizedReleaseDiskImage"
 
+DISK_IMAGE_REQUIREMENT = (
+    'identifier "com.cavi.mlxworkbench.dmg" and anchor apple generic '
+    'and certificate leaf[subject.OU] = "Y76GMV87GM" and notarized'
+)
+
+
+def verify_disk_image(dmg):
+    """Check the outer container before serving or mounting its contents."""
+    subprocess.run(["codesign", "--verify", "--strict", "-R=" + DISK_IMAGE_REQUIREMENT, str(dmg)],
+                   check=True, timeout=60)
+    subprocess.run(["xcrun", "stapler", "validate", str(dmg)], check=True, timeout=120)
+    subprocess.run(["hdiutil", "verify", str(dmg)], check=True, timeout=120)
+
 
 def validate_summary(summary, expected_count=1):
     expected = {"result": "Passed", "totalTestCount": expected_count, "passedTests": expected_count,
@@ -98,6 +111,7 @@ def main():
     version = subprocess.check_output([os.sys.executable, "-c", "from mlx_workbench import __version__; print(__version__)"],
                                       cwd=repo, text=True, timeout=10).strip()
     digest = file_digest(dmg)
+    verify_disk_image(dmg)
     result = output / "candidate.xcresult"
     environment = dict(os.environ,
                        TEST_RUNNER_MLX_WORKBENCH_RELEASE_DMG=str(dmg),

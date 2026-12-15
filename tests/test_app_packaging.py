@@ -9,6 +9,8 @@ import textwrap
 import unittest
 from pathlib import Path
 
+from scripts import release_candidate
+
 
 ROOT = Path(__file__).resolve().parents[1]
 ICONSET = ROOT / "mlx-mac" / "mlx-mac" / "Assets.xcassets" / "AppIcon.appiconset"
@@ -140,6 +142,8 @@ class DmgTargetTests(unittest.TestCase):
             target = MAKEFILE.split(f"\n{name}:", 1)[1].split("\n\n", 1)[0]
             self.assertIn("-configuration Release", target)
             self.assertIn("-DMLX_WORKBENCH_DISTRIBUTION", target)
+            self.assertIn("ENABLE_CODE_COVERAGE=NO", target)
+            self.assertIn("DEPLOYMENT_POSTPROCESSING=YES", target)
             self.assertIn("arm64", target)
         self.assertIn('ditto "$(MLX_DIST_APP)"', MAKEFILE)
 
@@ -240,6 +244,7 @@ class DmgTargetTests(unittest.TestCase):
         configured_team = re.search(r'static let teamIdentifier = "([A-Z0-9]{10})"', signing_source)
         self.assertIsNotNone(configured_team)
         self.assertIn(f"DEVELOPER_TEAM: {configured_team.group(1)}", workflow)
+        self.assertIn(f'certificate leaf[subject.OU] = "{configured_team.group(1)}"', release_candidate.DISK_IMAGE_REQUIREMENT)
         upload = workflow.split("- name: Retain unpublished candidate", 1)[1].split("- name:", 1)[0]
         self.assertIn("include-hidden-files: true", upload)
         paths = [line.strip() for line in upload.split("path: |\n", 1)[1]
@@ -271,6 +276,20 @@ class DmgTargetTests(unittest.TestCase):
         self.assertIsNotNone(guarded)
         self.assertNotIn("#file", guarded.group(1))
         self.assertIn("#file", guarded.group(2))
+
+    @unittest.skipUnless(Path("/usr/bin/hdiutil").exists(), "Requires macOS disk image tools.")
+    def test_unsigned_image_is_rejected_before_installation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            (source / "sample").write_bytes(bytes(1024 * 1024))
+            dmg = root / "unsigned.dmg"
+            subprocess.run(["hdiutil", "create", "-quiet", "-srcfolder", str(source), "-format", "UDZO",
+                            "-fs", "HFS+J", str(dmg)], check=True, timeout=60)
+            with self.assertRaises(subprocess.CalledProcessError) as error:
+                release_candidate.verify_disk_image(dmg)
+            self.assertEqual(error.exception.cmd[0], "codesign")
 
     def test_dmg_target_is_declared_phony(self):
         lines = MAKEFILE.splitlines()
