@@ -612,7 +612,7 @@ final class UseWorkspaceTests: XCTestCase {
 
     func testUseChatClientSupportsRepoAndSymlinkedReceiptPaths() {
         let repoServer = ServerInfo(
-            repo: "mlx-community/Qwen2.5-7B-Instruct",
+            repo: "mlx-community/Qwen3-0.6B-4bit",
             path: nil,
             runtime: "mlx_lm",
             port: 8085,
@@ -624,10 +624,10 @@ final class UseWorkspaceTests: XCTestCase {
             processStartedAt: "Tue Nov 10 07:00:00 2026"
         )
         XCTAssertTrue(UseChatClient.supports(repoServer))
-        XCTAssertTrue(UseChatClient.matches(repoServer, modelPath: "mlx-community/Qwen2.5-7B-Instruct"))
+        XCTAssertTrue(UseChatClient.matches(repoServer, modelPath: "mlx-community/Qwen3-0.6B-4bit"))
         XCTAssertTrue(UseChatClient.matches(
             repoServer,
-            modelPath: "/Users/tester/.cache/huggingface/hub/models--mlx-community--Qwen2.5-7B-Instruct/snapshots/abc123"
+            modelPath: "/Users/tester/.cache/huggingface/hub/models--mlx-community--Qwen3-0.6B-4bit/snapshots/abc123"
         ))
         XCTAssertFalse(UseChatClient.matches(repoServer, modelPath: "/Models/unrelated"))
 
@@ -725,7 +725,7 @@ final class UseWorkspaceTests: XCTestCase {
     func testLiveClientPreparesAndStreamsRepoServerWithoutLocalPath() async throws {
         let port = 18082
         let server = ServerInfo(
-            repo: "mlx-community/Qwen2.5-7B-Instruct",
+            repo: "mlx-community/Qwen3-0.6B-4bit",
             path: nil,
             runtime: "mlx_lm",
             port: port,
@@ -741,7 +741,7 @@ final class UseWorkspaceTests: XCTestCase {
         let recordedModel = Box<String?>(nil)
         UseChatLiveHTTPStub.register(port: port) { request in
             if request.url?.path == "/v1/models" {
-                let json = #"{"data":[{"id":"mlx-community/Qwen2.5-7B-Instruct"}]}"#
+                let json = #"{"data":[{"id":"mlx-community/Qwen3-0.6B-4bit"}]}"#
                 return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(json.utf8))
             }
             let body = try UseChatLiveHTTPStub.jsonBody(from: request)
@@ -762,7 +762,7 @@ final class UseWorkspaceTests: XCTestCase {
             token
         ) { _, _ in }
 
-        XCTAssertEqual(recordedModel.value, "mlx-community/Qwen2.5-7B-Instruct")
+        XCTAssertEqual(recordedModel.value, "mlx-community/Qwen3-0.6B-4bit")
         XCTAssertEqual(sample.text, "Repo ok")
     }
 

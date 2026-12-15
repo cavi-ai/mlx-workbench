@@ -70,7 +70,7 @@ private enum DiscoverFixtures {
             ]
         }
         let buckets: [String: [[String: Any]]] = [
-            "vision": [item("mlx-community/Qwen2.5-VL-7B-4bit", role: "vision", roles: ["vision"], ram: 5.4, fits: true)],
+            "vision": [item("mlx-community/Qwen3-VL-4B-Instruct-4bit", role: "vision", roles: ["vision"], ram: 5.4, fits: true)],
             "coding": [
                 item("mlx-community/Coder-A-4bit", role: "coding", roles: ["coding"], ram: 4.2, fits: true),
                 item("mlx-community/Coder-Tools-4bit", role: "coding", roles: ["coding", "tool-use"], ram: 9.9, fits: true),
@@ -93,7 +93,7 @@ private enum DiscoverFixtures {
 
 final class DiscoverParserTests: XCTestCase {
     private let expectedOrder = [
-        "mlx-community/Qwen2.5-VL-7B-4bit",
+        "mlx-community/Qwen3-VL-4B-Instruct-4bit",
         "mlx-community/Coder-A-4bit",
         "mlx-community/Coder-Tools-4bit",
         "mlx-community/General-8B-4bit",
