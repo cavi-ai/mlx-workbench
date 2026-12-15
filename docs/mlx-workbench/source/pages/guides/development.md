@@ -181,6 +181,8 @@ Fresh CI builds require `DEVELOPER_ID_P12_BASE64` (a base64-encoded, password-en
 
 The archive and export use the imported certificate's SHA-1 identity with manual signing and hardened runtime. Archiving does not request development certificates or provisioning updates. Local Developer ID builds require both `DEVELOPER_TEAM=<team id>` and `DEVELOPER_ID_IDENTITY=<certificate SHA-1>`; the installed certificate must include its private key. See Apple's [code signing settings](https://developer.apple.com/documentation/xcode/build-settings-reference).
 
+The Developer ID build staples the app before packaging it. It then signs the disk image with a separate identifier, submits it for notarization and staples the second ticket. The workflow uses the same App Store Connect API key for both submissions. Local builds can specify an existing `NOTARY_PROFILE` for the disk image instead. App export still requires its own Xcode authorization.
+
 The Signed DMG workflow can build an unpublished **candidate** from a full commit SHA. Select `channel=candidate` when supplying `candidate_commit`; other channels reject this field before signing starts. It retains the disk image and acceptance receipt as a workflow artifact, without changing a release or tag. Release and nightly disk images pass the same acceptance check before upload.
 
 From a clean checkout matching the candidate commit, run:
@@ -189,7 +191,7 @@ From a clean checkout matching the candidate commit, run:
 make accept-release-candidate RELEASE_DMG=/absolute/path/to/candidate.dmg
 ```
 
-This uses the real download, digest, signature, disk-image mount and bundle-replacement path in an isolated directory, then prepares and reopens the packaged runtime source payload. The gate refuses skipped tests and records the candidate digest and source commit under `.run/release-candidate/`. It does not launch model inference or install Python packages.
+The check verifies the disk image signature, stapled ticket and integrity before mounting. It exercises download, digest verification and app replacement in an isolated directory, then checks the installed app’s privacy disclosures and reopens the packaged runtime sources. The gate refuses skipped tests and records the candidate digest and source commit under `.run/release-candidate/`. It does not launch model inference or install Python packages.
 
 Run `make accept-release-contract` on a clean checkout to check compatibility with the pinned engine. It runs the Python contract suite and three Swift checks covering CLI arguments, memory policy updates and serving key files. The key check uses a private temporary file.
 

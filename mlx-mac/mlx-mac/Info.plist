@@ -30,7 +30,19 @@
 	<string>14.0.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Workbench scans the model folders you choose on your Desktop to update the Library.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Workbench reads models and training files you select in Documents and saves results there when you choose it as the output folder.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Workbench looks for downloaded models in the folders you add from Downloads so you can convert or run them.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Workbench reads models from shared folders you add to the Library and saves conversions to the network drive you select.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Workbench reads models from external drives you add to the Library and saves conversions to the drive you select.</string>
 	<key>NSHumanReadableCopyright</key>
-	<string>Copyright 2025, CAVI. All rights reserved.</string>
+	<string>Copyright 2025–2026, CAVI. All rights reserved.</string>
 </dict>
 </plist>

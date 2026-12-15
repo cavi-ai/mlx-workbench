@@ -23,6 +23,7 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 ### Changed
 
+- macOS folder prompts explain why Workbench needs access to selected model folders and external drives. The app includes a privacy manifest for file metadata, disk space, elapsed time and preferences.
 - Setup checks which tools you can reuse, confirms your saved model folders and suggests a next step after scanning. Client setup shows which configuration, connection and tool checks passed.
 - Library keeps the last scan visible during refresh and marks unchecked models. Switching directly between Library and Serving preserves your search and filters.
 - Serving separates discovered servers from saved endpoints. Search ready models by name or path and reopen the picker at your selection.
@@ -37,6 +38,7 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 ### Security
 
+- Developer ID builds now sign and notarize the disk image as well as the app inside it. Release checks verify both before distribution.
 - MLX Agent now creates serving keys for Workbench. During first setup, you can also select an existing private key file for the engine to verify. Previously saved keys continue to work.
 
 ## [0.16.0] - 2026-12-11
