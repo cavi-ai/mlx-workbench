@@ -2,7 +2,7 @@
 
 ## Setup (Apple Silicon Mac)
 
-Set `WORKBENCH_CLONE_URL` to the HTTPS clone URL shown by the Workbench repository in Forgejo. The engine is pinned in the sibling `mlx-agent` repository.
+Set `WORKBENCH_CLONE_URL` to the HTTPS clone URL shown by the Workbench repository in Forgejo. Workbench pins the MLX Agent revision in the `vendor/mlx-agent` submodule.
 
 ```bash
 git clone --no-recurse-submodules "${WORKBENCH_CLONE_URL:?Set the Workbench clone URL}" mlx-workbench
@@ -14,7 +14,22 @@ make test
 make start
 ```
 
-mlx-agent is vendored at `vendor/mlx-agent`. The `pin-engine` workflow runs on demand or on a `server-merged` repository dispatch; when mlx-agent's main moved, it opens a `chore: pin mlx-agent to main` PR and closes older ones. It needs a `CONSUMER_DISPATCH_TOKEN` secret with contents read on mlx-agent and contents and pull-request write on this repository.
+## Sync the engine checkout
+
+On eligible pushes to MLX Agent `main`, the `pin-consumers` job starts
+Workbench's `pin-engine` workflow. Maintainers can also run it on demand.
+The workflow fetches MLX Agent `main` and commits a changed submodule
+revision directly to Workbench `main`. Its `CONSUMER_DISPATCH_TOKEN` needs
+read access to engine contents and write access to Workbench contents.
+
+After pulling Workbench changes, update the local submodule and compare
+the pinned revision with the checked-out revision. The two hashes should match.
+
+```bash
+git submodule update --init -- vendor/mlx-agent
+git rev-parse HEAD:vendor/mlx-agent
+git -C vendor/mlx-agent rev-parse HEAD
+```
 
 ## Layout
 
