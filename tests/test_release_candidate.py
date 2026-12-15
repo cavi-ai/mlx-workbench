@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 from unittest.mock import Mock, call, patch
 
+from mlx_workbench import __version__
 from scripts import release_candidate as candidate
 from scripts import release_e2e as e2e
 
@@ -61,13 +62,16 @@ class ReleaseCandidateTests(unittest.TestCase):
 
 
 class ReleaseE2ETests(unittest.TestCase):
-    identity = {"commit": "a" * 40, "engine_revision": "b" * 40, "version": "0.16.0"}
+    identity = {"commit": "a" * 40, "engine_revision": "b" * 40, "version": __version__}
 
     def test_stable_release_gate_requires_matching_native_and_contract_evidence(self):
         stages = {"python_contract": "passed", "swift_contract": summary(e2e.CONTRACT_CASES),
                   "native": {"manifest_sha256": "c" * 64, "summary": summary(1)}}
         receipt = {"schema": 1, **self.identity, "stages": stages}
         e2e.verify_evidence(receipt, self.identity)
+        # The CLI and policy tests alone omit the serving-key round trip.
+        with self.assertRaises(ValueError):
+            e2e.verify_evidence({**receipt, "stages": {**stages, "swift_contract": summary(2)}}, self.identity)
         for key in self.identity:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 e2e.verify_evidence({**receipt, key: "old"}, self.identity)

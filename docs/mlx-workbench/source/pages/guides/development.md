@@ -191,6 +191,8 @@ make accept-release-candidate RELEASE_DMG=/absolute/path/to/candidate.dmg
 
 This uses the real download, digest, signature, disk-image mount and bundle-replacement path in an isolated directory, then prepares and reopens the packaged runtime source payload. The gate refuses skipped tests and records the candidate digest and source commit under `.run/release-candidate/`. It does not launch model inference or install Python packages.
 
-`make accept-release-contract` runs the pinned-engine portion on its own. A missing manifest, skipped native test, or changed candidate cannot produce release evidence.
+Run `make accept-release-contract` on a clean checkout to check compatibility with the pinned engine. It runs the Python contract suite and three Swift checks covering CLI arguments, memory policy updates and serving key files. The key check uses a private temporary file.
+
+Only `make accept-release-e2e` can produce the full release evidence. A missing manifest, skipped native test or changed candidate prevents it from writing that evidence.
 
 The isolated native UI runner requires Python 3.12 in the prepared Tart VM and creates the checkout’s empty `.venv` before native tests. Packaged runtime installation acceptance keeps its separate clean-environment setup.

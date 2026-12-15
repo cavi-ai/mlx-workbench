@@ -373,7 +373,7 @@ struct ReadyModelPicker: View {
                     Text(title).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: WorkbenchSpacing.xs)
                     Image(systemName: "magnifyingglass")
-                    Text("⌘K").font(WorkbenchTypography.metadata).foregroundStyle(.secondary)
+                    Text("⌘K").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
                 }
                 .contentShape(Rectangle())
             }
@@ -455,7 +455,7 @@ private struct ReadyModelResults: View {
             HStack {
                 Text("Ready models").font(WorkbenchTypography.cardTitle)
                 Spacer()
-                Text("\(search.matches.count)").monospacedDigit().foregroundStyle(.secondary)
+                Text("\(search.matches.count)").monospacedDigit().foregroundStyle(WorkbenchColor.muted)
             }
             TextField("Search by name, path or quantization", text: Binding(
                 get: { search.query }, set: { search.filter($0) }
@@ -502,18 +502,18 @@ private struct ReadyModelResults: View {
             HStack {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
                     Text(choice.name).font(WorkbenchTypography.emphasis)
-                    Text(choice.id).font(WorkbenchTypography.metadata).foregroundStyle(.secondary)
+                    Text(choice.id).font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
                 }.lineLimit(1).truncationMode(.middle)
                 Spacer()
                 if let quant = choice.quantization {
-                    Text(quant).font(WorkbenchTypography.metadata).foregroundStyle(.secondary)
+                    Text(quant).font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
                 }
                 if selectedPath == choice.id {
                     Image(systemName: "checkmark").foregroundStyle(WorkbenchColor.accent)
                 }
             }
             .padding(WorkbenchSpacing.sm)
-            .background(highlighted ? Color.accentColor.opacity(0.15) : Color.clear,
+            .background(highlighted ? WorkbenchColor.accent.opacity(.fill) : Color.clear,
                         in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
             .contentShape(Rectangle())
         }
