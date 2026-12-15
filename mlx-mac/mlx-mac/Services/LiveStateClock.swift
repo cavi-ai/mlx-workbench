@@ -31,6 +31,8 @@ final class LiveStateClock {
     private var loop: Task<Void, Never>?
     private var sleeper: Task<Void, Error>?
     private var visibilityWake: Bool?
+    private var lastVisibility: Bool?
+    private var activation: Task<Void, Never>?
     private var inFlight: (id: Int, task: Task<Outcome, Never>)?
     private var started = 0
     private var last: (id: Int, result: Outcome, at: Date)?
@@ -80,19 +82,35 @@ final class LiveStateClock {
 
     /// Fetches only when the latest snapshot is older than one tick.
     func activate() async {
+        if let activation { await activation.value; return }
         if let last, isFresh(last.at) { return }
-        await tickNow()
+        // Navigation can join a pending read. Mutations still use tickNow() or fresh().
+        let task = Task { [weak self] in
+            guard let self else { return }
+            _ = await fetchNow(force: false)
+            guard !Task.isCancelled else { return }
+            for consumer in notify() { await consumer.value }
+        }
+        activation = task
+        await task.value
+        activation = nil
     }
 
     /// Interrupts the current sleep: becoming visible ticks now, then both states sleep their own interval.
-    func visibilityChanged() {
-        visibilityWake = isVisible()
+    @discardableResult
+    func visibilityChanged() -> Bool {
+        let visible = isVisible()
+        guard lastVisibility != visible else { return false }
+        lastVisibility = visible
+        visibilityWake = visible
         sleeper?.cancel()
+        return true
     }
 
     @discardableResult
     func start() -> Task<Void, Never> {
         if let loop { return loop }
+        lastVisibility = isVisible()
         let task = Task { [weak self] in
             var skipTick = false
             while !Task.isCancelled {
@@ -123,6 +141,7 @@ final class LiveStateClock {
 
     func stop() {
         loop?.cancel(); loop = nil
+        activation?.cancel()
         consumerNeedsRefresh.removeAll()
         for task in consuming.values { task.cancel() }
     }

@@ -142,6 +142,22 @@ final class AgentWorkerTests: XCTestCase {
         XCTAssertNotEqual(generalPID, workerPID)
     }
 
+    func testIdleLaneExitsAndRestartsWithoutFallback() async throws {
+        let worker = AgentWorker(idleTimeout: 0.15)
+        defer { worker.stop() }
+        let cli = CLIProcess(worker: worker)
+        let first = try cli.run(agentPath: root.path, argv: ["convert", "scan"])
+        let pid = try XCTUnwrap(worker.processIdentifier(for: .general))
+        XCTAssertEqual(first["pid"] as? Int, Int(pid))
+        for _ in 0..<200 where worker.processIdentifier(for: .general) != nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(worker.processIdentifier(for: .general))
+        let second = try cli.run(agentPath: root.path, argv: ["convert", "scan"])
+        XCTAssertEqual(second["calls"] as? Int, 1)
+        XCTAssertNotEqual(second["pid"] as? Int, Int(pid))
+    }
+
     func testAnExitedWorkerIsReplacedOnTheNextStatusCall() throws {
         let cli = CLIProcess(worker: worker)
         _ = try cli.run(agentPath: root.path, argv: ["serve", "status"])
@@ -242,6 +258,7 @@ final class AgentWorkerTests: XCTestCase {
     }
 
     func testSlowScanDoesNotBlockLiveDiscoveryOrStatus() async throws {
+        worker = AgentWorker(idleTimeout: 0.4)
         let scanStarted = root.appendingPathComponent("scan-started")
         let scanRelease = root.appendingPathComponent("scan-release")
         try Data("""
@@ -263,10 +280,13 @@ final class AgentWorkerTests: XCTestCase {
         """.utf8).write(to: root.appendingPathComponent("src/mlx_agent/cli.py"))
 
         let cli = CLIProcess(worker: worker), path = root.path
+        let warm = try cli.run(agentPath: path, argv: ["doctor"])
         let scanTask = Task {
             await WorkbenchIO.perform { Result { try cli.run(agentPath: path, argv: ["convert", "scan"], timeout: 10) } }
         }
         try await waitForMarker(scanStarted)
+        // The prior response's expiry must not interrupt a new request in the same lane.
+        try await Task.sleep(for: .milliseconds(500))
 
         let discover = try cli.run(agentPath: path, argv: ["serve", "discover"], timeout: 2)
         let status = try cli.run(agentPath: path, argv: ["serve", "status"], timeout: 2)
@@ -280,7 +300,8 @@ final class AgentWorkerTests: XCTestCase {
 
         try Data().write(to: scanRelease)
         let scanResult = try await scanTask.value.get()
-        XCTAssertEqual(scanResult["calls"] as? Int, 1)
+        XCTAssertEqual(scanResult["calls"] as? Int, 2)
+        XCTAssertEqual(scanResult["pid"] as? Int, warm["pid"] as? Int)
         XCTAssertEqual(scanResult["pid"] as? Int, Int(generalPID))
 
         worker.stop()
