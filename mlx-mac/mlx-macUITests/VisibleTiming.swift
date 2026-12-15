@@ -73,8 +73,11 @@ enum VisibleTiming {
     }
 
     private static func searchField(_ view: NSView) -> NSTextField? {
+        // Keep a placeholder fallback for fields without the identifier.
         if let field = view as? NSTextField, field.isEditable, !field.isHiddenOrHasHiddenAncestor,
-           field.placeholderString?.contains("Search name") == true { return field }
+           field.accessibilityIdentifier() == "library-search" ||
+           field.placeholderString == "Search or paste a link" ||
+           field.placeholderString?.hasPrefix("Search name") == true { return field }
         for child in view.subviews {
             if let found = searchField(child) { return found }
         }
