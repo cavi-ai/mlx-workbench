@@ -10,6 +10,25 @@ class VisibleTimingTests(unittest.TestCase):
             for i, kind in enumerate(["search"] * 32 + ["route"] * 32)
         ] + ["WB_FINISHED"]
 
+    def test_manual_comparisons_keep_slow_draws_and_require_every_selection_and_cpu_pair(self):
+        trace = []
+        for i in range(1, 33):
+            duration = 900 if i < 3 else 350 if i == 32 else 280
+            trace.extend([f"WB_CPU {i} comparison 0 1 100", f"WB_TIMING {i} comparison 0 2 {duration} drawn"])
+        report = summarize(trace, comparison_count=32)
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["milliseconds"]["comparison"]["p95"], 280)
+        self.assertEqual(report["milliseconds"]["comparison"]["misses"], 1)
+        self.assertEqual(report["main_thread_cpu_ms"]["comparison"]["maximum"], 100)
+        slow = trace + ["WB_CPU 33 comparison 0 1 100", "WB_TIMING 33 comparison 0 2 310 drawn"]
+        self.assertFalse(summarize(slow, comparison_count=33)["passed"])
+        self.assertFalse(summarize(trace + ["WB_TIMING 33 comparison 0 -1 4 cancelled"],
+                                   comparison_count=33)["passed"])
+        for bad, count in [(trace, 33), (trace, 31), (trace[1:], 32), (trace[1::2], 32),
+                           (trace + ["WB_FINISHED"], 32), (trace + ["WB_ERROR failure"], 32)]:
+            with self.subTest(count=count), self.assertRaises(ValueError):
+                summarize(bad, comparison_count=count)
+
     def test_warm_percentiles_and_budget(self):
         self.assertTrue(summarize(self.trace())["passed"])
         result = summarize(self.trace(101))

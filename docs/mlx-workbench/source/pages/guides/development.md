@@ -83,6 +83,56 @@ xcodebuild -project mlx-mac/mlx-mac.xcodeproj -scheme mlx-workbench \
   -only-testing:mlx-workbenchTests/TrainedAdapterRuntimeTests/testBlankOutputTrainingCreatesARealAdapterInApplicationSupport test
 ```
 
+## Measure a saved comparison
+
+Use a disposable macOS account or test machine. Keep release and debug
+measurements separate. Build the app in Debug and set
+`MLX_WORKBENCH_VISIBLE_TIMING=1` for the app process. Save its console
+output privately. The timing lines omit model IDs and prompts. Other console
+output can contain private data.
+
+Prepare two saved chat runs with four lanes, 100 prompts and distinguishable
+first answers. Open Compare and alternate between the runs 32 times. Wait for
+the new answer to appear before selecting the other run. Include failures in
+the attempt count. Check the first answer on each selection and open the last
+prompt to verify the matrix. Use a single process with no other timed actions.
+
+```bash
+python3 scripts/visible_timing.py comparison.log --comparison 32 \
+  --revision "$(git rev-parse HEAD)" --date "$(date +%F)"
+```
+
+Use the build's actual revision and measurement date if they differ. The report
+excludes two warmup draws and shows median, p95, worst and missed draws
+against a 300 ms budget. It measures selection to first draw on the app clock.
+Main-thread CPU is reported separately. A missing selection, a cancellation,
+a partial CPU trace or p95 over budget prevents a pass. The report cannot
+verify the selected answer. Keep that check alongside the numbers.
+
+## Measure idle resource usage
+
+On a test Mac, launch a build with a populated Library. Use the app's process
+ID from Activity Monitor. Record the app and engine revisions, model count,
+hardware and activity on the machine. Keep those conditions the same for each
+build. Run each capture only after establishing its window state.
+
+```bash
+python3 scripts/native_resources.py "$APP_PID" visible --revision "$REVISION"
+# Minimize Workbench before the next capture.
+python3 scripts/native_resources.py "$APP_PID" minimized --revision "$REVISION"
+# Restore it and switch between Serving and Library 20 times.
+python3 scripts/native_resources.py "$APP_PID" recovery --revision "$REVISION"
+```
+
+The first two captures last ten minutes each. Recovery lasts one minute.
+The script samples every two seconds. It never controls the window.
+CPU percentages use one core as 100%. Resident memory is in KiB. The combined
+peak is the largest simultaneous sum and can include shared memory more than
+once. Child counts and CPU are observations of the app's descendants.
+Short-lived processes can fall between samples. The script excludes independent
+servers and records no command lines. Inspect the maximum interval between
+samples and repeat any capture flagged for a sampling gap.
+
 ## Engine boundary
 
 The app reaches the engine only through `scripts/mlx-agent … --json`, with argv tokens and never a shell string. Every engine call runs off the main actor, so a long call never blocks serving status. Each engine child leads its own process group; on timeout or app quit the whole group gets SIGTERM, then SIGKILL after two seconds. Work the engine detaches, such as conversion jobs and servers, runs in its own session and is not stopped.
