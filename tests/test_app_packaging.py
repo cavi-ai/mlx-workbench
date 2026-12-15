@@ -142,6 +142,8 @@ class DmgTargetTests(unittest.TestCase):
             target = MAKEFILE.split(f"\n{name}:", 1)[1].split("\n\n", 1)[0]
             self.assertIn("-configuration Release", target)
             self.assertIn("-DMLX_WORKBENCH_DISTRIBUTION", target)
+            self.assertIn("ENABLE_CODE_COVERAGE=NO", target)
+            self.assertIn("DEPLOYMENT_POSTPROCESSING=YES", target)
             self.assertIn("arm64", target)
         self.assertIn('ditto "$(MLX_DIST_APP)"', MAKEFILE)
 
