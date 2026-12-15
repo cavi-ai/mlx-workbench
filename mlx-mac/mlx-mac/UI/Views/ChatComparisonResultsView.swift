@@ -58,21 +58,22 @@ struct ChatComparisonResultsView<Actions: View>: View {
          onHealth: (() -> Void)? = nil,
          @ViewBuilder laneActions: @escaping (CompareLane) -> Actions) {
         index = ComparisonMediaIndex(run)
+        layout = ChatComparisonLayout(contentWidth: contentWidth, promptCount: index.prompts.count)
         self.run = run; self.store = store; self.contentWidth = contentWidth; self.name = name
         self.onReview = onReview; self.reviewError = reviewError; self.onPromote = onPromote; self.laneActions = laneActions
         self.allowsPromotion = allowsPromotion; self.onHealth = onHealth
-        _promptID = State(initialValue: ComparisonViewLogic.rows(for: run).first?.id ?? "")
+        _promptID = State(initialValue: index.prompts.first?.id ?? "")
         let readable = ChatComparisonPresentation.readingResults(in: run)
         let first = readable.first?.id ?? run.variantIdentities.first
         _firstID = State(initialValue: first)
         _secondID = State(initialValue: readable.first { $0.id != first }?.id ?? run.variantIdentities.first { $0 != first })
     }
 
-    private var prompts: [PromptEntry] { ComparisonViewLogic.rows(for: run) }
+    private var prompts: [PromptEntry] { index.prompts }
     private var lanes: [CompareLane] { ComparePresentation.lanes(for: run) }
-    private var layout: ChatComparisonLayout { ChatComparisonLayout(contentWidth: contentWidth, promptCount: prompts.count) }
+    private let layout: ChatComparisonLayout
     private var wide: Bool { layout.isWide }
-    private var selectedPrompt: PromptEntry? { prompts.first { $0.id == promptID } }
+    private var selectedPrompt: PromptEntry? { index.entries[promptID] }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -92,6 +93,7 @@ struct ChatComparisonResultsView<Actions: View>: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-results-workspace")
+        .timingSurface("comparison", target: run.id.uuidString)
         .onChange(of: run.results.map(\.id)) { _, _ in
             let readable = ChatComparisonPresentation.readingResults(in: run)
             if firstID == nil { firstID = readable.first?.id }
@@ -144,7 +146,7 @@ struct ChatComparisonResultsView<Actions: View>: View {
             }
             ScrollView(.horizontal) {
                 VStack(alignment: .leading, spacing: 0) {
-                    HStack(alignment: .top, spacing: WorkbenchSpacing.xs) {
+                    LazyHStack(alignment: .top, spacing: WorkbenchSpacing.xs) {
                         Text("Model").frame(width: layout.modelColumn, alignment: .leading)
                         ForEach(Array(prompts.enumerated()), id: \.element.id) { index, prompt in
                             Button { promptID = prompt.id; matrixExpanded = false } label: {
@@ -161,6 +163,7 @@ struct ChatComparisonResultsView<Actions: View>: View {
                         }
                         Text("Median\ndecode").frame(width: layout.metricColumn, alignment: .trailing)
                     }
+                    .frame(height: WorkbenchSize.Compare.boardRowHeight, alignment: .topLeading)
                     .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                     ForEach(lanes) { lane in matrixRow(lane) }
                 }
@@ -176,7 +179,7 @@ struct ChatComparisonResultsView<Actions: View>: View {
 
     private func matrixRow(_ lane: CompareLane) -> some View {
         let result = index.results[lane.resultKey]
-        return HStack(spacing: WorkbenchSpacing.xs) {
+        return LazyHStack(spacing: WorkbenchSpacing.xs) {
             HStack(spacing: WorkbenchSpacing.xs) {
                 LetterChip(letter: lane.letter)
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
@@ -215,6 +218,7 @@ struct ChatComparisonResultsView<Actions: View>: View {
                 }
             }.frame(width: layout.metricColumn, alignment: .trailing)
         }
+        .frame(height: WorkbenchSize.Compare.boardRowHeight)
         .font(WorkbenchTypography.secondary)
         .background(firstID == lane.resultKey || secondID == lane.resultKey ? WorkbenchColor.accent.opacity(.wash) : Color.clear)
         .clipShape(RoundedRectangle(cornerRadius: WorkbenchRadius.control))

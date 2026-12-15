@@ -220,9 +220,11 @@ winner; use Compare to judge models against matching prompts.
 - Measured chat speed feeds the recommendation engine as local benchmark evidence. Media runs do not.
 - Measurements count as current only when the selected prompt set still matches the recorded prompts exactly.
 
+The chat results matrix loads prompt columns as you scroll horizontally. Select a cell to read its recorded answer, or use **Previous prompt** and **Next prompt** in the inspector.
+
 ## Workflow evidence
 
-**Import workflow report…** reads `WorkflowReport` JSON files (schema 1) recorded by an external harness. Imports preview new and duplicate observations and model and environment status before you confirm. Charts above the setup show runtime, timing breakdown, task quality and recorded peak memory for comparable observations; a **Quality vs runtime** scatter pairs score and runtime from the same report. Missing timings show as **Breakdown unknown**, never inferred.
+Compare shows when it is reading a report and when it is saving the reviewed records. **Import workflow report…** reads `WorkflowReport` JSON files (schema 1) recorded by an external harness. Imports preview new and duplicate observations and model and environment status before you confirm. Charts above the setup show runtime, timing breakdown, task quality and recorded peak memory for comparable observations; a **Quality vs runtime** scatter pairs score and runtime from the same report. Missing timings show as **Breakdown unknown**, never inferred.
 
 From the charts, **Compare these models** loads the cohort's ready models into the current mode without starting a run, and **Use model…** opens a review of the role preference and optional endpoint change. Exports carry the measurements and machine context for an agent; they are advisory.
 

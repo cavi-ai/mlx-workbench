@@ -201,8 +201,8 @@ struct ComparisonInsightsView: View {
 
     @ViewBuilder private var reportControls: some View {
         Button("Import workflow report…", action: onImport)
+            .accessibilityIdentifier("workflow-import-report")
             .disabled(isReadingReport)
-        if isReadingReport { ProgressView().controlSize(.small) }
         Button("Get capture request…") { showCaptureRequest = true }
         Button("Model guidance…") {
             Task { @MainActor in
