@@ -91,6 +91,8 @@ conversation's completed turns. History
 is stored locally and reopens without relying on a server response cache.
 For models that stream inline reasoning, Chat shows the reasoning separately
 and groups incoming chunks into updates as the response arrives.
+If MLX-LM wraps an answer in the closing marker for disabled reasoning and
+the end-of-turn token, Chat omits both markers from the completed answer.
 
 A new conversation is titled with the model name. The first message replaces
 that title with the question. Opening an older conversation replaces a stored
