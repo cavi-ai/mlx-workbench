@@ -67,7 +67,7 @@ struct LibraryRow: Identifiable, Hashable {
             taskType: model.item.task?.type ?? .other,
             model: model,
             fitSortKey: LibraryTablePresentation.fitSortKey(for: model, contextTokens: contextTokens),
-            servingLookupPaths: Set(([model.item.path] + model.sourcePaths + model.outputPaths).map {
+            servingLookupPaths: Set(Set([model.item.path] + model.sourcePaths + model.outputPaths).map {
                 URL(fileURLWithPath: $0).standardizedFileURL.path
             })
         )
