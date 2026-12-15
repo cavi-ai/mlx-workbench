@@ -147,6 +147,8 @@ struct UseWorkspaceView: View {
                     } label: { Image(systemName: "square.and.arrow.up") }
                     .accessibilityLabel("Export conversation").accessibilityIdentifier("use-export")
                 }
+                LocalChatButton(compact: coordinator.selected != nil)
+                    .disabled(!coordinator.canChange)
             }
             if !showContext, let session = coordinator.selected, session.mode == .chat {
                 connection(session, index: index)
@@ -596,10 +598,10 @@ struct UseWorkspaceView: View {
             }
             if hasModel, let server = session.endpoint {
                 Button { chooseSource(session.id, server: server) } label: {
-                    Label(session.draftSource == nil ? "Text file" : "Replace text", systemImage: "doc.plaintext")
+                    Label(session.draftSource == nil ? "Text or PDF" : "Replace text", systemImage: "doc.plaintext")
                 }
                 .disabled(!coordinator.canChange || controlsPresented)
-                .help("Review lines from a text or Markdown file")
+                .help("Review lines from a text, Markdown or PDF file")
                 .accessibilityIdentifier("use-add-text")
             }
             Spacer(minLength: 0)
@@ -673,7 +675,7 @@ struct UseWorkspaceView: View {
     }
     private func chooseSource(_ id: UUID, server: ServerInfo) {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = ["txt", "md", "markdown"].compactMap { UTType(filenameExtension: $0) }
+        panel.allowedContentTypes = ["txt", "md", "markdown", "pdf"].compactMap { UTType(filenameExtension: $0) }
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.resolvesAliases = false

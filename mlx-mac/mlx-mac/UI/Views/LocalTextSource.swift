@@ -1,14 +1,17 @@
 import CryptoKit
 import Darwin
 import Foundation
+import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
 
 enum LocalTextError: LocalizedError {
-    case invalid, oversized, range, changed, destination
+    case invalid, oversized, range, changed, destination, pdf, pdfLimit
     var errorDescription: String? {
         switch self {
-        case .invalid: "Choose a readable, regular UTF-8 text or Markdown file."
+        case .invalid: "Choose a readable text, Markdown or PDF file."
+        case .pdf: "Choose an unlocked PDF with selectable text. Image-only pages need text recognition first."
+        case .pdfLimit: "Choose a PDF up to 16 MiB and 100 pages with at most 256 KiB of extracted text."
         case .oversized: "Choose a file up to 256 KiB."
         case .range: "Choose a nonempty range up to 8 KiB."
         case .changed: "The source changed or is unavailable. Detach it or select the text again."
@@ -24,6 +27,8 @@ struct LocalTextDocument: Identifiable, Sendable {
     let bytes: Data
     let starts: [Int]
     static let limit = 256 * 1024
+    private static let pdfLimit = 16 * 1024 * 1024
+    private var pages: [(offset: Int, number: Int)] = []
 
     static func open(_ url: URL) async throws -> Self {
         try Task.checkCancellation()
@@ -33,7 +38,7 @@ struct LocalTextDocument: Identifiable, Sendable {
     }
 
     private static func read(_ url: URL) throws -> Self {
-        guard url.isFileURL, ["txt", "md", "markdown"].contains(url.pathExtension.lowercased()),
+        guard url.isFileURL, ["txt", "md", "markdown", "pdf"].contains(url.pathExtension.lowercased()),
               !url.lastPathComponent.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
         else { throw LocalTextError.invalid }
         let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -42,13 +47,38 @@ struct LocalTextDocument: Identifiable, Sendable {
         defer { try? file.close() }
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw LocalTextError.invalid }
-        guard info.st_size <= limit else { throw LocalTextError.oversized }
-        let data = try file.read(upToCount: limit + 1) ?? Data()
-        guard data.count <= limit, data.count == info.st_size else { throw LocalTextError.oversized }
+        let pdf = url.pathExtension.lowercased() == "pdf"
+        let maximum = pdf ? pdfLimit : limit
+        guard info.st_size <= maximum else { throw pdf ? LocalTextError.pdfLimit : .oversized }
+        let input = try file.read(upToCount: maximum + 1) ?? Data()
+        guard input.count <= maximum, input.count == info.st_size else { throw LocalTextError.changed }
+        var pages: [(offset: Int, number: Int)] = []
+        let data: Data
+        if pdf {
+            guard let document = PDFDocument(data: input), !document.isLocked, document.allowsCopying,
+                  document.pageCount > 0 else { throw LocalTextError.pdf }
+            guard document.pageCount <= 100 else { throw LocalTextError.pdfLimit }
+            var text = Data()
+            for index in 0..<document.pageCount {
+                guard let page = document.page(at: index) else { throw LocalTextError.pdf }
+                let content = (page.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !content.isEmpty else { continue }
+                let lines = content.replacingOccurrences(of: "\r\n", with: "\n")
+                    .replacingOccurrences(of: "\r", with: "\n")
+                guard lines.utf8.count < limit - text.count else { throw LocalTextError.pdfLimit }
+                pages.append((text.count, index + 1))
+                text.append(contentsOf: lines.utf8)
+                text.append(10)
+            }
+            guard !text.isEmpty else { throw LocalTextError.pdf }
+            data = text
+        } else {
+            data = input
+        }
         guard !data.isEmpty, !data.contains(0), String(data: data, encoding: .utf8) != nil else { throw LocalTextError.invalid }
         var starts = [0]
         for i in data.indices where data[i] == 10 && i + 1 < data.endIndex { starts.append(i + 1) }
-        return Self(url: url, digest: LocalTextSource.hash(data), bytes: data, starts: starts)
+        return Self(url: url, digest: LocalTextSource.hash(input), bytes: data, starts: starts, pages: pages)
     }
 
     func select(first: Int, last: Int, server: ServerInfo) throws -> LocalTextSource {
@@ -59,7 +89,9 @@ struct LocalTextDocument: Identifiable, Sendable {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw LocalTextError.range }
         return LocalTextSource(path: url.path, name: url.lastPathComponent, sha256: digest,
                                first: first, last: last, startByte: lower, endByte: upper, text: text,
-                               destination: LocalTextSource.identity(server))
+                               destination: LocalTextSource.identity(server),
+                               firstPage: pages.last { $0.offset <= lower }?.number,
+                               lastPage: pages.last { $0.offset < upper }?.number)
     }
 }
 
@@ -73,6 +105,8 @@ struct LocalTextSource: Codable, Equatable, Sendable {
     let endByte: Int
     let text: String
     let destination: String
+    var firstPage: Int?
+    var lastPage: Int?
 
     static func hash(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -90,7 +124,11 @@ struct LocalTextSource: Codable, Equatable, Sendable {
             sha256.utf8.count == 64 && destination.utf8.count == 64
     }
 
-    var location: String { "\(name) · lines \(first)–\(last)" }
+    var location: String {
+        guard let firstPage, let lastPage else { return "\(name) · lines \(first)–\(last)" }
+        let pages = firstPage == lastPage ? "page \(firstPage)" : "pages \(firstPage)–\(lastPage)"
+        return "\(name) · \(pages) · extracted lines \(first)–\(last)"
+    }
     var context: String { "[Source · \(location)]\n\(text)\n[End source]" }
 
     func check(server: ServerInfo) async throws {
@@ -126,6 +164,10 @@ struct SourceReview: View {
         let selection = try? document.select(first: Int(first) ?? 0, last: Int(last) ?? 0, server: server)
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             Text("Review source text").font(WorkbenchTypography.section)
+            if document.url.pathExtension.lowercased() == "pdf" {
+                Text("Only selectable text is included. Check the reading order. Images and pages without text are omitted.")
+                    .font(WorkbenchTypography.secondary)
+            }
             Text("\(document.url.lastPathComponent) · \(document.starts.count) lines").lineLimit(2)
             Text("Send to \(server.modelIdentity) · port \(server.port.map(String.init) ?? "unknown")")
                 .font(WorkbenchTypography.emphasis).textSelection(.enabled)
@@ -175,7 +217,7 @@ struct SourceReferenceView: View {
                     Text(verbatim: source.context).textSelection(.enabled).font(WorkbenchTypography.value)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(height: WorkbenchSize.Use.previewHeight)
-                Text("Bytes \(source.startByte)..<\(source.endByte) · SHA-256 \(source.sha256)")
+                Text("\(source.firstPage == nil ? "Bytes" : "Extracted bytes") \(source.startByte)..<\(source.endByte) · SHA-256 \(source.sha256)")
                     .textSelection(.enabled).font(WorkbenchTypography.metadata)
                 Button("Reveal source") {
                     guard let path = source.path else { return }

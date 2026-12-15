@@ -4,16 +4,49 @@
 model in Library and choose **Chat** (or **Use** for a task model), or choose **Use…** beside a running
 server in Serving. **New** starts another work session with a ready model. Wide windows keep the session history list visible beside the conversation.
 
+## Quick chat with an existing server
+
+Choose **Quick chat** in the setup assistant or in **Use**. Enter the loopback
+URL of an OpenAI-compatible server already running on this Mac. Select
+**Check models**, choose a model and write a message of up to 8 KiB. **Send**
+(⌘Return) checks the model list again before sending one request with a
+512-token output limit. **Stop waiting** closes the request. The server may
+continue working.
+
+Use only a trusted server. It may load a model or forward the message.
+Quick chat accepts no credentials, installs no runtime and saves no history.
+Closing the window clears the exchange. Use a work session for saved
+conversations, file excerpts and authenticated Workbench servers.
+
+## Request structured output
+
+Enable **Require a JSON object** in Quick chat or in **Request settings**
+for a conversation. Enter one required field per line. For example, use
+`name: string` on one line and `count: integer` on the next. Use up to
+32 distinct names and the types `string`, `integer`, `number` and `boolean`.
+
+Workbench requests a strict JSON schema with no additional fields. The
+server must support the OpenAI `response_format` parameter. Workbench
+checks the finished answer locally as well. A rejected request or a
+mismatched answer never triggers a retry without the schema. Failed answers
+stay out of later conversation context.
+
 ## Check a JSON reply
 
 Choose **Check JSON** on a recorded reply. Name up to 32 distinct top-level fields, choose their JSON types and press **Validate reply**. The local check accepts one object up to 1 MiB. It permits additional fields and treats nested objects and arrays as whole values. It reports missing keys, wrong types and invalid JSON. A stopped, interrupted or token-limited answer remains incomplete. Editing the checks clears the result.
 
 The check is optional and local. It does not change generation settings, send another prompt or persist the checks.
 
-## Ask about a text file
+## Ask about a text file or PDF
 
-Open a chat with a selected server. Choose **Text file** and select one regular
-UTF-8 text or Markdown file up to 256 KiB. Choose the first and last lines.
+Open a chat with a selected server. Choose **Text or PDF** and select a regular
+UTF-8 text or Markdown file up to 256 KiB, or an unlocked PDF that allows text
+copying. PDFs can contain up to 100 pages and 16 MiB of file data. Workbench
+extracts up to 256 KiB of selectable text locally. Images and pages without
+text are omitted. Check the reading order and page range in the preview.
+Only selected text is sent. The digest covers the entire original file.
+
+Choose the first and last lines.
 Review the destination and the exact text, including its filename and line
 numbers. A selection can contain up to 8 KiB. **Attach excerpt** saves a copy
 of the selection and its original location with the local draft. You can
