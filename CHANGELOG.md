@@ -12,14 +12,32 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-15
+### Added
+
+- **Quick chat** in Setup and Use can answer a first question without Python or a server when Apple’s on-device model is ready on macOS 26 or later. You can also connect to an existing local server. Each destination keeps its own draft until you close Quick chat.
+- In **Use**, review and attach selected lines from a text file, Markdown file or PDF with selectable text. Workbench rechecks the source and destination before sending.
+- Request a JSON object with required fields from a compatible server, or check a saved reply locally without sending another request.
+- **Compare** can check completed chat and classification runs against an earlier baseline and copy a redacted JSON report.
+- Save reviews of classification and music outputs and reuse their inputs in a new task draft.
+
 ### Changed
 
-- Use can attach reviewed lines from a text file. Classification and music tasks support reusable input recipes and reviews tied to their original outputs.
-- Compare checks saved runs for regressions. Use validates recorded JSON replies locally. Setup explains which tools can be reused for a selected goal.
-- Setup suggests one next step after scanning. Client setup distinguishes a saved configuration, endpoint reply and tool check from a task completed in the client.
-- Compare looks up results by lane and prompt, checks media files in the background and rechecks saved evidence before importing.
-- Setup confirms saved folders before continuing. Serving distinguishes discovered servers from saved endpoints, and Library identifies unchecked models.
-- Workbench asks MLX Agent to create serving keys. First setup also accepts an existing private key file verified by the CLI. Saved keys continue to work.
+- Setup checks which tools you can reuse, confirms your saved model folders and suggests a next step after scanning. Client setup shows which configuration, connection and tool checks passed.
+- Library keeps the last scan visible during refresh and marks unchecked models. Switching directly between Library and Serving preserves your search and filters.
+- Serving separates discovered servers from saved endpoints. Search ready models by name or path and reopen the picker at your selection.
+- Saved comparisons load results as needed. File checks run in the background, and Compare rechecks saved history before importing a workflow report.
+- MLX Agent reuses inventory checks during model discovery. Workbench closes idle engine processes after 90 seconds. Running scans, conversions and model servers continue uninterrupted.
+
+### Fixed
+
+- Monitor and the sidebar stay within the window. Full-screen toolbar controls remain readable, and the memory popover fits its contents.
+- The model picker keeps the first keystroke when it opens. Serving preserves exact model paths when matching endpoints.
+- Serving now lists Qwen3-VL as the model family that supports image feature reuse.
+
+### Security
+
+- MLX Agent now creates serving keys for Workbench. During first setup, you can also select an existing private key file for the engine to verify. Previously saved keys continue to work.
 
 ## [0.16.0] - 2026-12-11
 ### Changed
@@ -703,7 +721,8 @@ the same agent boundary.
 - Quarantine operations are constrained to configured model roots and
   `.gguf` files; nothing is deleted.
 
-[Unreleased]: https://github.com/cavi-ai/mlx-workbench/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/cavi-ai/mlx-workbench/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.17.0
 [0.16.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.16.0
 [0.15.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.15.0
 [0.14.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.14.0

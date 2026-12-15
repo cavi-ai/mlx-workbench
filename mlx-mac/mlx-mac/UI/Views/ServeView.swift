@@ -321,7 +321,7 @@ struct ServeView: View {
         .onChange(of: appHost.handoffs[.serveWithRuntime], initial: true) { _, _ in applyRequestedRuntime() }
         .onChange(of: appHost.handoffs[.reopenPromptTest], initial: true) { _, _ in reopenPrompt() }
         .sheet(item: $panel) { panel in
-            AnyView(panelContent(panel.destination, rows: allRows, structural: structural))
+            panelContent(panel.destination, rows: allRows, structural: structural)
         }
         .sheet(item: $portReview) { review in portReviewSheet(review) }
         .sheet(item: gated($action)) { pending in confirmation(pending) }
@@ -531,8 +531,7 @@ struct ServeView: View {
                         return endpoint.lastError
                     }) { await modelWorkflow.refreshServers() }
                 } else if let row = selectedRow {
-                    // Keep the inspector's nested section types out of the setup form's first layout.
-                    AnyView(selectedWorkspace(row, rows: rows, structural: structural, modelIndex: modelIndex))
+                    selectedWorkspace(row, rows: rows, structural: structural, modelIndex: modelIndex)
                 } else {
                     newServerWorkspace(hasRows: !rows.isEmpty, readyModels: modelIndex.readyEndpoints)
                 }
@@ -1152,7 +1151,7 @@ struct ServeView: View {
                 if mode == .saveEndpoint && presentation.canAddEndpoint {
                     addEndpointForm(presentation)
                 } else {
-                    AnyView(startNowControls(presentation))
+                    startNowControls(presentation)
                 }
                 if let message = presentation.visibleMessage {
                     Text(message)
