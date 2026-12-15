@@ -403,10 +403,13 @@
 		E70600000000000000000202 /* UseSessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70600000000000000000201 /* UseSessionStore.swift */; };
 		E70600000000000000000302 /* UseWorkspaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70600000000000000000301 /* UseWorkspaceTests.swift */; };
 		E70600000000000000000402 /* UseChatClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70600000000000000000401 /* UseChatClient.swift */; };
+		E75000000000000000000202 /* ReplySchema.swift in Sources */ = {isa = PBXBuildFile; fileRef = E75000000000000000000201 /* ReplySchema.swift */; };
+		E75000000000000000000102 /* LocalChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = E75000000000000000000101 /* LocalChat.swift */; };
 		E70600000000000000000502 /* UseImageStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70600000000000000000501 /* UseImageStore.swift */; };
 		E70600000000000000000602 /* UseWorkspaceCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70600000000000000000601 /* UseWorkspaceCoordinator.swift */; };
 		E70600000000000000000702 /* UseWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70600000000000000000701 /* UseWorkspaceView.swift */; };
 		E70600000000000000000802 /* UseWorkViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70600000000000000000801 /* UseWorkViews.swift */; };
+		E75000000000000000000302 /* LocalChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E75000000000000000000301 /* LocalChatView.swift */; };
 		E70600000000000000000902 /* UseWorkspaceCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70600000000000000000901 /* UseWorkspaceCommands.swift */; };
 		E70600000000000000000A02 /* WorkbenchCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70600000000000000000A01 /* WorkbenchCommands.swift */; };
 		E71100000000000000000102 /* MediaReuseSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = E71100000000000000000101 /* MediaReuseSettings.swift */; };
@@ -840,10 +843,13 @@
 		E70600000000000000000201 /* UseSessionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/UseSessionStore.swift; sourceTree = "<group>"; };
 		E70600000000000000000301 /* UseWorkspaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UseWorkspaceTests.swift; sourceTree = "<group>"; };
 		E70600000000000000000401 /* UseChatClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/UseChatClient.swift; sourceTree = "<group>"; };
+		E75000000000000000000201 /* ReplySchema.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models/ReplySchema.swift; sourceTree = "<group>"; };
+		E75000000000000000000101 /* LocalChat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/LocalChat.swift; sourceTree = "<group>"; };
 		E70600000000000000000501 /* UseImageStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/UseImageStore.swift; sourceTree = "<group>"; };
 		E70600000000000000000601 /* UseWorkspaceCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/UseWorkspaceCoordinator.swift; sourceTree = "<group>"; };
 		E70600000000000000000701 /* UseWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/UseWorkspaceView.swift; sourceTree = "<group>"; };
 		E70600000000000000000801 /* UseWorkViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/UseWorkViews.swift; sourceTree = "<group>"; };
+		E75000000000000000000301 /* LocalChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/LocalChatView.swift; sourceTree = "<group>"; };
 		E70600000000000000000901 /* UseWorkspaceCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/UseWorkspaceCommands.swift; sourceTree = "<group>"; };
 		E70600000000000000000A01 /* WorkbenchCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/WorkbenchCommands.swift; sourceTree = "<group>"; };
 		E71100000000000000000101 /* MediaReuseSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models/MediaReuseSettings.swift; sourceTree = "<group>"; };
@@ -943,10 +949,13 @@
 				E70600000000000000000901 /* UseWorkspaceCommands.swift */,
 				E70600000000000000000A01 /* WorkbenchCommands.swift */,
 				E70600000000000000000801 /* UseWorkViews.swift */,
+				E75000000000000000000301 /* LocalChatView.swift */,
 				E70600000000000000000701 /* UseWorkspaceView.swift */,
 				E70600000000000000000601 /* UseWorkspaceCoordinator.swift */,
 				E70600000000000000000501 /* UseImageStore.swift */,
 				E70600000000000000000401 /* UseChatClient.swift */,
+				E75000000000000000000201 /* ReplySchema.swift */,
+				E75000000000000000000101 /* LocalChat.swift */,
 				E70600000000000000000201 /* UseSessionStore.swift */,
 				E70600000000000000000101 /* UseSession.swift */,
 				E71100000000000000000301 /* MediaReuseViews.swift */,
@@ -1550,10 +1559,13 @@
 				E70600000000000000000902 /* UseWorkspaceCommands.swift in Sources */,
 				E70600000000000000000A02 /* WorkbenchCommands.swift in Sources */,
 				E70600000000000000000802 /* UseWorkViews.swift in Sources */,
+				E75000000000000000000302 /* LocalChatView.swift in Sources */,
 				E70600000000000000000702 /* UseWorkspaceView.swift in Sources */,
 				E70600000000000000000602 /* UseWorkspaceCoordinator.swift in Sources */,
 				E70600000000000000000502 /* UseImageStore.swift in Sources */,
 				E70600000000000000000402 /* UseChatClient.swift in Sources */,
+				E75000000000000000000202 /* ReplySchema.swift in Sources */,
+				E75000000000000000000102 /* LocalChat.swift in Sources */,
 				E70600000000000000000202 /* UseSessionStore.swift in Sources */,
 				E70600000000000000000102 /* UseSession.swift in Sources */,
 				E71100000000000000000302 /* MediaReuseViews.swift in Sources */,
