@@ -456,7 +456,7 @@ final class CrossBoundaryE2ETests: XCTestCase {
 
         // 1a. Standard serveArguments
         let standardArgv = WorkbenchAPI.serveArguments(
-            model: "mlx-community/Qwen2.5-7B-Instruct-4bit",
+            model: "mlx-community/Qwen3-0.6B-4bit",
             runtime: "mlx_lm",
             port: 8092,
             receipts: receiptsPath,
@@ -475,7 +475,7 @@ final class CrossBoundaryE2ETests: XCTestCase {
             executionWaitSeconds: 45
         )
         let jitPolicyArgv = WorkbenchAPI.serveArguments(
-            model: "mlx-community/Qwen2.5-7B-Instruct-4bit",
+            model: "mlx-community/Qwen3-0.6B-4bit",
             runtime: "mlx_lm",
             port: 8092,
             receipts: receiptsPath,
@@ -487,7 +487,7 @@ final class CrossBoundaryE2ETests: XCTestCase {
 
         // 1c. Shared prefix cache serveArguments
         let sharedPrefixArgv = WorkbenchAPI.serveArguments(
-            model: "mlx-community/Qwen2.5-7B-Instruct-4bit",
+            model: "mlx-community/Qwen3-0.6B-4bit",
             runtime: "mlx_lm",
             port: 8092,
             receipts: receiptsPath,

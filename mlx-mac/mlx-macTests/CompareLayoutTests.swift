@@ -139,8 +139,8 @@ final class CompareLayoutTests: XCTestCase {
     }
 
     func testFamilyLabelsUseRepoNamesInsteadOfSnapshotHashes() {
-        let path = "/hub/models--mlx-community--Qwen2.5-VL-3B-Instruct-4bit/snapshots/4dcb3d101c2a062e5c1d4bb173588c54ea6c4d25"
-        XCTAssertEqual(ComparePresentation.familyLabel(model(path, key: "4dcb3d101c2a062e5c1d4bb173588c54ea6c4d25")), "Qwen2.5-VL")
+        let path = "/hub/models--mlx-community--Qwen3-VL-4B-Instruct-4bit/snapshots/4dcb3d101c2a062e5c1d4bb173588c54ea6c4d25"
+        XCTAssertEqual(ComparePresentation.familyLabel(model(path, key: "4dcb3d101c2a062e5c1d4bb173588c54ea6c4d25")), "Qwen3-VL")
         XCTAssertEqual(ComparePresentation.familyLabel(model("/local", displayName: "LFM2.5-1.2B-Instruct-MLX-8bit")), "LFM2.5")
         XCTAssertEqual(ComparePresentation.familyLabel(model("/local", displayName: "whisper-tiny-MLX-4bit")), "whisper-tiny")
         XCTAssertEqual(ComparePresentation.familyLabel(model("/local", displayName: "4dcb3d101c2a062e5c1d4bb173588c54ea6c4d25")), "Unknown family")
