@@ -408,6 +408,17 @@ final class ServeProbeTests: XCTestCase {
         XCTAssertFalse(InlineReasoning.isInside("def"))
     }
 
+    func testEmptyReasoningDelimitersRequireAnEntireTurn() {
+        let wrapped = InlineReasoning.split("</think>\n\nHello 🌱<|im_end|>")
+        XCTAssertEqual(wrapped?.reasoning, "")
+        XCTAssertEqual(wrapped?.answer, "Hello 🌱")
+        XCTAssertEqual(InlineReasoning.split("</think>\n\n<|im_end|>")?.answer, "")
+        XCTAssertNil(InlineReasoning.split("</think>\n\nliteral"))
+        XCTAssertNil(InlineReasoning.split("literal<|im_end|>"))
+        XCTAssertNil(InlineReasoning.split("Explain </think>\n\nthis<|im_end|>"))
+        XCTAssertNil(InlineReasoning.split("</think>\n\nword<|im_end|> more"))
+    }
+
     func testIncrementalReasoningHandlesEveryTagBoundaryAndLiteralMarkup() {
         let cases: [(String, Bool)] = [
             ("<think>still planning", false), ("  <think>plan</think>\n", false),
