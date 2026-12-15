@@ -276,13 +276,13 @@ struct LibraryModel: Codable, Equatable, Hashable {
         .joined(separator: " ")
 
         var cases: [UseCase] = [.generalChat]
-        if containsAny(searchSpace, ["code", "coder", "coding", "starcoder", "codestral", "deepseek-coder", "qwen2.5-coder"]) {
+        if containsAny(searchSpace, ["code", "coder", "coding", "starcoder", "codestral", "deepseek-coder"]) {
             cases.append(.coding)
         }
         if containsAny(searchSpace, ["reason", "think", "research", "r1", "o1", "o3", "deepseek-reasoner"]) {
             cases.append(.reasoning)
         }
-        if containsAny(searchSpace, ["vision", "vl", "multimodal", "llava", "pixtral", "phi-4", "gemma-3", "qwen2.5-vl"]) {
+        if containsAny(searchSpace, ["vision", "vl", "multimodal", "llava", "pixtral", "phi-4", "gemma-3"]) {
             cases.append(.vision)
         }
         return uniqueUseCases(cases)

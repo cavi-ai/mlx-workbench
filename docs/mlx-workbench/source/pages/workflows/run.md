@@ -99,7 +99,7 @@ clears its preview; review the new plan before confirming.
   client temperature zero and runs eligible requests one at a time, without a
   draft model. General chat and concurrent workloads may favor Standard.
 - **Vision · MLX-VLM:** **Reuse image features** caches repeated images on
-  supported Qwen2.5-VL and Qwen3-VL models, up to 20 entries or 128 MiB while
+  supported Qwen3-VL models, up to 20 entries or 128 MiB while
   loaded. Other models retain native processing.
 - **Strata:** choose decoding, expert memory and context in a serving profile.
   **New profile…** saves configuration without loading weights. Verify it before

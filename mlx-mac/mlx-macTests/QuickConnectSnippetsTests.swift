@@ -76,7 +76,7 @@ final class QuickConnectSnippetsTests: XCTestCase {
     func testUnauthenticatedEndpointOmitsAuthHeadersAndUsesLocalFallbackInPython() {
         let target = QuickConnectTarget(
             baseURL: "http://127.0.0.1:8766/v1",
-            modelID: "mlx-community/Qwen2.5-7B-Instruct-4bit",
+            modelID: "mlx-community/Qwen3-0.6B-4bit",
             requiresAPIKey: false,
             supportsChat: true,
             supportsResponses: true,

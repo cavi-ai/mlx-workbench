@@ -35,7 +35,7 @@ final class LibraryDomainTests: XCTestCase {
     func testCatalogRecordDecodesWithoutRolesAndKeepsUnknownMetadataIgnored() throws {
         let json = """
         {
-          "repo_identity": "mlx-community/Qwen2.5-7B-Instruct",
+          "repo_identity": "mlx-community/Qwen3-0.6B-4bit",
           "revision": "def456",
           "updated_at": 0,
           "formats": ["mlx"],
@@ -47,7 +47,7 @@ final class LibraryDomainTests: XCTestCase {
         let decoder = JSONDecoder()
         let record = try decoder.decode(CatalogRecord.self, from: Data(json.utf8))
 
-        XCTAssertEqual(record.repoIdentity, "mlx-community/Qwen2.5-7B-Instruct")
+        XCTAssertEqual(record.repoIdentity, "mlx-community/Qwen3-0.6B-4bit")
         XCTAssertNil(record.roles)
         XCTAssertEqual(record.formats, ["mlx"])
     }
