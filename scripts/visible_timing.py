@@ -20,14 +20,20 @@ def _stats(values):
     return dict(n=n, p50=warm[math.ceil(.50 * n) - 1], p95=warm[math.ceil(.95 * n) - 1], maximum=warm[-1])
 
 
-def summarize(lines):
-    samples = {key: [] for key in BUDGET_MS}
-    cpu = {key: [] for key in BUDGET_MS}
+def summarize(lines, *, comparison_count=None):
+    # A manual comparison run has no driver finish marker. Require the
+    # independent count of attempted selections to detect a missing final draw.
+    manual = comparison_count is not None
+    budgets = {"comparison": 300} if manual else BUDGET_MS
+    samples = {key: [] for key in budgets}
+    cpu = {key: [] for key in budgets}
     pending_cpu = None
-    cancelled = dict.fromkeys(BUDGET_MS, 0)
+    cancelled = dict.fromkeys(budgets, 0)
     generation = models = 0
     finished = False
     for line in lines:
+        if line.startswith("WB_ERROR "):
+            raise ValueError("The timing driver reported an error")
         if line.startswith("WB_MODELS "):
             models = int(line.split()[1])
         if line.strip() == "WB_FINISHED":
@@ -55,18 +61,26 @@ def summarize(lines):
         if state != "drawn":
             raise ValueError("Invalid draw state")
         samples[kind].append(_duration(start, publish, end))
-    if not finished or models < 2 or pending_cpu:
+    if manual:
+        if generation != comparison_count or pending_cpu or finished:
+            raise ValueError("Incomplete or mixed comparison run")
+        if not cpu["comparison"]:
+            raise ValueError("Missing comparison CPU measurements")
+    elif not finished or models < 2 or pending_cpu:
         raise ValueError("Incomplete run or no populated inventory")
     result = {}
     for key, values in samples.items():
         if len(values) < 32:
             raise ValueError(f"Need 30 warm {key} draws after warmup")
-        budget = BUDGET_MS[key]
+        budget = budgets[key]
         stats = _stats(values)
         result[key] = dict(stats, budget=budget, cancelled=cancelled[key],
                            misses=sum(v > budget for v in values[2:]),
                            passed=stats["p95"] <= budget and not cancelled[key])
     report = {"models": models, "milliseconds": result, "passed": all(i["passed"] for i in result.values())}
+    if manual:
+        report.pop("models")
+        report["selections"] = generation
     # Older Debug builds only recorded wall time. Never compare partial CPU runs.
     if any(cpu.values()):
         if any(len(cpu[k]) != len(samples[k]) for k in samples):
@@ -137,11 +151,14 @@ if __name__ == "__main__":
     parser.add_argument("trace", type=Path)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--date", required=True)
-    parser.add_argument("--refresh", action="store_true", help="Report Library scan and first draw phases")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--comparison", type=int, metavar="SELECTIONS",
+                      help="Count of saved run selections, including two warmup draws")
+    mode.add_argument("--refresh", action="store_true", help="Report Library scan and first draw phases")
     args = parser.parse_args()
     try:
         lines = args.trace.read_text(errors="replace").splitlines()
-        report = summarize_refresh(lines) if args.refresh else summarize(lines)
+        report = summarize_refresh(lines) if args.refresh else summarize(lines, comparison_count=args.comparison)
     except ValueError as error:
         report = {"passed": False, "error": str(error)}
     print(json.dumps(dict(report, revision=args.revision, date=args.date), indent=2))
