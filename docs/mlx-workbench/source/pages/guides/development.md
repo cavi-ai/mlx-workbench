@@ -195,6 +195,8 @@ The check verifies the disk image signature, stapled ticket and integrity before
 
 Run `make accept-release-contract` on a clean checkout to check compatibility with the pinned engine. It runs the Python contract suite and three Swift checks covering CLI arguments, memory policy updates and serving key files. The key check uses a private temporary file.
 
+The native serving check selects **Reasoning → Off** when available for the temporary server. The model must return exactly `READY` and stop normally within 32 tokens. A partial response fails the check.
+
 Only `make accept-release-e2e` can produce the full release evidence. A missing manifest, skipped native test or changed candidate prevents it from writing that evidence.
 
 The isolated native UI runner requires Python 3.12 in the prepared Tart VM and creates the checkout’s empty `.venv` before native tests. Packaged runtime installation acceptance keeps its separate clean-environment setup.
