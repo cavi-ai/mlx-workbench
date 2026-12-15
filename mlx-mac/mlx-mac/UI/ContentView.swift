@@ -32,7 +32,7 @@ struct ContentView: View {
         } detail: {
             detailPane
                 .modifier(InventoryReviewSheetModifier(servingInventory: appHost.servingInventory, hosts: appHost.modelHosts))
-                .workbenchScrollEdge()
+                .workbenchScrollBoundary()
                 .navigationTitle(selectedRoute.label)
                 .modifier(RouteSubtitleModifier(
                     modelWorkflow: appHost.modelWorkflow,
@@ -256,6 +256,7 @@ private struct SidebarContainerView: View {
                    counts: appHost.libraryIndex.sidebarCounts)
             // An opaque sidebar instead of the vibrant list material, so the desktop never shows through.
             .scrollContentBackground(.hidden)
+            .workbenchScrollBoundary()
             .background(WorkbenchColor.sidebar)
             .navigationSplitViewColumnWidth(min: WorkbenchSize.sidebarMinimum, ideal: WorkbenchSize.sidebarIdeal, max: WorkbenchSize.sidebarMaximum)
     }
