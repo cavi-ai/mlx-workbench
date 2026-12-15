@@ -130,7 +130,7 @@ enum ModelInferencePresentation {
             }
         }
         if task == .visionLanguage, runtime == nil {
-            result.append(.init(id: "vision", title: "Image feature reuse", detail: "Keeps image features for repeated questions on supported Qwen2.5-VL and Qwen3-VL models. Choose it in Serving's inference settings.",
+            result.append(.init(id: "vision", title: "Image feature reuse", detail: "Keeps image features for repeated questions on supported Qwen3-VL models. Choose it in Serving's inference settings.",
                                 experimental: false, place: .run(runtime: nil)))
         }
         if task == .videoGeneration || task == .meshGeneration {
@@ -232,7 +232,7 @@ struct ServingAccelerationRows<Accessory: View>: View {
                 accessory(.m5Prefill)
             } else if context.isVision {
                 ServingFeatureCard(title: "Image feature reuse", detail: ServingInspectorPresentation.caption(Field.visionCache),
-                                   availability: "Qwen2.5-VL and Qwen3-VL") {
+                                   availability: "Qwen3-VL") {
                     Toggle("Image feature reuse", isOn: $options.visionCache).accessibilityIdentifier("serve-vision-cache")
                 }
                 accessory(.visionCache)
