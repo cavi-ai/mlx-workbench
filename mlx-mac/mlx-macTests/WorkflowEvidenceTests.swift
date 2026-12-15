@@ -58,6 +58,16 @@ final class WorkflowEvidenceTests: XCTestCase {
     private func record() -> WorkflowEvidence {
         WorkflowEvidence(id: UUID(), harness: "opencode", workloadID: "coding", useCase: .coding, modelPath: "/models/a", modelSignature: "weights", environmentFingerprint: "mac|chip|1", measuredAt: Date(timeIntervalSince1970: 1_700_000_000.123), sampleCount: 3, totalSeconds: 10, source: "session:one")
     }
+    func testHistoryPagesPreserveTiedRecordsAndClampAfterAChange() {
+        let records = (0..<(2 * WorkflowHistoryPage.size + 1)).map { _ in record() }
+        let pages = (0...2).map { WorkflowHistoryPage(records, page: $0) }
+        XCTAssertEqual(pages.flatMap(\.rows), records)
+        XCTAssertEqual(pages[0].rows.count, WorkflowHistoryPage.size)
+        XCTAssertEqual(pages[2].rows.count, 1)
+        XCTAssertEqual(WorkflowHistoryPage([records[0]], page: 2).index, 0)
+        XCTAssertTrue(WorkflowHistoryPage([], page: 1).rows.isEmpty)
+    }
+
     private func store() throws -> JSONStore<WorkflowEvidence> {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("workflow-report-tests-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

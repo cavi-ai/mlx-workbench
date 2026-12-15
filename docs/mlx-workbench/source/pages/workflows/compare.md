@@ -224,7 +224,7 @@ The chat results matrix loads prompt columns as you scroll horizontally. Select 
 
 ## Workflow evidence
 
-Compare shows when it is reading a report and when it is saving the reviewed records. **Import workflow report…** reads `WorkflowReport` JSON files (schema 1) recorded by an external harness. Imports preview new and duplicate observations and model and environment status before you confirm. Charts above the setup show runtime, timing breakdown, task quality and recorded peak memory for comparable observations; a **Quality vs runtime** scatter pairs score and runtime from the same report. Missing timings show as **Breakdown unknown**, never inferred.
+Compare shows when it is reading a report and when it is saving the reviewed records. The history under **Workflow reports and agent evidence** shows ten records at a time, newest first. Use **Newer** and **Older** to turn pages or **Newest** and **Oldest** to jump to either end. Charts still include all comparable observations. **Import workflow report…** reads `WorkflowReport` JSON files (schema 1) recorded by an external harness. Imports preview new and duplicate observations and model and environment status before you confirm. Charts above the setup show runtime, timing breakdown, task quality and recorded peak memory for comparable observations; a **Quality vs runtime** scatter pairs score and runtime from the same report. Missing timings show as **Breakdown unknown**, never inferred.
 
 From the charts, **Compare these models** loads the cohort's ready models into the current mode without starting a run, and **Use model…** opens a review of the role preference and optional endpoint change. Exports carry the measurements and machine context for an agent; they are advisory.
 
