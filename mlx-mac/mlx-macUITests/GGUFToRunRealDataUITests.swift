@@ -230,6 +230,7 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "training-inspect-")).firstMatch.waitForExistence(timeout: 30))
     }
 
+    @MainActor
     func testRealMLXToRunningGoldenPath() async throws {
         let sourcePath = try XCTUnwrap(runtimeValues["TASK6_SOURCE_PATH"])
         let query = try XCTUnwrap(runtimeValues["TASK6_MODEL_QUERY"])
@@ -274,6 +275,7 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         capture("04-server-stopped", note: "Native Stop removed the test-owned server receipt.")
     }
 
+    @MainActor
     private func requireReadyReply(from server: ServerReceiptEvidence) async throws {
         guard try authoritativeServerReceipts().contains(server), receiptIsBoundToObservedServer(server) else {
             throw HarnessError.serverStatusFailed("The test-owned process changed before inference.")
@@ -302,13 +304,11 @@ final class GGUFToRunRealDataUITests: XCTestCase {
     }
 
     private func attachCompletion(_ data: Data) {
-        // Finish the evidence activity before a failed assertion can interrupt the test.
-        XCTContext.runActivity(named: "Server response") { activity in
-            let completion = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
-            completion.name = "real-completion.json"
-            completion.lifetime = .keepAlways
-            activity.add(completion)
-        }
+        // After a suspension there may be no current XCTContext activity.
+        let completion = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
+        completion.name = "real-completion.json"
+        completion.lifetime = .keepAlways
+        add(completion)
     }
 
     private func startSelectedModel(_ destinationPath: String) throws -> ServerReceiptEvidence {
