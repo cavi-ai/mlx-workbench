@@ -208,7 +208,6 @@ struct UseWorkspaceView: View {
             }
         }.listStyle(.sidebar)
             .scrollContentBackground(.hidden)
-            .background(WorkbenchColor.canvas)
             .disabled(!coordinator.canChange)
             .accessibilityIdentifier("use-session-list")
     }
