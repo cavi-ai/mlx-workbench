@@ -1,6 +1,6 @@
 import SwiftUI
 
-#if DEBUG
+#if DEBUG || COMPARISON_TIMING
 /// Opt-in isolated timing probe. Uses the first draw of the matching view, never
 /// query strings, model names, paths, or the time taken by the UI test driver.
 @MainActor
@@ -164,7 +164,7 @@ struct LibraryRefreshTiming: Sendable {
     }
 }
 
-#if DEBUG || LIBRARY_REFRESH_TIMING
+#if DEBUG || LIBRARY_REFRESH_TIMING || COMPARISON_TIMING
 private struct VisibleDraw: NSViewRepresentable {
     let onDraw: () -> Void
 
@@ -187,7 +187,7 @@ private struct VisibleDraw: NSViewRepresentable {
 
 extension View {
     @ViewBuilder func timingSurface(_ kind: String, target: String?) -> some View {
-#if DEBUG
+#if DEBUG || COMPARISON_TIMING
         if VisibleTiming.enabled {
             // Changing the observed row or route must preserve the content's identity.
             background {
