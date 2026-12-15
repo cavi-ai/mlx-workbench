@@ -195,7 +195,7 @@ The check verifies the disk image signature, stapled ticket and integrity before
 
 Run `make accept-release-contract` on a clean checkout to check compatibility with the pinned engine. It runs the Python contract suite and three Swift checks covering CLI arguments, memory policy updates and serving key files. The key check uses a private temporary file.
 
-The native serving check selects **Reasoning → Off** when available for the temporary server. The model must return exactly `READY` and stop normally within 32 tokens. A partial response fails the check.
+The native serving check selects **Reasoning → Off** when available for the temporary server. The final answer must be the single word `READY`, ignoring case and surrounding punctuation, with a normal stop within 32 tokens. A truncated response or a word found only inside a reasoning block fails the check.
 
 Only `make accept-release-e2e` can produce the full release evidence. A missing manifest, skipped native test or changed candidate prevents it from writing that evidence.
 

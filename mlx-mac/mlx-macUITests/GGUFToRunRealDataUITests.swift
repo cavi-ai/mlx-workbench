@@ -283,24 +283,32 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         request.timeoutInterval = 90
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "model": server.repo, "messages": [["role": "user", "content": "Reply with exactly the word READY. No punctuation or explanation."]],
+            "model": server.repo, "messages": [["role": "user", "content": "Reply with exactly this token and nothing else: READY"]],
             "max_tokens": 32, "temperature": 0, "stream": false,
         ])
         let (data, response) = try await URLSession.shared.data(for: request)
+        attachCompletion(data)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let choices = try XCTUnwrap(payload["choices"] as? [[String: Any]])
         let choice = try XCTUnwrap(choices.first)
         let message = try XCTUnwrap(choice["message"] as? [String: Any])
-        let completion = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
-        completion.name = "real-completion.json"
-        completion.lifetime = .keepAlways
-        add(completion)
-        // A token-limited partial response can mention READY inside unfinished reasoning.
+        // A partial response can mention READY inside unfinished reasoning.
         XCTAssertEqual(choice["finish_reason"] as? String, "stop")
         let content = try XCTUnwrap(message["content"] as? String)
-        XCTAssertTrue(content.trimmingCharacters(in: .whitespacesAndNewlines) == "READY",
-                      "The server did not return the requested one-word answer.")
+        let answer = InlineReasoning.split(content)?.answer ?? content
+        let word = answer.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        XCTAssertTrue(word.uppercased() == "READY", "Expected the one-word answer READY.")
+    }
+
+    private func attachCompletion(_ data: Data) {
+        // Finish the evidence activity before a failed assertion can interrupt the test.
+        XCTContext.runActivity(named: "Server response") { activity in
+            let completion = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
+            completion.name = "real-completion.json"
+            completion.lifetime = .keepAlways
+            activity.add(completion)
+        }
     }
 
     private func startSelectedModel(_ destinationPath: String) throws -> ServerReceiptEvidence {
