@@ -1174,9 +1174,17 @@ extension UseWorkspaceTests {
         XCTAssertEqual(object["additionalProperties"] as? Bool, false)
         let valid = #"{"title":"A","score":0.25,"count":3,"ready":true}"#
         XCTAssertTrue(schema.accepts(valid))
+        XCTAssertTrue(schema.accepts(#"{"title":"\"count\": 3.1","score":0.25,"c\u006funt":1.2e1,"ready":true}"#))
+        XCTAssertTrue(schema.accepts(valid.replacingOccurrences(of: "3", with: "9007199254740993")))
+        let longTitle = String(repeating: "🧪", count: 200_000)
+        XCTAssertTrue(schema.accepts(valid.replacingOccurrences(of: "\"A\"", with: "\"\(longTitle)\"")))
         for wrong in [valid.replacingOccurrences(of: "true", with: "1"),
                       valid.replacingOccurrences(of: "0.25", with: "false"),
                       valid.replacingOccurrences(of: "3", with: "3.1"),
+                      valid.replacingOccurrences(of: "3", with: "9007199254740993.5"),
+                      valid.replacingOccurrences(of: "3", with: "1e-200"),
+                      valid.replacingOccurrences(of: #""count":3"#, with: #""count":3,"count":4"#),
+                      valid.replacingOccurrences(of: "}", with: ",}"),
                       valid.replacingOccurrences(of: "}", with: ",\"extra\":1}"),
                       "~~~\(valid)~~~", "{}"] {
             XCTAssertFalse(schema.accepts(wrong))
