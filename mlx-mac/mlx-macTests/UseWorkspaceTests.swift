@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import CoreText
 import Foundation
 import XCTest
 @testable import mlx_workbench
@@ -1166,5 +1167,112 @@ extension UseWorkspaceTests {
         XCTAssertEqual(turn.state, .complete)
         XCTAssertEqual(turn.source?.text, "Selected before sending")
         XCTAssertEqual(turn.answer, "A saved answer")
+    }
+}
+
+extension UseWorkspaceTests {
+    func testStrictReplyChecksTheSameFieldsItRequests() throws {
+        let schema = try ReplySchema("title: string\nscore: number\ncount: integer\nready: boolean")
+        XCTAssertEqual(try ReplySchema(schema.definition), schema)
+        XCTAssertThrowsError(try ReplySchema("name: string\nname: boolean"))
+        XCTAssertThrowsError(try ReplySchema(" items: array"))
+        let envelope = try XCTUnwrap(try schema.responseFormat()["json_schema"] as? [String: Any])
+        XCTAssertEqual(envelope["strict"] as? Bool, true)
+        let object = try XCTUnwrap(envelope["schema"] as? [String: Any])
+        XCTAssertEqual(object["required"] as? [String], ["count", "ready", "score", "title"])
+        XCTAssertEqual(object["additionalProperties"] as? Bool, false)
+        let valid = #"{"title":"A","score":0.25,"count":3,"ready":true}"#
+        XCTAssertTrue(schema.accepts(valid))
+        XCTAssertTrue(schema.accepts(#"{"title":"\"count\": 3.1","score":0.25,"c\u006funt":1.2e1,"ready":true}"#))
+        XCTAssertTrue(schema.accepts(valid.replacingOccurrences(of: "3", with: "9007199254740993")))
+        let longTitle = String(repeating: "🧪", count: 200_000)
+        XCTAssertTrue(schema.accepts(valid.replacingOccurrences(of: "\"A\"", with: "\"\(longTitle)\"")))
+        for wrong in [valid.replacingOccurrences(of: "true", with: "1"),
+                      valid.replacingOccurrences(of: "0.25", with: "false"),
+                      valid.replacingOccurrences(of: "3", with: "3.1"),
+                      valid.replacingOccurrences(of: "3", with: "9007199254740993.5"),
+                      valid.replacingOccurrences(of: "3", with: "1e-200"),
+                      valid.replacingOccurrences(of: #""count":3"#, with: #""count":3,"count":4"#),
+                      valid.replacingOccurrences(of: "}", with: ",}"),
+                      valid.replacingOccurrences(of: "}", with: ",\"extra\":1}"),
+                      "~~~\(valid)~~~", "{}"] {
+            XCTAssertFalse(schema.accepts(wrong))
+        }
+    }
+
+    @MainActor
+    func testIgnoredSchemaIsRecordedAsFailureAndExcludedFromHistory() async throws {
+        let fixture = Fixture()
+        defer { fixture.remove() }
+        let recorder = Recorder(store: fixture.store)
+        let coordinator = fixture.coordinator(recorder)
+        try await coordinator.create(modelPath: "/Models/chat", modelName: "Local chat", mode: .chat, endpoint: Self.server())
+        let schema = try ReplySchema("status: string")
+        try await coordinator.setSettings(UseRequestDefaults(schema: schema), saveDefaults: false)
+        coordinator.updateDraft("Status")
+        let first = try XCTUnwrap(coordinator.send()); await first.value
+        XCTAssertEqual(coordinator.selected?.turns.last?.state, .failed)
+        XCTAssertEqual(coordinator.selected?.turns.last?.settings.schema, schema)
+        XCTAssertEqual(coordinator.selected?.turns.last?.notice, ReplySchema.Issue.mismatch.localizedDescription)
+        let restored = fixture.coordinator(recorder)
+        await restored.load()
+        XCTAssertEqual(restored.selected?.settings.schema, schema)
+        try await restored.setSettings(UseRequestDefaults(), saveDefaults: false)
+        restored.updateDraft("Second question")
+        let next = try XCTUnwrap(restored.send()); await next.value
+        let requests = await recorder.requests
+        XCTAssertEqual(requests.last?.count, 1)
+        XCTAssertEqual(requests.last?.first?["content"], .string("Second question"))
+    }
+
+    func testQuickChatLimitsInventoryToUnambiguousModelIDsAndRequiresCompleteResponses() throws {
+        XCTAssertThrowsError(try LocalChat(address: "https://example.invalid/v1"))
+        XCTAssertThrowsError(try LocalChat(address: "http://user@localhost/v1"))
+        XCTAssertThrowsError(try LocalChat(address: "http://localhost/v1/other"))
+        XCTAssertThrowsError(try LocalChat.modelIDs(Data(#"{"data":[{"id":"a"},{"id":"a"}]}"#.utf8)))
+        XCTAssertEqual(try LocalChat.modelIDs(Data(#"{"data":[{"id":"first"},{"id":"second"}]}"#.utf8)), ["first", "second"])
+        let complete = #"{"choices":[{"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}"#
+        XCTAssertEqual(try LocalChat.answer(Data(complete.utf8), schema: nil), "OK")
+        XCTAssertThrowsError(try LocalChat.answer(Data(complete.utf8), schema: ReplySchema("answer: string")))
+        let limited = complete.replacingOccurrences(of: "stop", with: "length")
+        XCTAssertThrowsError(try LocalChat.answer(Data(limited.utf8), schema: nil))
+    }
+
+    func testPDFExcerptTracksOriginalPagesAndRejectsChangesAnywhereInTheFile() async throws {
+        let fixture = Fixture()
+        defer { fixture.remove() }
+        try FileManager.default.createDirectory(at: fixture.folder, withIntermediateDirectories: true)
+        let url = fixture.folder.appendingPathComponent("notes.pdf")
+        func write(_ pages: [String]) throws {
+            var rect = CGRect(x: 0, y: 0, width: 300, height: 200)
+            let data = NSMutableData()
+            let context = try XCTUnwrap(CGContext(consumer: try XCTUnwrap(CGDataConsumer(data: data)), mediaBox: &rect, nil))
+            for page in pages {
+                context.beginPDFPage(nil)
+                context.textPosition = CGPoint(x: 10, y: 100)
+                let line = CTLineCreateWithAttributedString(NSAttributedString(string: page))
+                CTLineDraw(line, context)
+                context.endPDFPage()
+            }
+            context.closePDF()
+            try (data as Data).write(to: url, options: .atomic)
+        }
+        try write(["Private", "", "Selected text"])
+        let document = try await LocalTextDocument.open(url)
+        let source = try document.select(first: 2, last: 2, server: Self.server())
+        XCTAssertTrue(source.location.contains("page 3"))
+        XCTAssertTrue(source.context.contains("Selected text"))
+        XCTAssertFalse(source.context.contains("Private"))
+        try await source.check(server: Self.server())
+        try write(["Changed", "", "Selected text"])
+        do {
+            try await source.check(server: Self.server())
+            XCTFail("A change outside the selection must still require review")
+        } catch LocalTextError.changed {}
+        try write([""])
+        do {
+            _ = try await LocalTextDocument.open(url)
+            XCTFail("A PDF with no text must not create an excerpt")
+        } catch LocalTextError.pdf {}
     }
 }

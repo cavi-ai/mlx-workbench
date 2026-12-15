@@ -21,7 +21,9 @@ struct UseRequestDefaults: Codable, Equatable, Sendable {
     var maximumTokens = 1024
     var temperature = 0.7
     var systemPrompt = ""
+    var schema: ReplySchema?
     func validate() throws {
+        try schema?.validate()
         guard (1...32768).contains(maximumTokens), temperature.isFinite, (0...2).contains(temperature),
               systemPrompt.utf8.count <= 8192 else { throw UseSessionError.settings }
     }

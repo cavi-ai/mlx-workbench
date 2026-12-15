@@ -28,6 +28,10 @@ struct UseTurnView: View {
                 HStack {
                     Text(modelName).font(WorkbenchTypography.emphasis)
                     Spacer()
+                    if let schema = turn.settings.schema {
+                        Text(turn.state == .complete ? "JSON validated" : "JSON requested")
+                            .font(WorkbenchTypography.secondary).help(schema.definition)
+                    }
                     if turn.state == .sending { ProgressView().controlSize(.small) }
                 }
                 if !turn.reasoning.isEmpty {
@@ -72,6 +76,8 @@ struct UseSettingsSheet: View {
     @State private var limit: String
     @State private var temperature: String
     @State private var instructions: String
+    @State private var structured: Bool
+    @State private var definition: String
     @State private var makeDefault = false
     @State private var saving = false
     @State private var error: String?
@@ -80,6 +86,8 @@ struct UseSettingsSheet: View {
         _limit = State(initialValue: String(settings.maximumTokens))
         _temperature = State(initialValue: String(settings.temperature))
         _instructions = State(initialValue: settings.systemPrompt)
+        _structured = State(initialValue: settings.schema != nil)
+        _definition = State(initialValue: settings.schema?.definition ?? "")
     }
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
@@ -93,6 +101,7 @@ struct UseSettingsSheet: View {
                         .frame(minHeight: WorkbenchSize.Use.composerMinimum)
                         .accessibilityIdentifier("use-system-prompt")
                 }
+                ReplySchemaEditor(enabled: $structured, definition: $definition)
                 Toggle("Use these defaults for new conversations", isOn: $makeDefault)
             }
             Text("Server inference settings and memory policy are managed in Run.")
@@ -103,7 +112,11 @@ struct UseSettingsSheet: View {
                 Spacer()
                 Button("Apply") {
                     guard let tokens = Int(limit), let value = Double(temperature) else { error = UseSessionError.settings.localizedDescription; return }
-                    let settings = UseRequestDefaults(maximumTokens: tokens, temperature: value, systemPrompt: instructions)
+                    let schema: ReplySchema?
+                    do { schema = structured ? try ReplySchema(definition) : nil }
+                    catch { self.error = error.localizedDescription; return }
+                    let settings = UseRequestDefaults(maximumTokens: tokens, temperature: value,
+                                                      systemPrompt: instructions, schema: schema)
                     saving = true
                     Task {
                         defer { saving = false }

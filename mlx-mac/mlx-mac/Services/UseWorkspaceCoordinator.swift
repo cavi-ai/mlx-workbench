@@ -428,6 +428,13 @@ final class UseWorkspaceCoordinator: ObservableObject {
                 guard let self else { throw CancellationError() }
                 try await self.receive(text: text, reasoning: reasoning, turnID: turnID)
             })
+            let matchesSchema: Bool
+            if let schema = session.settings.schema, result.finishReason == "stop" {
+                let answer = result.text
+                matchesSchema = await WorkbenchIO.perform { schema.accepts(answer) }
+            } else {
+                matchesSchema = true
+            }
             // The answer belongs to the frozen excerpt already sent. Later edits affect retries only.
             try await client.assertCurrent(server)
             try Task.checkCancellation()
@@ -438,6 +445,9 @@ final class UseWorkspaceCoordinator: ObservableObject {
                     completed.turns[index].answer = result.text
                     completed.turns[index].reasoning = result.reasoningText ?? ""
                     switch result.finishReason {
+                    case "stop" where !matchesSchema:
+                        completed.turns[index].state = .failed
+                        completed.turns[index].notice = ReplySchema.Issue.mismatch.localizedDescription
                     case "stop" where !result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty: completed.turns[index].state = .complete
                     case "stop": completed.turns[index].state = .interrupted; completed.turns[index].notice = "The server returned no answer text."
                     case "length": completed.turns[index].state = .limited
