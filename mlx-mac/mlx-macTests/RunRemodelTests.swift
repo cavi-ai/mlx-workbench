@@ -1347,6 +1347,39 @@ enum ServingWorld {
 }
 
 extension RunRemodelTests {
+    func testMonitorKeepsThreeEndpointsVisibleAndBoundsExtraSpaceOnResize() async throws {
+        let app = try await ServingWorld.host()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1800, height: 1200),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: ServingMonitorView(appHost: app).environment(\.isRouteActive, false))
+        host.sizingOptions = []
+        try XCTUnwrap(window.contentView).addSubview(host)
+        func findTable(_ view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            for child in view.subviews {
+                if let table = findTable(child) { return table }
+            }
+            return nil
+        }
+
+        // The narrow pane used to allocate all available height to Memory.
+        let narrow = CGSize(width: 512, height: 560)
+        for pane in [narrow, CGSize(width: 1780, height: 1180), narrow] {
+            host.frame = CGRect(origin: .zero, size: pane)
+            window.layoutIfNeeded()
+            let table = try XCTUnwrap(findTable(host))
+            XCTAssertEqual(table.numberOfRows, 3)
+            let rows = table.rect(ofRow: 0).union(table.rect(ofRow: 2))
+            let visible = host.convert(rows, from: table)
+            XCTAssertTrue(host.bounds.contains(visible), "Rows \(visible) outside \(pane)")
+            XCTAssertTrue(table.visibleRect.contains(rows), "Rows \(rows) clipped by \(table.visibleRect)")
+            XCTAssertLessThan(table.visibleRect.height, rows.height + table.rect(ofRow: 0).height,
+                              "A short inventory must not leave a window-sized blank table")
+        }
+    }
+
     func testNewEndpointPortsStayInRangeAndUnclaimed() {
         let slot = EndpointSlot(enabled: true, port: 8766, modelPath: "/models/Alder")
         let server = ServingWorld.server("Cedar", port: 9001, pid: 103, managedByWorkbench: true)

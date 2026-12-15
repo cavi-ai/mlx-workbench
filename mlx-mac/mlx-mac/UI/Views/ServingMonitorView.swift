@@ -25,30 +25,52 @@ struct ServingMonitorView: View {
             ServingRows.build(slots: endpoint.fleet.slots, snapshot: inventory.snapshot)
                 .filter { ServingWorkspacePresentation.isRunning($0) })
     }
-    private var selected: ServingRow? { rows.first { $0.id == selection } }
     private var models: [LibraryModel] { appHost.librarySnapshot?.models ?? [] }
 
     var body: some View {
         let current = rows
+        let selected = current.first { $0.id == selection } ?? current.first
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-            MonitorMemoryCard(resources: resources, owners: owners(current), onShowAll: { inspectingProcesses = true }) {
-                statTiles(current)
-            }
             HStack(spacing: WorkbenchSpacing.sm) {
                 Text("Live endpoints").font(WorkbenchTypography.section)
                 Spacer(minLength: WorkbenchSpacing.sm)
                 overviewControls
             }
-            GeometryReader { geometry in
-                if geometry.size.width >= 800 {
-                    HStack(alignment: .top, spacing: WorkbenchSpacing.md) {
-                        monitorTable.frame(maxWidth: .infinity, maxHeight: .infinity)
-                        inspector.frame(width: max(340, geometry.size.width * 0.45)).frame(maxHeight: .infinity)
+            GeometryReader { pane in
+                if let selected {
+                    let wide = pane.size.width >= MonitorLayout.columnsMinimum
+                    // Move the same table between layouts so resizing preserves
+                    // the native selection, scroll position and keyboard focus.
+                    let layout = wide
+                        ? AnyLayout(HStackLayout(alignment: .top, spacing: WorkbenchSpacing.md))
+                        : AnyLayout(VStackLayout(spacing: WorkbenchSpacing.md))
+                    layout {
+                        VStack(spacing: WorkbenchSpacing.md) {
+                            monitorTable(current)
+                                .frame(height: MonitorLayout.tableHeight(count: current.count, wide: wide))
+                            if wide { ScrollView { memoryOverview(current) } }
+                        }
+                        .frame(minWidth: wide ? MonitorLayout.overviewMinimum : nil)
+                        ScrollView {
+                            VStack(spacing: WorkbenchSpacing.md) {
+                                inspector(selected, rows: current)
+                                if !wide { memoryOverview(current) }
+                            }
+                        }
+                        .id(selected.id)
+                        .frame(minWidth: wide ? MonitorLayout.inspectorMinimum : nil)
                     }
                 } else {
-                    VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-                        monitorTable.frame(maxWidth: .infinity, maxHeight: .infinity)
-                        inspector.frame(height: max(200, geometry.size.height * 0.55))
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+                            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                                Label("No models serving", systemImage: "server.rack")
+                                    .font(WorkbenchTypography.cardTitle)
+                                Text("Start an endpoint in Serving. Other detected local services appear here too.")
+                                    .foregroundStyle(WorkbenchColor.muted)
+                            }
+                            memoryOverview(current)
+                        }
                     }
                 }
             }
@@ -62,7 +84,7 @@ struct ServingMonitorView: View {
             await discovery
             await processes
         }
-        .onChange(of: rows.map(\.id), initial: true) { _, ids in
+        .onChange(of: current.map(\.id), initial: true) { _, ids in
             if selection == nil || !ids.contains(selection ?? "") { selection = ids.first }
         }
     }
@@ -83,47 +105,53 @@ struct ServingMonitorView: View {
         return owners
     }
 
-    private var monitorTable: some View {
-        Table(rows, selection: $selection) {
-                TableColumn("Model") { row in
-                    MonitorTableCell { selected in
+    private func memoryOverview(_ current: [ServingRow]) -> some View {
+        MonitorMemoryCard(resources: resources, owners: owners(current), onShowAll: { inspectingProcesses = true }) {
+            statTiles(current)
+        }
+    }
+
+    private func monitorTable(_ current: [ServingRow]) -> some View {
+        Table(current, selection: $selection) {
+            TableColumn("Model") { row in
+                MonitorTableCell { selected in
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
                         Text(ServingWorkspacePresentation.name(row, models: models)).lineLimit(1).truncationMode(.middle)
                         let port = ServingWorkspacePresentation.server(row)?.port ?? URL(string: ServingWorkspacePresentation.baseURL(row) ?? "")?.port
                         Text((port.map { ":\($0) · " } ?? "") + ServingWorkspacePresentation.provider(row))
                             .font(WorkbenchTypography.metadata).foregroundStyle(selected ? WorkbenchColor.onSelection : WorkbenchColor.muted)
                             .help(ServingWorkspacePresentation.baseURL(row) ?? "Address unavailable")
-                    }}
-                }.width(min: 110, ideal: 160)
-                TableColumn("Status / memory") { row in
-                    let full = ServingWorkspacePresentation.status(row, states: endpoint.slotStates)
-                    let display = memoryDisplay(memoryRow(row))
-                    MonitorTableCell { selected in
-                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-                            ServingStatusLabel(row: row, states: endpoint.slotStates, text: shortStatus(full)).help(full)
-                            Text(display.amount == "—" ? "Memory unknown" : "\(display.amount) · \(display.origin)")
-                                .font(WorkbenchTypography.metadata).monospacedDigit()
-                                .foregroundStyle(selected ? WorkbenchColor.onSelection : WorkbenchColor.muted)
-                        }
                     }
-                }.width(min: 125, ideal: 170)
-                TableColumn("Decode") { row in
-                    MonitorTableCell { selected in
-                        Text(MonitorFormat.rate(telemetry(row)?.lastRequest?.decodeTokensPerSecond ?? telemetry(row)?.lastRequest?.outputTokensPerSecond))
-                            .font(WorkbenchTypography.secondaryTabular)
-                            .foregroundStyle(selected ? WorkbenchColor.onSelection : WorkbenchColor.ink)
-                            .help("Output tokens per second of the last request")
-                    }
-                }.width(min: 60, ideal: 70)
-            }
-            .alternatingRowBackgrounds(.disabled)
-            .accessibilityIdentifier("serving-monitor-table")
-            .overlay {
-                if rows.isEmpty {
-                    ContentUnavailableView("No models serving", systemImage: "server.rack", description: Text("Start an endpoint in Serving. Other detected local services appear here too."))
                 }
-            }
+            }.width(min: 110, ideal: 160)
+            TableColumn("Status / memory") { row in
+                let full = ServingWorkspacePresentation.status(row, states: endpoint.slotStates)
+                let display = memoryDisplay(memoryRow(row))
+                MonitorTableCell { selected in
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                        ServingStatusLabel(row: row, states: endpoint.slotStates, text: shortStatus(full)).help(full)
+                        Text(display.amount == "—" ? "Memory unknown" : "\(display.amount) · \(display.origin)")
+                            .font(WorkbenchTypography.metadata).monospacedDigit()
+                            .foregroundStyle(selected ? WorkbenchColor.onSelection : WorkbenchColor.muted)
+                    }
+                }
+            }.width(min: 125, ideal: 170)
+            TableColumn("Decode") { row in
+                MonitorTableCell { selected in
+                    Text(MonitorFormat.rate(telemetry(row)?.lastRequest?.decodeTokensPerSecond ?? telemetry(row)?.lastRequest?.outputTokensPerSecond))
+                        .font(WorkbenchTypography.secondaryTabular)
+                        .foregroundStyle(selected ? WorkbenchColor.onSelection : WorkbenchColor.ink)
+                        .help("Output tokens per second of the last request")
+                }
+            }.width(min: 60, ideal: 70)
+        }
+        .alternatingRowBackgrounds(.disabled)
+        .scrollContentBackground(.hidden)
+        .background(WorkbenchColor.surface)
+        .clipShape(RoundedRectangle(cornerRadius: WorkbenchRadius.surface, style: .continuous))
+        .accessibilityIdentifier("serving-monitor-table")
     }
+
     private func shortStatus(_ status: String) -> String {
         switch status {
         case "Ready on request": return "On request"
@@ -182,12 +210,7 @@ struct ServingMonitorView: View {
         .disabled(inventory.isRefreshing)
         Button("Manage endpoints") { onRouteSelection(.run) }
     }
-    private var inspector: some View {
-        Group {
-            if let selected { ScrollView { details(selected) } }
-            else { ContentUnavailableView("Select an endpoint", systemImage: "server.rack") }
-        }.accessibilityIdentifier("monitor-inspector")
-    }
+
     private func telemetry(_ row: ServingRow) -> ServingTelemetry? {
         guard ServingWorkspacePresentation.isRunning(row) else { return nil }
         return ServingTelemetry(raw: ServingWorkspacePresentation.server(row)?.inferenceTelemetry)
@@ -201,7 +224,7 @@ struct ServingMonitorView: View {
         appHost.handoffs.send(ServingFocusRequest(rowID: row.id), as: .openServing)
         onRouteSelection(.run)
     }
-    private func details(_ row: ServingRow) -> some View {
+    private func inspector(_ row: ServingRow, rows: [ServingRow]) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             headerCard(row)
             performanceCard(row)
@@ -213,6 +236,7 @@ struct ServingMonitorView: View {
             sourceCard(row)
         }
         .font(WorkbenchTypography.secondary)
+        .accessibilityIdentifier("monitor-inspector")
     }
 
     private func headerCard(_ row: ServingRow) -> some View {
@@ -426,6 +450,19 @@ enum MonitorSettings {
     }
 }
 
+private enum MonitorLayout {
+    // Leave room for the three table columns and the inspector's labeled fields.
+    static let overviewMinimum: CGFloat = 460
+    static let inspectorMinimum: CGFloat = 420
+    static let columnsMinimum = overviewMinimum + inspectorMinimum + WorkbenchSpacing.md
+
+    // Reserve a header and two-line rows. In one column leave enough
+    // space below the list to read the selected endpoint's cards.
+    static func tableHeight(count: Int, wide: Bool) -> CGFloat {
+        40 + 42 * CGFloat(min(count, wide ? 6 : 4))
+    }
+}
+
 enum MonitorFormat {
     static func bytes(_ value: UInt64?) -> String {
         value.map { bytes(Int64(clamping: $0)) } ?? "—"
@@ -517,7 +554,7 @@ private struct MonitorMemoryCard<Tiles: View>: View {
             } else {
                 Text("Unavailable").font(WorkbenchTypography.title).foregroundStyle(WorkbenchColor.muted)
             }
-            Spacer(minLength: WorkbenchSpacing.sm)
+            Divider().padding(.vertical, WorkbenchSpacing.xs)
             HStack(alignment: .top, spacing: WorkbenchSpacing.sm) { tiles() }
         }
     }
@@ -644,15 +681,14 @@ private struct MonitorStatTile: View {
     let detail: String
 
     var body: some View {
-        WorkbenchSurface(padding: WorkbenchSpacing.sm) {
-            VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-                Label(title, systemImage: symbol).font(WorkbenchTypography.label).foregroundStyle(WorkbenchColor.muted)
-                    .symbolRenderingMode(.hierarchical)
-                Text(value).font(WorkbenchTypography.display).foregroundStyle(WorkbenchColor.ink).lineLimit(1)
-                Text(detail).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted).lineLimit(1)
-            }
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+            Label(title, systemImage: symbol).font(WorkbenchTypography.label).foregroundStyle(WorkbenchColor.muted)
+                .symbolRenderingMode(.hierarchical)
+            Text(value).font(WorkbenchTypography.display).foregroundStyle(WorkbenchColor.ink)
+            Text(detail).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
         }
-        .frame(minWidth: WorkbenchSize.tileMinimum, maxWidth: 260)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
