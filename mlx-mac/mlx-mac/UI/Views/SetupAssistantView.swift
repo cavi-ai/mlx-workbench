@@ -72,16 +72,22 @@ struct SetupAssistantView: View {
 
     private var agentStep: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-            Text("Workbench checks the selected engine first. You can keep a working engine and its existing Python environment.")
+            WorkbenchSurface(padding: WorkbenchSpacing.md) {
+                HStack(spacing: WorkbenchSpacing.md) {
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                        Text("Try a first message").font(WorkbenchTypography.emphasis)
+                        Text("Use Apple’s on-device model where available or a running local server. No Python setup needed.")
+                            .font(WorkbenchTypography.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                    LocalChatButton()
+                }
+            }
+            Text("For model management, connect an engine. You can keep your existing Python environment.")
                 .font(WorkbenchTypography.body)
                 .foregroundStyle(WorkbenchColor.muted)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Text("Already running a local server? Skip Python setup for a single message.")
-                    .font(WorkbenchTypography.secondary).fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                LocalChatButton()
-            }
             switch appHost.agentHealth {
             case .ready(let path, _):
                 StatusBadge(status: .ready)
