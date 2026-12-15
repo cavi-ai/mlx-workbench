@@ -4,23 +4,39 @@
 model in Library and choose **Chat** (or **Use** for a task model), or choose **Use…** beside a running
 server in Serving. **New** starts another work session with a ready model. Before your first session, search ready models by name or path and select one. Press Return to open a single match. Once you have saved sessions, wide windows keep history beside the conversation.
 
-## Quick chat with an existing server
+## Quick chat
 
-Choose **Quick chat** in the setup assistant or in **Use**. Enter the loopback
-URL of an OpenAI-compatible server already running on this Mac. Select
-**Check models**, choose a model and write a message of up to 8 KiB. **Send**
-(⌘Return) checks the model list again before sending one request with a
-512-token output limit. **Stop waiting** closes the request. The server may
-continue working.
+Choose **Quick chat** in the setup assistant or in **Use**. Each **Send**
+(⌘Return) starts a separate exchange with an 8 KiB message limit and a
+512-token reply limit. Switching destinations keeps each draft separate and
+clears the reply. Closing the sheet clears both drafts. Quick chat saves
+no history and installs no runtime. Use a work session for conversations,
+files or authenticated Workbench servers.
 
-Use only a trusted server. It may load a model or forward the message.
-Quick chat accepts no credentials, installs no runtime and saves no history.
-Closing the window clears the exchange. Use a work session for saved
-conversations, file excerpts and authenticated Workbench servers.
+### On device
+
+On macOS 26 or later, Quick chat opens here when Apple Intelligence is
+enabled and the system model is ready. Type a message or choose **Use example**
+to fill in an editable question. Only **Send** asks Apple’s on-device model
+for a reply. No engine, Python installation or server is required. **Stop**
+discards the partial reply. If availability changes, **Check again** checks
+readiness without sending your message. **Use local server** opens the server
+form with its own draft. Workbench never redirects an on-device message.
+
+### Local server
+
+If the system model is unavailable, Quick chat opens here. Choose **On device**
+to see why. To use a server, enter the loopback URL of a trusted
+OpenAI-compatible server already running on this Mac. The server may load a
+model or forward the message. Quick chat accepts no credentials.
+
+Select **Check models**, choose a model and write a message. **Send** checks
+the model list again before sending. **Stop waiting** closes the request.
+The server may continue working.
 
 ## Request structured output
 
-Enable **Require a JSON object** in Quick chat or in **Request settings**
+Enable **Require a JSON object** under **Local server** in Quick chat or in **Request settings**
 for a conversation. Enter one required field per line. For example, use
 `name: string` on one line and `count: integer` on the next. Use up to
 32 distinct names and the types `string`, `integer`, `number` and `boolean`.

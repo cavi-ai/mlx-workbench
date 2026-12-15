@@ -1,8 +1,8 @@
 # Your first model
 
-Already running a local OpenAI-compatible server? Choose **Quick chat** in
-the first setup step to [send a message](../workflows/use.md) without a
-Python installation. The server must accept requests without a key.
+Choose **Quick chat** in the first setup step to [send a message](../workflows/use.md) before installing Python. When Apple’s on-device model is ready on macOS 26 or later, **On device** opens with the message field ready. Write a question or choose **Use example**, then press **Send**. You don’t need to start a server or download a model in Workbench.
+
+If **Local server** opens instead, select **On device** to check availability or use an existing OpenAI-compatible server that accepts requests without a key. Close Quick chat to resume setup.
 
 This walkthrough takes one model from Hugging Face Hub to a verified loopback endpoint that your coding tools use. It assumes [Installation](installation.md) is done.
 

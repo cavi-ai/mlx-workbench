@@ -123,6 +123,8 @@ Behavior detail for each area is in the operator guide; this lists owners.
   copies the key once and leaves the source untouched. Rotation requires a separate review.
   `WorkbenchAPIRowView` on Serving presents start, stop, copy and setup; `FrontDoorEditor` in Settings holds the port; `ClientSetupSession` offers it to OpenCode as one address for every routed model.
   `QuickConnectSnippets` builds the copyable curl and Python calls shown by `QuickConnectStrip`; protected routes reference `MLX_AGENT_API_KEY`.
+- Quick chat: `LocalChatView` and `QuickChatSession` own the temporary exchange in Setup and Use.
+  `OnDeviceChat` uses Apple’s system model when available. `LocalChat` checks the selected loopback server.
 - Use: `UseWorkspaceCoordinator`, `UseSessionStore` (`RecordArchive` on a serial I/O queue),
   `UseChatClient` and `UseImageStore`; `LocalTextDocument` extracts reviewed text and PDF excerpts.
   `LocalChat` uses `HostHTTPClient` for one unsaved exchange with an explicit loopback endpoint.

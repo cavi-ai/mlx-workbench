@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationModels)
+import FoundationModels
+#endif
 
 /// A single unsaved exchange with a server the user already runs. Managed
 /// conversations keep their separate receipt, credential and identity checks.
@@ -52,9 +55,13 @@ struct LocalChat: Sendable {
         return ids
     }
 
-    func reply(model: String, prompt: String, schema: ReplySchema? = nil) async throws -> String {
+    static func validatePrompt(_ prompt: String) throws {
         guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               prompt.utf8.count <= 8192 else { throw Issue.prompt }
+    }
+
+    func reply(model: String, prompt: String, schema: ReplySchema? = nil) async throws -> String {
+        try Self.validatePrompt(prompt)
         var request: [String: Any] = [
             "model": model, "messages": [["role": "user", "content": prompt]],
             "stream": false, "max_tokens": 512
@@ -90,5 +97,83 @@ struct LocalChat: Sendable {
         }
         if let schema, !schema.accepts(choice.message.content) { throw ReplySchema.Issue.mismatch }
         return choice.message.content
+    }
+}
+
+/// A fresh system session per Send. No engine, URL, credentials or persistent transcript.
+enum OnDeviceChat {
+    enum Availability: Equatable, Sendable {
+        case ready, olderSystem, unsupported, disabled, preparing, unavailable
+
+        var explanation: String {
+            switch self {
+            case .ready: "Apple’s on-device model answers on this Mac. No server or Python setup required."
+            case .olderSystem: "On-device chat requires macOS 26 or later."
+            case .unsupported: "Apple’s on-device model is unavailable on this Mac."
+            case .disabled: "Apple Intelligence is off. Check Apple Intelligence & Siri in System Settings."
+            case .preparing: "Apple’s on-device model is still getting ready. Check again in a few minutes."
+            case .unavailable: "Apple’s on-device model is unavailable right now."
+            }
+        }
+    }
+
+    static func availability() async -> Availability {
+        #if canImport(FoundationModels)
+        if #available(macOS 26.0, *) {
+            switch SystemLanguageModel.default.availability {
+            case .available: return .ready
+            case .unavailable(.deviceNotEligible): return .unsupported
+            case .unavailable(.appleIntelligenceNotEnabled): return .disabled
+            case .unavailable(.modelNotReady): return .preparing
+            case .unavailable: return .unavailable
+            }
+        }
+        #else
+        if #available(macOS 26.0, *) { return .unavailable }
+        #endif
+        return .olderSystem
+    }
+
+    enum Issue: LocalizedError {
+        case unavailable(Availability), incomplete
+
+        var errorDescription: String? {
+            switch self {
+            case .unavailable(let status): status.explanation
+            case .incomplete: "The on-device model couldn’t finish this reply. Try a shorter message in a supported language."
+            }
+        }
+    }
+
+    static func reply(to prompt: String, update: @MainActor @Sendable (String) -> Void) async throws -> String {
+        try LocalChat.validatePrompt(prompt)
+        try Task.checkCancellation()
+        let status = await availability()
+        guard status == .ready else { throw Issue.unavailable(status) }
+        #if canImport(FoundationModels)
+        if #available(macOS 26.0, *) {
+            try Task.checkCancellation()
+            let session = LanguageModelSession(model: SystemLanguageModel.default)
+            let options = GenerationOptions(maximumResponseTokens: 512)
+            var answer = ""
+            do {
+                for try await snapshot in session.streamResponse(to: prompt, options: options) {
+                    try Task.checkCancellation()
+                    // Each snapshot contains the whole reply so far.
+                    answer = snapshot.content
+                    await update(answer)
+                }
+            } catch {
+                try Task.checkCancellation()
+                let current = await availability()
+                guard current == .ready else { throw Issue.unavailable(current) }
+                throw Issue.incomplete
+            }
+            try Task.checkCancellation()
+            guard !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Issue.incomplete }
+            return answer
+        }
+        #endif
+        throw Issue.unavailable(.olderSystem)
     }
 }
