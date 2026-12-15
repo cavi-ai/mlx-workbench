@@ -151,6 +151,7 @@ struct QuantView: View {
     @State private var regressionRun: ComparisonRun?
     @State private var importPreview: WorkflowImportPreview?
     @State private var isReadingReport = false
+    @State private var isSavingReport = false
     @State private var isChoosingReport = false
     @State private var importMessage: String?
     @State private var importError: String?
@@ -195,7 +196,7 @@ struct QuantView: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
+                LazyVStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
                     if comparison.cleanupPending {
                         ComparisonProgressControls(message: comparison.progressMessage ?? "Comparison cleanup needed",
                             isCancelling: comparison.isCancelling, cleanupPending: true,
@@ -250,6 +251,19 @@ struct QuantView: View {
                 .padding(WorkbenchSpacing.pageInset)
             }
             .accessibilityIdentifier("comparison-scroll")
+            .overlay(alignment: .top) {
+                if isReadingReport {
+                    HStack(spacing: WorkbenchSpacing.sm) {
+                        ProgressView().controlSize(.small)
+                        Text(isSavingReport ? "Saving workflow evidence…" : "Reading workflow report…")
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("workflow-import-progress")
+                    .padding(WorkbenchSpacing.sm)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.top, WorkbenchSpacing.sm)
+                }
+            }
             .background(GeometryReader { proxy in
                 let available = max(0, proxy.size.width - 2 * WorkbenchSpacing.pageInset)
                 Color.clear.preference(key: CompareContentWidthKey.self,
@@ -475,8 +489,8 @@ struct QuantView: View {
         panel.begin { response in
             isChoosingReport = false
             guard response == .OK, let url = panel.url else { return }
+            isReadingReport = true
             Task { @MainActor in
-                isReadingReport = true
                 defer { isReadingReport = false }
                 do {
                     importPreview = try await appHost.workflowEvidence.previewFile(url)
@@ -490,9 +504,10 @@ struct QuantView: View {
     private func confirmImport() {
         guard let importPreview, !isReadingReport else { return }
         self.importPreview = nil
+        isSavingReport = true
         isReadingReport = true
         Task { @MainActor in
-            defer { isReadingReport = false }
+            defer { isReadingReport = false; isSavingReport = false }
             do {
                 let count = try await appHost.workflowEvidence.confirmImport(importPreview)
                 importMessage = "Imported \(count) new workflow records."
@@ -543,7 +558,15 @@ struct QuantView: View {
 
     private var shownRunBinding: Binding<UUID?> {
         Binding(get: { shownRun?.id }, set: { id in
-            if let id, let run = comparison.runs.first(where: { $0.id == id }) { pick(run) }
+            if let id, let run = comparison.runs.first(where: { $0.id == id }) {
+#if DEBUG || COMPARISON_TIMING
+                if run.effectiveMode == .chat { VisibleTiming.begin("comparison") }
+#endif
+                pick(run)
+#if DEBUG || COMPARISON_TIMING
+                if run.effectiveMode == .chat { VisibleTiming.published("comparison", target: id.uuidString) }
+#endif
+            }
         })
     }
 

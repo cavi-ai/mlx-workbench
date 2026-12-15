@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 struct WorkflowImportPreview: Equatable, Sendable {
     let report: WorkflowReport
@@ -53,37 +54,54 @@ final class WorkflowEvidenceStore: ObservableObject {
         } onCancel: { stop.cancel() }
     }
 
+    // Check for a capture draft in the same pass as the report. These keys can coexist.
+    private struct ImportDocument: Decodable {
+        private enum Keys: String, CodingKey { case reportDraft }
+        let report: WorkflowReport
+
+        init(from decoder: Decoder) throws {
+            guard try !decoder.container(keyedBy: Keys.self).contains(.reportDraft) else {
+                throw WorkflowEvidenceError.invalid("this is a capture request, not measured evidence; fill and save its reportDraft object")
+            }
+            report = try WorkflowReport(from: decoder)
+        }
+    }
+
     nonisolated static func decode(_ data: Data) throws -> WorkflowReport {
         guard data.count <= maxBytes else { throw WorkflowEvidenceError.invalid("maximum file size is 4 MiB") }
-        if let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], object["reportDraft"] != nil {
-            throw WorkflowEvidenceError.invalid("this is a capture request, not measured evidence; fill and save its reportDraft object")
-        }
         let decoder = JSONDecoder()
+        // Keep the original millisecond rounding so reimported IDs compare exactly.
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let formats = OSAllocatedUnfairLock(uncheckedState: (fractional, ISO8601DateFormatter()))
         decoder.dateDecodingStrategy = .custom { decoder in
             let text = try decoder.singleValueContainer().decode(String.self)
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let date = formatter.date(from: text) { return date }
-            formatter.formatOptions = [.withInternetDateTime]
-            guard let date = formatter.date(from: text) else { throw WorkflowEvidenceError.invalid("ISO8601 measuredAt") }
+            guard let date = formats.withLock({ $0.0.date(from: text) ?? $0.1.date(from: text) }) else {
+                throw WorkflowEvidenceError.invalid("ISO8601 measuredAt")
+            }
             return date
         }
-        let report = try decoder.decode(WorkflowReport.self, from: data)
-        guard report.schemaVersion == 1 else { throw WorkflowEvidenceError.invalid("unsupported schemaVersion") }
-        try validate(report.records)
+        let report = try decoder.decode(ImportDocument.self, from: data).report
+        try validate(report)
         return report
     }
 
     nonisolated static func encode<Value: Encodable>(_ value: Value) throws -> Data {
         let encoder = JSONEncoder()
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let format = OSAllocatedUnfairLock(uncheckedState: fractional)
         encoder.dateEncodingStrategy = .custom { date, encoder in
             var container = encoder.singleValueContainer()
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            try container.encode(formatter.string(from: date))
+            try container.encode(format.withLock { $0.string(from: date) })
         }
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return try encoder.encode(value)
+    }
+
+    nonisolated private static func validate(_ report: WorkflowReport) throws {
+        guard report.schemaVersion == 1 else { throw WorkflowEvidenceError.invalid("unsupported schemaVersion") }
+        try validate(report.records)
     }
 
     nonisolated private static func validate(_ records: [WorkflowEvidence]) throws {
@@ -105,7 +123,10 @@ final class WorkflowEvidenceStore: ObservableObject {
     }
 
     func previewReport(_ report: WorkflowReport) async throws -> WorkflowImportPreview {
-        try await preview { report }
+        try await preview {
+            try Self.validate(report)
+            return report
+        }
     }
 
     func previewFile(_ url: URL) async throws -> WorkflowImportPreview {
@@ -120,8 +141,6 @@ final class WorkflowEvidenceStore: ObservableObject {
             guard try store.load() == expected else {
                 throw WorkflowEvidenceError.invalid("Saved evidence changed. Reopen Workbench before importing.")
             }
-            guard report.schemaVersion == 1 else { throw WorkflowEvidenceError.invalid("unsupported schemaVersion") }
-            try Self.validate(report.records)
             let byID = Dictionary(uniqueKeysWithValues: expected.map { ($0.id, $0) })
             var added: [WorkflowEvidence] = []
             for record in report.records {
