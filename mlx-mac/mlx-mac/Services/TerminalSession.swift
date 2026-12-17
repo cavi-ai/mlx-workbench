@@ -65,8 +65,13 @@ final class TerminalSession: ObservableObject, LocalProcessTerminalViewDelegate 
         return ["-l", "-i", "-c", command]
     }
 
-    /// The parent environment with terminal identity set for the child.
-    static func environment(base: [String: String], shell: String, folder: URL) -> [String] {
+    /// The parent environment with terminal identity and active Workbench API credentials for the child.
+    static func environment(
+        base: [String: String],
+        shell: String,
+        folder: URL,
+        workbenchEnvironment: [String: String] = [:]
+    ) -> [String] {
         var values = base.filter { !$0.key.hasPrefix("TERM_") }
         values["TERM"] = "xterm-256color"
         values["COLORTERM"] = "truecolor"
@@ -74,6 +79,16 @@ final class TerminalSession: ObservableObject, LocalProcessTerminalViewDelegate 
         values["SHELL"] = shell
         values["PWD"] = folder.path
         if values["LANG"] == nil { values["LANG"] = "en_US.UTF-8" }
+        for key in ["MLX_WORKBENCH_API_BASE", "MLX_AGENT_API_KEY", "MLX_AGENT_LOCAL_API_KEY"] {
+            if let value = workbenchEnvironment[key], !value.isEmpty {
+                values[key] = value
+            }
+        }
+        for key in ["OPENAI_BASE_URL", "OPENAI_API_KEY"] where values[key] == nil {
+            if let value = workbenchEnvironment[key], !value.isEmpty {
+                values[key] = value
+            }
+        }
         return values.map { "\($0.key)=\($0.value)" }.sorted()
     }
 
@@ -81,7 +96,8 @@ final class TerminalSession: ObservableObject, LocalProcessTerminalViewDelegate 
         _ harness: TerminalHarness,
         in folder: URL,
         shell: String = TerminalSession.loginShell,
-        environment base: [String: String] = ProcessInfo.processInfo.environment
+        environment base: [String: String] = ProcessInfo.processInfo.environment,
+        workbenchEnvironment: [String: String] = [:]
     ) {
         stop()
         view?.processDelegate = nil
@@ -98,7 +114,7 @@ final class TerminalSession: ObservableObject, LocalProcessTerminalViewDelegate 
         terminal.startProcess(
             executable: shell,
             args: Self.arguments(for: harness),
-            environment: Self.environment(base: base, shell: shell, folder: folder),
+            environment: Self.environment(base: base, shell: shell, folder: folder, workbenchEnvironment: workbenchEnvironment),
             currentDirectory: folder.path
         )
     }

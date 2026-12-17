@@ -158,7 +158,7 @@ struct ServeView: View {
     @State private var openingExistingEndpoint = false
     @State private var newSlotResidency: EndpointResidency = .unloadAfterIdle(seconds: EndpointResidency.defaultIdleSeconds)
     @State private var newSlotRole: ServingRole? = nil
-    @State private var requireAPIKey = false
+    @State private var requireAPIKey = true
     @State private var showsInternalPort = false
     @State private var splashPresets: [SplashPreset] = []
     @State private var loadedSplashPresets = false
@@ -204,7 +204,7 @@ struct ServeView: View {
          onRouteSelection: @escaping (AppRoute) -> Void = { _ in }) {
         self.appHost = appHost
         _action = State(initialValue: initialReview)
-        _requireAPIKey = State(initialValue: appHost.endpoint.fleet.frontDoor != nil)
+        _requireAPIKey = State(initialValue: true)
         _fleetHold = StateObject(wrappedValue: fleetHold ?? FleetOverrideHold())
         _modelWorkflow = ObservedObject(wrappedValue: appHost.modelWorkflow)
         _endpoint = ObservedObject(wrappedValue: appHost.endpoint)

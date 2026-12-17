@@ -238,4 +238,217 @@ final class RealFunctionalTests: XCTestCase {
         XCTAssertFalse(coordinator.isRunning)
         XCTAssertNil(coordinator.listening)
     }
+
+    func testKeyProtectedFrontDoorBlocksWebsitesAndServesLocalAgentsViaActiveKeyFile() async throws {
+        let testFile = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+        let repoRoot = testFile.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let vendorAgent = repoRoot.appendingPathComponent("vendor/mlx-agent", isDirectory: true)
+        guard let python = WorkbenchPython.preferredExecutable(repoRoot: repoRoot) else {
+            return XCTFail("No executable Python interpreter found")
+        }
+
+        let temp = FileManager.default.temporaryDirectory
+            .resolvingSymlinksInPath()
+            .appendingPathComponent("real-protected-functional-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: temp) }
+
+        // 1. Verify active.key synchronization enforces 0700 dir, 0600 file, symlink refusal, and atomic rotation.
+        let keysDir = temp.appendingPathComponent("keys", isDirectory: true)
+        let firstKey = "mlxw_" + String(repeating: "a", count: 64)
+        let firstDigest = EndpointCredentialStore.digest(firstKey)
+        let activeFile = try EndpointCredentialStore.syncActiveAgentKeyFile(token: firstKey, directory: keysDir)
+        let dirAttrs = try FileManager.default.attributesOfItem(atPath: keysDir.path)
+        XCTAssertEqual((dirAttrs[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+        let fileAttrs = try FileManager.default.attributesOfItem(atPath: activeFile.path)
+        XCTAssertEqual((fileAttrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        XCTAssertEqual(try String(contentsOf: activeFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), firstKey)
+
+        let rawKey = "mlxw_" + String(repeating: "b", count: 64)
+        let digest = EndpointCredentialStore.digest(rawKey)
+        let rotatedFile = try EndpointCredentialStore.syncActiveAgentKeyFile(token: rawKey, directory: keysDir)
+        XCTAssertEqual(rotatedFile.path, activeFile.path)
+        let readBackKey = try String(contentsOf: rotatedFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(readBackKey, rawKey)
+
+        let symlinkKeysDir = temp.appendingPathComponent("symlink-keys", isDirectory: true)
+        try FileManager.default.createDirectory(at: symlinkKeysDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let decoys = temp.appendingPathComponent("decoy.txt")
+        try "decoy".write(to: decoys, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(at: symlinkKeysDir.appendingPathComponent("active.key"), withDestinationURL: decoys)
+        XCTAssertThrowsError(try EndpointCredentialStore.syncActiveAgentKeyFile(token: rawKey, directory: symlinkKeysDir))
+
+        // 2. Boot a real backend + key-protected FrontDoor process via FrontDoorCoordinator.
+        let receiptsRoot = temp.appendingPathComponent("receipts", isDirectory: true)
+        let serveDir = receiptsRoot.appendingPathComponent(".mlx-agent-receipts/serve", isDirectory: true)
+        try FileManager.default.createDirectory(at: serveDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: receiptsRoot.appendingPathComponent(".mlx-agent-receipts").path)
+
+        let backendScript = temp.appendingPathComponent("jit_serve.py")
+        try Self.backendScript.write(to: backendScript, atomically: true, encoding: .utf8)
+
+        let modelPath = "/Users/dev/.models/mlx/Real-Protected-Model"
+        let backendPort = try Self.freeLoopbackPort()
+        let cfgURL = serveDir.appendingPathComponent("\(backendPort).jit-config.json")
+        try JSONSerialization.data(withJSONObject: [
+            "local_path": modelPath,
+            "port": backendPort,
+            "runtime": "mlx_lm",
+            "jit": true,
+            "api_key_sha256": digest,
+        ]).write(to: cfgURL)
+
+        let backendArgv = [
+            python.path, backendScript.path,
+            "--model", modelPath,
+            "--port", String(backendPort),
+            "--config", cfgURL.path,
+        ]
+        let backend = Process()
+        backend.executableURL = python
+        backend.arguments = Array(backendArgv.dropFirst())
+        backend.standardOutput = FileHandle.nullDevice
+        backend.standardError = FileHandle.nullDevice
+        try backend.run()
+        defer { if backend.isRunning { backend.terminate(); backend.waitUntilExit() } }
+
+        let healthURL = URL(string: "http://127.0.0.1:\(backendPort)/health")!
+        let deadline = Date().addingTimeInterval(10)
+        var healthy = false
+        while Date() < deadline {
+            if let (_, resp) = try? await URLSession.shared.data(from: healthURL),
+               (resp as? HTTPURLResponse)?.statusCode == 200 {
+                healthy = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(healthy)
+
+        let startedAt = try Self.runCaptured(URL(fileURLWithPath: "/bin/ps"), arguments: ["-p", String(backend.processIdentifier), "-o", "lstart="])
+        let receiptURL = serveDir.appendingPathComponent("\(backendPort).json")
+        try JSONSerialization.data(withJSONObject: [
+            "schema_version": 1,
+            "kind": "serve",
+            "repo": NSNull(),
+            "path": modelPath,
+            "runtime": "mlx_lm",
+            "port": backendPort,
+            "pid": Int(backend.processIdentifier),
+            "process_started_at": startedAt,
+            "argv": backendArgv,
+            "jit": true,
+            "api_key_sha256": digest,
+        ]).write(to: receiptURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: receiptURL.path)
+
+        var slot = EndpointSlot(enabled: true, port: backendPort, modelPath: modelPath, role: .coding, loadOnRequest: true)
+        slot.apiKeySHA256 = digest
+        let fleetURL = temp.appendingPathComponent("endpoint-fleet.json")
+        let fleet = [EndpointFleetConfig(
+            slots: [slot],
+            installedAtLogin: false,
+            frontDoor: FrontDoorSettings(port: try Self.freeLoopbackPort(), apiKeySHA256: digest)
+        )]
+        let fdPort = fleet[0].frontDoor!.port
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        try encoder.encode(fleet).write(to: fleetURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fleetURL.path)
+
+        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: vendorAgent.path, receiptDirectory: receiptsRoot.path)
+        let coordinator = FrontDoorCoordinator(api: api, token: { _ in readBackKey })
+        await coordinator.start(port: fdPort, apiKeySHA256: digest, fleetFileURL: fleetURL)
+        defer { Task { @MainActor in await coordinator.stop() } }
+
+        XCTAssertNil(coordinator.error)
+        XCTAssertTrue(coordinator.isRunning)
+        XCTAssertEqual(coordinator.listening?.apiKeySHA256, digest)
+        XCTAssertNotEqual(firstDigest, digest)
+
+        // Unauthenticated browser/client fetch is blocked with 401.
+        let (_, unauthResp) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(fdPort)/v1/models")!)
+        XCTAssertEqual((unauthResp as? HTTPURLResponse)?.statusCode, 401)
+
+        // Cross-origin website request is blocked with 403 even if headers are attached.
+        var evilReq = URLRequest(url: URL(string: "http://127.0.0.1:\(fdPort)/v1/models")!)
+        evilReq.setValue("Bearer \(readBackKey)", forHTTPHeaderField: "Authorization")
+        evilReq.setValue("https://evil.example", forHTTPHeaderField: "Origin")
+        let (_, evilResp) = try await URLSession.shared.data(for: evilReq)
+        XCTAssertEqual((evilResp as? HTTPURLResponse)?.statusCode, 403)
+
+        // Authorized local agent using the key from active.key lists models and routes by model name and role.
+        var authModelsReq = URLRequest(url: URL(string: "http://127.0.0.1:\(fdPort)/v1/models")!)
+        authModelsReq.setValue("Bearer \(readBackKey)", forHTTPHeaderField: "Authorization")
+        let (authData, authResp) = try await URLSession.shared.data(for: authModelsReq)
+        XCTAssertEqual((authResp as? HTTPURLResponse)?.statusCode, 200)
+        let modelsJSON = try XCTUnwrap(try JSONSerialization.jsonObject(with: authData) as? [String: Any])
+        let modelRows = try XCTUnwrap(modelsJSON["data"] as? [[String: Any]])
+        let row: [String: Any] = try XCTUnwrap(modelRows.first { ($0["id"] as? String) == "Real-Protected-Model" })
+        XCTAssertEqual(row["roles"] as? [String], ["coding"])
+
+        for selector in ["Real-Protected-Model", "coding"] {
+            var req = URLRequest(url: URL(string: "http://127.0.0.1:\(fdPort)/v1/chat/completions")!)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue("Bearer \(readBackKey)", forHTTPHeaderField: "Authorization")
+            req.httpBody = try JSONSerialization.data(withJSONObject: [
+                "model": selector,
+                "messages": [["role": "user", "content": "hello"]],
+            ])
+            let (replyData, replyResp) = try await URLSession.shared.data(for: req)
+            XCTAssertEqual((replyResp as? HTTPURLResponse)?.statusCode, 200)
+            let replyJSON = try XCTUnwrap(try JSONSerialization.jsonObject(with: replyData) as? [String: Any])
+            let content = ((replyJSON["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any])?["content"] as? String
+            XCTAssertEqual(content, "CONNECTED real")
+        }
+
+        // 3. Verify TerminalSession injects Workbench env vars while respecting caller-set OPENAI_BASE_URL.
+        let injectedEnv = TerminalSession.environment(
+            base: ["PATH": "/usr/bin", "OPENAI_BASE_URL": "https://custom.example/v1"],
+            shell: "/bin/zsh",
+            folder: temp,
+            workbenchEnvironment: [
+                "MLX_WORKBENCH_API_BASE": "http://127.0.0.1:\(fdPort)/v1",
+                "MLX_AGENT_API_KEY": readBackKey,
+                "MLX_AGENT_LOCAL_API_KEY": readBackKey,
+                "OPENAI_BASE_URL": "http://127.0.0.1:\(fdPort)/v1",
+                "OPENAI_API_KEY": readBackKey,
+            ]
+        )
+        XCTAssertTrue(injectedEnv.contains("MLX_WORKBENCH_API_BASE=http://127.0.0.1:\(fdPort)/v1"))
+        XCTAssertTrue(injectedEnv.contains("MLX_AGENT_API_KEY=\(readBackKey)"))
+        XCTAssertTrue(injectedEnv.contains("MLX_AGENT_LOCAL_API_KEY=\(readBackKey)"))
+        XCTAssertTrue(injectedEnv.contains("OPENAI_BASE_URL=https://custom.example/v1"))
+        XCTAssertTrue(injectedEnv.contains("OPENAI_API_KEY=\(readBackKey)"))
+
+        // 4. Verify ClientSetupSession wires all 5 clients against the key-protected Front Door.
+        let clientHome = temp.appendingPathComponent("client-home", isDirectory: true)
+        try FileManager.default.createDirectory(at: clientHome, withIntermediateDirectories: true)
+        let wiring = WiringCoordinator(
+            home: clientHome,
+            store: JSONStore(fileURL: temp.appendingPathComponent("tx-protected.json")),
+            credential: { _ in readBackKey }
+        )
+        for client in ServingClient.allCases {
+            let session = ClientSetupSession(
+                wiring: wiring,
+                client: client,
+                servers: { try await api.serveStatus(receiptsDirectory: receiptsRoot.path) },
+                frontDoor: { coordinator.endpoint },
+                fleet: { fleet[0] }
+            )
+            await session.load()
+            XCTAssertEqual(session.selectedID, ClientSetupSession.frontDoorID)
+            await session.preview()
+            XCTAssertEqual(session.stage, .review, session.error ?? client.rawValue)
+            await session.apply()
+            XCTAssertEqual(session.stage, .saved, session.error ?? client.rawValue)
+            let receipt = try XCTUnwrap(session.receipt)
+            let attrs = try FileManager.default.attributesOfItem(atPath: receipt.configPath)
+            XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        }
+
+        await coordinator.stop()
+    }
 }

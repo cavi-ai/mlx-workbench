@@ -78,12 +78,15 @@ struct WorkbenchAPIRowView: View {
         let settings = endpoint.fleet.frontDoor
         let row = ServingRolesPresentation.workbenchAPIRow(settings: settings, isRunning: coordinator.isRunning, slots: endpoint.fleet.slots)
         let collisions = FrontDoorCoordinator.detectCollisions(slots: endpoint.fleet.slots, frontDoorKeySHA256: settings?.apiKeySHA256)
+        let unroutedSlots = endpoint.fleet.slots.filter { $0.enabled && $0.apiKeySHA256 != settings?.apiKeySHA256 }
         let routedCount = coordinator.listening?.allModelIDs.count
             ?? (settings == nil
                 ? endpoint.fleet.slots.filter { $0.enabled && $0.apiKeySHA256 == nil }.count
                 : row.routedCount)
         let routedText = routedCount == 1 ? "1 model" : "\(routedCount) models"
-        let stateText = coordinator.isRunning ? "Running" : (settings == nil ? "Open loopback" : "Stopped")
+        let stateText = coordinator.isRunning
+            ? (settings != nil ? "Protected · Running" : "Running")
+            : (settings != nil ? "Protected · Stopped" : "Not set up")
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
             HStack {
                 Label(row.title, systemImage: "point.3.connected.trianglepath.dotted").font(WorkbenchTypography.emphasis)
@@ -116,7 +119,14 @@ struct WorkbenchAPIRowView: View {
                 .accessibilityLabel("Copy Workbench API address")
                 Menu {
                     Button(row.copyAddressTitle) { ServedModelsSelection.copy(row.address) }
-                    Button(settings == nil ? "Add API key (optional)…" : row.keyTitle) { showsKeyWizard = true }
+                    Button("Copy agent env export") {
+                        ServedModelsSelection.copy(EndpointCredentialStore.activeAgentKeyShellExportCommand)
+                    }
+                    Button("Copy active key path") {
+                        ServedModelsSelection.copy(EndpointCredentialStore.activeAgentKeyFileURL.path)
+                    }
+                    Divider()
+                    Button(settings == nil ? "Create Workbench key…" : row.keyTitle) { showsKeyWizard = true }
                         .accessibilityIdentifier("front-door-workbench-key")
                     Button(row.setupTitle) { showsSetup = true }
                         .disabled(coordinator.endpoint == nil)
@@ -125,6 +135,27 @@ struct WorkbenchAPIRowView: View {
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     .accessibilityLabel("Workbench API actions")
             }.controlSize(.small)
+            if let settings, !unroutedSlots.isEmpty {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    Label(
+                        "\(unroutedSlots.count) \(unroutedSlots.count == 1 ? "endpoint needs" : "endpoints need") routing.",
+                        systemImage: "exclamationmark.triangle"
+                    )
+                    .font(WorkbenchTypography.metadata)
+                    .foregroundStyle(WorkbenchColor.warning)
+                    Spacer(minLength: 0)
+                    Button("Route \(unroutedSlots.count) through :\(settings.port)") {
+                        Task {
+                            _ = await endpoint.routeAllEndpointsThroughWorkbenchAPI()
+                            await coordinator.refresh()
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(coordinator.busy || endpoint.isChanging)
+                    .accessibilityIdentifier("front-door-route-all")
+                }
+            }
             ForEach(collisions) { collision in
                 InlineMessage(kind: .warning, text: collision.warningMessage)
                     .accessibilityIdentifier("front-door-collision-\(collision.modelName)")
@@ -138,6 +169,19 @@ struct WorkbenchAPIRowView: View {
 
     private func start(_ settings: FrontDoorSettings?) async {
         message = nil
-        await coordinator.start(port: settings?.port ?? FrontDoorEditor.defaultPort, apiKeySHA256: settings?.apiKeySHA256)
+        if settings == nil {
+            do {
+                try await endpoint.ensureWorkbenchKey()
+            } catch {
+                message = AppHost.render(error)
+                return
+            }
+        }
+        let active = endpoint.fleet.frontDoor ?? settings
+        await coordinator.start(
+            port: active?.port ?? FrontDoorEditor.defaultPort,
+            apiKeySHA256: active?.apiKeySHA256,
+            fleetFileURL: endpoint.fleetFileURL
+        )
     }
 }

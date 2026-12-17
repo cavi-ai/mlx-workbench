@@ -151,8 +151,28 @@ struct TerminalWorkspaceView: View {
     private func launch() {
         setupNotice = nil
         let target = folder
-        guard harness == .opencode else { session.launch(harness, in: target); return }
+        guard harness == .opencode else { launchSession(harness, in: target); return }
         Task { await checkOpenCodeReadiness(launchAfterIfReady: true) }
+    }
+
+    private func launchSession(_ harness: TerminalHarness, in target: URL) {
+        session.launch(harness, in: target, workbenchEnvironment: workbenchEnvironment())
+    }
+
+    private func workbenchEnvironment() -> [String: String] {
+        let port = appHost.frontDoor.listening?.port ?? appHost.endpoint.fleet.frontDoor?.port ?? ServingRole.workbenchAPIDefaultPort
+        let baseURL = "http://127.0.0.1:\(port)/v1"
+        var values = [
+            "MLX_WORKBENCH_API_BASE": baseURL,
+            "OPENAI_BASE_URL": baseURL,
+        ]
+        let digest = appHost.frontDoor.listening?.apiKeySHA256 ?? appHost.endpoint.fleet.frontDoor?.apiKeySHA256
+        if let digest, let key = try? EndpointCredentialStore.token(for: digest) {
+            values["MLX_AGENT_API_KEY"] = key
+            values["MLX_AGENT_LOCAL_API_KEY"] = key
+            values["OPENAI_API_KEY"] = key
+        }
+        return values
     }
 
     private func checkOpenCodeReadiness(launchAfterIfReady: Bool) async {
@@ -173,7 +193,7 @@ struct TerminalWorkspaceView: View {
         }
         setupNotice = notice
         if notice == nil && launchAfterIfReady {
-            session.launch(.opencode, in: target)
+            launchSession(.opencode, in: target)
         }
     }
 
@@ -219,7 +239,7 @@ struct TerminalWorkspaceView: View {
                 Button("Open Serving") { onRouteSelection(.run) }
                     .accessibilityIdentifier("terminal-open-run")
             }
-            Button("Launch anyway") { setupNotice = nil; session.launch(.opencode, in: folder) }
+            Button("Launch anyway") { setupNotice = nil; launchSession(.opencode, in: folder) }
                 .accessibilityIdentifier("terminal-launch-anyway")
         }
         .font(WorkbenchTypography.body)
