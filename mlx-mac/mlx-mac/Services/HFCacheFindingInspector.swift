@@ -87,15 +87,41 @@ struct HFCacheFindingDiagnosis: Equatable, Sendable {
 enum HFCacheFindingInspector {
     private static let weightExtensions: Set<String> = ["safetensors", "gguf", "npz", "bin", "pt"]
 
-    static func cacheDirectory(for repo: String, hfCacheRoot: String?) -> String? {
-        guard let hfCacheRoot, !hfCacheRoot.isEmpty else { return nil }
-        let parts = repo.split(separator: "/", maxSplits: 1).map(String.init)
+    private static func directoryName(for repo: String) -> String? {
+        let parts = repo.split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return nil }
+        return "models--\(parts[0])--\(parts[1])"
+    }
+
+    static func cacheDirectory(for repo: String, hfCacheRoot: String?) -> String? {
+        guard let hfCacheRoot, !hfCacheRoot.isEmpty, let name = directoryName(for: repo) else { return nil }
         let expanded = NSString(string: hfCacheRoot).expandingTildeInPath
         return URL(fileURLWithPath: expanded, isDirectory: true)
-            .appendingPathComponent("models--\(parts[0])--\(parts[1])", isDirectory: true)
+            .appendingPathComponent(name, isDirectory: true)
             .standardizedFileURL
             .path
+    }
+
+    private static func resolvedFindingCacheDirectory(
+        for finding: DoctorFinding,
+        repo: String,
+        hfCacheRoot: String?,
+        fileManager fm: FileManager
+    ) -> String? {
+        if let name = directoryName(for: repo), !finding.path.isEmpty {
+            let expanded = NSString(string: finding.path).expandingTildeInPath
+            if expanded.hasPrefix("/"), fm.fileExists(atPath: expanded) {
+                var candidate = URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
+                while candidate.pathComponents.count > 1 {
+                    if candidate.lastPathComponent.caseInsensitiveCompare(name) == .orderedSame,
+                       candidate.resolvingSymlinksInPath().lastPathComponent.caseInsensitiveCompare(name) == .orderedSame {
+                        return candidate.path
+                    }
+                    candidate.deleteLastPathComponent()
+                }
+            }
+        }
+        return cacheDirectory(for: repo, hfCacheRoot: hfCacheRoot)
     }
 
     static func inspect(
@@ -122,7 +148,7 @@ enum HFCacheFindingInspector {
             let repo = finding.model ?? HFRepoID.forPath(finding.path) ?? finding.path
             let key = repo.lowercased()
             guard result[key] == nil else { continue }
-            let cachePath = cacheDirectory(for: repo, hfCacheRoot: hfCacheRoot)
+            let cachePath = resolvedFindingCacheDirectory(for: finding, repo: repo, hfCacheRoot: hfCacheRoot, fileManager: fm)
             let readyLibraryPaths = readyByRepo[key] ?? []
             result[key] = inspectOne(
                 repo: repo,
@@ -229,7 +255,11 @@ enum HFCacheFindingInspector {
         }
 
         // Filter ready library paths to copies OUTSIDE this incomplete cache folder.
-        let externalReadyPaths = readyLibraryPaths.filter { !$0.hasPrefix(cachePath + "/") && $0 != cachePath }
+        let externalReadyPaths = readyLibraryPaths.filter { readyPath in
+            let resolvedReady = URL(fileURLWithPath: readyPath).standardizedFileURL.resolvingSymlinksInPath().path
+            return !resolvedReady.hasPrefix(resolvedCache + "/") && resolvedReady != resolvedCache
+                && !readyPath.hasPrefix(cachePath + "/") && readyPath != cachePath
+        }
 
         let status: HFCacheFindingDiagnosis.Status
         if !hasRefsMain && missingBlobs == 0 && incompleteFiles == 0 && !validRevisions.isEmpty && hasRealWeightsInSnapshots {

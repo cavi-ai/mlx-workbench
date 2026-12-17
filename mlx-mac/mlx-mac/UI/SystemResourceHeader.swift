@@ -17,8 +17,16 @@ struct SystemResourceHeader: View {
     @State private var expanded = false
     @State private var inspectingProcesses = false
     @State private var unloadError: String?
+    @State private var editingCustomContext = false
+    @State private var customContextText = ""
 
     private func gb(_ bytes: Int64) -> String { ResourceHeaderPresentation.gigabytes(bytes) }
+
+    private func applyCustomContext() {
+        guard let tokens = SystemResourceMonitor.parseCustomContext(customContextText) else { return }
+        resources.contextTokens = tokens
+        editingCustomContext = false
+    }
 
     var body: some View {
         // Process-memory samples do not change which services are running.
@@ -155,12 +163,36 @@ struct SystemResourceHeader: View {
                 expanded = false
                 inspectingProcesses = true
             }
-            Picker("Context for model fit", selection: $resources.contextTokens) {
-                ForEach(SystemResourceMonitor.contextOptions, id: \.self) { tokens in
-                    Text(RunContext.title(tokens)).tag(tokens)
+            let contextChoices = Array(Set(SystemResourceMonitor.contextOptions + [resources.contextTokens])).sorted()
+            HStack(spacing: WorkbenchSpacing.xs) {
+                Picker("Context for model fit", selection: $resources.contextTokens) {
+                    ForEach(contextChoices, id: \.self) { tokens in
+                        Text(RunContext.title(tokens)).tag(tokens)
+                    }
+                }
+                .font(WorkbenchTypography.metadata)
+                Button(editingCustomContext ? "Done" : "Custom…") {
+                    if editingCustomContext {
+                        applyCustomContext()
+                    } else {
+                        customContextText = String(resources.contextTokens)
+                        editingCustomContext = true
+                    }
+                }
+                .buttonStyle(.borderless)
+                .font(WorkbenchTypography.metadata)
+                .disabled(editingCustomContext && SystemResourceMonitor.parseCustomContext(customContextText) == nil)
+            }
+            if editingCustomContext {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    TextField("Tokens (\(LocalInferenceBounds.text(SystemResourceMonitor.customContextBounds)))", text: $customContextText)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { applyCustomContext() }
+                    Button("Apply") { applyCustomContext() }
+                    .controlSize(.small)
+                    .disabled(SystemResourceMonitor.parseCustomContext(customContextText) == nil)
                 }
             }
-            .font(WorkbenchTypography.metadata)
             Text("Used for model-fit reviews; does not change a running server’s context limit.")
                 .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
             if servingInventory != nil, hosts != nil {

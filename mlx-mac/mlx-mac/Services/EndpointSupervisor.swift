@@ -72,6 +72,7 @@ final class EndpointSupervisor: ObservableObject {
 
     var profileLifecycle: ((ServingProfile) throws -> ServeLifecycle)?
     var inferenceLifecycle: ((LocalInferenceOptions) throws -> ServeLifecycle)?
+    var runtimeLifecycle: ((String, LocalInferenceOptions) throws -> ServeLifecycle)?
     var splashLifecycle: ((String) throws -> ServeLifecycle)?
     var splashPresetLookup: ((String) async throws -> SplashPreset)?
     /// Explicit MLX-LM launch for a trained-adapter endpoint. Nil in tests that do not serve adapters.
@@ -140,6 +141,7 @@ final class EndpointSupervisor: ObservableObject {
     private var pendingUserServeBySlot: [UUID: (modelPath: String, port: Int)] = [:]
     private var queuedUserReconcileIDs: [UUID] = []
     private var cachedFleetLoad: (fleetStamp: FleetFileStamp, legacyStamp: FleetFileStamp, load: EndpointFleetLoad)?
+    private var lastReconcileError: String?
     /// A slot started within this window is waiting for its server, not restarted.
     private static let startGrace: TimeInterval = 30
     var reconcileStatus: (@Sendable (_ fresh: Bool) async throws -> ServingEngineSnapshot)?
@@ -426,6 +428,7 @@ final class EndpointSupervisor: ObservableObject {
         guard beginUserOperation() else { return }
         defer { activeUserOperations -= 1 }
         guard let old = fleet.slots.first(where: { $0.id == id }) else { return }
+        lastError = nil
         var candidate = old
         if candidate.splashPresetName != nil && candidate.port != port {
             lastError = "Review the Splash preset again before changing this endpoint port."; return
@@ -435,6 +438,7 @@ final class EndpointSupervisor: ObservableObject {
             return
         }
         if candidate.modelPath != modelPath {
+            candidate.runtime = nil
             candidate.servingProfile = nil; candidate.splashPresetName = nil; candidate.profilePreviewHash = nil
             candidate.acceleration = nil; candidate.accelerationPreviewHash = nil
         } else if candidate.port != port {
@@ -451,6 +455,73 @@ final class EndpointSupervisor: ObservableObject {
             guard await stopServing(old) else { syncShim(); return }
         }
         await reconcile(userRequestedSlotID: selectionChanged ? id : nil)
+    }
+
+    static let supportedSlotRuntimes = ["auto", "splash", "mlx_lm", "mlx-vlm", "strata"]
+
+    /// Selects or clears an explicit runtime (`nil` / `"auto"`, `"splash"`, `"strata"`, `"mlx_lm"`, `"mlx-vlm"`) on a slot and restarts if enabled.
+    @discardableResult
+    func updateSlotRuntime(id: UUID, runtime: String?, enableIfDisabled: Bool = false) async -> Bool {
+        guard beginUserOperation() else { return false }
+        defer { activeUserOperations -= 1 }
+        guard let old = fleet.slots.first(where: { $0.id == id }) else { return false }
+        lastError = nil
+        guard !old.isTrainedAdapter else {
+            lastError = "Trained adapter endpoints use their own runtime."
+            return false
+        }
+        let normalized = runtime?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let storedRuntime = (normalized == nil || normalized == "auto" || normalized?.isEmpty == true) ? nil : normalized
+        if let storedRuntime, !Self.supportedSlotRuntimes.contains(storedRuntime) {
+            lastError = "Unsupported runtime selection: \(storedRuntime)."
+            return false
+        }
+        if let profile = old.servingProfile, let storedRuntime, storedRuntime != profile.effectiveRuntime {
+            lastError = "The reviewed serving profile fixes the runtime. Clear the profile before choosing another runtime."
+            return false
+        }
+        var candidate = old
+        candidate.runtime = storedRuntime
+        if storedRuntime != "splash" {
+            candidate.splashPresetName = nil
+        }
+        let runtimeChanged = old.runtime != candidate.runtime || old.splashPresetName != candidate.splashPresetName
+        if runtimeChanged && candidate.servingProfile == nil && candidate.splashPresetName == nil {
+            candidate.profilePreviewHash = nil
+            candidate.accelerationPreviewHash = nil
+        }
+        if enableIfDisabled && !candidate.enabled { candidate.enabled = true }
+        guard validate(candidate, isNew: false) else { return false }
+        var stopped = false
+        if old.enabled && runtimeChanged {
+            do {
+                let servers = try await statusProvider()
+                if servers.contains(where: { $0.port == old.port && $0.state?.lowercased() == "running" }) {
+                    try await stopIdleRunning([old], purpose: "changing endpoint runtime")
+                    stopped = true
+                }
+            } catch {
+                lastError = AppHost.render(error)
+                return false
+            }
+        }
+        guard commit(replacing: candidate) else {
+            let saveError = lastError
+            if stopped { await restartSavedSlots([old]) }
+            lastError = saveError
+            return false
+        }
+        pendingUserServeBySlot.removeValue(forKey: id)
+        slotAttemptTimestamps[id] = []
+        setSlotRestartAttempts(0, for: id)
+        setSlotLastError(nil, for: id)
+        if candidate.enabled {
+            await reconcile(userRequestedSlotID: id)
+        } else {
+            syncShim()
+        }
+        lastError = lastError ?? slotLastErrors[id]
+        return lastError == nil
     }
 
     /// Stops any live idle server matching an enabled endpoint (via occupancy and idle checks), verifies the destination port
@@ -923,8 +994,9 @@ final class EndpointSupervisor: ObservableObject {
                                 problem = "The new endpoint does not match the confirmed serving profile."
                                 break
                             }
-                            slotStates[slot.id] = .running(modelPath: modelPath, port: slot.port)
-                            slotResidencies[slot.id] = server.modelState
+                            setSlotState(.running(modelPath: modelPath, port: slot.port), for: slot.id)
+                            setSlotResidency(server.modelState, for: slot.id)
+                            syncShim()
                             ready = true
                             break
                         }
@@ -1377,8 +1449,8 @@ final class EndpointSupervisor: ObservableObject {
                 throw WorkflowEvidenceError.invalid("Finish the operation using :\(slot.port) before \(purpose).")
             }
             guard let server = live.first(where: { $0.port == slot.port && $0.state?.lowercased() == "running" }),
-                  (server.activeRequests ?? 0) == 0 else {
-                throw WorkflowEvidenceError.invalid("Endpoint :\(slot.port) is not running or has active requests. Review again.")
+                  server.matchesModel(of: slot), (server.activeRequests ?? 0) == 0 else {
+                throw WorkflowEvidenceError.invalid("Confirm the saved model is running and idle on :\(slot.port) before \(purpose).")
             }
             generations.append(server)
         }
@@ -1547,6 +1619,11 @@ final class EndpointSupervisor: ObservableObject {
             guard slot.inferenceOptions.requested else { return selected }
             guard let configured = selected.configured else { throw WorkflowEvidenceError.invalid("Inference defaults are unavailable for this serving profile.") }
             return configured(slot.inferenceOptions)
+        }
+        if let runtime = slot.runtime, !runtime.isEmpty, runtime != "auto" {
+            if let factory = runtimeLifecycle {
+                return try factory(runtime, slot.inferenceOptions)
+            }
         }
         if slot.inferenceOptions.requested {
             guard let factory = inferenceLifecycle else {
@@ -2328,12 +2405,16 @@ final class EndpointSupervisor: ObservableObject {
             } else {
                 snapshot = ServingEngineSnapshot(servers: try await statusProvider())
             }
-            if pendingStops.isEmpty && lastError != nil { lastError = nil }
+            if pendingStops.isEmpty, let pollError = lastReconcileError {
+                lastReconcileError = nil
+                if lastError == pollError { lastError = nil }
+            }
         } catch {
             // Status is the authority; when it is unavailable, preserve the
             // last known state instead of guessing (mirrors the workflow
             // coordinator's rule).
             let message = "Serve status unavailable: \(AppHost.render(error))"
+            lastReconcileError = message
             if lastError != message { lastError = message }
             if let userRequestedSlotID {
                 pendingUserServeBySlot.removeValue(forKey: userRequestedSlotID)
@@ -2473,6 +2554,11 @@ final class EndpointSupervisor: ObservableObject {
                     setSlotState(.degraded(reason: "Endpoint load mode differs. Disable and enable it to apply the selected mode."), for: slot.id)
                     return
                 }
+                if let expectedRuntime = slot.runtime, !expectedRuntime.isEmpty, expectedRuntime != "auto",
+                   ours.runtime != expectedRuntime {
+                    setSlotState(.degraded(reason: "Running runtime (\(ours.runtime ?? "unknown")) differs from \(expectedRuntime). Restart this endpoint to switch."), for: slot.id)
+                    return
+                }
                 if slot.usesJIT, let policy = slot.memoryPolicy, ours.memoryPolicy != policy {
                     if !isReconciling { isReconciling = true }
                     do {
@@ -2514,6 +2600,11 @@ final class EndpointSupervisor: ObservableObject {
                 setSlotLoadBlockedReason(ours.loadBlockedReason, for: slot.id)
                 guard (ours.jit == true) == slot.usesJIT else {
                     setSlotState(.degraded(reason: "Endpoint load mode differs. Disable and enable it to apply the selected mode."), for: slot.id)
+                    return
+                }
+                if let expectedRuntime = slot.runtime, !expectedRuntime.isEmpty, expectedRuntime != "auto",
+                   ours.runtime != expectedRuntime {
+                    setSlotState(.degraded(reason: "Running runtime (\(ours.runtime ?? "unknown")) differs from \(expectedRuntime). Restart this endpoint to switch."), for: slot.id)
                     return
                 }
                 if slot.usesJIT, let policy = slot.memoryPolicy, ours.memoryPolicy != policy {

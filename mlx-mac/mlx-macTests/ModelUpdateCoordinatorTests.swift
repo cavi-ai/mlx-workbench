@@ -457,6 +457,9 @@ final class ModelUpdateCoordinatorTests: XCTestCase {
         let original = EndpointSlot(enabled: true, port: 8090, modelPath: "/models/old", memoryPolicy: .automatic)
         var current = original; current.modelPath = installed.path
         XCTAssertTrue(AppHost.matchesSwitchedUpdate(expected: [original], current: [current], installed: installed))
+        var pinnedAdapter = EndpointSlot(enabled: false, port: 8092, modelPath: original.modelPath)
+        pinnedAdapter.trainingReceipt = "/receipts/pinned-adapter.json"
+        XCTAssertTrue(AppHost.matchesSwitchedUpdate(expected: [original], current: [current, pinnedAdapter], installed: installed))
         current.port += 1
         XCTAssertFalse(AppHost.matchesSwitchedUpdate(expected: [original], current: [current], installed: installed))
         current = original; current.modelPath = installed.path; current.enabled = false
@@ -695,6 +698,66 @@ final class ModelUpdateCoordinatorTests: XCTestCase {
             events.append(event)
             if failure == event { throw ModelUpdateError.invalid("Failed \(event)") }
         }
+    }
+
+    func testBeginWithPreferredPathAutoSelectsAndPreparesIncludingUnattributed() async throws {
+        let harness = try Harness(review: makeReview())
+        let preferred = ModelUpdatePreviousModel(
+            repo: "org/model",
+            path: "/models/preferred-unattributed",
+            signature: "pref-signature",
+            revision: oldRevision,
+            displayName: "Preferred Unattributed",
+            canQuarantine: true,
+            retentionReason: nil,
+            needsSourceConfirmation: true
+        )
+        let preferredReview = try makeReview(previous: preferred)
+        harness.candidates = [harness.review.previous, preferred]
+        let api = ModelUpdateAPI(
+            candidates: { _ in harness.candidates },
+            prepare: { _, prev in prev.path == preferred.path ? preferredReview : harness.review },
+            revalidate: { _, _ in },
+            download: { _ in harness.installation },
+            verify: { _, installed in installed },
+            switchEndpoints: { _, _ in },
+            quarantinePrevious: { _, _ in }
+        )
+        let coordinator = ModelUpdateCoordinator(api: api, store: harness.store)
+
+        await coordinator.begin(repo: "org/model", preferredPath: preferred.path)
+
+        XCTAssertTrue(coordinator.includesUnattributedModels)
+        XCTAssertEqual(coordinator.selectedPreviousPath, preferred.path)
+        XCTAssertEqual(coordinator.review?.previous, preferred)
+        XCTAssertNil(coordinator.error)
+    }
+
+    func testAlreadyUpToDateErrorSetsSuccessNoticeWithoutError() async throws {
+        let harness = try Harness(review: makeReview())
+        let api = ModelUpdateAPI(
+            candidates: { _ in harness.candidates },
+            prepare: { _, _ in throw ModelUpdateError.alreadyUpToDate(revision: self.newRevision) },
+            revalidate: { _, _ in },
+            download: { _ in harness.installation },
+            verify: { _, installed in installed },
+            switchEndpoints: { _, _ in },
+            quarantinePrevious: { _, _ in }
+        )
+        let coordinator = ModelUpdateCoordinator(api: api, store: harness.store)
+
+        await coordinator.begin(repo: "org/model", preferredPath: harness.review.previous.path)
+
+        XCTAssertEqual(
+            coordinator.upToDateStatus,
+            ModelUpdateUpToDate(
+                repo: "org/model",
+                revision: newRevision,
+                displayName: harness.review.previous.displayName
+            )
+        )
+        XCTAssertNil(coordinator.review)
+        XCTAssertNil(coordinator.error)
     }
 }
 

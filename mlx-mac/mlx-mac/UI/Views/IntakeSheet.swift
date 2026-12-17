@@ -173,7 +173,7 @@ struct IntakeSheet: View {
                         intake.runTask {
                             do {
                                 cleanupError = nil
-                                try await intake.trashIncompleteDestination(incomplete)
+                                try await intake.trashIncompleteDestination(incomplete, outputDir: appHost.config.outputDir)
                                 await finish(resolution)
                             } catch {
                                 cleanupError = AppHost.render(error)

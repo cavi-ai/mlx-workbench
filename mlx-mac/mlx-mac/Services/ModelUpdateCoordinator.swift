@@ -14,6 +14,7 @@ final class ModelUpdateCoordinator: ObservableObject {
     @Published private(set) var isPreparing = false
     @Published private(set) var isRunning = false
     @Published private(set) var error: String?
+    @Published private(set) var upToDateStatus: ModelUpdateUpToDate?
     @Published private(set) var persistenceError: String?
     @Published private(set) var recoveryReview: ModelUpdateRecoveryReview?
     @Published private(set) var activeRecordID: UUID?
@@ -67,28 +68,41 @@ final class ModelUpdateCoordinator: ObservableObject {
     var interruptedRecords: [ModelUpdateRecord] { records.filter { $0.state == .interrupted } }
     var resumableRecords: [ModelUpdateRecord] { records.filter { $0.state == .interrupted || $0.state == .failed } }
 
-    func begin(repo: String, alertID: UUID? = nil) async {
+    func begin(repo: String, alertID: UUID? = nil, preferredPath: String? = nil) async {
         guard !isRunning && preparationReview == nil else { isPresented = true; return }
         discardReview()
         generation = UUID()
         let request = generation
         self.repo = repo; self.alertID = alertID
-        candidates = []; selectedPreviousPath = nil; selectedBits = nil; selectedProjector = nil; selectedFile = nil; sourceConfirmed = false; selectedCompanions = nil; includesUnattributedModels = false; review = nil
+        candidates = []; selectedPreviousPath = nil; selectedBits = nil; selectedProjector = nil; selectedFile = nil; sourceConfirmed = false; selectedCompanions = nil; includesUnattributedModels = false; review = nil; upToDateStatus = nil
         activeRecordID = nil; error = nil; isPreparing = false; isLoading = true; isPresented = true
         await waitForHistory()
         guard request == generation else { return }
         guard hasLoadedHistory else { isLoading = false; error = persistenceError; return }
+        var autoSelectedPath: String?
         do {
             let found = try await api.candidates(repo)
             guard request == generation else { return }
             candidates = found.filter { $0.repo.caseInsensitiveCompare(repo) == .orderedSame }
             if candidates.isEmpty {
                 error = "No previous installation from this repository is in the current library. Add it from Hugging Face to review it as a new model."
+            } else if let preferredPath {
+                let normalizedPreferred = URL(fileURLWithPath: preferredPath).standardizedFileURL.path
+                if let match = candidates.first(where: { $0.path == preferredPath })
+                    ?? candidates.first(where: { URL(fileURLWithPath: $0.path).standardizedFileURL.path == normalizedPreferred }) {
+                    if match.needsSourceConfirmation == true {
+                        includesUnattributedModels = true
+                    }
+                    autoSelectedPath = match.path
+                }
             }
         } catch {
             if request == generation { self.error = AppHost.render(error) }
         }
         if request == generation { isLoading = false }
+        if request == generation, let autoSelectedPath {
+            await prepareSelection(path: autoSelectedPath)
+        }
     }
 
     func selectPrevious(path: String?) async {
@@ -108,7 +122,7 @@ final class ModelUpdateCoordinator: ObservableObject {
         discardReview()
         generation = UUID()
         let request = generation
-        selectedPreviousPath = path; review = nil; activeRecordID = nil; error = nil
+        selectedPreviousPath = path; review = nil; activeRecordID = nil; error = nil; upToDateStatus = nil
         guard let candidate = candidates.first(where: { $0.path == path }) else { isPreparing = false; return }
         isPreparing = true
         var preparedID: UUID?
@@ -123,6 +137,10 @@ final class ModelUpdateCoordinator: ObservableObject {
             }
             try prepared.validate()
             review = prepared
+        } catch ModelUpdateError.alreadyUpToDate(let revision) {
+            if request == generation {
+                upToDateStatus = ModelUpdateUpToDate(repo: repo, revision: revision, displayName: candidate.displayName)
+            }
         } catch {
             if let preparedID { onDiscardReview?(preparedID) }
             if request == generation { self.error = AppHost.render(error) }
@@ -134,7 +152,7 @@ final class ModelUpdateCoordinator: ObservableObject {
     /// under their captured review even if the presentation is closed.
     func close() {
         isPresented = false
-        if !isRunning && preparationReview == nil { discardReview(); generation = UUID(); isLoading = false; isPreparing = false }
+        if !isRunning && preparationReview == nil { discardReview(); generation = UUID(); isLoading = false; isPreparing = false; upToDateStatus = nil }
     }
 
     private func discardReview() {
@@ -145,7 +163,7 @@ final class ModelUpdateCoordinator: ObservableObject {
     @discardableResult
     func confirm(quarantinePrevious: Bool) async -> Bool {
         guard !isRunning, let review, hasLoadedHistory else { return false }
-        isRunning = true; error = nil
+        isRunning = true; error = nil; upToDateStatus = nil
         defer { isRunning = false }
         do {
             try review.validateForDownload()

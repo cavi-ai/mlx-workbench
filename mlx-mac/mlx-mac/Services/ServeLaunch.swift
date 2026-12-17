@@ -10,10 +10,12 @@ struct ServeLaunch: Equatable, Sendable {
 
     static func saved(_ slot: EndpointSlot) throws -> ServeLaunch {
         let options = slot.inferenceOptions
+        let explicitRuntime = slot.runtime?.trimmingCharacters(in: .whitespacesAndNewlines)
         return try saved(splashPresetName: slot.splashPresetName, hasServingProfile: slot.servingProfile != nil,
                          jit: slot.usesJIT, accelerationRequested: options.accelerationRequested, thinkingOff: options.thinkingOff,
                          sharedPrefixCacheMiB: options.sharedPrefixCacheMiB, hasAPIKey: slot.apiKeySHA256 != nil,
-                         systemPrompt: options.systemPrompt, servingProfileRuntime: slot.servingProfile?.effectiveRuntime)
+                         systemPrompt: options.systemPrompt, servingProfileRuntime: slot.servingProfile?.effectiveRuntime,
+                         otherwise: (explicitRuntime?.isEmpty == false ? explicitRuntime! : "auto"))
     }
 
     /// Saved endpoint and login item. `otherwise` is `"auto"` for a login item.

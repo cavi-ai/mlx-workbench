@@ -49,7 +49,8 @@ extension AppHost {
             }, quarantinePrevious: { [weak self] review, installed in
                 guard let self, let capture = self.modelUpdateCaptures[review.id], let expected = capture.cleanup else { throw ModelUpdateError.unavailable }
                 try installed.validate(for: review)
-                let protected = Array(self.occupancy.excluding(.modelUpdate).protectedPaths), root = self.config.outputDir, destination = self.config.quarantineDir
+                let protected = Array(self.occupancy.excluding(.modelUpdate).protectedPaths) + self.updatePinnedAdapterPaths
+                let root = self.config.outputDir, destination = self.config.quarantineDir
                 _ = try await WorkbenchIO.perform { Result {
                     try Quarantine.moveModelUpdate(expected: expected, roots: [root], protected: protected, quarantineDir: destination,
                         managedBundle: capture.managedBundle, bundleFiles: capture.bundleFiles)
@@ -113,9 +114,16 @@ extension AppHost {
         try await managedModels.record(install)
     }
 
+    private var updatePinnedAdapterPaths: [String] {
+        endpoint.fleet.slots.filter(\.isTrainedAdapter).map { Quarantine.resolve($0.modelPath) }
+    }
+
     func updateCandidates(repo: String) async throws -> [ModelUpdatePreviousModel] {
         await modelPurposes.waitForHistory()
         guard modelPurposes.hasLoadedHistory else { throw ModelUpdateError.invalid("Saved model purposes are unavailable. Resolve them before reviewing replacement.") }
+        if librarySnapshot == nil {
+            await loadLibraryIfNeeded().value
+        }
         let records = try await managedModels.records()
         let jobs = try await api.convertStatus()
         let root = URL(fileURLWithPath: config.outputDir).standardizedFileURL.path
@@ -154,9 +162,11 @@ extension AppHost {
             let file = recorded?.file ?? cache?.file ?? job?.sourceDetails?.origin?.file
             let subfolder = recorded?.subfolder ?? cache?.subfolder ?? job?.sourceDetails?.origin?.subfolder
             let retained = modelPurposes.purpose(for: path)?.note
+            let pinnedByAdapter = updatePinnedAdapterPaths.contains(Quarantine.resolve(path))
             let localOutput = path.hasPrefix(root + "/") && cachedRepo == nil
-            var canQuarantine = signature != nil && retained == nil && localOutput && !config.quarantineDir.isEmpty
+            var canQuarantine = signature != nil && retained == nil && !pinnedByAdapter && localOutput && !config.quarantineDir.isEmpty
             var reason = retained.map { "Kept: " + $0 }
+            if reason == nil && pinnedByAdapter { reason = "A trained adapter endpoint still uses this base." }
             if canQuarantine {
                 let bundle = Self.modelUpdateBundle(recorded, root: root)
                 let outcome = await WorkbenchIO.perform { Result { try Quarantine.modelUpdateSnapshot(target: path, roots: [root], protected: [], managedBundle: bundle?.directory, bundleFiles: bundle?.files ?? []) } }
@@ -209,6 +219,9 @@ extension AppHost {
         let cleanupDone = modelUpdates.activeRecord?.cleanupCompleted == true
         let signature = cleanupDone ? review.previous.signature : try await WorkbenchIO.perform { Result { try ManagedModelInstallStore.signature(path: oldPath) } }.get()
         guard signature == review.previous.signature else { throw ModelUpdateError.invalid("The previous model changed. Its files were kept; review the update again.") }
+        if librarySnapshot == nil {
+            await loadLibraryIfNeeded().value
+        }
         let records = try await managedModels.records()
         guard cleanupDone || records.first(where: { $0.path == oldPath }) == modelUpdateCaptures[review.id]?.sourceInstall else {
             throw ModelUpdateError.invalid("The previous installation's source record changed. Review the update again.")
@@ -216,7 +229,7 @@ extension AppHost {
 
         if mutation != .quarantinePrevious && modelUpdates.activeRecord?.endpointsSwitched != true {
             guard expected.allSatisfy({ slot in endpoint.fleet.slots.contains(slot) }),
-                  endpoint.fleet.slots.filter({ $0.modelPath == oldPath }) == expected else {
+                  endpoint.fleet.slots.filter({ $0.modelPath == oldPath && !$0.isTrainedAdapter }) == expected else {
                 throw ModelUpdateError.invalid("Endpoint settings changed. Review the update again.")
             }
         }
@@ -245,6 +258,9 @@ extension AppHost {
             }
         }
         if mutation == .quarantinePrevious {
+            guard !updatePinnedAdapterPaths.contains(Quarantine.resolve(oldPath)) else {
+                throw ModelUpdateError.invalid("A trained adapter endpoint still uses this base. The previous files were kept.")
+            }
             guard let installed = modelUpdates.activeRecord?.installation,
                   expected.isEmpty || Self.matchesSwitchedUpdate(expected: expected, current: endpoint.fleet.slots, installed: installed) else {
                 throw ModelUpdateError.invalid("Switched endpoint settings changed. Review Run before continuing cleanup.")
@@ -276,10 +292,19 @@ extension AppHost {
             guard signature == installed.signature else { throw ModelUpdateError.invalid("The new model files changed during profile verification. The previous model was kept.") }
             return result
         }
+        let canonicalInstalledPath = Quarantine.resolve(installed.path)
         guard verification.activeModelPath == nil else { throw ModelUpdateError.invalid("Another verification is active. The previous files were kept.") }
         verification.verifyNow(modelPath: installed.path, signature: installed.signature)
-        while verification.activeModelPath != nil {
-            try await Task.sleep(for: .milliseconds(250))
+        try await withTaskCancellationHandler {
+            while verification.activeModelPath == canonicalInstalledPath {
+                try await Task.sleep(for: .milliseconds(250))
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                if self?.verification.activeModelPath == canonicalInstalledPath {
+                    self?.verification.cancelVerification()
+                }
+            }
         }
         guard case .verified = verification.status(for: installed.path, signature: installed.signature) else {
             throw ModelUpdateError.invalid(verification.lastError ?? "The new revision did not pass verification. The previous model and endpoints were kept.")

@@ -57,7 +57,7 @@ struct StrataSettingsSearchSheet: View {
                 ForEach(models, id: \.item.path) { model in Text(model.displayName).tag(model.item.path) }
             }
             Picker("Fixed context", selection: $context) {
-                ForEach([2048, 4096, 8192, 16384, 32768, 65536, 131072], id: \.self) { value in Text("\(value) tokens").tag(value) }
+                ForEach(SystemResourceMonitor.contextOptions, id: \.self) { value in Text("\(value.formatted()) tokens").tag(value) }
             }
             Picker("Minimize latency to", selection: $objective) {
                 ForEach(StrataSettingsSearchObjective.allCases) { Text($0.title).tag($0) }
