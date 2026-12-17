@@ -130,7 +130,7 @@ struct ServeView: View {
             case profile(EndpointSlot)
             case splashEditor
             case splashPreset(EndpointSlot)
-            case router
+            case router(selectedSlotID: UUID?)
             case recommendRoles
         }
 
@@ -437,8 +437,8 @@ struct ServeView: View {
             }
         case .splashPreset(let slot):
             SplashPresetApplySheet(slot: slot, endpoint: endpoint, api: appHost.api)
-        case .router:
-            FleetRouterSheet(appHost: appHost)
+        case .router(let selectedSlotID):
+            FleetRouterSheet(appHost: appHost, selectedSlotID: selectedSlotID)
         case .recommendRoles:
             RoleRecommendationsSheet(appHost: appHost, endpoint: endpoint) { panel = nil }
         }
@@ -1180,7 +1180,9 @@ struct ServeView: View {
                     .disabled(endpoint.isUnloading || slot.splashPresetName != nil)
                     .accessibilityIdentifier("endpoint-memory-review")
             }
-            Button("Model router…") { present(.router) }
+            let selectedRouterSlotID: UUID? = if case .endpoint(let slot, _, _) = row { slot.id } else { nil }
+            Button("Fleet router…") { present(.router(selectedSlotID: selectedRouterSlotID)) }
+                .help("Export fleet-router.yaml for all running role endpoints across your serving fleet.")
             loginItemSection
         }
         .controlSize(.small)

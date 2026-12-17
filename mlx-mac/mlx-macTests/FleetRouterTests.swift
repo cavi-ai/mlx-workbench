@@ -196,4 +196,103 @@ final class FleetRouterTests: XCTestCase {
         XCTAssertEqual(plan.assignments.map(\.routeRole), [.media])
         XCTAssertEqual(plan.assignments.map(\.port), [8767])
     }
+
+    func testSkippedRoleCapturesSlotIdentityAndPresentationHelpers() {
+        let startingID = UUID()
+        let degradedID = UUID()
+        let disabledID = UUID()
+        let localID = UUID()
+        let codingSlot = slot(port: 8095, modelPath: "/Models/Qwen4-35B-A3B-4bit", role: .coding, id: startingID)
+        let visionSlot = slot(port: 8093, modelPath: "/Models/Qwen3-VL-8B-Instruct-MLX-4bit", role: .vision, id: localID)
+        let disabledSlot = slot(port: 8096, modelPath: hfPath, role: .general, enabled: false, id: disabledID)
+        let degradedSlot = slot(port: 8098, modelPath: hfPath, role: .reasoning, id: degradedID)
+
+        let states: [UUID: EndpointState] = [
+            startingID: .starting,
+            localID: .running(modelPath: visionSlot.modelPath, port: 8093),
+            degradedID: .degraded(reason: "Backend unsupported"),
+        ]
+        let plan = FleetRouter.plan(
+            slots: [codingSlot, visionSlot, disabledSlot, degradedSlot],
+            states: states,
+            servers: [ServerInfo(repo: "mlx-community/Qwen4-35B-A3B-4bit", path: codingSlot.modelPath, runtime: "splash", port: 8095, pid: 10, state: "starting")]
+        )
+
+        XCTAssertEqual(FleetRouterPresentation.portLabel(8097), ":8097")
+
+        let codingSkipped = plan.skipped.first { $0.slotID == startingID }
+        XCTAssertEqual(codingSkipped?.port, 8095)
+        XCTAssertEqual(codingSkipped?.modelName, "mlx-community/Qwen4-35B-A3B-4bit")
+        XCTAssertTrue(
+            FleetRouterPresentation.skippedDetail(for: codingSkipped!, state: .starting).contains("Starting up")
+        )
+
+        let degradedSkipped = plan.skipped.first { $0.slotID == degradedID }
+        XCTAssertTrue(
+            FleetRouterPresentation.skippedDetail(for: degradedSkipped!, state: .degraded(reason: "Backend unsupported"))
+                .contains("Degraded — Backend unsupported")
+        )
+
+        let localSkipped = plan.skipped.first { $0.slotID == localID }
+        XCTAssertTrue(
+            FleetRouterPresentation.skippedDetail(for: localSkipped!, state: states[localID]).contains("port :8093")
+        )
+
+        let disabledSkipped = plan.skipped.first { $0.slotID == disabledID }
+        XCTAssertTrue(
+            FleetRouterPresentation.skippedDetail(for: disabledSkipped!, state: nil).contains("Disabled")
+        )
+
+        let startingNotice = FleetRouterPresentation.selectedEndpointNotice(
+            slot: codingSlot,
+            state: .starting,
+            plan: plan
+        )
+        XCTAssertEqual(startingNotice?.kind, .warning)
+        XCTAssertTrue(startingNotice?.text.contains(":8095") == true)
+        XCTAssertTrue(startingNotice?.text.contains("Starting up") == true)
+    }
+
+    func testSelectedEndpointNoticeCoversRoutedDirectLoopbackAndUnassigned() {
+        let mediaID = UUID()
+        let routedID = UUID()
+        let unassignedID = UUID()
+        let mediaSlot = slot(port: 8097, modelPath: localPath, role: .image, id: mediaID)
+        let routedSlot = slot(port: 8095, modelPath: hfPath, role: .coding, id: routedID)
+        let unassignedSlot = slot(port: 8099, modelPath: localPath, role: nil, id: unassignedID)
+
+        let plan = FleetRouter.plan(
+            slots: [mediaSlot, routedSlot, unassignedSlot],
+            states: [
+                mediaID: .running(modelPath: localPath, port: 8097),
+                routedID: .running(modelPath: hfPath, port: 8095),
+                unassignedID: .running(modelPath: localPath, port: 8099),
+            ]
+        )
+
+        let routedNotice = FleetRouterPresentation.selectedEndpointNotice(
+            slot: routedSlot,
+            state: .running(modelPath: hfPath, port: 8095),
+            plan: plan
+        )
+        XCTAssertEqual(routedNotice?.kind, .success)
+        XCTAssertTrue(routedNotice?.text.contains("fleet-router.yaml") == true)
+
+        let mediaNotice = FleetRouterPresentation.selectedEndpointNotice(
+            slot: mediaSlot,
+            state: .running(modelPath: localPath, port: 8097),
+            plan: plan
+        )
+        XCTAssertEqual(mediaNotice?.kind, .info)
+        XCTAssertTrue(mediaNotice?.text.contains("direct") == true)
+        XCTAssertTrue(mediaNotice?.text.contains(":8097") == true)
+
+        let unassignedNotice = FleetRouterPresentation.selectedEndpointNotice(
+            slot: unassignedSlot,
+            state: .running(modelPath: localPath, port: 8099),
+            plan: plan
+        )
+        XCTAssertEqual(unassignedNotice?.kind, .info)
+        XCTAssertTrue(unassignedNotice?.text.contains("no assigned role") == true)
+    }
 }
