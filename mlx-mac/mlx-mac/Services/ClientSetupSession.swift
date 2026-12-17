@@ -153,7 +153,7 @@ final class ClientSetupSession: ObservableObject {
         activeTask?.cancel()
     }
 
-    init(wiring: WiringCoordinator, client: ServingClient = .opencode, server: ServerInfo? = nil, prefersFrontDoor: Bool = false,
+    init(wiring: WiringCoordinator, client: ServingClient = .opencode, server: ServerInfo? = nil, prefersFrontDoor: Bool = true,
          servers: @escaping () async throws -> [ServerInfo],
          frontDoor: @escaping @MainActor () async -> WireEndpoint? = { nil },
          fleet: @escaping @MainActor () -> EndpointFleetConfig? = { nil },

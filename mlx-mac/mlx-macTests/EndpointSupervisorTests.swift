@@ -2979,6 +2979,109 @@ final class EndpointSupervisorTests: XCTestCase {
         XCTAssertEqual(slotResidencyPublications, 0)
         XCTAssertEqual(statePublications, 0)
     }
+
+    func testAllocateFreeInternalPortSkipsFrontDoorSlotsAndOccupiedSockets() async throws {
+        let home = try makeHome(); defer { try? FileManager.default.removeItem(at: home) }
+        let digest = String(repeating: "a", count: 64)
+        let fleetURL = home.appendingPathComponent("alloc-fleet.json")
+        let fleetStore = JSONStore<EndpointFleetConfig>(fileURL: fleetURL)
+        try fleetStore.replaceAll([
+            EndpointFleetConfig(
+                slots: [EndpointSlot(enabled: false, port: 49152, modelPath: "/Models/a")],
+                installedAtLogin: false,
+                frontDoor: FrontDoorSettings(port: 8090, apiKeySHA256: digest)
+            )
+        ])
+        let supervisor = EndpointSupervisor(
+            lifecycle: ServeLifecycle(preview: { _, _ in "hash" }, start: { _, _, _ in }, stop: { _ in }),
+            statusProvider: { [] },
+            store: JSONStore(fileURL: home.appendingPathComponent("legacy.json")),
+            fleetStore: fleetStore
+        )
+        supervisor.portInUse = { $0 == 49153 }
+
+        let picked = await supervisor.allocateFreeInternalPort(avoiding: [49154])
+        XCTAssertEqual(picked, 49155)
+    }
+
+    func testReconcileAutoReassignsFreePortOnPortInUseWithoutBurningCrashLoopBudget() async throws {
+        let home = try makeHome(); defer { try? FileManager.default.removeItem(at: home) }
+        let slot = EndpointSlot(enabled: true, port: 8766, modelPath: "/Models/port-conflict", loadOnRequest: false)
+        let fleetURL = home.appendingPathComponent("port-conflict-fleet.json")
+        let fleetStore = JSONStore<EndpointFleetConfig>(fileURL: fleetURL)
+        try fleetStore.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false)])
+
+        let lifecycle = ServeLifecycle(
+            preview: { _, port in "preview-\(port)" },
+            start: { _, port, _ in
+                if port == 8766 {
+                    throw BridgeError.remote(code: "port_in_use", message: "Port 8766 is already in use.", remediation: "Choose another port.")
+                }
+            },
+            stop: { _ in }
+        )
+        let supervisor = EndpointSupervisor(
+            lifecycle: lifecycle,
+            statusProvider: { [] },
+            store: JSONStore(fileURL: home.appendingPathComponent("legacy.json")),
+            fleetStore: fleetStore
+        )
+        supervisor.portInUse = { $0 == 8766 }
+
+        await supervisor.reconcile()
+
+        XCTAssertEqual(supervisor.fleet.slots.first?.port, 49152)
+        XCTAssertEqual(supervisor.slotStates[slot.id], .waitingForServer)
+        XCTAssertEqual(supervisor.slotRestartAttempts[slot.id], 1)
+        XCTAssertNil(supervisor.lastError(for: slot.id))
+    }
+
+    func testRecoverSlotClearsDegradedBackoffAndReassignsOccupiedOrphanPort() async throws {
+        let home = try makeHome(); defer { try? FileManager.default.removeItem(at: home) }
+        var now = Date(timeIntervalSince1970: 1_000)
+        var shouldFailStart = true
+        let slot = EndpointSlot(enabled: true, port: 8766, modelPath: "/Models/orphan-port", loadOnRequest: false)
+        let fleetURL = home.appendingPathComponent("recover-orphan-fleet.json")
+        let fleetStore = JSONStore<EndpointFleetConfig>(fileURL: fleetURL)
+        try fleetStore.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false)])
+
+        let lifecycle = ServeLifecycle(
+            preview: { _, port in "preview-\(port)" },
+            start: { _, port, _ in
+                if shouldFailStart || port == 8766 {
+                    throw WorkflowEvidenceError.invalid("Startup failed on \(port)")
+                }
+            },
+            stop: { _ in }
+        )
+        let supervisor = EndpointSupervisor(
+            lifecycle: lifecycle,
+            statusProvider: { [] },
+            store: JSONStore(fileURL: home.appendingPathComponent("legacy.json")),
+            fleetStore: fleetStore,
+            now: { now },
+            maxRestarts: 2,
+            restartWindow: 300
+        )
+        supervisor.portInUse = { $0 == 8766 }
+
+        await supervisor.reconcile()
+        now.addTimeInterval(35)
+        await supervisor.reconcile()
+        now.addTimeInterval(35)
+        await supervisor.reconcile()
+
+        guard case .degraded = supervisor.slotStates[slot.id] else {
+            return XCTFail("Expected degraded state after repeated failures, got \(String(describing: supervisor.slotStates[slot.id]))")
+        }
+
+        shouldFailStart = false
+        let ok = await supervisor.recoverSlot(id: slot.id)
+        XCTAssertTrue(ok)
+        XCTAssertEqual(supervisor.fleet.slots.first?.port, 49152)
+        XCTAssertEqual(supervisor.slotRestartAttempts[slot.id], 1)
+        XCTAssertEqual(supervisor.slotStates[slot.id], .waitingForServer)
+    }
 }
 
 private actor EndpointStopGate {

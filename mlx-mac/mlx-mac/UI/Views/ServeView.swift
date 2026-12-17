@@ -158,7 +158,8 @@ struct ServeView: View {
     @State private var openingExistingEndpoint = false
     @State private var newSlotResidency: EndpointResidency = .unloadAfterIdle(seconds: EndpointResidency.defaultIdleSeconds)
     @State private var newSlotRole: ServingRole? = nil
-    @State private var requireAPIKey = false
+    @State private var requireAPIKey = true
+    @State private var showsInternalPort = false
     @State private var splashPresets: [SplashPreset] = []
     @State private var loadedSplashPresets = false
     @State private var agentMemoryBudget: AgentMemoryBudget?
@@ -495,6 +496,27 @@ struct ServeView: View {
                         }
                     }.padding(WorkbenchSpacing.md).accessibilityIdentifier("serving-memory-override")
                 }
+                if endpoint.fleet.slots.contains(where: { $0.enabled && $0.apiKeySHA256 != endpoint.fleet.frontDoor?.apiKeySHA256 }) {
+                    HStack(spacing: WorkbenchSpacing.sm) {
+                        InlineMessage(kind: .warning, text: "Some models use separate ports and aren't on the unified Workbench API yet.")
+                        Button("Route all on Workbench API") {
+                            actionError = nil
+                            Task {
+                                _ = await endpoint.routeAllEndpointsThroughWorkbenchAPI()
+                                if let door = endpoint.fleet.frontDoor, !appHost.frontDoor.isRunning {
+                                    await appHost.frontDoor.start(door)
+                                }
+                                actionError = endpoint.lastError
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(endpoint.isChanging || appHost.frontDoor.busy)
+                        .accessibilityIdentifier("serving-route-all-workbench-api")
+                    }
+                    .padding(.horizontal, WorkbenchSpacing.md)
+                    .padding(.top, WorkbenchSpacing.sm)
+                }
                 if let row = selectedRow { connectionBar(row, structural: structural) }
                 if let error = visibleActionError(structural: structural) {
                     HStack(alignment: .top, spacing: WorkbenchSpacing.xs) {
@@ -675,7 +697,7 @@ struct ServeView: View {
 
     @ViewBuilder
     private func connectionAddress(_ row: ServingRow) -> some View {
-        if let url = ServingWorkspacePresentation.baseURL(row) {
+        if let url = ServingWorkspacePresentation.baseURL(row, frontDoor: endpoint.fleet.frontDoor) {
             HStack(spacing: WorkbenchSpacing.xs) {
                 Text(url).font(WorkbenchTypography.value).textSelection(.enabled)
                     .lineLimit(1).truncationMode(.middle)
@@ -700,13 +722,16 @@ struct ServeView: View {
                         changeModel(of: slot, to: model)
                     }
                 }
-                ServingPortControl(
-                    slot: slot,
-                    isDisabled: endpoint.isChanging || endpoint.pendingStops[slot.id] != nil || slot.splashPresetName != nil
-                ) { portText in
-                    reviewConnectionPort(slot, portText: portText)
+                let isUnified = slot.apiKeySHA256 != nil && slot.apiKeySHA256 == endpoint.fleet.frontDoor?.apiKeySHA256
+                if !isUnified {
+                    ServingPortControl(
+                        slot: slot,
+                        isDisabled: endpoint.isChanging || endpoint.pendingStops[slot.id] != nil || slot.splashPresetName != nil
+                    ) { portText in
+                        reviewConnectionPort(slot, portText: portText)
+                    }
+                    .id(slot.id)
                 }
-                .id(slot.id)
                 Toggle(isOn: Binding(get: { slot.apiKeySHA256 != nil }, set: { value in
                     if value != (slot.apiKeySHA256 != nil) { prepareAuthentication(slot, required: value) }
                 })) {
@@ -730,7 +755,7 @@ struct ServeView: View {
                     Button("Restart") {
                         actionError = nil
                         Task {
-                            _ = await endpoint.restartSlot(id: slot.id)
+                            _ = await endpoint.recoverSlot(id: slot.id)
                             actionError = endpoint.lastError
                         }
                     }
@@ -880,7 +905,7 @@ struct ServeView: View {
                                         Button("Restart server") {
                                             actionError = nil
                                             Task {
-                                                _ = await endpoint.restartSlot(id: slot.id)
+                                                _ = await endpoint.recoverSlot(id: slot.id)
                                                 actionError = endpoint.lastError
                                             }
                                         }
@@ -1108,6 +1133,24 @@ struct ServeView: View {
                     server: ServingWorkspacePresentation.server(row)
                 )
             }
+            if case .endpoint(let slot, _, _) = row {
+                DisclosureGroup("Internal backend port", isExpanded: $showsInternalPort) {
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                        ServingPortControl(
+                            slot: slot,
+                            isDisabled: endpoint.isChanging || endpoint.pendingStops[slot.id] != nil || slot.splashPresetName != nil
+                        ) { portText in
+                            reviewConnectionPort(slot, portText: portText)
+                        }
+                        .id(slot.id)
+                        Text("Internal loopback port: http://127.0.0.1:\(slot.port)/v1")
+                            .font(WorkbenchTypography.metadata)
+                            .foregroundStyle(WorkbenchColor.muted)
+                    }
+                    .padding(.top, WorkbenchSpacing.xxs)
+                }
+                .font(WorkbenchTypography.secondary)
+            }
         }
     }
 
@@ -1319,8 +1362,15 @@ struct ServeView: View {
     private func openServerSetup() {
         showsServerSetup = true; workspaceSelection = nil
         actionError = nil
-        endpointPortText = String(suggestedPort)
+        let initial = suggestedPort
+        endpointPortText = String(initial)
         endpointPortError = nil
+        Task {
+            let free = await endpoint.allocateFreeInternalPort()
+            if showsServerSetup, endpointPortText == String(initial) {
+                endpointPortText = String(free)
+            }
+        }
     }
 
     private func focusShownModel() {
@@ -1879,12 +1929,11 @@ struct ServeView: View {
 
     // MARK: - Endpoints
 
-    /// Smallest port from the default that no slot claims yet.
+    /// Smallest internal port not claimed by any slot or the Workbench API.
     private var suggestedPort: Int {
-        var candidate = EndpointConfig.defaultPort
-        let used = Set(endpoint.fleet.slots.map(\.port))
-        while used.contains(candidate) { candidate += 1 }
-        return candidate
+        var used = Set(endpoint.fleet.slots.map(\.port))
+        if let doorPort = endpoint.fleet.frontDoor?.port { used.insert(doorPort) }
+        return (49152...60999).first(where: { !used.contains($0) }) ?? EndpointConfig.defaultPort
     }
 
     private var servingRows: [ServingRow] {
@@ -2159,7 +2208,7 @@ struct ServeView: View {
             Button("Restart server") {
                 actionError = nil
                 Task {
-                    _ = await endpoint.restartSlot(id: slot.id)
+                    _ = await endpoint.recoverSlot(id: slot.id)
                     actionError = endpoint.lastError
                 }
             }
@@ -2375,22 +2424,20 @@ struct ServeView: View {
                         }
                     }
                     .labelsHidden()
-                    .onChange(of: newSlotRole) { _, role in
-                        let reserved = endpoint.fleet.frontDoor.map { Set([$0.port]) } ?? []
-                        if let role,
-                           let port = ServeView.nextUsablePort(preferred: endpoint.fleet.port(for: role),
-                                                               slots: endpoint.fleet.slots,
-                                                               servers: changes.occupiedServers,
-                                                               reservedPorts: reserved) {
-                            endpointPortText = String(port)
-                        } else if role == nil {
-                            endpointPortText = String(suggestedPort)
-                        }
+                    .onChange(of: newSlotRole) { _, _ in
+                        endpointPortText = String(suggestedPort)
                     }
                     .accessibilityIdentifier("serve-new-slot-role")
                 }
             }
-            addEndpointPortAndRole
+            let apiPort = endpoint.fleet.frontDoor?.port ?? ServingRole.workbenchAPIDefaultPort
+            Text("Served via Workbench API (http://127.0.0.1:\(apiPort)/v1)")
+                .font(WorkbenchTypography.secondary)
+                .foregroundStyle(WorkbenchColor.muted)
+            DisclosureGroup("Internal backend port") {
+                addEndpointPortAndRole
+            }
+            .font(WorkbenchTypography.secondary)
             if let endpointPortError {
                 Text(endpointPortError).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.failure)
             }
@@ -2488,7 +2535,7 @@ struct ServeView: View {
         }
     }
 
-    /// Reviews a new endpoint for a role, automatically selecting a free port or reusing an existing unassigned slot.
+    /// Reviews a new endpoint for a role, automatically selecting a free internal port or reusing an existing unassigned slot.
     private func chooseModel(for role: ServingRole, _ model: LibraryModel) {
         roleSplashPresetName = ""
         if let existing = endpoint.fleet.slots.first(where: { $0.role == nil && ServedModelsSelection.matches($0, model: model) }) {
@@ -2499,14 +2546,14 @@ struct ServeView: View {
             }
             return
         }
-        let reserved = endpoint.fleet.frontDoor.map { Set([$0.port]) } ?? []
-        let preferred = endpoint.fleet.port(for: role)
-        let port = ServeView.nextUsablePort(preferred: preferred, slots: endpoint.fleet.slots, servers: changes.occupiedServers, reservedPorts: reserved) ?? preferred
-        switch changes.reviewAdd(model: model, portText: "", suggestedPort: port, role: role,
-                                 loadOnRequest: true, keepLoaded: false, requireKey: false) {
-        case .noModel, .chooseRole: return
-        case .portRejected(let message): actionError = message
-        case .review(let review): actionError = nil; action = review
+        Task {
+            let port = await endpoint.allocateFreeInternalPort()
+            switch changes.reviewAdd(model: model, portText: "", suggestedPort: port, role: role,
+                                     loadOnRequest: true, keepLoaded: false, requireKey: true) {
+            case .noModel, .chooseRole: return
+            case .portRejected(let message): actionError = message
+            case .review(let review): actionError = nil; action = review
+            }
         }
     }
 

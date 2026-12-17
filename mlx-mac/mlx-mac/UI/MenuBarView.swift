@@ -301,6 +301,7 @@ struct MenuBarView: View {
                 if case .degraded = endpoint.slotStates[slot.id] { return true }
                 return false
             }()
+            let effectivePort = (endpoint.fleet.frontDoor.flatMap { slot.apiKeySHA256 == $0.apiKeySHA256 ? $0.port : nil }) ?? slot.port
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
                 Button { openManager(rowID: "endpoint-\(slot.id.uuidString)") } label: {
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
@@ -315,7 +316,7 @@ struct MenuBarView: View {
                                 .font(WorkbenchTypography.emphasis)
                                 .foregroundStyle(WorkbenchColor.ink)
                                 .lineLimit(1)
-                            Text(item.portText)
+                            Text(":\(effectivePort)")
                                 .font(WorkbenchTypography.compactValue)
                                 .foregroundStyle(WorkbenchColor.muted)
                                 .padding(.horizontal, WorkbenchSpacing.xxs)
@@ -350,12 +351,13 @@ struct MenuBarView: View {
 
                 HStack(spacing: WorkbenchSpacing.xs) {
                     let urlKey = "url-\(slot.id)"
+                    let copyAddress = "http://127.0.0.1:\(effectivePort)/v1"
                     MenuBarChipButton(
                         title: copiedKey == urlKey ? "Copied" : "Copy URL",
                         systemImage: copiedKey == urlKey ? "checkmark" : "doc.on.doc",
                         tint: copiedKey == urlKey ? WorkbenchColor.success : nil
                     ) {
-                        copy("http://127.0.0.1:\(slot.port)/v1", key: urlKey)
+                        copy(copyAddress, key: urlKey)
                     }
                     if let connection = ServedModelsSelection.connection(
                         slot: slot,
@@ -373,7 +375,7 @@ struct MenuBarView: View {
                     }
                     if isDegraded {
                         MenuBarChipButton(title: "Restart", systemImage: "arrow.clockwise", tint: WorkbenchColor.accent) {
-                            Task { _ = await endpoint.restartSlot(id: slot.id) }
+                            Task { _ = await endpoint.recoverSlot(id: slot.id) }
                         }
                         .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
                     }
