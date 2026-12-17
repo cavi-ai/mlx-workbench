@@ -189,8 +189,9 @@ struct MenuBarView: View {
     private func workbenchAPIRow() -> some View {
         let settings = endpoint.fleet.frontDoor
         let row = ServingRolesPresentation.workbenchAPIRow(settings: settings, isRunning: frontDoor.isRunning, slots: endpoint.fleet.slots)
-        if row.isConfigured {
+        if row.isRunning || row.isConfigured || !endpoint.fleet.slots.isEmpty {
             let tone: MenuBarStatusTone = row.isRunning ? .healthy : (frontDoor.busy ? .active : .idle)
+            let stateLabel = row.isRunning ? "Running" : (settings == nil ? "Open loopback" : "Stopped")
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
                 HStack(spacing: WorkbenchSpacing.xs) {
                     Image(systemName: "point.3.connected.trianglepath.dotted")
@@ -210,7 +211,7 @@ struct MenuBarView: View {
                             .truncationMode(.middle)
                     }
                     Spacer(minLength: WorkbenchSpacing.xs)
-                    statusCapsule(text: row.stateText, tone: tone)
+                    statusCapsule(text: stateLabel, tone: tone)
                 }
                 HStack(spacing: WorkbenchSpacing.xs) {
                     if row.isRunning {
@@ -218,9 +219,14 @@ struct MenuBarView: View {
                             Task { await frontDoor.stop() }
                         }
                         .disabled(frontDoor.busy)
-                    } else if let settings {
+                    } else {
                         MenuBarChipButton(title: "Start", systemImage: "play.fill", tint: WorkbenchColor.success) {
-                            Task { await frontDoor.start(settings) }
+                            Task {
+                                await frontDoor.start(
+                                    port: settings?.port ?? FrontDoorEditor.defaultPort,
+                                    apiKeySHA256: settings?.apiKeySHA256
+                                )
+                            }
                         }
                         .disabled(frontDoor.busy || endpoint.isChanging)
                     }
@@ -301,7 +307,8 @@ struct MenuBarView: View {
                 if case .degraded = endpoint.slotStates[slot.id] { return true }
                 return false
             }()
-            let effectivePort = (endpoint.fleet.frontDoor.flatMap { slot.apiKeySHA256 == $0.apiKeySHA256 ? $0.port : nil }) ?? slot.port
+            let unifiedPort = frontDoor.listening?.port ?? endpoint.fleet.frontDoor?.port ?? FrontDoorEditor.defaultPort
+            let effectivePort = (slot.apiKeySHA256 == endpoint.fleet.frontDoor?.apiKeySHA256) ? unifiedPort : slot.port
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
                 Button { openManager(rowID: "endpoint-\(slot.id.uuidString)") } label: {
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {

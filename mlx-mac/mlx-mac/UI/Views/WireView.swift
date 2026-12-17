@@ -417,8 +417,10 @@ struct WireView: View {
                     Button("Route models on Workbench API") {
                         Task {
                             _ = await endpoint.routeAllEndpointsThroughWorkbenchAPI()
-                            if let door = endpoint.fleet.frontDoor, !frontDoor.isRunning {
-                                await frontDoor.start(door)
+                            if !frontDoor.isRunning {
+                                let port = endpoint.fleet.frontDoor?.port ?? ServingRole.workbenchAPIDefaultPort
+                                let digest = endpoint.fleet.frontDoor?.apiKeySHA256
+                                await frontDoor.start(port: port, apiKeySHA256: digest, fleetFileURL: endpoint.fleetFileURL)
                             }
                             await refreshServers()
                         }

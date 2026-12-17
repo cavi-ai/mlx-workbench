@@ -276,7 +276,8 @@ enum FleetRouter {
         servers: [ServerInfo] = [],
         frontDoor: FrontDoorSettings? = nil,
         frontDoorRoutes: Set<String> = [],
-        targetPath: String = defaultTargetPath
+        targetPath: String = defaultTargetPath,
+        openFrontDoorPort: Int? = nil
     ) -> Plan {
         var assignments: [Assignment] = []
         var skipped: [SkippedRole] = []
@@ -321,11 +322,15 @@ enum FleetRouter {
                 ?? matchingServer?.repo ?? FrontDoorCoordinator.publicModelName(for: slot.modelPath)
             let slotDigest = slot.apiKeySHA256 ?? matchingServer?.apiKeySHA256
             let isRoutableRuntime = matchingServer.map { $0.jit == true || $0.runtime == "tasks" } ?? slot.usesJIT
-            let routedFrontDoor = frontDoor.flatMap { listener in
-                isRoutableRuntime && listener.apiKeySHA256 == slotDigest && frontDoorRoutes.contains(publicName)
-                    ? listener : nil
+            let routedFrontDoorPort: Int? = if let frontDoor {
+                (isRoutableRuntime && frontDoor.apiKeySHA256 == slotDigest && frontDoorRoutes.contains(publicName))
+                    ? frontDoor.port : nil
+            } else if let openFrontDoorPort, slotDigest == nil {
+                (isRoutableRuntime && frontDoorRoutes.contains(publicName)) ? openFrontDoorPort : nil
+            } else {
+                nil
             }
-            let upstreamID = routedFrontDoor != nil ? publicName
+            let upstreamID = routedFrontDoorPort != nil ? publicName
                 : matchingServer?.repo ?? HFRepoID.forPath(modelPath) ?? publicName
             let routeID: String
             if resolvedRouteRole.supportsFleetCLI {
@@ -358,9 +363,9 @@ enum FleetRouter {
 
             let authMode: AuthMode
             let effectivePort: Int
-            if let routedFrontDoor {
-                authMode = .frontDoor(port: routedFrontDoor.port)
-                effectivePort = routedFrontDoor.port
+            if let routedFrontDoorPort {
+                authMode = .frontDoor(port: routedFrontDoorPort)
+                effectivePort = routedFrontDoorPort
             } else {
                 authMode = slotDigest != nil ? .envVar(name: localAPIKeyEnvVar) : .none
                 effectivePort = slot.port
