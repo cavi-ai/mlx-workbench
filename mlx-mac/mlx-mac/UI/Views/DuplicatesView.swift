@@ -25,12 +25,14 @@ struct DuplicatesView: View {
     @Environment(\.isRouteActive) private var isRouteActive
 
     @State private var tab: ReclaimTab = .models
+    @State private var keep: [String: String] = [:]
     @State private var selectedOpportunities: Set<String> = []
     @State private var showAllQuarantined = false
     @State private var showsDuplicates = false
     @State private var layout = ReclaimLayout()
     @State private var analyzedGeneration: Date?
     @State private var pendingCacheTrashTargets: [HFCacheFindingDiagnosis]?
+    @State private var familyTrashError: String?
 
     private static let recentQuarantineCount = 8
 
@@ -72,7 +74,7 @@ struct DuplicatesView: View {
 
     var body: some View {
         chrome(VStack(spacing: 0) {
-            Picker("Reclaim view", selection: $tab) {
+            Picker("Disk space", selection: $tab) {
                 ForEach(ReclaimTab.allCases) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
@@ -84,7 +86,7 @@ struct DuplicatesView: View {
                                  onOpenQuarantine: { tab = .cleanup }, onOpenServingDoctor: {
                                      appHost.handoffs.send(ServingFocusRequest(showDoctor: true), as: .openServing)
                                      onRouteSelection(.run)
-                                 })
+                                 }, keep: $keep)
             case .cleanup:
                 cleanup
             }
@@ -92,6 +94,36 @@ struct DuplicatesView: View {
         .sheet(isPresented: Binding(get: { isRouteActive && pendingCacheTrashTargets != nil }, set: { if !$0 && !reclaim.isApplying { pendingCacheTrashTargets = nil } })) {
             if let targets = pendingCacheTrashTargets {
                 cacheTrashConfirmationSheet(targets)
+            }
+        }
+        .sheet(isPresented: Binding(get: { isRouteActive && reclaim.libraryTrashPlan != nil }, set: { if !$0 { reclaim.cancelLibraryTrash() } })) {
+            if let plan = reclaim.libraryTrashPlan {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+                    Text("Delete model?").font(WorkbenchTypography.title)
+                    Text(URL(fileURLWithPath: plan.modelPath).lastPathComponent).font(WorkbenchTypography.emphasis)
+                    Text(plan.includesCacheRepository
+                         ? "This moves the entire cached repository, including all its downloaded revisions and blobs, to macOS Trash."
+                         : "This moves the selected model to macOS Trash. You can put it back using Finder.")
+                    Text((plan.snapshot.path as NSString).abbreviatingWithTildeInPath)
+                        .font(WorkbenchTypography.secondary).textSelection(.enabled)
+                    Text("\(LibraryTablePresentation.byteCount(plan.snapshot.bytes)) on disk. Empty Trash in Finder to free the space.")
+                        .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+                    HStack {
+                        Button("Cancel") { reclaim.cancelLibraryTrash() }.keyboardShortcut(.cancelAction)
+                        Spacer()
+                        if reclaim.isApplying { ProgressView().controlSize(.small) }
+                        Button("Move to Trash", role: .destructive) {
+                            Task {
+                                await reclaim.confirmLibraryTrash()
+                                if let error = reclaim.libraryTrashError { familyTrashError = error }
+                                else { appHost.requestRescan() }
+                            }
+                        }.buttonStyle(.workbenchPrimary)
+                    }.disabled(reclaim.isApplying)
+                }
+                .padding(WorkbenchSpacing.lg)
+                .frame(minWidth: 460, idealWidth: 480)
+                .interactiveDismissDisabled(reclaim.isApplying)
             }
         }
         .sheet(isPresented: Binding(get: { isRouteActive && reclaim.copyPlan != nil }, set: { if !$0 { reclaim.cancelCopies() } })) {
@@ -120,17 +152,16 @@ struct DuplicatesView: View {
                     ErrorBanner(text: reclaim.lastError)
                     ErrorBanner(text: reclaim.sourceHistoryError)
                     ErrorBanner(text: usage.persistenceError)
+                    ErrorBanner(text: familyTrashError) { familyTrashError = nil }
                     ErrorBanner(text: appHost.lastError)
                     ReclaimLedgerView(ledger: ledger, isStacked: layout.stacksStages)
                     scanCoverageSection
                     ModelFamilyReviewView(appHost: appHost, onCompare: { onRouteSelection(.compare) }, onReviewRemoval: { path in
                         Task {
+                            familyTrashError = nil
                             appHost.analyzeReclaim()
                             await reclaim.previewLibraryTrash(path)
-                            if reclaim.libraryTrashPlan != nil {
-                                appHost.handoffs.send(LibraryRevealRequest(modelPath: path), as: .revealModel)
-                                onRouteSelection(.library)
-                            }
+                            if let error = reclaim.libraryTrashError { familyTrashError = error }
                         }
                     })
                     suggestionsSection(models)
@@ -194,7 +225,8 @@ struct DuplicatesView: View {
                     Text(ByteCountFormatter.string(fromByteCount: plan.snapshot.bytes, countStyle: .file)).font(WorkbenchTypography.value)
                     Text("This item will leave quarantine. You can recover it from Trash in Finder; Put back here will no longer be available. Empty Trash in Finder to free disk space.")
                         .font(WorkbenchTypography.secondary)
-                    Text(plan.snapshot.path).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted).textSelection(.enabled)
+                    Text((plan.snapshot.path as NSString).abbreviatingWithTildeInPath)
+                        .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted).textSelection(.enabled)
                     HStack {
                         Button("Cancel") { reclaim.cancelTrash() }.keyboardShortcut(.cancelAction)
                         Spacer()
@@ -214,7 +246,8 @@ struct DuplicatesView: View {
                     Text("\(plan.snapshot.fileCount ?? 0) files · \(ByteCountFormatter.string(fromByteCount: plan.snapshot.bytes, countStyle: .file))").font(WorkbenchTypography.value)
                     Text("Review whether other tasks still need this model. The entire folder will move to quarantine; Put back restores it. Quarantine keeps it on disk until you move it to Trash and empty Trash in Finder.").font(WorkbenchTypography.secondary)
                     Text(plan.snapshot.path).font(WorkbenchTypography.value).textSelection(.enabled)
-                    Text("Destination: \(plan.quarantineDir)").font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted).textSelection(.enabled)
+                    Text("Destination: \((plan.quarantineDir as NSString).abbreviatingWithTildeInPath)")
+                        .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted).textSelection(.enabled)
                     HStack {
                         Button("Cancel") { reclaim.cancelFolder() }.keyboardShortcut(.cancelAction)
                         Spacer()
@@ -378,6 +411,14 @@ struct DuplicatesView: View {
 
     @ViewBuilder
     private func reclaimActions(primary: ReclaimAction?, selection: Set<String>) -> some View {
+        let actionableIDs = Set(reclaim.opportunities.filter(\.actionable).map(\.id))
+        if !actionableIDs.isEmpty {
+            Button(selection == actionableIDs ? "Clear selection" : "Select all actionable (\(actionableIDs.count))") {
+                selectedOpportunities = selection == actionableIDs ? [] : actionableIDs
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
         Button("Preview reclaim") { reclaim.preview(selected: selection) }
             .reclaimButtonStyle(.previewReclaim, primary: primary)
             .disabled(selection.isEmpty)
@@ -398,7 +439,7 @@ struct DuplicatesView: View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
             ForEach(reclaim.lastMoves, id: \.path) { move in
                 if let destination = move.destination {
-                    Text("Moved \(URL(fileURLWithPath: move.path).lastPathComponent) → \(destination)")
+                    Text("Moved \(URL(fileURLWithPath: move.path).lastPathComponent) → \((destination as NSString).abbreviatingWithTildeInPath)")
                         .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.success)
                 } else {
                     Text("\(URL(fileURLWithPath: move.path).lastPathComponent): \(move.error ?? "failed")")
@@ -495,7 +536,8 @@ struct DuplicatesView: View {
                                 .foregroundStyle(WorkbenchColor.muted)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        Text(diag?.cachePath ?? finding.path).font(WorkbenchTypography.compactValue).foregroundStyle(WorkbenchColor.muted)
+                        Text(((diag?.cachePath ?? finding.path) as NSString).abbreviatingWithTildeInPath)
+                            .font(WorkbenchTypography.compactValue).foregroundStyle(WorkbenchColor.muted)
                             .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(diag?.cachePath ?? finding.path)
                     }.padding(.vertical, WorkbenchSpacing.xxxs)
                 }
@@ -543,7 +585,8 @@ struct DuplicatesView: View {
                             VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
                                 Text(item.repo).font(WorkbenchTypography.emphasis)
                                 if let path = item.cachePath {
-                                    Text(path).font(WorkbenchTypography.compactValue).foregroundStyle(WorkbenchColor.muted).textSelection(.enabled)
+                                    Text((path as NSString).abbreviatingWithTildeInPath)
+                                        .font(WorkbenchTypography.compactValue).foregroundStyle(WorkbenchColor.muted).textSelection(.enabled)
                                 }
                             }
                             Spacer()
@@ -585,9 +628,26 @@ struct DuplicatesView: View {
         let total = reclaim.quarantined.count
         let visible = reclaim.quarantined.prefix(showAllQuarantined ? total : Self.recentQuarantineCount)
         return VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-            HStack {
+            HStack(spacing: WorkbenchSpacing.sm) {
                 SectionTitle(text: "Quarantine")
                 Spacer()
+                if !reclaim.quarantined.isEmpty {
+                    Button("Reveal folder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: appHost.config.quarantineDir)])
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    Button("Put all back") {
+                        let items = reclaim.quarantined
+                        Task {
+                            for item in items { await reclaim.restore(item) }
+                            if reclaim.lastError == nil { appHost.requestRescan() }
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(reclaim.isApplying)
+                }
                 Text(ReclaimFormat.count(total, "file")).font(WorkbenchTypography.secondaryTabular).foregroundStyle(WorkbenchColor.muted)
             }
             Text("Put files back, or move them to macOS Trash after review. Quarantine keeps the files on disk; empty Trash in Finder to free space.")
@@ -602,6 +662,9 @@ struct DuplicatesView: View {
                         row: ReclaimQuarantineRow(record, models: models),
                         isCompact: layout.compactQuarantine,
                         isBusy: reclaim.isApplying,
+                        onReveal: {
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: record.to)])
+                        },
                         onPutBack: { Task { await reclaim.restore(record); if reclaim.lastError == nil { appHost.requestRescan() } } },
                         onTrash: { Task { await reclaim.previewTrash(record) } }
                     )

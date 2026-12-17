@@ -142,6 +142,7 @@ struct WireView: View {
     @State private var layout = ClientsLayout()
     @State private var showsSetupDoctor = false
     @State private var showsConnectWizard = false
+    @State private var connectWizardClient: ServingClient = .opencode
     @State private var promptPresentation: EndpointTestPresentation?
     @State private var credentialMessage: String?
 
@@ -233,7 +234,7 @@ struct WireView: View {
                 onOpenRun: { onRouteSelection(.run) }, onOpenHealth: { onRouteSelection(.health) })
         }
         .sheet(isPresented: $showsConnectWizard) {
-            ClientSetupWizard(appHost: appHost, server: selectedServer, onRouteSelection: onRouteSelection)
+            ClientSetupWizard(appHost: appHost, client: connectWizardClient, server: selectedServer, onRouteSelection: onRouteSelection)
         }
         .sheet(item: $promptPresentation) { presentation in
             EndpointTestSheet(presentation: presentation, coordinator: endpointTest, showActivity: { id in
@@ -281,6 +282,14 @@ struct WireView: View {
                 presentation: presentation, mode: layout.boardMode,
                 isRefreshing: isRefreshingServer, isRouteActive: isRouteActive,
                 onOpenRun: { onRouteSelection(.run) },
+                onSelectEndpoint: { id in if fixedServer == nil { selectedServerID = id } },
+                onConnectClient: { client in
+                    connectWizardClient = client
+                    showsConnectWizard = true
+                },
+                onRevealClientConfig: { path in
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                },
                 picker: { endpointPicker }
             )
             actionRow
@@ -683,11 +692,15 @@ struct WireView: View {
                 }
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
                     Text("Config file path").font(WorkbenchTypography.label).foregroundStyle(WorkbenchColor.muted)
-                    TextField("Config file path", text: $manual.draft.path)
-                        .textFieldStyle(.roundedBorder)
-                        .accessibilityLabel("Config file path")
-                        .accessibilityIdentifier("manual-wire-path")
-                        .disabled(manual.operation == .applying)
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        TextField("Config file path", text: $manual.draft.path)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("Config file path")
+                            .accessibilityIdentifier("manual-wire-path")
+                            .disabled(manual.operation == .applying)
+                        Button("Choose…") { chooseManualConfigFile() }
+                            .disabled(manual.operation == .applying)
+                    }
                 }
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: WorkbenchSpacing.xs) { manualWireControls }
@@ -719,6 +732,21 @@ struct WireView: View {
             Text("Advanced: manual single-file wiring")
                 .font(WorkbenchTypography.label)
                 .foregroundStyle(WorkbenchColor.muted)
+        }
+    }
+
+    private func chooseManualConfigFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        if !manual.draft.path.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: manual.draft.path).deletingLastPathComponent()
+        }
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            manual.draft.path = url.path
         }
     }
 

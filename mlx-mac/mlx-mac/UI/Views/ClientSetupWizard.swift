@@ -9,6 +9,7 @@ struct ClientSetupWizard: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var operation: Task<Void, Never>?
+    @State private var isDiffExpanded = true
 
     init(appHost: AppHost, client: ServingClient = .opencode, server: ServerInfo? = nil, prefersFrontDoor: Bool = false,
          onRouteSelection: @escaping (AppRoute) -> Void = { _ in }) {
@@ -48,7 +49,7 @@ struct ClientSetupWizard: View {
             actions
         }
         .padding(WorkbenchSpacing.pageInset)
-        .frame(width: 700, height: 620)
+        .frame(minWidth: 580, idealWidth: 700, minHeight: 540, idealHeight: 620)
         .interactiveDismissDisabled(session.busy)
         .task { await session.load() }
         .onChange(of: scenePhase) { _, phase in
@@ -84,17 +85,23 @@ struct ClientSetupWizard: View {
                 Picker("Model endpoint", selection: Binding(get: { session.selectedID }, set: { session.choose(serverID: $0) })) {
                     Text("Choose a running endpoint").tag(String?.none)
                     if session.client.supportsFrontDoor, let door = session.frontDoor {
-                        Text("Workbench API · \(door.models.count) models · :" + String(ClientEndpointURL.port(of: door.baseURL) ?? 0))
+                        let portSuffix = ClientEndpointURL.port(of: door.baseURL).map { " · :\($0)" } ?? ""
+                        Text("Workbench API · \(door.models.count) models\(portSuffix)")
                             .tag(Optional(ClientSetupSession.frontDoorID))
                     }
                     ForEach(session.servers) { server in
-                        Text(server.modelIdentity + " · :" + String(server.port ?? 0)).tag(Optional(server.id))
+                        let portSuffix = server.port.map { " · :\($0)" } ?? ""
+                        Text(server.modelIdentity + portSuffix).tag(Optional(server.id))
                     }
                 }.accessibilityIdentifier("connect-app-endpoint").disabled(session.busy)
                 identity
                 if !session.supported {
-                    Text("\(session.client.title) needs a saved endpoint with Load weights on request enabled. Choose a compatible endpoint or change its Memory settings in Serving.")
-                        .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.warning)
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                        Text("\(session.client.title) needs a saved endpoint with Load weights on request enabled. Choose a compatible endpoint or change its Memory settings in Serving.")
+                            .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.warning)
+                        Button("Open Serving") { dismiss(); onRouteSelection(.run) }
+                            .controlSize(.small)
+                    }
                 }
             }
             if let path = session.configPath {
@@ -156,7 +163,7 @@ struct ClientSetupWizard: View {
                 Text("The inference key is written to this app’s configuration, readable only by your macOS user. The review masks key values.")
                     .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             }
-            DisclosureGroup("Configuration changes") {
+            DisclosureGroup("Configuration changes", isExpanded: $isDiffExpanded) {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
                     ForEach(Array(plan.redactedDiff.enumerated()), id: \.offset) { _, line in
                         Text((line.kind == .added ? "+ " : line.kind == .removed ? "− " : "  ") + line.text)
@@ -174,8 +181,9 @@ struct ClientSetupWizard: View {
                       systemImage: session.outdated ? "exclamationmark.triangle" : "checkmark.circle.fill")
                     .foregroundStyle(session.outdated ? WorkbenchColor.warning : WorkbenchColor.success).accessibilityIdentifier("connect-app-saved")
                 if let date = session.savedAt {
-                    Text(date, format: .dateTime.month().day().hour().minute().second())
+                    Text("Saved \(date.formatted(date: .abbreviated, time: .standard))")
                         .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.muted)
                 }
                 Text(receipt.configPath).font(WorkbenchTypography.compactValue).textSelection(.enabled)
             }
@@ -187,8 +195,9 @@ struct ClientSetupWizard: View {
                 Label("Server responded over \(result.protocolName)", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(WorkbenchColor.success).accessibilityIdentifier("connect-app-tested")
                 if let date = session.checkedAt {
-                    Text(date, format: .dateTime.month().day().hour().minute().second())
+                    Text("Tested \(date.formatted(date: .abbreviated, time: .standard))")
                         .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.muted)
                 }
                 if let toolCall = result.toolCall {
                     let title: String = switch toolCall {
@@ -267,8 +276,10 @@ struct ClientSetupWizard: View {
         panel.prompt = "Use Folder"
         panel.message = "Choose the folder that holds \(session.client.title)’s configuration."
         if let path = session.configPath { panel.directoryURL = URL(fileURLWithPath: path).deletingLastPathComponent() }
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        session.chooseConfigFolder(url.path)
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            session.chooseConfigFolder(url.path)
+        }
     }
 
     private func run(_ action: @escaping @MainActor () async -> Void) {

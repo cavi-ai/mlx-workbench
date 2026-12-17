@@ -1041,6 +1041,20 @@ class AppHost {
         await persistConfig(newConfig, preserveConnection: true)
     }
 
+    func registerModelRootAndRescan(_ path: String) async {
+        let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
+        var updated = config
+        if !updated.ggufRoots.contains(where: { URL(fileURLWithPath: $0).standardizedFileURL.path == normalized }) {
+            updated.ggufRoots.append(normalized)
+        }
+        if !updated.mlxRoots.contains(where: { URL(fileURLWithPath: $0).standardizedFileURL.path == normalized }) {
+            updated.mlxRoots.append(normalized)
+        }
+        if await saveSettingsConfig(updated) {
+            requestRescan()
+        }
+    }
+
     private func persistConfig(_ newConfig: Config, preserveConnection: Bool) async -> Bool {
         await writeConfig(newConfig, preserveConnection: preserveConnection) == nil
     }

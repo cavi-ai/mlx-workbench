@@ -194,191 +194,287 @@ struct QuantView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
-                    if comparison.cleanupPending {
-                        ComparisonProgressControls(message: comparison.progressMessage ?? "Comparison cleanup needed",
-                            isCancelling: comparison.isCancelling, cleanupPending: true,
-                            onCancel: comparison.cancel, onRetry: comparison.retryCleanup)
-                    }
-                    if shownRun == nil {
-                        HStack {
-                            Spacer()
-                            StudiesNavigationButton(onRouteSelection: onRouteSelection)
-                        }
-                    }
-                    if shownRun == nil { setupBar }
-                    resultsArea
-                    WorkflowChartsView(workflow: appHost.workflowEvidence, models: appHost.librarySnapshot?.models ?? [],
-                        environment: appHost.watch.currentFingerprintDescription, hardware: appHost.hardwareProfile,
-                        mode: mode, activeRunID: comparison.activeRunID, onCompare: loadWorkflowComparison,
-                        onReview: reviewWorkflowModel,
-                        onApply: { review, role, endpoint in try await appHost.applyModelGuidance(review, role: role, enableEndpoint: endpoint) },
-                        metric: $workflowChartMetric, inspectedModelPath: $inspectedWorkflowModelPath)
-                    if let importMessage { Text(importMessage).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.success) }
-                    ErrorBanner(text: importError)
-                    if shownRun != nil { setupBar }
-                    DisclosureGroup("Model fit and workflow evidence", isExpanded: $showInsights) {
-                        if showInsights {
-                            VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-                                Text(selectionReason)
-                                    .font(WorkbenchTypography.secondary)
-                                    .foregroundStyle(WorkbenchColor.muted)
-                                Button("Reset suggested models") { initializedSuggestions = false; manuallySelectedModels = false; applySuggestions() }
-                                    .disabled(comparison.activeRunID != nil || readyModels.isEmpty)
-                                ComparisonInsightsView(appHost: appHost, comparison: comparison, workflow: appHost.workflowEvidence,
-                                    models: ComparePresentation.variantPaths(variantSlots).compactMap { path in
-                                        readyModels.first { $0.item.path == path }
-                                    },
-                                    promptSetID: selectedPromptSet?.id ?? "", promptEntries: selectedPromptSet?.prompts ?? [],
-                                    mode: mode, onReclaim: { onRouteSelection(.reclaim) },
-                                    onWire: { path in
-                                        let endpoint = appHost.endpoint.config
-                                        let port = endpoint.enabled && HFRepoID.matches(endpoint.modelPath, path) ? endpoint.port : nil
-                                        appHost.handoffs.send(ClientWiringRequest(modelPath: path, preferredPort: port), as: .wireClient)
-                                        onRouteSelection(.clientSetup)
-                                    }, onImport: importReport, isReadingReport: isReadingReport || isChoosingReport)
-                            }
-                            .padding(.top, WorkbenchSpacing.sm)
-                        }
-                    }
-                    .font(WorkbenchTypography.secondary)
-                    .foregroundStyle(WorkbenchColor.muted)
-                }
-                .frame(maxWidth: shownRun?.effectiveMode == .chat ? .infinity : 1100, alignment: .leading)
-                .frame(maxWidth: .infinity)
-                .padding(WorkbenchSpacing.pageInset)
+        attachCompareObservers(attachCompareSheets(compareScrollPane))
+            .disabled(comparison.isLoadingHistory)
+    }
+
+    @ViewBuilder
+    private func attachCompareSheets<Content: View>(_ content: Content) -> some View {
+        content
+            .sheet(item: $regressionRun) { run in
+                RegressionReview(comparison: comparison, candidateID: run.id)
             }
-            .accessibilityIdentifier("comparison-scroll")
-            .overlay(alignment: .top) {
-                if isReadingReport {
-                    HStack(spacing: WorkbenchSpacing.sm) {
-                        ProgressView().controlSize(.small)
-                        Text(isSavingReport ? "Saving workflow evidence…" : "Reading workflow report…")
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("workflow-import-progress")
-                    .padding(WorkbenchSpacing.sm)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(.top, WorkbenchSpacing.sm)
+            .sheet(isPresented: $showingSettingsSearch) {
+                settingsSearchSheet
+            }
+            .sheet(isPresented: Binding(get: { importPreview != nil }, set: { if !$0 { importPreview = nil } })) {
+                if let importPreview {
+                    importPreviewSheet(importPreview)
                 }
             }
-            .background(GeometryReader { proxy in
-                let available = max(0, proxy.size.width - 2 * WorkbenchSpacing.pageInset)
-                Color.clear.preference(key: CompareContentWidthKey.self,
-                    value: shownRun?.effectiveMode == .chat ? available : min(1100, available))
-            })
-            .onPreferenceChange(CompareContentWidthKey.self) { width in
-                if width > 0 { compareContentWidth = width }
+            .sheet(item: $pendingReuseSetup) { setup in
+                reuseSetupSheet(setup)
             }
-        }
-        .sheet(item: $regressionRun) { run in
-            RegressionReview(comparison: comparison, candidateID: run.id)
-        }
-        .sheet(isPresented: $showingSettingsSearch) {
-            StrataSettingsSearchSheet(models: readyModels.filter { $0.item.servingRuntime == "strata" }) { model, setup in
-                guard comparison.activeRunID == nil, !comparison.savingPromptSet,
-                      let current = readyModels.first(where: { $0.item.path == model.item.path && $0.item.servingRuntime == "strata" }) else {
-                    return "The selected model or comparison is no longer available."
+            .sheet(item: $pendingPromptSetRename) { set in
+                PromptSetRenameSheet(set: set) { name in
+                    comparison.renamePromptSet(id: set.id, name: name)
+                        ? nil : (comparison.promptSetManagementError ?? "Prompt set could not be renamed.")
                 }
-                do {
-                    guard let memory = settingsSearchMemory ?? appHost.resources.memory,
-                          setup.headroomGB <= Double(memory.totalBytes) / 1e9 else {
-                        return "Choose a headroom target within this Mac's total RAM; memory reporting must be available."
-                    }
-                    let lanes = try setup.lanes(modelPath: current.item.path, signature: current.item.signature)
-                    variantSlots = lanes.map { Optional($0.modelPath) }
-                    slotIDs = lanes.map(\.id)
-                    strataSettings = Dictionary(uniqueKeysWithValues: lanes.map { ($0.id, $0.strataOptions!) })
-                    laneSources = [:]; laneRuntimes = [:]
-                    settingsSearchGoal = setup.goal
-                    initializedSuggestions = true; manuallySelectedModels = true
-                    selectionReason = "Four Strata configurations at one fixed context."
-                    return nil
-                } catch { return AppHost.render(error) }
             }
-        }
-        .task(id: showingSettingsSearch) {
-            guard showingSettingsSearch else { return }
-            settingsSearchMemory = await WorkbenchIO.perform { MemorySnapshot.probe() }
-        }
-        .sheet(isPresented: Binding(get: { importPreview != nil }, set: { if !$0 { importPreview = nil } })) {
-            if let importPreview {
-                WorkflowImportPreviewView(preview: importPreview,
-                    models: (appHost.librarySnapshot?.models ?? []).map { WorkflowCaptureModel(path: $0.item.path, name: $0.displayName, signature: $0.item.signature) },
-                    environment: appHost.watch.currentFingerprintDescription,
-                    onCancel: { self.importPreview = nil }, onConfirm: confirmImport)
+            .sheet(item: $pendingPromptSetDraft) { draft in
+                ComparisonPromptSetEditor(
+                    draft: draft,
+                    onSave: savePromptSetDraft,
+                    reuseContext: MediaReuseContext(capabilities: mediaCapabilities, modelPaths: variantSlots.compactMap { $0 })
+                )
             }
-        }
-        .task(id: isRouteActive) { consumeImportRequest() }
-        .task(id: isRouteActive) { consumeProfileComparisonRequest() }
-        .onChange(of: appHost.handoffs[.compareServingProfiles]?.id) { _, _ in consumeProfileComparisonRequest() }
-        .task(id: isRouteActive) { consumeModelComparisonRequest() }
-        .task(id: isRouteActive) { consumeFamilyComparisonRequest() }
-        .task(id: isRouteActive) { consumeResultsRequest() }
-        .onChange(of: appHost.handoffs[.reviewComparisonResults]?.id) { _, _ in consumeResultsRequest() }
-        .onChange(of: appHost.handoffs[.compareFamily]?.id) { _, _ in consumeFamilyComparisonRequest() }
-        .onChange(of: appHost.handoffs[.compareModel]?.id) { _, _ in consumeModelComparisonRequest() }
-        .sheet(item: $pendingReuseSetup) { setup in
-            ComparisonRunSetupSheet(setup: setup,
-                availablePaths: Set(readyModels.map { $0.item.path }), name: shortName,
-                onApply: applyReusedSetup, onSave: { draft in
-                    guard comparison.activeRunID == nil else { return "Wait for the current comparison to finish." }
-                    return await comparison.createPromptSet(draft) == nil
-                        ? (comparison.promptSetManagementError ?? "Prompt set could not be saved.") : nil
-                }, reuseContext: MediaReuseContext(capabilities: mediaCapabilities, modelPaths: setup.modelPaths))
-        }
-        .onChange(of: appHost.handoffs[.importWorkflowReport]) { _, _ in consumeImportRequest() }
-        .sheet(item: $pendingPromptSetRename) { set in
-            PromptSetRenameSheet(set: set) { name in
-                comparison.renamePromptSet(id: set.id, name: name)
-                    ? nil : (comparison.promptSetManagementError ?? "Prompt set could not be renamed.")
-            }
-        }
-        .sheet(item: $pendingPromptSetDraft) { draft in
-            ComparisonPromptSetEditor(draft: draft, onSave: savePromptSetDraft,
-                reuseContext: MediaReuseContext(capabilities: mediaCapabilities, modelPaths: variantSlots.compactMap { $0 }))
-        }
-        .alert("Remove saved prompt set?", isPresented: Binding(
-            get: { pendingPromptSetRemoval != nil },
-            set: { if !$0 { pendingPromptSetRemoval = nil } }), presenting: pendingPromptSetRemoval) { set in
+            .alert(
+                "Remove saved prompt set?",
+                isPresented: Binding(
+                    get: { pendingPromptSetRemoval != nil },
+                    set: { if !$0 { pendingPromptSetRemoval = nil } }
+                ),
+                presenting: pendingPromptSetRemoval
+            ) { set in
                 Button("Remove", role: .destructive) { removePromptSet(set) }
                 Button("Cancel", role: .cancel) { }
             } message: { set in
                 Text("‘\(set.name)’ will be removed from the prompt set picker. Its unreferenced input copies will be reclaimed. Past runs, saved outputs and quality reviews will be kept.")
             }
-        .onChange(of: comparison.activeRunID) { _, newValue in
-            if let newValue { selectedRunID = newValue }
-        }
-        .onChange(of: comparison.recoveredSetupRunID, initial: true) { _, id in
-            if let id, let run = comparison.runs.first(where: { $0.id == id }) { restoreInterruptedSetup(run) }
-        }
-        .disabled(comparison.isLoadingHistory)
-        .task(id: comparison.isLoadingHistory) {
-            guard !comparison.isLoadingHistory, !Task.isCancelled else { return }
-            if comparison.recoveredSetupRunID == nil, !initializedSuggestions,
-               let restored = ComparePresentation.restoredPromptSetID(runs: comparison.runs, mode: mode, promptSets: modePromptSets) {
-                selectedPromptSetID = restored
+    }
+
+    @ViewBuilder
+    private func attachCompareObservers<Content: View>(_ content: Content) -> some View {
+        content
+            .task(id: showingSettingsSearch) {
+                guard showingSettingsSearch else { return }
+                settingsSearchMemory = await WorkbenchIO.perform { MemorySnapshot.probe() }
             }
-            applySuggestions()
-            consumeResultsRequest()
-        }
-        .onChange(of: selectedPromptSetID) { _, newID in
-            if let reusedPromptSet, newID != reusedPromptSet.id { self.reusedPromptSet = nil }
-            guard !manuallySelectedModels else { return }
-            initializedSuggestions = false
-            applySuggestions()
-        }
-        .onChange(of: readyModels.map { $0.item.path }) { _, _ in
-            guard !comparison.isLoadingHistory, comparison.activeRunID == nil else { return }
-            if let familyFilter, !readyModels.contains(where: { ComparePresentation.familyLabel($0) == familyFilter }) { self.familyFilter = nil }
-            if reusedPromptSet == nil && laneSources.isEmpty {
-                let reconciled = ComparisonInsights.reconcile(slots: variantSlots, available: Set(readyModels.map { $0.item.path }))
-                if reconciled != variantSlots { variantSlots = reconciled; selectionReason = "Unavailable models were cleared; your remaining selections were kept." }
+            .task(id: isRouteActive) { consumeImportRequest() }
+            .task(id: isRouteActive) { consumeProfileComparisonRequest() }
+            .onChange(of: appHost.handoffs[.compareServingProfiles]?.id) { _, _ in consumeProfileComparisonRequest() }
+            .task(id: isRouteActive) { consumeModelComparisonRequest() }
+            .task(id: isRouteActive) { consumeFamilyComparisonRequest() }
+            .task(id: isRouteActive) { consumeResultsRequest() }
+            .onChange(of: appHost.handoffs[.reviewComparisonResults]?.id) { _, _ in consumeResultsRequest() }
+            .onChange(of: appHost.handoffs[.compareFamily]?.id) { _, _ in consumeFamilyComparisonRequest() }
+            .onChange(of: appHost.handoffs[.compareModel]?.id) { _, _ in consumeModelComparisonRequest() }
+            .onChange(of: appHost.handoffs[.importWorkflowReport]) { _, _ in consumeImportRequest() }
+            .onChange(of: comparison.activeRunID) { _, newValue in
+                if let newValue { selectedRunID = newValue }
             }
-            applySuggestions()
+            .onChange(of: shownRun?.id) { _, _ in
+                laneTileHeight = 0
+            }
+            .onChange(of: variantSlots) { _, _ in
+                laneTileHeight = 0
+            }
+            .onChange(of: comparison.recoveredSetupRunID, initial: true) { _, id in
+                if let id, let run = comparison.runs.first(where: { $0.id == id }) { restoreInterruptedSetup(run) }
+            }
+            .task(id: comparison.isLoadingHistory) {
+                handleHistoryLoadChange()
+            }
+            .onChange(of: selectedPromptSetID) { _, newID in
+                if let reusedPromptSet, newID != reusedPromptSet.id { self.reusedPromptSet = nil }
+                guard !manuallySelectedModels else { return }
+                initializedSuggestions = false
+                applySuggestions()
+            }
+            .onChange(of: readyModels.map { $0.item.path }) { _, _ in
+                handleReadyModelsChange()
+            }
+    }
+
+    @ViewBuilder
+    private var settingsSearchSheet: some View {
+        let liveMemory = settingsSearchMemory ?? appHost.resources.memory
+        StrataSettingsSearchSheet(
+            models: readyModels.filter { $0.item.servingRuntime == "strata" },
+            availableMemoryBytes: liveMemory.map { UInt64(max(0, $0.availableBytes)) },
+            totalMemoryBytes: liveMemory.map { UInt64(max(0, $0.totalBytes)) }
+        ) { model, setup in
+            applySettingsSearch(model: model, setup: setup)
         }
+    }
+
+    private func applySettingsSearch(model: LibraryModel, setup: StrataSettingsSearchSetup) -> String? {
+        guard comparison.activeRunID == nil, !comparison.savingPromptSet,
+              let current = readyModels.first(where: { $0.item.path == model.item.path && $0.item.servingRuntime == "strata" }) else {
+            return "The selected model or comparison is no longer available."
+        }
+        do {
+            guard let memory = settingsSearchMemory ?? appHost.resources.memory,
+                  setup.headroomGB <= Double(memory.totalBytes) / 1e9 else {
+                return "Choose a headroom target within this Mac's total RAM; memory reporting must be available."
+            }
+            let lanes = try setup.lanes(modelPath: current.item.path, signature: current.item.signature)
+            variantSlots = lanes.map { Optional($0.modelPath) }
+            slotIDs = lanes.map(\.id)
+            strataSettings = Dictionary(uniqueKeysWithValues: lanes.map { ($0.id, $0.strataOptions!) })
+            laneSources = [:]; laneRuntimes = [:]
+            settingsSearchGoal = setup.goal
+            initializedSuggestions = true; manuallySelectedModels = true
+            selectionReason = "Four Strata configurations at one fixed context."
+            return nil
+        } catch { return AppHost.render(error) }
+    }
+
+    private func importPreviewSheet(_ preview: WorkflowImportPreview) -> some View {
+        WorkflowImportPreviewView(
+            preview: preview,
+            models: (appHost.librarySnapshot?.models ?? []).map {
+                WorkflowCaptureModel(path: $0.item.path, name: $0.displayName, signature: $0.item.signature)
+            },
+            environment: appHost.watch.currentFingerprintDescription,
+            onCancel: { self.importPreview = nil },
+            onConfirm: confirmImport
+        )
+    }
+
+    private func reuseSetupSheet(_ setup: ComparisonRunSetup) -> some View {
+        ComparisonRunSetupSheet(
+            setup: setup,
+            availablePaths: Set(readyModels.map { $0.item.path }),
+            name: shortName,
+            onApply: applyReusedSetup,
+            onSave: { draft in
+                guard comparison.activeRunID == nil else { return "Wait for the current comparison to finish." }
+                return await comparison.createPromptSet(draft) == nil
+                    ? (comparison.promptSetManagementError ?? "Prompt set could not be saved.") : nil
+            },
+            reuseContext: MediaReuseContext(capabilities: mediaCapabilities, modelPaths: setup.modelPaths)
+        )
+    }
+
+    private func handleHistoryLoadChange() {
+        guard !comparison.isLoadingHistory, !Task.isCancelled else { return }
+        if comparison.recoveredSetupRunID == nil, !initializedSuggestions,
+           let restored = ComparePresentation.restoredPromptSetID(runs: comparison.runs, mode: mode, promptSets: modePromptSets) {
+            selectedPromptSetID = restored
+        }
+        applySuggestions()
+        consumeResultsRequest()
+    }
+
+    private func handleReadyModelsChange() {
+        guard !comparison.isLoadingHistory, comparison.activeRunID == nil else { return }
+        if let familyFilter, !readyModels.contains(where: { ComparePresentation.familyLabel($0) == familyFilter }) { self.familyFilter = nil }
+        if reusedPromptSet == nil && laneSources.isEmpty {
+            let reconciled = ComparisonInsights.reconcile(slots: variantSlots, available: Set(readyModels.map { $0.item.path }))
+            if reconciled != variantSlots { variantSlots = reconciled; selectionReason = "Unavailable models were cleared; your remaining selections were kept." }
+        }
+        applySuggestions()
+    }
+
+    private var compareScrollPane: some View {
+        ScrollViewReader { scrollProxy in
+            VStack(spacing: 0) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
+                        if comparison.cleanupPending {
+                            ComparisonProgressControls(message: comparison.progressMessage ?? "Comparison cleanup needed",
+                                isCancelling: comparison.isCancelling, cleanupPending: true,
+                                onCancel: comparison.cancel, onRetry: comparison.retryCleanup)
+                        }
+                        if shownRun == nil {
+                            HStack {
+                                Spacer()
+                                StudiesNavigationButton(onRouteSelection: onRouteSelection)
+                            }
+                            setupBar.id("compare-setup-bar")
+                        } else {
+                            compactRunTopBar(scrollProxy)
+                        }
+                        resultsArea
+                        WorkflowChartsView(workflow: appHost.workflowEvidence, models: appHost.librarySnapshot?.models ?? [],
+                            environment: appHost.watch.currentFingerprintDescription, hardware: appHost.hardwareProfile,
+                            mode: mode, activeRunID: comparison.activeRunID, onCompare: loadWorkflowComparison,
+                            onReview: reviewWorkflowModel,
+                            onApply: { review, role, endpoint in try await appHost.applyModelGuidance(review, role: role, enableEndpoint: endpoint) },
+                            metric: $workflowChartMetric, inspectedModelPath: $inspectedWorkflowModelPath)
+                        if let importMessage { Text(importMessage).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.success) }
+                        ErrorBanner(text: importError)
+                        if shownRun != nil { setupBar.id("compare-setup-bar") }
+                        insightsDisclosure
+                    }
+                    .frame(maxWidth: shownRun?.effectiveMode == .chat ? .infinity : 1100, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                    .padding(WorkbenchSpacing.pageInset)
+                }
+                .accessibilityIdentifier("comparison-scroll")
+                .overlay(alignment: .top) {
+                    if isReadingReport {
+                        HStack(spacing: WorkbenchSpacing.sm) {
+                            ProgressView().controlSize(.small)
+                            Text(isSavingReport ? "Saving workflow evidence…" : "Reading workflow report…")
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("workflow-import-progress")
+                        .padding(WorkbenchSpacing.sm)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(.top, WorkbenchSpacing.sm)
+                    }
+                }
+                .background(GeometryReader { proxy in
+                    let available = max(0, proxy.size.width - 2 * WorkbenchSpacing.pageInset)
+                    Color.clear.preference(key: CompareContentWidthKey.self,
+                        value: shownRun?.effectiveMode == .chat ? available : min(1100, available))
+                })
+                .onPreferenceChange(CompareContentWidthKey.self) { width in
+                    if width > 0 { compareContentWidth = width }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func compactRunTopBar(_ scrollProxy: ScrollViewProxy) -> some View {
+        HStack(spacing: WorkbenchSpacing.sm) {
+            ViewThatFits(in: .horizontal) {
+                comparisonModePicker.pickerStyle(.segmented).labelsHidden().fixedSize()
+                comparisonModePicker.pickerStyle(.menu)
+            }
+            .disabled(comparison.activeRunID != nil)
+            Spacer()
+            Button {
+                scrollProxy.scrollTo("compare-setup-bar", anchor: .top)
+            } label: {
+                Label("New comparison", systemImage: "plus")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            StudiesNavigationButton(onRouteSelection: onRouteSelection)
+        }
+    }
+
+    private var insightsDisclosure: some View {
+        DisclosureGroup("Model fit and workflow evidence", isExpanded: $showInsights) {
+            if showInsights {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+                    Text(selectionReason)
+                        .font(WorkbenchTypography.secondary)
+                        .foregroundStyle(WorkbenchColor.muted)
+                    Button("Reset suggested models") { initializedSuggestions = false; manuallySelectedModels = false; applySuggestions() }
+                        .disabled(comparison.activeRunID != nil || readyModels.isEmpty)
+                    ComparisonInsightsView(appHost: appHost, comparison: comparison, workflow: appHost.workflowEvidence,
+                        models: ComparePresentation.variantPaths(variantSlots).compactMap { path in
+                            readyModels.first { $0.item.path == path }
+                        },
+                        promptSetID: selectedPromptSet?.id ?? "", promptEntries: selectedPromptSet?.prompts ?? [],
+                        mode: mode, onReclaim: { onRouteSelection(.reclaim) },
+                        onWire: { path in
+                            let endpoint = appHost.endpoint.config
+                            let port = endpoint.enabled && HFRepoID.matches(endpoint.modelPath, path) ? endpoint.port : nil
+                            appHost.handoffs.send(ClientWiringRequest(modelPath: path, preferredPort: port), as: .wireClient)
+                            onRouteSelection(.clientSetup)
+                        }, onImport: importReport, isReadingReport: isReadingReport || isChoosingReport)
+                }
+                .padding(.top, WorkbenchSpacing.sm)
+            }
+        }
+        .font(WorkbenchTypography.secondary)
+        .foregroundStyle(WorkbenchColor.muted)
     }
 
     private func consumeImportRequest() {
@@ -531,7 +627,10 @@ struct QuantView: View {
     /// Mode, run pick and prompt set change together here, never from a change handler.
     private func apply(_ next: CompareSelection) {
         let modeChanged = next.mode != mode
-        if modeChanged { reusedPromptSet = nil }
+        if modeChanged {
+            reusedPromptSet = nil
+            laneTileHeight = 0
+        }
         mode = next.mode
         selectedRunID = next.selectedRunID
         selectedPromptSetID = next.promptSetID
@@ -1163,7 +1262,8 @@ struct QuantView: View {
             PromoteWinnerSheet(
                 appHost: appHost,
                 context: context,
-                onPromoted: { slotID in promotedWinner = PromotedWinner(runID: context.run.id, slotID: slotID) }
+                onPromoted: { slotID in promotedWinner = PromotedWinner(runID: context.run.id, slotID: slotID) },
+                onOpenServing: { onRouteSelection(.run) }
             )
         }
     }
@@ -1194,7 +1294,7 @@ struct QuantView: View {
                             onRouteSelection(.run)
                         }.controlSize(.small)
                     }
-                    Button("Review reclaim…") { onRouteSelection(.reclaim) }
+                    Button("Disk space…") { onRouteSelection(.reclaim) }
                         .controlSize(.small)
                 }
             }

@@ -111,7 +111,7 @@ struct LMStudioShelf: View {
             notice("folder.badge.questionmark", LMStudioShelfState.notConfiguredSentence(path: abbreviated(path)))
             ReclaimFlowLayout(spacing: WorkbenchSpacing.xs, lineSpacing: WorkbenchSpacing.xs) {
                 if let addFolderAndScan = actions.addFolderAndScan {
-                    Button("Add folder & scan") { addFolderAndScan(path) }.buttonStyle(.workbenchPrimary)
+                    Button("Add folder & scan") { addFolderAndScan(path) }.buttonStyle(.bordered)
                 }
                 Button("Open Settings", action: actions.openSettings).buttonStyle(.bordered)
                 Button("Copy Path") { actions.copyPath(path) }.buttonStyle(.bordered)
