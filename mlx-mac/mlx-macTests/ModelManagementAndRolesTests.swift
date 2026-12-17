@@ -672,10 +672,8 @@ final class ModelManagementAndRolesTests: XCTestCase {
     func testLargeContextAndTokenLimits() throws {
         XCTAssertTrue(LocalInferenceBounds.maximumTokens.contains(256))
         XCTAssertTrue(LocalInferenceBounds.maximumTokens.contains(65_536))
-        XCTAssertTrue(LocalInferenceBounds.maximumTokens.contains(262_144))
-        XCTAssertTrue(LocalInferenceBounds.maximumTokens.contains(1_048_576))
+        XCTAssertFalse(LocalInferenceBounds.maximumTokens.contains(65_537))
         XCTAssertFalse(LocalInferenceBounds.maximumTokens.contains(255))
-        XCTAssertFalse(LocalInferenceBounds.maximumTokens.contains(1_048_577))
 
         var opts = LocalInferenceOptions()
         opts.maximumTokens = 262_144
@@ -767,6 +765,12 @@ final class ModelManagementAndRolesTests: XCTestCase {
         XCTAssertEqual(supervisor.fleet.slots.first?.runtime, "splash")
         XCTAssertEqual(box.startedRuntimes, ["splash"])
         XCTAssertNil(supervisor.lastError)
+
+        let refused = await supervisor.updateSlotRuntime(id: slot.id, runtime: "mlx_lm")
+        XCTAssertFalse(refused)
+        XCTAssertEqual(supervisor.fleet.slots.first?.runtime, "splash")
+        XCTAssertEqual(box.runningRuntime, "splash")
+        XCTAssertEqual(box.startedRuntimes, ["splash"])
     }
 
     func testTaskDestinationOriginLabelOmitsTimestamps() throws {
@@ -869,6 +873,19 @@ final class ModelManagementAndRolesTests: XCTestCase {
         }
         XCTAssertEqual(libraryPaths, [symlinkReady.path])
         XCTAssertEqual(incompleteCount, 1)
+
+        let unrelatedFinding = DoctorFinding(
+            path: cleanReal.path,
+            kind: DoctorFinding.incompleteDownloadCode,
+            message: "incomplete",
+            size: 7,
+            model: "org/demo"
+        )
+        let unrelated = try XCTUnwrap(HFCacheFindingInspector.inspect(
+            findings: [unrelatedFinding], hfCacheRoot: nil, models: [], protectedPaths: []
+        )["org/demo"])
+        XCTAssertNil(unrelated.cachePath)
+        XCTAssertFalse(unrelated.isSafeBatchTrashCandidate)
     }
 
     func testIntakeTrashIncompleteDestinationRefusesOutsideManagedRoot() async throws {

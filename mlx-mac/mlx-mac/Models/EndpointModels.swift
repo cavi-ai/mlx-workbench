@@ -5,7 +5,7 @@ enum LocalInferenceBounds {
     static let systemPromptBytes = 8192
     static let temperature: ClosedRange<Double> = 0...2
     static let topP: ClosedRange<Double> = 0...1
-    static let maximumTokens: ClosedRange<Int> = 256...1_048_576
+    static let maximumTokens: ClosedRange<Int> = 256...65_536
     static let sharedPrefixCacheMiB: ClosedRange<Int> = 16...2048
 
     static var systemPromptBytesText: String { systemPromptBytes.formatted(.number.locale(Locale(identifier: "en_US"))) }
