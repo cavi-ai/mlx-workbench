@@ -37,7 +37,7 @@ final class FleetRouterTests: XCTestCase {
             targetPath: "/tmp/router.yaml"
         )
         XCTAssertEqual(plan.assignments, [
-            FleetRouter.Assignment(role: .coding, repo: "pub/coder", port: 8766),
+            FleetRouter.Assignment(role: .coding, repo: "pub/coder", port: 8766, slotID: id),
         ])
         XCTAssertEqual(plan.assignments.first?.fleetRole, "coding")
         XCTAssertEqual(plan.cliAssignments.count, 1)
@@ -257,7 +257,7 @@ final class FleetRouterTests: XCTestCase {
         let mediaID = UUID()
         let routedID = UUID()
         let unassignedID = UUID()
-        let mediaSlot = slot(port: 8097, modelPath: localPath, role: .image, id: mediaID)
+        let mediaSlot = slot(port: 8097, modelPath: localPath, role: .image, apiKeySHA256: digest, id: mediaID)
         let routedSlot = slot(port: 8095, modelPath: hfPath, role: .coding, id: routedID)
         let unassignedSlot = slot(port: 8099, modelPath: localPath, role: nil, id: unassignedID)
 
@@ -267,7 +267,9 @@ final class FleetRouterTests: XCTestCase {
                 mediaID: .running(modelPath: localPath, port: 8097),
                 routedID: .running(modelPath: hfPath, port: 8095),
                 unassignedID: .running(modelPath: localPath, port: 8099),
-            ]
+            ],
+            frontDoor: .init(port: 8700, apiKeySHA256: digest),
+            frontDoorRoutes: [FrontDoorCoordinator.publicModelName(for: localPath)]
         )
 
         let routedNotice = FleetRouterPresentation.selectedEndpointNotice(
@@ -284,8 +286,8 @@ final class FleetRouterTests: XCTestCase {
             plan: plan
         )
         XCTAssertEqual(mediaNotice?.kind, .info)
-        XCTAssertTrue(mediaNotice?.text.contains("direct") == true)
         XCTAssertTrue(mediaNotice?.text.contains(":8097") == true)
+        XCTAssertTrue(mediaNotice?.text.contains("active on :8700") == true)
 
         let unassignedNotice = FleetRouterPresentation.selectedEndpointNotice(
             slot: unassignedSlot,
