@@ -521,6 +521,9 @@ class AppHost {
             .sink { [weak self] fleet in
                 guard let self else { return }
                 self.frontDoor.updateCollisions(slots: fleet.slots, frontDoorKeySHA256: fleet.frontDoor?.apiKeySHA256)
+                if self.liveServicesStarted, let digest = fleet.frontDoor?.apiKeySHA256 {
+                    try? EndpointCredentialStore.syncActiveAgentKeyFile(for: digest)
+                }
                 if self.liveServicesStarted, let door = fleet.frontDoor,
                    !self.frontDoor.isRunning, !self.frontDoor.busy, self.frontDoor.error == nil {
                     Task { @MainActor [weak self] in
@@ -1772,8 +1775,14 @@ class AppHost {
             await self.refreshManagedModelRecords()
             await self.comparison.waitForHistory()
             await self.endpoint.startMonitoring(on: self.liveClock)
+            if self.endpoint.fleet.frontDoor == nil {
+                try? await self.endpoint.ensureWorkbenchKey()
+            }
             let doorPort = self.endpoint.fleet.frontDoor?.port ?? ServingRole.workbenchAPIDefaultPort
             let doorDigest = self.endpoint.fleet.frontDoor?.apiKeySHA256
+            if let doorDigest {
+                try? EndpointCredentialStore.syncActiveAgentKeyFile(for: doorDigest)
+            }
             if !self.frontDoor.isRunning {
                 await self.frontDoor.start(port: doorPort, apiKeySHA256: doorDigest, fleetFileURL: self.endpoint.fleetFileURL)
             }

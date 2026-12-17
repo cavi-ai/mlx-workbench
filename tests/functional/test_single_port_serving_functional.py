@@ -476,6 +476,14 @@ class SinglePortServingFunctionalTests(unittest.TestCase):
         fd_port, _ = self._spawn_front_door(api_key_sha256=digest)
         st_unauth, err = _http_json(fd_port, "GET", "/v1/models")
         self.assertEqual(st_unauth, 401, err)
+        st_origin, origin_err = _http_json(
+            fd_port,
+            "GET",
+            "/v1/models",
+            headers={"Authorization": "Bearer " + raw_key, "Origin": "https://evil.example"},
+        )
+        self.assertEqual(st_origin, 403, origin_err)
+        self.assertEqual(origin_err["error"]["code"], "invalid_origin")
         st_auth, models = _http_json(
             fd_port, "GET", "/v1/models", headers={"Authorization": "Bearer " + raw_key}
         )
