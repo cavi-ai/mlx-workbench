@@ -684,6 +684,8 @@ final class ModelManagementAndRolesTests: XCTestCase {
         for largeContext in [131_072, 262_144, 524_288, 1_048_576] {
             XCTAssertTrue(SystemResourceMonitor.contextOptions.contains(largeContext))
         }
+        XCTAssertEqual(SystemResourceMonitor.parseCustomContext("1,048,576"), 1_048_576)
+        XCTAssertNil(SystemResourceMonitor.parseCustomContext(String(Int.max)))
     }
 
     func testEndpointSupervisorUpdateSlotRuntimeAndLastErrorPreservation() async throws {
