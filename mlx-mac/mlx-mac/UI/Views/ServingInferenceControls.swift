@@ -293,13 +293,14 @@ struct ServingInferenceRows<Accessory: View>: View {
                 .help(ServingInspectorPresentation.caption(Field.maximumTokens))
                 if editingCustomMaxTokens {
                     HStack(spacing: WorkbenchSpacing.xs) {
-                        TextField("Tokens (256–1,048,576)", text: $customMaxTokensText)
+                        TextField("Tokens (\(LocalInferenceBounds.text(LocalInferenceBounds.maximumTokens)))", text: $customMaxTokensText)
                             .textFieldStyle(.roundedBorder)
                             .frame(maxWidth: WorkbenchSize.Run.idlePickerMaximum)
                             .onSubmit { applyCustomMaxTokens() }
                         Button("Apply") { applyCustomMaxTokens() }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            .disabled(!customMaxTokensAreValid)
                     }
                 }
                 accessory(.maximumTokens)
@@ -350,13 +351,21 @@ struct ServingInferenceRows<Accessory: View>: View {
         }
     }
 
+    private var trimmedCustomMaxTokens: String {
+        customMaxTokensText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var parsedCustomMaxTokens: Int? {
+        Int(trimmedCustomMaxTokens.replacingOccurrences(of: ",", with: ""))
+    }
+
+    private var customMaxTokensAreValid: Bool {
+        trimmedCustomMaxTokens.isEmpty || parsedCustomMaxTokens.map(LocalInferenceBounds.maximumTokens.contains) == true
+    }
+
     private func applyCustomMaxTokens() {
-        let trimmed = customMaxTokensText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            options.maximumTokens = nil
-        } else if let parsed = Int(trimmed.replacingOccurrences(of: ",", with: "")) {
-            options.maximumTokens = parsed
-        }
+        guard customMaxTokensAreValid else { return }
+        options.maximumTokens = parsedCustomMaxTokens
         editingCustomMaxTokens = false
     }
 }

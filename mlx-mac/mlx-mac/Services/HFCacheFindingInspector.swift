@@ -87,13 +87,17 @@ struct HFCacheFindingDiagnosis: Equatable, Sendable {
 enum HFCacheFindingInspector {
     private static let weightExtensions: Set<String> = ["safetensors", "gguf", "npz", "bin", "pt"]
 
-    static func cacheDirectory(for repo: String, hfCacheRoot: String?) -> String? {
-        guard let hfCacheRoot, !hfCacheRoot.isEmpty else { return nil }
-        let parts = repo.split(separator: "/", maxSplits: 1).map(String.init)
+    private static func directoryName(for repo: String) -> String? {
+        let parts = repo.split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return nil }
+        return "models--\(parts[0])--\(parts[1])"
+    }
+
+    static func cacheDirectory(for repo: String, hfCacheRoot: String?) -> String? {
+        guard let hfCacheRoot, !hfCacheRoot.isEmpty, let name = directoryName(for: repo) else { return nil }
         let expanded = NSString(string: hfCacheRoot).expandingTildeInPath
         return URL(fileURLWithPath: expanded, isDirectory: true)
-            .appendingPathComponent("models--\(parts[0])--\(parts[1])", isDirectory: true)
+            .appendingPathComponent(name, isDirectory: true)
             .standardizedFileURL
             .path
     }
@@ -104,18 +108,17 @@ enum HFCacheFindingInspector {
         hfCacheRoot: String?,
         fileManager fm: FileManager
     ) -> String? {
-        if !finding.path.isEmpty {
+        if let name = directoryName(for: repo), !finding.path.isEmpty {
             let expanded = NSString(string: finding.path).expandingTildeInPath
             if expanded.hasPrefix("/"), fm.fileExists(atPath: expanded) {
                 var candidate = URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
-                let initial = candidate.path
                 while candidate.pathComponents.count > 1 {
-                    if candidate.lastPathComponent.hasPrefix("models--") {
+                    if candidate.lastPathComponent.caseInsensitiveCompare(name) == .orderedSame,
+                       candidate.resolvingSymlinksInPath().lastPathComponent.caseInsensitiveCompare(name) == .orderedSame {
                         return candidate.path
                     }
                     candidate.deleteLastPathComponent()
                 }
-                return initial
             }
         }
         return cacheDirectory(for: repo, hfCacheRoot: hfCacheRoot)

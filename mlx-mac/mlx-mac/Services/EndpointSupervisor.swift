@@ -476,28 +476,51 @@ final class EndpointSupervisor: ObservableObject {
             lastError = "Unsupported runtime selection: \(storedRuntime)."
             return false
         }
+        if let profile = old.servingProfile, let storedRuntime, storedRuntime != profile.effectiveRuntime {
+            lastError = "The reviewed serving profile fixes the runtime. Clear the profile before choosing another runtime."
+            return false
+        }
         var candidate = old
         candidate.runtime = storedRuntime
-        if storedRuntime != "splash" && storedRuntime != nil {
+        if storedRuntime != "splash" {
             candidate.splashPresetName = nil
         }
-        candidate.profilePreviewHash = nil
-        candidate.accelerationPreviewHash = nil
-        if enableIfDisabled && !candidate.enabled { candidate.enabled = true }
         let runtimeChanged = old.runtime != candidate.runtime || old.splashPresetName != candidate.splashPresetName
-        guard validate(candidate, isNew: false), commit(replacing: candidate) else { return false }
+        if runtimeChanged && candidate.servingProfile == nil && candidate.splashPresetName == nil {
+            candidate.profilePreviewHash = nil
+            candidate.accelerationPreviewHash = nil
+        }
+        if enableIfDisabled && !candidate.enabled { candidate.enabled = true }
+        guard validate(candidate, isNew: false) else { return false }
+        var stopped = false
+        if old.enabled && runtimeChanged {
+            do {
+                let servers = try await statusProvider()
+                if servers.contains(where: { $0.port == old.port && $0.state?.lowercased() == "running" }) {
+                    try await stopIdleRunning([old], purpose: "changing endpoint runtime")
+                    stopped = true
+                }
+            } catch {
+                lastError = AppHost.render(error)
+                return false
+            }
+        }
+        guard commit(replacing: candidate) else {
+            let saveError = lastError
+            if stopped { await restartSavedSlots([old]) }
+            lastError = saveError
+            return false
+        }
         pendingUserServeBySlot.removeValue(forKey: id)
         slotAttemptTimestamps[id] = []
         setSlotRestartAttempts(0, for: id)
         setSlotLastError(nil, for: id)
-        if old.enabled && (runtimeChanged || enableIfDisabled) {
-            _ = await stopServing(old)
-        }
         if candidate.enabled {
             await reconcile(userRequestedSlotID: id)
         } else {
             syncShim()
         }
+        lastError = lastError ?? slotLastErrors[id]
         return lastError == nil
     }
 
@@ -1426,8 +1449,8 @@ final class EndpointSupervisor: ObservableObject {
                 throw WorkflowEvidenceError.invalid("Finish the operation using :\(slot.port) before \(purpose).")
             }
             guard let server = live.first(where: { $0.port == slot.port && $0.state?.lowercased() == "running" }),
-                  (server.activeRequests ?? 0) == 0 else {
-                throw WorkflowEvidenceError.invalid("Endpoint :\(slot.port) is not running or has active requests. Review again.")
+                  server.matchesModel(of: slot), (server.activeRequests ?? 0) == 0 else {
+                throw WorkflowEvidenceError.invalid("Confirm the saved model is running and idle on :\(slot.port) before \(purpose).")
             }
             generations.append(server)
         }
