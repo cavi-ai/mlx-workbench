@@ -86,6 +86,8 @@ final class IntakeCoordinator: ObservableObject {
     private let pollLimit: Int
     private let validateDestination: (String) async throws -> Void
     private var activeTask: Task<Void, Never>?
+    private var activeTaskID: UUID?
+    private var incompleteDestinationReceipt: String?
     private static let maxLogLines = 40
 
     init(api: IntakeAPI, pollInterval: Duration = .seconds(2), pollLimit: Int = 1800,
@@ -203,24 +205,33 @@ final class IntakeCoordinator: ObservableObject {
     }
 
     func runTask(_ operation: @escaping @MainActor () async -> Void) {
-        activeTask?.cancel()
+        let previous = activeTask
+        previous?.cancel()
+        let id = UUID()
+        activeTaskID = id
         activeTask = Task { [weak self] in
-            await operation()
-            if let self { self.activeTask = nil }
+            await previous?.value
+            if !Task.isCancelled { await operation() }
+            if let self, self.activeTaskID == id {
+                self.activeTask = nil
+                self.activeTaskID = nil
+            }
         }
     }
 
     func cancel() {
         activeTask?.cancel()
-        activeTask = nil
         incompleteDestinationPath = nil
         activity = .idle
     }
 
     func trashIncompleteDestination(_ path: String) async throws {
-        guard path.contains("/managed/") else {
-            throw WorkflowEvidenceError.invalid("Only incomplete Workbench managed download folders can be cleaned up here.")
+        guard path == incompleteDestinationPath, let receipt = incompleteDestinationReceipt,
+              try await failedDownloadReceipt(at: path) == receipt,
+              path == incompleteDestinationPath, incompleteDestinationReceipt == receipt else {
+            throw WorkflowEvidenceError.invalid("The failed download could not be confirmed. Refresh before moving this folder to Trash.")
         }
+        try Task.checkCancellation()
         try await WorkbenchIO.perform {
             Result {
                 try ManagedModelInstallStore.refuseLinks(in: path)
@@ -230,7 +241,16 @@ final class IntakeCoordinator: ObservableObject {
             }
         }.get()
         incompleteDestinationPath = nil
+        incompleteDestinationReceipt = nil
         if case .failed = activity { activity = .idle }
+    }
+
+    private func failedDownloadReceipt(at path: String) async throws -> String? {
+        let matches = try await api.fetchStatus().filter { $0.localDir == path }
+        guard let failed = matches.first, matches.allSatisfy({
+            $0.state == "failed" && $0.processesQuiescent == true
+        }) else { return nil }
+        return failed.receipt
     }
 
     func resolve() async {
@@ -330,8 +350,10 @@ final class IntakeCoordinator: ObservableObject {
             let reusing = storage?["mode"] as? String == "reuse"
             let effectiveDirectory = plan["local_dir"] as? String ?? request.localDir
             if let localDir, FileManager.default.fileExists(atPath: localDir), !reusing {
-                if localDir.contains("/managed/") {
+                if localDir.contains("/managed/"), let receipt = try? await failedDownloadReceipt(at: localDir) {
+                    try Task.checkCancellation()
                     incompleteDestinationPath = localDir
+                    incompleteDestinationReceipt = receipt
                     throw WorkflowEvidenceError.invalid("An earlier incomplete folder already exists at \(localDir). Move it to Trash and retry, or use the existing Library copy.")
                 }
                 throw WorkflowEvidenceError.invalid("The destination already exists. Use the current library copy or review a separate update instead of overwriting it.")
