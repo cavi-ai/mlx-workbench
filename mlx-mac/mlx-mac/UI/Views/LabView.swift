@@ -75,12 +75,20 @@ struct LabPanel: View {
             ErrorBanner(text: lab.error)
             if let notice = lab.notice { Text(notice).font(WorkbenchTypography.secondary) }
             if let history = lab.snapshot.history {
-                LabExperimentList(rows: history.items.map(LabExperimentRow.init), isOpeningReview: isOpeningReview) { row in
+                LabExperimentList(rows: history.items.map(LabExperimentRow.init), jobs: lab.snapshot.queue ?? [], isOpeningReview: isOpeningReview) { row in
                     Task { await openReview(row.id, reviewed: row.reviewed) }
                 }
             }
             AdaptiveStudiesPanel(lab: lab)
-            LabJobRows(lab: lab)
+            let queuedJobs = lab.snapshot.queue ?? []
+            if !queuedJobs.isEmpty {
+                WorkbenchSurface {
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                        SectionTitle(text: "Queued jobs")
+                        LabJobRows(lab: lab, jobs: queuedJobs)
+                    }
+                }
+            }
         }
         .task(id: isRouteActive) { if isRouteActive { await lab.refresh() } }
         .sheet(isPresented: $adopting) { LabAdoptSheet(lab: lab) }
@@ -162,6 +170,7 @@ struct LabHeaderView: View {
 
 struct LabExperimentList: View {
     let rows: [LabExperimentRow]
+    var jobs: [LabJob] = []
     let isOpeningReview: Bool
     let review: (LabExperimentRow) -> Void
     @Environment(\.isRouteActive) private var isRouteActive
@@ -174,10 +183,14 @@ struct LabExperimentList: View {
         }
         ForEach(rows) { row in
             Divider()
+            let matchingJobs = jobs.filter { $0.experimentID == row.id }
+            let metaText = matchingJobs.isEmpty
+                ? row.evidenceTag
+                : "\(row.evidenceTag) · \(matchingJobs.count) job\(matchingJobs.count == 1 ? "" : "s")"
             HStack(alignment: .firstTextBaseline, spacing: WorkbenchSpacing.sm) {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
                     Text(row.title).font(WorkbenchTypography.emphasis)
-                    Text(row.evidenceTag)
+                    Text(metaText)
                         .font(WorkbenchTypography.metadata)
                         .foregroundStyle(WorkbenchColor.muted)
                 }
@@ -504,86 +517,93 @@ struct LabReviewSheet: View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             Text("Blind video review").font(WorkbenchTypography.section)
             LabWorkspaceLabel(lab: lab, workspace: workspace)
-            Text(context.prompt)
-            HStack {
-                ForEach(0..<2) { index in
-                    VStack {
-                        Text(index == 0 ? "Left" : "Right")
-                        if transport.players.indices.contains(index) {
-                            LabVideoSurface(player: transport.players[index])
-                        } else {
-                            Rectangle().fill(WorkbenchColor.canvas)
-                                .overlay { Image(systemName: "film").foregroundStyle(WorkbenchColor.muted) }
-                        }
-                    }.frame(maxWidth: .infinity)
-                }
-            }.frame(height: WorkbenchSize.Lab.videoHeight)
-            if transport.isLoading { ProgressView("Loading videos…").controlSize(.small) }
-            if let failure = transport.failure {
-                ErrorBanner(text: failure)
-                Button("Retry videos") { playbackAttempt += 1 }.disabled(busy || transport.isLoading)
-            }
-            ReclaimFlowLayout(spacing: WorkbenchSpacing.sm, lineSpacing: WorkbenchSpacing.xs) {
-                Button("Play together") { Task { await transport.toggle() } }.disabled(!canReview || transport.isPlaying)
-                Button("Pause") { transport.pause() }.disabled(!transport.isPlaying)
-                Button("Previous frame") { stepFrame(-1) }.disabled(!canReview || frameRate <= 0)
-                Button("Next frame") { stepFrame(1) }.disabled(!canReview || frameRate <= 0)
-                Picker("Audio", selection: Binding(get: { transport.audibleURL }, set: { transport.setAudio($0) })) {
-                    Text("Off").tag(URL?.none)
-                    Text("Left").tag(Optional(context.left))
-                    Text("Right").tag(Optional(context.right))
-                }.pickerStyle(.menu).fixedSize().disabled(!canReview).accessibilityIdentifier("study-review-audio")
-            }
-            HStack {
-                Slider(value: Binding(get: { transport.position }, set: { value in Task { await transport.seek(to: value) } }),
-                       in: 0...max(transport.duration, 0.01), onEditingChanged: { if $0 { transport.pause() } })
-                    .disabled(!canReview).accessibilityLabel("Review position")
-                Text(String(format: "%.2f / %.2f s", transport.position, transport.duration))
-                    .font(WorkbenchTypography.metadata).monospacedDigit().accessibilityIdentifier("study-review-position")
-            }
-            Text("Shared elapsed time; a shorter clip stops at its end.")
-                .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-            if receipt == nil && !context.reviewed {
-                Group {
-                    Picker("Preference", selection: $preference) {
-                        Text("Choose…").tag("")
-                        Text("Left").tag("left")
-                        Text("Tie").tag("tie")
-                        Text("Right").tag("right")
-                    }.pickerStyle(.segmented)
-                    if context.studyID == nil {
-                        Grid(alignment: .leading) {
-                            GridRow { Text("Score"); Text("Left"); Text("Right") }
-                            ForEach(0..<5, id: \.self) { row in
-                                GridRow {
-                                    Text(labels[row])
-                                    scorePicker(row)
-                                    scorePicker(row + 5)
+            ScrollView {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+                    Text(context.prompt)
+                    HStack {
+                        ForEach(0..<2) { index in
+                            VStack {
+                                Text(index == 0 ? "Left" : "Right")
+                                if transport.players.indices.contains(index) {
+                                    LabVideoSurface(player: transport.players[index])
+                                } else {
+                                    Rectangle().fill(WorkbenchColor.canvas)
+                                        .overlay { Image(systemName: "film").foregroundStyle(WorkbenchColor.muted) }
                                 }
-                            }
+                            }.frame(maxWidth: .infinity)
                         }
-                        TextField("Review notes (optional)", text: $notes)
+                    }.frame(height: WorkbenchSize.Lab.videoHeight)
+                    if transport.isLoading { ProgressView("Loading videos…").controlSize(.small) }
+                    if let failure = transport.failure {
+                        ErrorBanner(text: failure)
+                        Button("Retry videos") { playbackAttempt += 1 }.disabled(busy || transport.isLoading)
                     }
-                }.disabled(busy || !lab.isCurrent(workspace))
-            } else {
-                Text(receipt ?? "").textSelection(.enabled)
-                if let reveal {
-                    Text("Left: " + (reveal.canonicalByDisplay?["left"] ?? "") + " · Right: " + (reveal.canonicalByDisplay?["right"] ?? ""))
-                    let variable = reveal.variablePath ?? ""
-                    let baseline = LabPresentation.revealValue(reveal.baselineValue)
-                    let alternate = LabPresentation.revealValue(reveal.alternateValue)
-                    Text("\(variable): \(baseline) → \(alternate)")
-                    TrainingRawDisclosure(title: "Frozen manifests", text: manifestText(reveal))
-                } else {
-                    Button("Reveal candidate identities") { Task { await showReveal() } }.disabled(busy || context.studyID != nil || !lab.isCurrent(workspace))
+                    ReclaimFlowLayout(spacing: WorkbenchSpacing.sm, lineSpacing: WorkbenchSpacing.xs) {
+                        Button("Play together") { Task { await transport.toggle() } }.disabled(!canReview || transport.isPlaying)
+                        Button("Pause") { transport.pause() }.disabled(!transport.isPlaying)
+                        Button("Previous frame") { stepFrame(-1) }.disabled(!canReview || frameRate <= 0)
+                        Button("Next frame") { stepFrame(1) }.disabled(!canReview || frameRate <= 0)
+                        Picker("Audio", selection: Binding(get: { transport.audibleURL }, set: { transport.setAudio($0) })) {
+                            Text("Off").tag(URL?.none)
+                            Text("Left").tag(Optional(context.left))
+                            Text("Right").tag(Optional(context.right))
+                        }.pickerStyle(.menu).fixedSize().disabled(!canReview).accessibilityIdentifier("study-review-audio")
+                    }
+                    HStack {
+                        Slider(value: Binding(get: { transport.position }, set: { value in Task { await transport.seek(to: value) } }),
+                               in: 0...max(transport.duration, 0.01), onEditingChanged: { if $0 { transport.pause() } })
+                            .disabled(!canReview).accessibilityLabel("Review position")
+                        Text(String(format: "%.2f / %.2f s", transport.position, transport.duration))
+                            .font(WorkbenchTypography.metadata).monospacedDigit().accessibilityIdentifier("study-review-position")
+                    }
+                    Text("Shared elapsed time; a shorter clip stops at its end.")
+                        .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                    if receipt == nil && !context.reviewed {
+                        Group {
+                            Picker("Preference", selection: $preference) {
+                                Text("Choose…").tag("")
+                                Text("Left").tag("left")
+                                Text("Tie").tag("tie")
+                                Text("Right").tag("right")
+                            }.pickerStyle(.segmented)
+                            if context.studyID == nil {
+                                Grid(alignment: .leading) {
+                                    GridRow { Text("Score"); Text("Left"); Text("Right") }
+                                    ForEach(0..<5, id: \.self) { row in
+                                        GridRow {
+                                            Text(labels[row])
+                                            scorePicker(row)
+                                            scorePicker(row + 5)
+                                        }
+                                    }
+                                }
+                                TextField("Review notes (optional)", text: $notes)
+                            }
+                        }.disabled(busy || !lab.isCurrent(workspace))
+                    } else {
+                        Text(receipt ?? "").textSelection(.enabled)
+                        if let reveal {
+                            Text("Left: " + (reveal.canonicalByDisplay?["left"] ?? "") + " · Right: " + (reveal.canonicalByDisplay?["right"] ?? ""))
+                            let variable = reveal.variablePath ?? ""
+                            let baseline = LabPresentation.revealValue(reveal.baselineValue)
+                            let alternate = LabPresentation.revealValue(reveal.alternateValue)
+                            Text("\(variable): \(baseline) → \(alternate)")
+                            TrainingRawDisclosure(title: "Frozen manifests", text: manifestText(reveal))
+                        } else {
+                            Button("Reveal candidate identities") { Task { await showReveal() } }.disabled(busy || context.studyID != nil || !lab.isCurrent(workspace))
+                        }
+                    }
                 }
             }
+            Divider()
             ErrorBanner(text: error)
             HStack {
-                Button("Close") { dismiss() }.disabled(busy)
+                Button("Close") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(busy)
                 Spacer()
                 if receipt == nil && !context.reviewed {
-                    let missingScores = context.studyID == nil ? max(0, 10 - scores.count) : 0
+                    let missingScores = context.studyID == nil ? scores.filter { !(1...5).contains($0) }.count : 0
                     if !canReview {
                         Text("Load both videos to enable scoring.")
                             .font(WorkbenchTypography.secondary)
@@ -605,7 +625,7 @@ struct LabReviewSheet: View {
             }
         }
         .padding(WorkbenchSpacing.pageInset)
-        .frame(minWidth: WorkbenchSize.Lab.reviewMinWidth, idealWidth: WorkbenchSize.Lab.reviewIdealWidth)
+        .frame(minWidth: WorkbenchSize.Lab.reviewMinWidth, idealWidth: WorkbenchSize.Lab.reviewIdealWidth, minHeight: 540, idealHeight: 680)
         .interactiveDismissDisabled(busy)
         .task(id: playbackAttempt) {
             await loadVideos()

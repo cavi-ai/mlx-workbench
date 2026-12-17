@@ -80,11 +80,7 @@ struct ComparisonPromptSetEditor: View {
             Label("\(draft.original == nil ? "New" : "Edit") \(isMusic ? "music" : draft.mode.title.lowercased()) prompt set",
                   systemImage: isMusic && draft.original == nil ? "music.note.list" : "slider.horizontal.3")
                 .font(WorkbenchTypography.cardTitle)
-            if draft.original == nil {
-                ComparisonPromptSetNameField(name: $draft.name, accessibilityName: isMusic ? "Music prompt set name" : "Prompt set name")
-            } else {
-                Text(draft.name).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
-            }
+            ComparisonPromptSetNameField(name: $draft.name, accessibilityName: isMusic ? "Music prompt set name" : "Prompt set name")
             if isMusic { MusicPromptFields(draft: $draft) } else { ComparisonPromptFields(draft: $draft, reuseContext: reuseContext) }
             if draft.mode.inputKind != nil {
                 Text("Saving keeps input copies with this set. Unchanged saved files are reused.")
@@ -126,13 +122,18 @@ struct ComparisonPromptSetEditor: View {
         }
         .textFieldStyle(.roundedBorder)
         .padding(WorkbenchSpacing.pageInset)
-        .frame(width: isMusic ? WorkbenchSize.Compare.musicPromptEditorWidth : WorkbenchSize.Compare.promptEditorWidth)
+        .frame(
+            minWidth: 520,
+            idealWidth: isMusic ? WorkbenchSize.Compare.musicPromptEditorWidth : WorkbenchSize.Compare.promptEditorWidth,
+            minHeight: 420,
+            idealHeight: 560
+        )
         .disabled(saving)
         .interactiveDismissDisabled(saving || hasUnsavedChanges)
     }
 
     /// The open panel, filtered to the kind of file the mode takes.
-    static func pick(_ kind: ComparisonMediaKind) -> String? {
+    static func pick(_ kind: ComparisonMediaKind, completion: @escaping (String) -> Void) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -142,7 +143,10 @@ struct ComparisonPromptSetEditor: View {
         case .video: panel.allowedContentTypes = [.mpeg4Movie, .quickTimeMovie]
         case .audio: panel.allowedContentTypes = [.wav, .mp3]
         }
-        return panel.runModal() == .OK ? panel.url?.path : nil
+        panel.begin { response in
+            guard response == .OK, let path = panel.url?.path else { return }
+            completion(path)
+        }
     }
 }
 
@@ -402,7 +406,9 @@ private struct ComparisonPromptCard: View {
             if let kind = mode.inputKind {
                 HStack(spacing: WorkbenchSpacing.sm) {
                     Button("Choose \(kind.rawValue) file…") {
-                        if let path = ComparisonPromptSetEditor.pick(kind) { prompt.inputPath = path }
+                        ComparisonPromptSetEditor.pick(kind) { path in
+                            prompt.inputPath = path
+                        }
                     }
                     Text(prompt.inputDisplayName
                         ?? (prompt.builtinInput == nil ? "No file chosen" : "Built-in \(kind.rawValue) fixture"))
@@ -683,7 +689,12 @@ struct ComparisonRunSetupSheet: View {
         }
         .textFieldStyle(.roundedBorder)
         .padding(WorkbenchSpacing.pageInset)
-        .frame(width: isMusic ? WorkbenchSize.Compare.musicPromptEditorWidth : WorkbenchSize.Compare.promptEditorWidth)
+        .frame(
+            minWidth: 520,
+            idealWidth: isMusic ? WorkbenchSize.Compare.musicPromptEditorWidth : WorkbenchSize.Compare.promptEditorWidth,
+            minHeight: 420,
+            idealHeight: 560
+        )
         .disabled(saving)
         .interactiveDismissDisabled(saving || hasUnsavedChanges)
     }

@@ -75,6 +75,12 @@ final class EndpointSupervisorTests: XCTestCase {
             catch { XCTAssertTrue(error.localizedDescription.contains("active requests")) }
         }
         world.setActive(0)
+        let direct = await supervisor.setSlotSplashPreset(id: slot.id, preset: preset)
+        XCTAssertFalse(direct)
+        XCTAssertTrue(supervisor.lastError?.contains("Review the Splash preset") == true)
+        XCTAssertEqual(world.stopCount, 0)
+        XCTAssertEqual(supervisor.fleet.slots, [slot])
+
         let review = try await supervisor.previewSplashPreset(slot: slot, preset: preset)
         world.replaceGeneration()
         let accepted = await supervisor.confirmSplashPreset(review)
@@ -104,6 +110,46 @@ final class EndpointSupervisorTests: XCTestCase {
         XCTAssertEqual(supervisor.fleet.slots.first?.apiKeySHA256, world.digest)
         XCTAssertNil(supervisor.fleet.slots.first?.memoryPolicy)
         XCTAssertEqual(supervisor.fleet.slots.first?.profilePreviewHash, "splash-reviewed")
+    }
+
+    func testSetSlotSplashPresetAppliesStoppedAndClearsRunning() async throws {
+        let home = try makeHome(); defer { try? FileManager.default.removeItem(at: home) }
+        let world = SplashPresetWorld(root: home)
+        let stoppedSlot = EndpointSlot(enabled: false, port: 8925, modelPath: "/Models/splash", role: .general, loadOnRequest: true)
+        let store = JSONStore<EndpointFleetConfig>(fileURL: home.appendingPathComponent("fleet.json"))
+        try store.replaceAll([EndpointFleetConfig(slots: [stoppedSlot], installedAtLogin: false)])
+        let supervisor = EndpointSupervisor(lifecycle: world.lifecycle, statusProvider: { world.status() },
+            store: JSONStore(fileURL: home.appendingPathComponent("legacy.json")), fleetStore: store)
+        let preset = try XCTUnwrap(SplashPreset(name: "editing", settings: ["splash_max_memory_gb": 24.0,
+            "min_headroom_gb": 4.0, "idle_timeout": 300, "keep_loaded": false, "unload_under_pressure": true]))
+        supervisor.splashLifecycle = { _ in world.lifecycle }
+        supervisor.splashPresetLookup = { _ in preset }
+
+        let applied = await supervisor.setSlotSplashPreset(id: stoppedSlot.id, preset: preset)
+        XCTAssertTrue(applied)
+        XCTAssertEqual(supervisor.fleet.slots.first?.runtime, "splash")
+        XCTAssertEqual(supervisor.fleet.slots.first?.splashPresetName, "editing")
+        XCTAssertNil(supervisor.fleet.slots.first?.memoryPolicy)
+
+        let cleared = await supervisor.setSlotSplashPreset(id: stoppedSlot.id, preset: nil)
+        XCTAssertTrue(cleared)
+        XCTAssertNil(supervisor.fleet.slots.first?.splashPresetName)
+        XCTAssertNotNil(supervisor.fleet.slots.first?.memoryPolicy)
+    }
+
+    func testAddSlotPersistsExplicitRuntimeSelection() async throws {
+        let home = try makeHome(); defer { try? FileManager.default.removeItem(at: home) }
+        let world = SplashPresetWorld(root: home)
+        let store = JSONStore<EndpointFleetConfig>(fileURL: home.appendingPathComponent("fleet.json"))
+        let supervisor = EndpointSupervisor(lifecycle: world.lifecycle, statusProvider: { [] },
+            store: JSONStore(fileURL: home.appendingPathComponent("legacy.json")), fleetStore: store)
+        let badID = await supervisor.addSlot(modelPath: "/Models/splash", port: 8926, runtime: "invalid-runtime")
+        XCTAssertNil(badID)
+        XCTAssertNotNil(supervisor.lastError)
+
+        let addedID = await supervisor.addSlot(modelPath: "/Models/splash", port: 8926, runtime: "splash", loadOnRequest: true)
+        XCTAssertNotNil(addedID)
+        XCTAssertEqual(supervisor.fleet.slots.first?.runtime, "splash")
     }
 
     func testServingInferenceFlagsAndDecodingSurvivePersistence() throws {

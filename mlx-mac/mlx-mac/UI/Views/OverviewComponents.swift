@@ -459,10 +459,22 @@ struct ModelBudgetInstrument: View {
         let budget = presentation
         WorkbenchSurface {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-                Label("Model budget", systemImage: "memorychip")
-                    .font(WorkbenchTypography.metadata)
-                    .foregroundStyle(WorkbenchColor.muted)
-                    .symbolRenderingMode(.hierarchical)
+                HStack(spacing: WorkbenchSpacing.sm) {
+                    Label("Model budget", systemImage: "memorychip")
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.muted)
+                        .symbolRenderingMode(.hierarchical)
+                    Spacer(minLength: WorkbenchSpacing.xs)
+                    Picker("Context", selection: $resources.contextTokens) {
+                        ForEach(Array(Set(SystemResourceMonitor.contextOptions + [resources.contextTokens])).sorted(), id: \.self) { tokens in
+                            Text(RunContext.title(tokens)).tag(tokens)
+                        }
+                    }
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .fixedSize()
+                    .help("Context length used for this memory fit estimate.")
+                }
                 lead(budget)
                 Text(OverviewLayoutMode.showsBarLabels(instrumentWidth: availableWidth) ? budget.caption : budget.compactCaption)
                 .fixedSize(horizontal: false, vertical: true)
@@ -600,9 +612,12 @@ extension ModelFlightPathPresentation {
 
 struct FlightPathPanel: View {
     let model: LibraryModel?
+    var models: [LibraryModel] = []
     let flightPath: ModelFlightPathPresentation
     let showsStateText: Bool
     let chooseModel: () -> Void
+    var onSelectModel: ((String) -> Void)? = nil
+    var onSelectStage: ((ModelFlightStage) -> Void)? = nil
 
     var body: some View {
         WorkbenchSurface {
@@ -619,9 +634,30 @@ struct FlightPathPanel: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-            Text("Flight path")
-                .font(WorkbenchTypography.label)
-                .foregroundStyle(WorkbenchColor.muted)
+            HStack(spacing: WorkbenchSpacing.sm) {
+                Text("Flight path")
+                    .font(WorkbenchTypography.label)
+                    .foregroundStyle(WorkbenchColor.muted)
+                Spacer(minLength: WorkbenchSpacing.xs)
+                if let onSelectModel, !models.isEmpty {
+                    Menu("Switch model…") {
+                        ForEach(models, id: \.item.path) { candidate in
+                            Button {
+                                onSelectModel(candidate.item.path)
+                            } label: {
+                                if candidate.item.path == model?.item.path {
+                                    Label(candidate.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(candidate.displayName)
+                                }
+                            }
+                        }
+                    }
+                    .menuStyle(.borderlessButton)
+                    .controlSize(.small)
+                    .fixedSize()
+                }
+            }
             if let model {
                 HStack(alignment: .firstTextBaseline, spacing: WorkbenchSpacing.md) {
                     Text(model.displayName)
@@ -631,12 +667,14 @@ struct FlightPathPanel: View {
                         .truncationMode(.middle)
                         .layoutPriority(1)
                     if let path = flightPath.modelPath {
-                        Text(path)
+                        let cleanPath = HFRepoID.forPath(path) ?? (path as NSString).abbreviatingWithTildeInPath
+                        Text(cleanPath)
                             .font(WorkbenchTypography.compactValue)
                             .foregroundStyle(WorkbenchColor.muted)
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .textSelection(.enabled)
+                            .help(path)
                     }
                 }
             }
@@ -653,7 +691,7 @@ struct FlightPathPanel: View {
                 Text("No model selected")
                     .font(WorkbenchTypography.section)
                     .foregroundStyle(WorkbenchColor.ink)
-                Text("Choose a model in Library to see how far it has come.")
+                Text(models.isEmpty ? "Choose a model in Library to see how far it has come." : "Switch to a model above or open Library to see how far it has come.")
                     .font(WorkbenchTypography.body)
                     .foregroundStyle(WorkbenchColor.muted)
             }
@@ -665,8 +703,16 @@ struct FlightPathPanel: View {
 
     private var stepper: some View {
         FlightTrackView(
-            nodes: flightPath.stages.map {
-                FlightTrackNode(id: $0.stage.rawValue, title: $0.stage.title, symbol: $0.stage.symbolName, state: $0.state, detail: $0.detail, pulses: $0.state == .active)
+            nodes: flightPath.stages.map { stage in
+                FlightTrackNode(
+                    id: stage.stage.rawValue,
+                    title: stage.stage.title,
+                    symbol: stage.stage.symbolName,
+                    state: stage.state,
+                    detail: stage.detail,
+                    pulses: stage.state == .active,
+                    action: onSelectStage.map { callback in { callback(stage.stage) } }
+                )
             },
             showsStateText: showsStateText,
             accessibilityTitle: "Model flight path"
@@ -698,6 +744,13 @@ struct FlightTrackNode: Equatable, Identifiable {
     let pulses: Bool
     /// The stage does not apply to this run; drawn dashed, never as pending.
     var isNotApplicable = false
+    var action: (() -> Void)? = nil
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.title == rhs.title && lhs.symbol == rhs.symbol
+            && lhs.state == rhs.state && lhs.detail == rhs.detail
+            && lhs.pulses == rhs.pulses && lhs.isNotApplicable == rhs.isNotApplicable
+    }
 }
 
 /// The one node-and-connector stepper: complete nodes fill with accent, the
@@ -768,7 +821,7 @@ struct FlightTrackView: View {
     private func column(_ item: FlightTrackNode, index: Int, lastComplete: Int?) -> some View {
         let filledLeft = lastComplete.map { index <= $0 } ?? false
         let filledRight = lastComplete.map { index < $0 } ?? false
-        return VStack(spacing: WorkbenchSpacing.xs) {
+        let columnContent = VStack(spacing: WorkbenchSpacing.xs) {
             HStack(spacing: 0) {
                 track(filled: filledLeft, visible: index > 0)
                 node(item)
@@ -783,6 +836,14 @@ struct FlightTrackView: View {
                     .font(WorkbenchTypography.secondary)
                     .foregroundStyle(item.state.tone == .neutral || item.state.tone == .accent ? WorkbenchColor.muted : item.state.color)
                     .lineLimit(1)
+            }
+        }
+        return Group {
+            if let action = item.action {
+                Button(action: action) { columnContent }
+                    .buttonStyle(.plain)
+            } else {
+                columnContent
             }
         }
         .frame(minWidth: columnMinimum)

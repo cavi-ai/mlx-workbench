@@ -125,7 +125,7 @@ enum ModelInferencePresentation {
             result.append(.init(id: "lookup", title: "Prompt text reuse", detail: "Copies text from the prompt while decoding, for code edits. Choose it in Serving's inference settings.",
                                 experimental: false, place: .run(runtime: nil)))
             if model.item.quantization == "q4", ServingInferenceContext(runtime: "mlx_lm", chip: chip).supportsM5 {
-                result.append(.init(id: "m5", title: "M5 prompt processing", detail: "Experimental prefill kernel for Q4 models on the M5 GPU. Choose it under Run's hardware acceleration.",
+                result.append(.init(id: "m5", title: "M5 prompt processing", detail: "Experimental prefill kernel for Q4 models on the M5 GPU. Choose it under Serving's runtime options.",
                                     experimental: true, place: .run(runtime: nil)))
             }
         }
@@ -193,11 +193,19 @@ struct ServingInferenceControls: View {
 struct ServingExperimentalCard: View {
     @Binding var options: LocalInferenceOptions
     let context: ServingInferenceContext
+    var activeSplashPresetName: String? = nil
+    var activeStrataProfileName: String? = nil
+    var onEditSplashPreset: (() -> Void)? = nil
+    var onManageStrataProfiles: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-            Label("Experimental", systemImage: "flask").font(WorkbenchTypography.cardTitle)
-            ServingAccelerationRows(options: $options, context: context)
+            Label("Runtime options", systemImage: "flask").font(WorkbenchTypography.cardTitle)
+            ServingAccelerationRows(options: $options, context: context,
+                                    activeSplashPresetName: activeSplashPresetName,
+                                    activeStrataProfileName: activeStrataProfileName,
+                                    onEditSplashPreset: onEditSplashPreset,
+                                    onManageStrataProfiles: onManageStrataProfiles)
         }
         .padding(WorkbenchSpacing.md)
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -211,6 +219,10 @@ struct ServingExperimentalCard: View {
 struct ServingAccelerationRows<Accessory: View>: View {
     @Binding var options: LocalInferenceOptions
     let context: ServingInferenceContext
+    var activeSplashPresetName: String? = nil
+    var activeStrataProfileName: String? = nil
+    var onEditSplashPreset: (() -> Void)? = nil
+    var onManageStrataProfiles: (() -> Void)? = nil
     @ViewBuilder var accessory: (ServingInspectorPresentation.Field) -> Accessory
     typealias Field = ServingInspectorPresentation.Field
 
@@ -237,13 +249,16 @@ struct ServingAccelerationRows<Accessory: View>: View {
                 }
                 accessory(.visionCache)
             } else if context.isStrata {
-                ServingStrataExperimentalControls()
+                ServingStrataExperimentalControls(activeProfileName: activeStrataProfileName,
+                                                onManageProfiles: onManageStrataProfiles)
             } else if context.isSplash {
-                ServingSplashExperimentalControls(options: $options)
+                ServingSplashExperimentalControls(options: $options,
+                                                 activePresetName: activeSplashPresetName,
+                                                 onEditPreset: onEditSplashPreset)
             } else {
                 Text(context.runtime == "tasks"
                      ? "Generation settings belong to each task request. Use model residency and memory controls to manage the server's footprint."
-                     : "The engine identifies this model's runtime during preview. Select a known runtime to review its inference controls.")
+                     : "Select an explicit runtime above to inspect and edit its tuning options.")
                     .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             }
         }
@@ -251,8 +266,15 @@ struct ServingAccelerationRows<Accessory: View>: View {
 }
 
 extension ServingAccelerationRows where Accessory == EmptyView {
-    init(options: Binding<LocalInferenceOptions>, context: ServingInferenceContext) {
-        self.init(options: options, context: context, accessory: { _ in EmptyView() })
+    init(options: Binding<LocalInferenceOptions>, context: ServingInferenceContext,
+         activeSplashPresetName: String? = nil, activeStrataProfileName: String? = nil,
+         onEditSplashPreset: (() -> Void)? = nil, onManageStrataProfiles: (() -> Void)? = nil) {
+        self.init(options: options, context: context,
+                  activeSplashPresetName: activeSplashPresetName,
+                  activeStrataProfileName: activeStrataProfileName,
+                  onEditSplashPreset: onEditSplashPreset,
+                  onManageStrataProfiles: onManageStrataProfiles,
+                  accessory: { _ in EmptyView() })
     }
 }
 

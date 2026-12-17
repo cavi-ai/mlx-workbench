@@ -110,6 +110,16 @@ final class TerminalSession: ObservableObject, LocalProcessTerminalViewDelegate 
         kill(pid, SIGHUP)
     }
 
+    func clear() {
+        stop()
+        view?.processDelegate = nil
+        view = nil
+        harness = nil
+        title = ""
+        stopRequested = false
+        state = .idle
+    }
+
     /// The text on the terminal's main screen.
     func transcript() -> String {
         guard let view else { return "" }

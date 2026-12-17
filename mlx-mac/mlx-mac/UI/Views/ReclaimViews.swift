@@ -213,6 +213,7 @@ struct ReclaimQuarantineRowView: View {
     let row: ReclaimQuarantineRow
     let isCompact: Bool
     let isBusy: Bool
+    var onReveal: (() -> Void)? = nil
     let onPutBack: () -> Void
     let onTrash: () -> Void
 
@@ -251,7 +252,7 @@ struct ReclaimQuarantineRowView: View {
                 .lineLimit(2)
                 .truncationMode(.middle)
                 .help(row.name.detail ?? row.record.from)
-            Text(row.record.from)
+            Text((row.record.from as NSString).abbreviatingWithTildeInPath)
                 .font(WorkbenchTypography.compactValue)
                 .foregroundStyle(WorkbenchColor.muted)
                 .lineLimit(1)
@@ -263,6 +264,11 @@ struct ReclaimQuarantineRowView: View {
 
     @ViewBuilder
     private var actions: some View {
+        if let onReveal {
+            Button("Reveal", action: onReveal)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
         Button("Put back", action: onPutBack)
             .buttonStyle(.bordered)
             .controlSize(.small)

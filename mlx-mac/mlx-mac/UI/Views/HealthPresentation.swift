@@ -7,10 +7,14 @@ struct HealthBackendRow: Equatable, Identifiable {
     let tasks: String
     let status: String
     let tone: HealthTone
+    let state: BackendState
+    let logPath: String?
 
     init(entry: BackendEntry) {
         id = entry.id
         version = entry.version
+        state = entry.state
+        logPath = entry.logPath
         tasks = entry.categories.map { ModelTaskType(rawValue: $0)?.title ?? $0.replacingOccurrences(of: "_", with: " ").capitalized }
             .joined(separator: " · ")
         switch entry.state {
@@ -413,6 +417,7 @@ struct HealthFindingRow: Identifiable, Equatable {
     let size: String?
     var repo: String? = nil
     var diagnosis: HFCacheFindingDiagnosis? = nil
+    var kind: String? = nil
 }
 
 struct HealthFindingGroup: Identifiable, Equatable {
@@ -484,10 +489,10 @@ enum HealthDoctor {
                 diagnosis: diagnosis
             )
         case "drift_missing_model":
-            return HealthFindingRow(id: id, title: finding.model ?? "Unnamed model", detail: finding.path, remediation: remediation, size: size)
+            return HealthFindingRow(id: id, title: finding.model ?? "Unnamed model", detail: finding.path, remediation: remediation, size: size, kind: finding.kind)
         default:
             let name = ReclaimNames.resolve(paths: [finding.path], models: models)
-            return HealthFindingRow(id: id, title: name.title, detail: finding.path, remediation: remediation, size: size)
+            return HealthFindingRow(id: id, title: name.title, detail: finding.path, remediation: remediation, size: size, kind: finding.kind)
         }
     }
 
