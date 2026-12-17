@@ -797,11 +797,19 @@ private struct LibrarySearchLayout: Layout {
     }
 }
 
+enum LibraryRoleAssignmentPlan: Equatable {
+    case alreadyAssigned
+    case updateSlot(slotID: UUID, clearRoleFromSlotID: UUID?)
+    case reviewSwap(slot: EndpointSlot)
+    case reviewAdd(port: Int)
+}
+
 struct LibraryView: View {
     let appHost: AppHost
     @ObservedObject private var reclaim: ReclaimCoordinator
     @ObservedObject private var verification: VerificationCoordinator
     @ObservedObject private var watch: WatchCoordinator
+    @ObservedObject private var endpoint: EndpointSupervisor
     private let onRouteSelection: (AppRoute) -> Void
     let revealRequest: LibraryRevealRequest?
     private let sourceSelection: Binding<LibrarySource>?
@@ -817,6 +825,11 @@ struct LibraryView: View {
     @State private var showRecentTasks = false
     @State private var showBatchVerifySheet = false
     @State private var batchVerifySelection: Set<String> = []
+    @State private var pendingRoleReview: EndpointChangeReview?
+    @State private var roleReviewAllowUnverified = false
+    @State private var roleReviewMemoryHold: String?
+    @State private var roleReviewBusy = false
+    @State private var roleAssignError: String?
     @State private var revealError: String?
     @State private var trashError: String?
     @State private var handledRevealID: UUID?
@@ -848,6 +861,7 @@ struct LibraryView: View {
         _reclaim = ObservedObject(wrappedValue: appHost.reclaim)
         _verification = ObservedObject(wrappedValue: appHost.verification)
         _watch = ObservedObject(wrappedValue: appHost.watch)
+        _endpoint = ObservedObject(wrappedValue: appHost.endpoint)
         _servingModelPaths = State(initialValue: Self.servingPaths(in: appHost.servingInventory.snapshot))
         self.onRouteSelection = onRouteSelection
     }
@@ -897,10 +911,37 @@ struct LibraryView: View {
         LibraryRowMetadata.build(
             models: snapshot?.models ?? [],
             verification: verification,
-            slots: appHost.endpoint.fleet.slots,
+            slots: endpoint.fleet.slots,
             alerts: watch.activeAlerts,
             managedInstalls: appHost.managedModelRecords
         )
+    }
+
+    static func compatibleRoles(for model: LibraryModel) -> [ServingRole] {
+        guard model.readiness == .ready, ModelTaskPresentation.supportsEndpoint(model) else { return [] }
+        return ServingRole.allCases.filter { ServingRolesPresentation.accepts($0, model) }
+    }
+
+    static func planRoleAssignment(
+        model: LibraryModel,
+        role: ServingRole,
+        slots: [EndpointSlot],
+        liveServers: [ServerInfo],
+        reservedPorts: Set<Int>
+    ) -> LibraryRoleAssignmentPlan? {
+        if let existingSlot = slots.first(where: { ServedModelsSelection.matches($0, model: model) }) {
+            if existingSlot.role == role { return .alreadyAssigned }
+            let conflictingSlot = slots.first(where: { $0.role == role && $0.id != existingSlot.id })
+            return .updateSlot(slotID: existingSlot.id, clearRoleFromSlotID: conflictingSlot?.id)
+        }
+        if let roleSlot = slots.first(where: { $0.role == role }) {
+            return .reviewSwap(slot: roleSlot)
+        }
+        let preferred = EndpointFleetConfig(slots: slots, installedAtLogin: false).port(for: role)
+        guard let port = ServeView.nextUsablePort(preferred: preferred, slots: slots, servers: liveServers, reservedPorts: reservedPorts) else {
+            return nil
+        }
+        return .reviewAdd(port: port)
     }
 
     private var currentProjectionKey: LibraryProjectionWorker.ProjectionKey { projectionKey(for: search) }
@@ -1051,6 +1092,16 @@ struct LibraryView: View {
             .sheet(isPresented: $showBatchVerifySheet) {
                 batchVerifySheet
             }
+            .sheet(isPresented: Binding(get: { pendingRoleReview != nil && isRouteActive }, set: {
+                if !$0 && !roleReviewBusy {
+                    pendingRoleReview = nil
+                    roleReviewMemoryHold = nil
+                }
+            })) {
+                if let pendingRoleReview {
+                    roleAssignmentSheet(pendingRoleReview)
+                }
+            }
             .onChange(of: sortOrder) { _, nextOrder in
                 let resolved = LibrarySortColumn.resolve(from: nextOrder)
                 if sortColumnRaw != resolved.column.rawValue { sortColumnRaw = resolved.column.rawValue }
@@ -1180,6 +1231,23 @@ struct LibraryView: View {
                                 .controlSize(.small)
                         }
                         Button("Dismiss") { verification.dismissError() }
+                            .controlSize(.small)
+                    }
+                    .padding(.horizontal, WorkbenchSpacing.pageInset)
+                    .padding(.vertical, WorkbenchSpacing.xs)
+                    .background(WorkbenchColor.warning.opacity(WorkbenchTint.wash))
+                }
+                if let roleError = roleAssignError {
+                    HStack(spacing: WorkbenchSpacing.sm) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(WorkbenchColor.warning)
+                        Text(roleError)
+                            .font(WorkbenchTypography.secondary)
+                            .textSelection(.enabled)
+                        Spacer()
+                        Button("Open Serving") { onRouteSelection(.run) }
+                            .controlSize(.small)
+                        Button("Dismiss") { roleAssignError = nil }
                             .controlSize(.small)
                     }
                     .padding(.horizontal, WorkbenchSpacing.pageInset)
@@ -1354,6 +1422,8 @@ struct LibraryView: View {
         .contextMenu(forSelectionType: LibraryRow.ID.self) { ids in
             if let model = projection.contextModel(for: ids.first) {
                 contextMenuItems(for: ModelActions(appHost: appHost, model: model, onRouteSelection: onRouteSelection))
+            } else if let family = projection.family(for: ids.first) {
+                familyContextMenuItems(for: family)
             }
         } primaryAction: { ids in
             if projection.contextModel(for: ids.first) != nil {
@@ -1490,6 +1560,8 @@ struct LibraryView: View {
         .contextMenu(forSelectionType: LibraryRow.ID.self) { ids in
             if let model = projection.contextModel(for: ids.first) {
                 contextMenuItems(for: ModelActions(appHost: appHost, model: model, onRouteSelection: onRouteSelection))
+            } else if let family = projection.family(for: ids.first) {
+                familyContextMenuItems(for: family)
             }
         } primaryAction: { ids in
             if projection.contextModel(for: ids.first) != nil {
@@ -1570,10 +1642,80 @@ struct LibraryView: View {
     }
 
     @ViewBuilder
+    private func familyContextMenuItems(for family: LibraryRow) -> some View {
+        let targets = family.fitModels.filter { model in
+            guard model.readiness == .ready, VerificationCoordinator.supportsVerification(for: model.item.task?.type) else { return false }
+            let status = verification.status(for: model.item.path, signature: model.item.signature)
+            switch status {
+            case .unverified, .stale: return true
+            default: return false
+            }
+        }
+        if !targets.isEmpty {
+            Button("Verify unverified in \(family.name) (\(targets.count))") {
+                verification.verifyBatch(targets.map { (path: $0.item.path, signature: $0.item.signature) })
+            }
+        }
+    }
+
+    @ViewBuilder
     private func contextMenuItems(for actions: ModelActions) -> some View {
         if actions.canUse { Button("Use") { actions.use() } }
         if actions.canServe, actions.model.readiness == .ready {
             Button("Serve…") { actions.run() }
+        }
+        if actions.model.readiness == .ready {
+            if !VerificationCoordinator.supportsVerification(for: actions.model.item.task?.type) {
+                Button("Verify (Not supported)") {}
+                    .disabled(true)
+            } else {
+                let status = verification.status(for: actions.model.item.path, signature: actions.model.item.signature)
+                if case .inProgress = status {
+                    Button("Cancel verification") { verification.cancelVerification() }
+                } else if verification.isQueued(actions.model.item.path) {
+                    Button("Remove from verify queue") { verification.removeFromQueue(modelPath: actions.model.item.path) }
+                } else {
+                    let title = {
+                        if case .verified = status { return "Re-verify" }
+                        return verification.activeModelPath == nil ? "Verify" : "Queue verification"
+                    }()
+                    Button(title) {
+                        verification.enqueue(modelPath: actions.model.item.path, signature: actions.model.item.signature)
+                    }
+                }
+            }
+        }
+        let compatibleRoles = Self.compatibleRoles(for: actions.model)
+        if !compatibleRoles.isEmpty {
+            let currentSlot = endpoint.fleet.slots.first { ServedModelsSelection.matches($0, model: actions.model) }
+            Menu("Assign to role") {
+                ForEach(compatibleRoles) { role in
+                    let isAssignedHere = currentSlot?.role == role
+                    let holder = endpoint.fleet.slot(for: role)
+                    let holderName = holder.flatMap { slot in
+                        isAssignedHere || slot.id == currentSlot?.id ? nil :
+                            (snapshot?.models.first { ServedModelsSelection.matches(slot, model: $0) }?.displayName
+                                ?? URL(fileURLWithPath: slot.modelPath).lastPathComponent)
+                    }
+                    Button {
+                        assignModel(actions.model, to: role)
+                    } label: {
+                        let label = holderName.map { "\(role.title) (Replaces \($0))" } ?? role.title
+                        if isAssignedHere {
+                            Label(label, systemImage: "checkmark")
+                        } else {
+                            Text(label)
+                        }
+                    }
+                }
+                if let currentSlot, let activeRole = currentSlot.role {
+                    Divider()
+                    Button("Remove role (\(activeRole.title))") {
+                        removeRole(from: currentSlot)
+                    }
+                }
+            }
+            .disabled(endpoint.isChanging)
         }
         if !actions.linkedServices.isEmpty {
             Button("Manage serving") { actions.manageServing() }
@@ -1593,27 +1735,6 @@ struct LibraryView: View {
         if actions.canCompare {
             Button("Select for Compare") { actions.compare() }
         }
-        if actions.model.readiness == .ready {
-            if !VerificationCoordinator.supportsVerification(for: actions.model.item.task?.type) {
-                Button("No automated check") {}
-                    .disabled(true)
-            } else {
-                let status = verification.status(for: actions.model.item.path, signature: actions.model.item.signature)
-                if case .inProgress = status {
-                    Button("Cancel verification") { verification.cancelVerification() }
-                } else if verification.isQueued(actions.model.item.path) {
-                    Button("Remove from verify queue") { verification.removeFromQueue(modelPath: actions.model.item.path) }
-                } else {
-                    let title = {
-                        if case .verified = status { return "Re-verify model" }
-                        return verification.activeModelPath == nil ? "Verify model" : "Queue verification"
-                    }()
-                    Button(title) {
-                        verification.enqueue(modelPath: actions.model.item.path, signature: actions.model.item.signature)
-                    }
-                }
-            }
-        }
         let meta = currentRowMetadata.update(for: actions.model)
         if let repo = meta.repo ?? HFCacheFindingInspector.ownedRepo(for: actions.model, managedInstalls: appHost.managedModelRecords) {
             Button(meta.sortKey == 0 ? "Review update…" : "Check for newer release…") {
@@ -1631,6 +1752,128 @@ struct LibraryView: View {
         }.disabled(reclaim.isApplying)
     }
 
+    private func assignModel(_ model: LibraryModel, to role: ServingRole) {
+        roleAssignError = nil
+        let reserved = endpoint.fleet.frontDoor.map { Set([$0.port]) } ?? []
+        let liveServers = appHost.servingInventory.snapshot.liveServers
+        guard let plan = Self.planRoleAssignment(
+            model: model,
+            role: role,
+            slots: endpoint.fleet.slots,
+            liveServers: liveServers,
+            reservedPorts: reserved
+        ) else {
+            roleAssignError = "No free ports remain in 1024–65535. Stop an unused endpoint first."
+            return
+        }
+        switch plan {
+        case .alreadyAssigned:
+            return
+        case .updateSlot(let slotID, let clearRoleFromSlotID):
+            Task {
+                if let clearID = clearRoleFromSlotID,
+                   let occupied = endpoint.fleet.slots.first(where: { $0.id == clearID }) {
+                    await endpoint.updateSlot(id: occupied.id, modelPath: occupied.modelPath, port: occupied.port, role: nil)
+                    if let error = endpoint.lastError {
+                        roleAssignError = error
+                        return
+                    }
+                }
+                guard let existing = endpoint.fleet.slots.first(where: { $0.id == slotID }) else { return }
+                await endpoint.updateSlot(id: existing.id, modelPath: existing.modelPath, port: existing.port, role: role)
+                if let error = endpoint.lastError { roleAssignError = error }
+            }
+        case .reviewSwap(let slot):
+            roleReviewAllowUnverified = false
+            roleReviewMemoryHold = nil
+            pendingRoleReview = EndpointChanges(appHost: appHost).reviewSwap(slot: slot, to: model)
+        case .reviewAdd(let port):
+            roleReviewAllowUnverified = false
+            roleReviewMemoryHold = nil
+            switch EndpointChanges(appHost: appHost).reviewAdd(
+                model: model, portText: "", suggestedPort: port, role: role,
+                loadOnRequest: true, keepLoaded: false, requireKey: false
+            ) {
+            case .noModel, .chooseRole:
+                return
+            case .portRejected(let message):
+                roleAssignError = message
+            case .review(let review):
+                pendingRoleReview = review
+            }
+        }
+    }
+
+    private func removeRole(from slot: EndpointSlot) {
+        roleAssignError = nil
+        Task {
+            await endpoint.updateSlot(id: slot.id, modelPath: slot.modelPath, port: slot.port, role: nil)
+            if let error = endpoint.lastError { roleAssignError = error }
+        }
+    }
+
+    private func roleAssignmentSheet(_ review: EndpointChangeReview) -> some View {
+        let modelName = review.swapTo?.displayName ?? review.model?.displayName ?? "Model"
+        let roleName = review.role?.title ?? "Role"
+        return VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+            Text(review.swapTo != nil ? "Assign \(roleName) to \(modelName)?" : "Serve \(modelName) for \(roleName)?")
+                .font(WorkbenchTypography.cardTitle)
+            Text(review.swapTo != nil
+                ? "Replaces \(review.slot.map { URL(fileURLWithPath: $0.modelPath).lastPathComponent } ?? "the current model") on 127.0.0.1:\(review.port) with \(modelName)."
+                : "Starts a load-on-request endpoint on 127.0.0.1:\(review.port) assigned to \(roleName).")
+                .font(WorkbenchTypography.secondary)
+                .foregroundStyle(WorkbenchColor.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            if review.unverified {
+                InlineMessage(kind: .warning, text: "This model has not passed verification yet.")
+                Toggle("Allow assigning this unverified model", isOn: $roleReviewAllowUnverified)
+                    .toggleStyle(.checkbox)
+                    .disabled(roleReviewBusy)
+            }
+            if let memoryWarning = review.memoryWarning {
+                InlineMessage(kind: .warning, text: memoryWarning)
+            }
+            if let hold = roleReviewMemoryHold {
+                InlineMessage(kind: .warning, text: "Fleet memory: \(hold). Start anyway?")
+            }
+            HStack {
+                Button("Cancel") {
+                    pendingRoleReview = nil
+                    roleReviewMemoryHold = nil
+                }
+                .keyboardShortcut(.cancelAction)
+                .disabled(roleReviewBusy)
+                Spacer()
+                if roleReviewBusy {
+                    ProgressView().controlSize(.small)
+                }
+                Button(roleReviewMemoryHold != nil ? "Start anyway" : (review.swapTo != nil ? "Assign & replace" : "Assign & start")) {
+                    Task {
+                        roleReviewBusy = true
+                        defer { roleReviewBusy = false }
+                        let result = await EndpointChanges(appHost: appHost).confirm(review, overrideMemory: roleReviewMemoryHold != nil)
+                        switch result {
+                        case .completed:
+                            pendingRoleReview = nil
+                            roleReviewMemoryHold = nil
+                        case .memoryHold(let summary):
+                            roleReviewMemoryHold = summary
+                        case .refused(let message):
+                            roleAssignError = message
+                            pendingRoleReview = nil
+                            roleReviewMemoryHold = nil
+                        }
+                    }
+                }
+                .buttonStyle(.workbenchPrimary)
+                .disabled(roleReviewBusy || (review.unverified && !roleReviewAllowUnverified))
+            }
+        }
+        .padding(WorkbenchSpacing.lg)
+        .frame(width: 460)
+        .interactiveDismissDisabled(roleReviewBusy)
+    }
+
     // MARK: - Inspector
 
     @ViewBuilder
@@ -1640,7 +1883,14 @@ struct LibraryView: View {
                 LibraryServingLinks(model: selectedModel, inventory: appHost.servingInventory) {
                     ModelActions(appHost: appHost, model: selectedModel, onRouteSelection: onRouteSelection).manageServing()
                 }
-                ModelDetailsView(appHost: appHost, model: selectedModel, prominentTitle: usesInspectorColumn, onRouteSelection: onRouteSelection)
+                ModelDetailsView(
+                    appHost: appHost,
+                    model: selectedModel,
+                    prominentTitle: usesInspectorColumn,
+                    onAssignRole: { role in assignModel(selectedModel, to: role) },
+                    onRemoveRole: { slot in removeRole(from: slot) },
+                    onRouteSelection: onRouteSelection
+                )
             }
             .accessibilityIdentifier("library-model-inspector")
         } else if let family = projection.family(for: selection) {

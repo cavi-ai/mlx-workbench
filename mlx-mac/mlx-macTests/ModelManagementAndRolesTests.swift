@@ -460,6 +460,72 @@ final class ModelManagementAndRolesTests: XCTestCase {
             XCTFail("Expected fast-llm to complete cleanly after cancelling prior task")
         }
     }
+
+    func testLibraryRoleAssignmentPlanAndCompatibleRoles() {
+        func model(path: String, taskType: ModelTaskType, readiness: ModelReadiness = .ready) -> LibraryModel {
+            let item = ModelItem(
+                path: path, name: URL(fileURLWithPath: path).lastPathComponent, bytes: 2_000_000_000,
+                modifiedAt: nil, shard: nil, modelKey: nil, architecture: nil, quantization: "4bit", parameters: "4B",
+                structure: nil, signature: "sig-\(path)", companion: nil, readable: true, status: "ready",
+                outputs: [], tensorCount: nil, error: nil,
+                task: ModelTask(type: taskType, useCases: [], source: "scan", confidence: "reported")
+            )
+            return LibraryModel(item: item, readiness: readiness)
+        }
+
+        let embed = model(path: "/models/qwen-embed", taskType: .embedding)
+        let llm = model(path: "/models/llama-chat", taskType: .textLLM)
+        let projector = model(path: "/models/mmproj", taskType: .visionProjector, readiness: .companion)
+
+        XCTAssertEqual(LibraryView.compatibleRoles(for: embed), [.embedding])
+        XCTAssertTrue(LibraryView.compatibleRoles(for: llm).contains(.general))
+        XCTAssertTrue(LibraryView.compatibleRoles(for: llm).contains(.coding))
+        XCTAssertTrue(LibraryView.compatibleRoles(for: projector).isEmpty)
+
+        // 1. Free role picks next non-colliding port (skipping live servers & reserved front door).
+        let liveEmbedPortServer = ServerInfo(path: "/models/other", port: ServingRole.embedding.defaultPort, pid: 11, state: "running")
+        let addPlan = LibraryView.planRoleAssignment(
+            model: embed,
+            role: .embedding,
+            slots: [],
+            liveServers: [liveEmbedPortServer],
+            reservedPorts: [ServingRole.embedding.defaultPort + 1]
+        )
+        XCTAssertEqual(addPlan, .reviewAdd(port: ServingRole.embedding.defaultPort + 2))
+
+        // 2. Role held by another model proposes swap on that slot.
+        let otherSlot = EndpointSlot(enabled: true, port: ServingRole.embedding.defaultPort, modelPath: "/models/old-embed", role: .embedding)
+        let swapPlan = LibraryView.planRoleAssignment(
+            model: embed,
+            role: .embedding,
+            slots: [otherSlot],
+            liveServers: [],
+            reservedPorts: []
+        )
+        XCTAssertEqual(swapPlan, .reviewSwap(slot: otherSlot))
+
+        // 3. Model already has a slot without this role updates its slot and clears any holder.
+        let llmSlot = EndpointSlot(enabled: true, port: 8091, modelPath: llm.item.path, role: .general)
+        let codingSlot = EndpointSlot(enabled: true, port: 8092, modelPath: "/models/other-coder", role: .coding)
+        let updatePlan = LibraryView.planRoleAssignment(
+            model: llm,
+            role: .coding,
+            slots: [llmSlot, codingSlot],
+            liveServers: [],
+            reservedPorts: []
+        )
+        XCTAssertEqual(updatePlan, .updateSlot(slotID: llmSlot.id, clearRoleFromSlotID: codingSlot.id))
+
+        // 4. Already assigned to requested role returns .alreadyAssigned.
+        let samePlan = LibraryView.planRoleAssignment(
+            model: llm,
+            role: .general,
+            slots: [llmSlot],
+            liveServers: [],
+            reservedPorts: []
+        )
+        XCTAssertEqual(samePlan, .alreadyAssigned)
+    }
 }
 
 private struct CanaryPassingProber: EndpointProbing {

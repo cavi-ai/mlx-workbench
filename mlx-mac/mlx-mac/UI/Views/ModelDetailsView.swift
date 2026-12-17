@@ -430,9 +430,12 @@ struct ModelDetailsView: View {
     @ObservedObject private var comparison: ComparisonCoordinator
     @ObservedObject private var intake: IntakeCoordinator
     @ObservedObject private var watch: WatchCoordinator
+    @ObservedObject private var endpoint: EndpointSupervisor
 
     let model: LibraryModel
     let prominentTitle: Bool
+    var onAssignRole: ((ServingRole) -> Void)? = nil
+    var onRemoveRole: ((EndpointSlot) -> Void)? = nil
     let onRouteSelection: (AppRoute) -> Void
 
     @State private var showTaskPanel = false
@@ -467,14 +470,24 @@ struct ModelDetailsView: View {
         )
     }
 
-    init(appHost: AppHost, model: LibraryModel, prominentTitle: Bool = false, onRouteSelection: @escaping (AppRoute) -> Void) {
+    init(
+        appHost: AppHost,
+        model: LibraryModel,
+        prominentTitle: Bool = false,
+        onAssignRole: ((ServingRole) -> Void)? = nil,
+        onRemoveRole: ((EndpointSlot) -> Void)? = nil,
+        onRouteSelection: @escaping (AppRoute) -> Void
+    ) {
         self.appHost = appHost
         _verification = ObservedObject(wrappedValue: appHost.verification)
         _comparison = ObservedObject(wrappedValue: appHost.comparison)
         _intake = ObservedObject(wrappedValue: appHost.intake)
         _watch = ObservedObject(wrappedValue: appHost.watch)
+        _endpoint = ObservedObject(wrappedValue: appHost.endpoint)
         self.model = model
         self.prominentTitle = prominentTitle
+        self.onAssignRole = onAssignRole
+        self.onRemoveRole = onRemoveRole
         self.onRouteSelection = onRouteSelection
     }
 
@@ -870,6 +883,37 @@ struct ModelDetailsView: View {
                     Button("Dismiss") { verification.dismissError(for: model.item.path) }
                         .controlSize(.mini)
                 }
+            }
+            let compatibleRoles = LibraryView.compatibleRoles(for: model)
+            if !compatibleRoles.isEmpty, onAssignRole != nil {
+                let currentSlot = endpoint.fleet.slots.first { ServedModelsSelection.matches($0, model: model) }
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    Text("Role")
+                    Spacer(minLength: WorkbenchSpacing.xs)
+                    Menu(currentSlot?.role?.title ?? "Assign…") {
+                        ForEach(compatibleRoles) { role in
+                            Button {
+                                onAssignRole?(role)
+                            } label: {
+                                if currentSlot?.role == role {
+                                    Label(role.title, systemImage: "checkmark")
+                                } else {
+                                    Text(role.title)
+                                }
+                            }
+                        }
+                        if let currentSlot, let activeRole = currentSlot.role {
+                            Divider()
+                            Button("Remove role (\(activeRole.title))") {
+                                onRemoveRole?(currentSlot)
+                            }
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(endpoint.isChanging)
+                }
+                .font(WorkbenchTypography.secondary)
+                .foregroundStyle(WorkbenchColor.muted)
             }
             if let ownedRepo {
                 HStack(spacing: WorkbenchSpacing.xs) {
