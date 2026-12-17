@@ -169,6 +169,24 @@ enum ServingWorkspacePresentation {
         }
         return service(row)?.statusText ?? "Unavailable"
     }
+
+    static func compactStatus(_ row: ServingRow, states: [UUID: EndpointState] = [:]) -> String {
+        if removalPending(row) { return "Removal pending" }
+        if case .endpoint(let slot, _, _) = row {
+            let state = states[slot.id]
+            switch state {
+            case .degraded: return "Degraded"
+            case .modelMismatch: return "Model mismatch"
+            case .statusUnavailable: return "Status unavailable"
+            case .starting, .waitingForServer, .disabled:
+                return MenuBarPresentation.availability(slot, state: state, residency: nil)
+            case .running, nil:
+                break
+            }
+        }
+        let full = status(row, states: states)
+        return full == "Running · residency unknown" ? "Running" : full
+    }
     static func provider(_ row: ServingRow) -> String {
         if let service = service(row), !service.isWorkbenchManaged { return service.providerName }
         return runtimeTitle(server(row)?.runtime) ?? "Workbench"
@@ -307,17 +325,22 @@ struct ServingStatusLabel: View {
     let row: ServingRow
     let states: [UUID: EndpointState]
     var text: String? = nil
+    var compact: Bool = false
     @State private var explaining = false
 
     var body: some View {
-        let status = text ?? ServingWorkspacePresentation.status(row, states: states)
+        let status = text ?? (compact ? ServingWorkspacePresentation.compactStatus(row, states: states) : ServingWorkspacePresentation.status(row, states: states))
         if let reason = ServingWorkspacePresentation.attentionReason(row, states: states) {
             let isDegraded: Bool = {
                 if case .endpoint(let slot, _, _) = row, case .degraded = states[slot.id] { return true }
                 return false
             }()
             Button { explaining = true } label: {
-                Label(status, systemImage: "exclamationmark.triangle.fill")
+                Label {
+                    Text(status).lineLimit(1).truncationMode(.tail)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                }
             }
             .buttonStyle(.link)
             .foregroundStyle(WorkbenchColor.failure)
@@ -325,7 +348,7 @@ struct ServingStatusLabel: View {
             .accessibilityHint("Shows why this model needs attention")
             .popover(isPresented: $explaining, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                    Text(status).font(WorkbenchTypography.emphasis)
+                    Text(ServingWorkspacePresentation.compactStatus(row, states: states)).font(WorkbenchTypography.emphasis)
                     Text(reason).textSelection(.enabled)
                     Text(isDegraded ? ServingWorkspacePresentation.degradedNextStep : ServingWorkspacePresentation.attentionNextStep)
                         .foregroundStyle(WorkbenchColor.muted)
@@ -336,7 +359,7 @@ struct ServingStatusLabel: View {
                 .padding(WorkbenchSpacing.md)
             }
         } else {
-            Text(status)
+            Text(status).lineLimit(1).truncationMode(.tail)
         }
     }
 }
@@ -348,29 +371,40 @@ private struct ServingModelRow: View {
     @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
+        let secondaryColor = prominence == .increased ? WorkbenchColor.onSelection : WorkbenchColor.muted
+        let roleTitle: String? = {
+            if case .endpoint(let slot, _, _) = row { return slot.role?.title }
+            return nil
+        }()
+        let subtitle = [roleTitle, ServingWorkspacePresentation.provider(row)].compactMap { $0 }.joined(separator: " · ")
+        let helpText = ServingWorkspacePresentation.attentionReason(row, states: states)
+            ?? ServingWorkspacePresentation.baseURL(row)
+            ?? ""
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
             HStack {
                 Text(ServingWorkspacePresentation.name(row, models: models)).font(WorkbenchTypography.emphasis).lineLimit(2)
                 Spacer(minLength: WorkbenchSpacing.xs)
                 if let port = ServingWorkspacePresentation.server(row)?.port {
-                    Text(verbatim: ":\(port)").font(WorkbenchTypography.compactValue).foregroundStyle(prominence == .increased ? WorkbenchColor.onSelection : WorkbenchColor.muted)
+                    Text(verbatim: ":\(port)").font(WorkbenchTypography.compactValue).foregroundStyle(secondaryColor)
                 } else if case .endpoint(let slot, _, _) = row {
-                    Text(verbatim: ":\(slot.port)").font(WorkbenchTypography.compactValue).foregroundStyle(prominence == .increased ? WorkbenchColor.onSelection : WorkbenchColor.muted)
+                    Text(verbatim: ":\(slot.port)").font(WorkbenchTypography.compactValue).foregroundStyle(secondaryColor)
                 }
             }
             HStack(spacing: WorkbenchSpacing.xs) {
                 Circle().fill(ServingWorkspacePresentation.dotColor(row, states: states)).frame(width: 7, height: 7).accessibilityHidden(true)
-                if case .endpoint(let slot, _, _) = row, let role = slot.role {
-                    Text(role.title)
-                    Text("·")
-                }
-                Text(ServingWorkspacePresentation.provider(row))
-                Text("·")
-                ServingStatusLabel(row: row, states: states)
-            }.font(WorkbenchTypography.metadata).foregroundStyle(prominence == .increased ? WorkbenchColor.onSelection : WorkbenchColor.muted).lineLimit(1)
+                ServingStatusLabel(row: row, states: states, compact: true)
+            }
+            .font(WorkbenchTypography.metadata)
+            .foregroundStyle(secondaryColor)
+            .lineLimit(1)
+            Text(subtitle)
+                .font(WorkbenchTypography.metadata)
+                .foregroundStyle(secondaryColor)
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
         .foregroundStyle(prominence == .increased ? WorkbenchColor.onSelection : WorkbenchColor.ink)
-        .help(ServingWorkspacePresentation.baseURL(row) ?? "")
+        .help(helpText)
     }
 }
 
@@ -680,7 +714,7 @@ struct ServingModelList: View {
             }
             if let slot = entry.slot, let row = entry.row {
                 Text(ServingWorkspacePresentation.name(row, models: models)).font(WorkbenchTypography.secondary).lineLimit(1)
-                ServingStatusLabel(row: row, states: states).font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted).lineLimit(1)
+                ServingStatusLabel(row: row, states: states, compact: true).font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted).lineLimit(1)
                 HStack {
                     Button(slot.enabled ? "Stop" : "Start…") { toggle(slot) }.buttonStyle(.borderless)
                         .accessibilityIdentifier("serving-role-\(entry.role.rawValue)-toggle")

@@ -252,7 +252,7 @@ struct MenuBarView: View {
                             Text(item.portText).font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
                             Spacer()
                             let row = ServingRow.endpoint(slot: slot, server: nil, service: service)
-                            Text(ServingWorkspacePresentation.status(row, states: endpoint.slotStates))
+                            Text(ServingWorkspacePresentation.compactStatus(row, states: endpoint.slotStates))
                                 .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
                         }
                         Text(MenuBarPresentation.modelName(slot.modelPath, models: models))
@@ -366,7 +366,7 @@ enum MenuBarPresentation {
     }
 
     static func rowStatus(_ row: ServingRow, states: [UUID: EndpointState]) -> String {
-        let status = ServingWorkspacePresentation.status(row, states: states)
+        let status = ServingWorkspacePresentation.compactStatus(row, states: states)
         switch row {
         case .endpoint(let slot, _, _): return ":\(slot.port) · " + status
         case .server(let server, _):

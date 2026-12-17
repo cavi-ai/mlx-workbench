@@ -647,7 +647,7 @@ struct ServeView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
                 Text(name).font(WorkbenchTypography.emphasis).lineLimit(1).truncationMode(.middle).help(name)
-                ServingStatusLabel(row: row, states: endpoint.slotStates)
+                ServingStatusLabel(row: row, states: endpoint.slotStates, compact: true)
                     .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                     .lineLimit(1).truncationMode(.tail)
             }
@@ -836,7 +836,9 @@ struct ServeView: View {
                                 .accessibilityIdentifier("serving-attention-reason")
                                 if case .endpoint(let slot, _, _) = row {
                                     let logPath = server?.logPath ?? endpoint.lastLogPath(for: slot.id)
-                                    HStack(spacing: WorkbenchSpacing.sm) {
+                                    let needsBackendHelp = reason.localizedCaseInsensitiveContains("backend")
+                                        || reason.localizedCaseInsensitiveContains("architecture")
+                                    let primaryActions = Group {
                                         Button("Restart server") {
                                             actionError = nil
                                             Task {
@@ -848,6 +850,21 @@ struct ServeView: View {
                                         .controlSize(.small)
                                         .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
                                         .accessibilityIdentifier("serving-restart-server")
+                                        if slot.enabled {
+                                            Button("Disable") {
+                                                actionError = nil
+                                                Task {
+                                                    await endpoint.setSlotEnabled(id: slot.id, false)
+                                                    actionError = endpoint.lastError
+                                                }
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.small)
+                                            .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                                            .accessibilityIdentifier("serving-disable-server")
+                                        }
+                                    }
+                                    let secondaryActions = Group {
                                         if let logPath, FileManager.default.fileExists(atPath: logPath) {
                                             Button("Reveal log") {
                                                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: logPath)])
@@ -855,6 +872,31 @@ struct ServeView: View {
                                             .buttonStyle(.bordered)
                                             .controlSize(.small)
                                             .accessibilityIdentifier("serving-reveal-log")
+                                        }
+                                        if needsBackendHelp {
+                                            Button("Open Health") {
+                                                onRouteSelection(.health)
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.small)
+                                            .accessibilityIdentifier("serving-open-health")
+                                        }
+                                        Button("Remove…", role: .destructive) {
+                                            reviewServerRemoval(slot)
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .disabled(endpoint.isChanging)
+                                        .accessibilityIdentifier("serving-attention-remove-server")
+                                    }
+                                    ViewThatFits(in: .horizontal) {
+                                        HStack(spacing: WorkbenchSpacing.xs) {
+                                            primaryActions
+                                            secondaryActions
+                                        }
+                                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                                            HStack(spacing: WorkbenchSpacing.xs) { primaryActions }
+                                            HStack(spacing: WorkbenchSpacing.xs) { secondaryActions }
                                         }
                                     }
                                 }
