@@ -11,6 +11,7 @@ struct UseWorkspaceView: View {
     @Environment(\.isRouteActive) private var isRouteActive
     @FocusState private var messageFocused: Bool
     @State private var showHistory = false
+    @State private var sidebarHidden = false
     @State private var showSettings = false
     private struct Review: Identifiable {
         let id = UUID()
@@ -75,14 +76,13 @@ struct UseWorkspaceView: View {
                 forWidth: geometry.size.width,
                 mode: coordinator.selected?.mode, hasSessions: !coordinator.sessions.isEmpty
             )
-            HStack(spacing: 0) {
-                if layout.showHistory {
+            HSplitView {
+                if layout.showHistory && !sidebarHidden {
                     history(index)
-                        .frame(width: WorkbenchSize.Use.historyWidth)
-                    Divider()
+                        .frame(minWidth: WorkbenchSize.Use.historyMinWidth, idealWidth: WorkbenchSize.Use.historyIdealWidth, maxWidth: WorkbenchSize.Use.historyMaxWidth)
                 }
                 VStack(spacing: 0) {
-                    header(showHistoryButton: layout.showHistoryButton, showContext: layout.showContext, index: index)
+                    header(showHistoryButton: layout.showHistoryButton, showSidebarToggle: layout.showHistory, showContext: layout.showContext, index: index)
                     Divider()
                     if let session = coordinator.selected {
                         if session.mode == .chat { chat(session, index: index) }
@@ -98,11 +98,10 @@ struct UseWorkspaceView: View {
                         .disabled(!coordinator.canChange)
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: WorkbenchSize.Use.taskComposerMinWidth, maxWidth: .infinity, maxHeight: .infinity)
                 if layout.showContext, let session = coordinator.selected {
-                    Divider()
                     modelContext(session, index: index)
-                        .frame(width: min(300, geometry.size.width * 0.25))
+                        .frame(minWidth: WorkbenchSize.Use.contextMinWidth, idealWidth: WorkbenchSize.Use.contextIdealWidth, maxWidth: WorkbenchSize.Use.contextMaxWidth)
                 }
             }
         }
@@ -135,18 +134,42 @@ struct UseWorkspaceView: View {
 
     }
 
-    private func header(showHistoryButton: Bool, showContext: Bool, index: UseLibraryIndex) -> some View {
+    private func header(showHistoryButton: Bool, showSidebarToggle: Bool, showContext: Bool, index: UseLibraryIndex) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             HStack(spacing: WorkbenchSpacing.sm) {
-                if showHistoryButton {
+                if showSidebarToggle {
+                    Button { sidebarHidden.toggle() } label: { Image(systemName: "sidebar.leading") }
+                        .accessibilityLabel(sidebarHidden ? "Show sessions" : "Hide sessions")
+                        .help(sidebarHidden ? "Show work sessions" : "Hide work sessions")
+                        .accessibilityIdentifier("use-sidebar-toggle")
+                } else if showHistoryButton {
                     Button { showHistory = true } label: { Image(systemName: "clock.arrow.circlepath") }
                         .accessibilityLabel("Work sessions").accessibilityIdentifier("use-history")
                 }
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                    Text(coordinator.selected?.title ?? "Choose a model")
-                        .font(WorkbenchTypography.inspectorTitle).lineLimit(1)
+                    let title = coordinator.selected?.title ?? "Choose a model"
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        Text(title)
+                            .font(WorkbenchTypography.inspectorTitle)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if let session = coordinator.selected {
+                            StatusBadge(status: WorkbenchStatus(
+                                label: session.mode == .chat ? "Chat" : (index.model(for: session.modelPath)?.item.task?.type.title ?? "Tasks"),
+                                tone: .information,
+                                isLive: false
+                            ))
+                        }
+                    }
                     if !showContext, let session = coordinator.selected {
-                        Text(index.displayName(for: session)).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted).lineLimit(1)
+                        let modelName = index.displayName(for: session)
+                        if !title.localizedCaseInsensitiveContains(modelName) {
+                            Text(modelName)
+                                .font(WorkbenchTypography.secondary)
+                                .foregroundStyle(WorkbenchColor.muted)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
                     }
                 }
                 Spacer(minLength: WorkbenchSpacing.xs)
@@ -663,7 +686,8 @@ struct UseWorkspaceView: View {
                     TaskDestinationPanel(appHost: appHost, model: model,
                         initialOrigin: session.endpoint.flatMap { try? ServedTaskOrigin(server: $0) },
                         onEngineSetup: { onRouteSelection(.health) },
-                        onDestinationChange: { try await coordinator.setEndpoint($0?.server) })
+                        onDestinationChange: { try await coordinator.setEndpoint($0?.server) },
+                        wideLayout: true)
                         .id(session.id)
                 } else {
                     Text("This model is unavailable. Recorded jobs and their verified artifacts remain inspectable.")

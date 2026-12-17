@@ -98,6 +98,29 @@ enum HFCacheFindingInspector {
             .path
     }
 
+    private static func resolvedFindingCacheDirectory(
+        for finding: DoctorFinding,
+        repo: String,
+        hfCacheRoot: String?,
+        fileManager fm: FileManager
+    ) -> String? {
+        if !finding.path.isEmpty {
+            let expanded = NSString(string: finding.path).expandingTildeInPath
+            if expanded.hasPrefix("/"), fm.fileExists(atPath: expanded) {
+                var candidate = URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
+                let initial = candidate.path
+                while candidate.pathComponents.count > 1 {
+                    if candidate.lastPathComponent.hasPrefix("models--") {
+                        return candidate.path
+                    }
+                    candidate.deleteLastPathComponent()
+                }
+                return initial
+            }
+        }
+        return cacheDirectory(for: repo, hfCacheRoot: hfCacheRoot)
+    }
+
     static func inspect(
         findings: [DoctorFinding],
         hfCacheRoot: String?,
@@ -122,7 +145,7 @@ enum HFCacheFindingInspector {
             let repo = finding.model ?? HFRepoID.forPath(finding.path) ?? finding.path
             let key = repo.lowercased()
             guard result[key] == nil else { continue }
-            let cachePath = cacheDirectory(for: repo, hfCacheRoot: hfCacheRoot)
+            let cachePath = resolvedFindingCacheDirectory(for: finding, repo: repo, hfCacheRoot: hfCacheRoot, fileManager: fm)
             let readyLibraryPaths = readyByRepo[key] ?? []
             result[key] = inspectOne(
                 repo: repo,
@@ -229,7 +252,11 @@ enum HFCacheFindingInspector {
         }
 
         // Filter ready library paths to copies OUTSIDE this incomplete cache folder.
-        let externalReadyPaths = readyLibraryPaths.filter { !$0.hasPrefix(cachePath + "/") && $0 != cachePath }
+        let externalReadyPaths = readyLibraryPaths.filter { readyPath in
+            let resolvedReady = URL(fileURLWithPath: readyPath).standardizedFileURL.resolvingSymlinksInPath().path
+            return !resolvedReady.hasPrefix(resolvedCache + "/") && resolvedReady != resolvedCache
+                && !readyPath.hasPrefix(cachePath + "/") && readyPath != cachePath
+        }
 
         let status: HFCacheFindingDiagnosis.Status
         if !hasRefsMain && missingBlobs == 0 && incompleteFiles == 0 && !validRevisions.isEmpty && hasRealWeightsInSnapshots {

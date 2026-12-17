@@ -128,6 +128,15 @@ enum CanarySuite {
     static func aggregateTTFT(_ results: [CanaryResult]) -> Double? {
         results.compactMap(\.timeToFirstTokenSeconds).min()
     }
+
+    /// Median end-to-end prompt duration across recorded probe samples.
+    static func medianDuration(_ durations: [Double]) -> Double? {
+        let values = durations.filter { $0.isFinite && $0 >= 0 }.sorted()
+        guard !values.isEmpty else { return nil }
+        let mid = values.count / 2
+        if values.count % 2 == 1 { return values[mid] }
+        return (values[mid - 1] + values[mid]) / 2
+    }
 }
 
 // MARK: - Degenerate output detectors
@@ -395,6 +404,9 @@ struct VerificationReport: Codable, Equatable, Identifiable, Sendable {
     /// Agent tool-call evidence for the same bytes, recorded after the task
     /// verdict and never part of it. Nil when the agent canary did not run.
     var agentReadiness: AgentReadiness? = nil
+    var loadSeconds: Double? = nil
+    var latencySeconds: Double? = nil
+    var runtime: String? = nil
 
     init(
         id: UUID,
@@ -409,7 +421,10 @@ struct VerificationReport: Codable, Equatable, Identifiable, Sendable {
         startedAt: Date,
         finishedAt: Date,
         outcome: VerificationOutcome,
-        environmentFingerprint: String? = nil
+        environmentFingerprint: String? = nil,
+        loadSeconds: Double? = nil,
+        latencySeconds: Double? = nil,
+        runtime: String? = nil
     ) {
         self.id = id
         self.modelPath = modelPath
@@ -424,12 +439,16 @@ struct VerificationReport: Codable, Equatable, Identifiable, Sendable {
         self.finishedAt = finishedAt
         self.outcome = outcome
         self.environmentFingerprint = environmentFingerprint
+        self.loadSeconds = loadSeconds
+        self.latencySeconds = latencySeconds
+        self.runtime = runtime
     }
 
     enum CodingKeys: String, CodingKey {
         case id, modelPath, modelSignature, workflowRecordID, suiteVersion
         case canaries, tokensPerSecond, timeToFirstTokenSeconds, metricsEstimated
         case startedAt, finishedAt, outcome, environmentFingerprint, agentReadiness
+        case loadSeconds, latencySeconds, runtime
     }
 }
 

@@ -169,7 +169,7 @@ struct ComparisonInsightsView: View {
 
     @ViewBuilder private var memoryControls: some View {
         Picker("Context", selection: $contextTokens) {
-            ForEach([2048, 8192, 32768, 65536], id: \.self) { Text("\($0) tokens").tag($0) }
+            ForEach(SystemResourceMonitor.contextOptions, id: \.self) { Text("\($0.formatted()) tokens").tag($0) }
         }.frame(width: 220)
         Button("Refresh headroom") { Task { await refreshMemory() } }
         Text(capturedAt.map { "Captured \($0.formatted(date: .omitted, time: .standard)) · available \(bytes(memory?.availableBytes)) · reserve \(String(format: "%.1f", appHost.config.fitReserveGB)) GB" } ?? "Memory capture pending")

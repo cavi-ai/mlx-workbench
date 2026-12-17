@@ -15,6 +15,7 @@ struct TaskDestinationPanel: View {
     var onDestinationChange: ((ServedTaskOrigin?) async throws -> Void)? = nil
     var promptSets: [PromptSet] = []
     var onScoreSet: ((String) -> Void)? = nil
+    var wideLayout = false
     @ObservedObject private var sessions: ServedTaskSessions
     @ObservedObject private var workflow: ModelWorkflowCoordinator
     @ObservedObject private var oneOff: InferenceTaskCoordinator
@@ -25,9 +26,10 @@ struct TaskDestinationPanel: View {
 
     init(appHost: AppHost, model: LibraryModel, initialOrigin: ServedTaskOrigin? = nil, onEngineSetup: (() -> Void)? = nil,
          onDestinationChange: ((ServedTaskOrigin?) async throws -> Void)? = nil,
-         promptSets: [PromptSet] = [], onScoreSet: ((String) -> Void)? = nil) {
+         promptSets: [PromptSet] = [], onScoreSet: ((String) -> Void)? = nil, wideLayout: Bool = false) {
         self.appHost = appHost; self.model = model; self.initialOrigin = initialOrigin; self.onEngineSetup = onEngineSetup
         self.onDestinationChange = onDestinationChange; self.promptSets = promptSets; self.onScoreSet = onScoreSet
+        self.wideLayout = wideLayout
         _selectedID = State(initialValue: initialOrigin?.id ?? "local")
         _sessions = ObservedObject(wrappedValue: appHost.servedTasks)
         _workflow = ObservedObject(wrappedValue: appHost.modelWorkflow)
@@ -47,39 +49,81 @@ struct TaskDestinationPanel: View {
     private var coordinator: InferenceTaskCoordinator? {
         selectedID == "local" ? oneOff : origin.flatMap { sessions.coordinator(for: $0) }
     }
+
+    static func originLabel(_ origin: ServedTaskOrigin, isRunning: Bool) -> String {
+        let port = origin.server.port.map { ":\($0)" } ?? "Server"
+        return "Server \(port) · \(isRunning ? "Running" : "Recorded session")"
+    }
+
     private func label(_ origin: ServedTaskOrigin) -> String {
         let running = workflow.servers.contains { origin.matches($0) }
-        return "Server · :\(origin.server.port!) · \(running ? "Running" : "Recorded session") · \(origin.server.startedAt!)"
+        return Self.originLabel(origin, isRunning: running)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-            Picker("Run on", selection: Binding(get: { selectedID }, set: { id in Task { await choose(id) } })) {
-                Text("One-off run").tag("local")
-                ForEach(choices) { origin in Text(label(origin)).tag(origin.id) }
-            }
-            .accessibilityIdentifier("task-destination")
-            .disabled(switching || coordinator?.busy == true)
-            if let origin {
-                Label("Uses this server’s model and memory policy.", systemImage: "server.rack")
-                    .font(WorkbenchTypography.secondary)
-                DisclosureGroup("Server details") {
-                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                        Text("PID \(String(origin.server.pid!)) · \(origin.server.apiKeySHA256 == nil ? "Loopback" : "API key required")")
-                        Text("Task files: \(origin.artifactRoot.path)").textSelection(.enabled)
-                    }.font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                HStack(spacing: WorkbenchSpacing.sm) {
+                    Text("Run on")
+                        .font(WorkbenchTypography.label)
+                        .foregroundStyle(WorkbenchColor.muted)
+                    Picker("Run on", selection: Binding(get: { selectedID }, set: { id in Task { await choose(id) } })) {
+                        Text("One-off run").tag("local")
+                        ForEach(choices) { origin in Text(label(origin)).tag(origin.id) }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: WorkbenchSize.Use.destinationPickerMaxWidth)
+                    .accessibilityIdentifier("task-destination")
+                    .disabled(switching || coordinator?.busy == true)
+                    if let origin {
+                        let isLive = workflow.servers.contains { origin.matches($0) }
+                        HStack(spacing: WorkbenchSpacing.xxs) {
+                            Circle()
+                                .fill(isLive ? WorkbenchColor.success : WorkbenchColor.muted)
+                                .frame(width: WorkbenchSize.MenuBar.statusDot, height: WorkbenchSize.MenuBar.statusDot)
+                                .accessibilityHidden(true)
+                            Text("Uses server policy")
+                                .font(WorkbenchTypography.metadata)
+                                .foregroundStyle(WorkbenchColor.muted)
+                        }
+                    }
+                    Spacer(minLength: 0)
                 }
-                if coordinator?.startOutcomeUnknown == true {
-                    Text("The last submission was not confirmed. Check recent jobs before allowing another submission.")
-                        .font(WorkbenchTypography.secondary)
-                    Button("Allow another submission…") { reviewUncertainty = true }
-                        .accessibilityIdentifier("task-resolve-submission")
+                if let origin {
+                    DisclosureGroup("Server details") {
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                            Text("PID \(origin.server.pid.map(String.init) ?? "—") · \(origin.server.apiKeySHA256 == nil ? "Loopback" : "API key required")")
+                            Text("Task files: \(origin.artifactRoot.path)")
+                                .font(WorkbenchTypography.compactValue)
+                                .lineLimit(2)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                        }
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.muted)
+                        .padding(.top, WorkbenchSpacing.xxs)
+                    }
+                    .font(WorkbenchTypography.metadata)
+                    .foregroundStyle(WorkbenchColor.muted)
+                    if coordinator?.startOutcomeUnknown == true {
+                        Text("The last submission was not confirmed. Check recent jobs before allowing another submission.")
+                            .font(WorkbenchTypography.secondary)
+                        Button("Allow another submission…") { reviewUncertainty = true }
+                            .accessibilityIdentifier("task-resolve-submission")
+                    }
                 }
             }
-            if let message = error ?? sessions.error { Text(message).foregroundStyle(WorkbenchColor.failure) }
+            .padding(WorkbenchSpacing.sm)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(WorkbenchColor.surface, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: WorkbenchRadius.control, style: .continuous)
+                    .strokeBorder(WorkbenchColor.hairline, lineWidth: WorkbenchSpacing.hairline)
+            }
+            if let message = error ?? sessions.error { ErrorBanner(text: message) }
             if let coordinator {
                 InferenceTaskPanel(coordinator: coordinator, model: model, onEngineSetup: onEngineSetup,
-                                   promptSets: promptSets, onScoreSet: onScoreSet)
+                                   promptSets: promptSets, onScoreSet: onScoreSet, wideLayout: wideLayout)
                     .id(selectedID).disabled(switching)
             } else if switching { ProgressView("Opening server jobs…") }
         }

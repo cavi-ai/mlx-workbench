@@ -588,9 +588,10 @@ struct RunContextControl: View {
     }
 
     var body: some View {
+        let contextChoices = Array(Set(SystemResourceMonitor.contextOptions + [resources.contextTokens])).sorted()
         HStack(spacing: WorkbenchSpacing.xs) {
             Picker("Context for fit", selection: $resources.contextTokens) {
-                ForEach(SystemResourceMonitor.contextOptions, id: \.self) { tokens in
+                ForEach(contextChoices, id: \.self) { tokens in
                     Text(RunContext.title(tokens)).tag(tokens)
                 }
             }

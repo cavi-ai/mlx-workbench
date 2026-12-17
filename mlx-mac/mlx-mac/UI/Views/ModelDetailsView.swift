@@ -766,9 +766,19 @@ struct ModelDetailsView: View {
         switch verificationStatus {
         case .verified(let report), .failed(let report), .keptAnyway(let report):
             if let tps = report.tokensPerSecond { return String(format: "%.0f tok/s", tps) }
+            if let latency = report.latencySeconds { return String(format: "%.1f s", latency) }
         default: break
         }
         return "Not measured"
+    }
+
+    private var verifiedReport: VerificationReport? {
+        switch verificationStatus {
+        case .verified(let report), .failed(let report), .keptAnyway(let report), .stale(let report):
+            return report
+        case .unverified, .inProgress:
+            return nil
+        }
     }
 
     private var verifiedText: String {
@@ -838,6 +848,20 @@ struct ModelDetailsView: View {
         return VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
             InspectorCaption("Measured")
             measuredRow("Speed", speedText(profile: profile))
+            if let report = verifiedReport {
+                if let ttft = report.timeToFirstTokenSeconds {
+                    measuredRow("First token", String(format: "%.2fs", ttft))
+                } else if report.tokensPerSecond != nil, let latency = report.latencySeconds {
+                    measuredRow("Latency", String(format: "%.1fs", latency))
+                }
+                if let load = report.loadSeconds {
+                    measuredRow("Cold load", String(format: "%.1fs", load))
+                }
+                if let runtime = report.runtime, !runtime.isEmpty {
+                    measuredRow("Verified runtime", runtime)
+                }
+                measuredRow("Last verified", format(report.finishedAt))
+            }
             HStack(spacing: WorkbenchSpacing.xs) {
                 Text("Verified")
                 Spacer(minLength: WorkbenchSpacing.xs)
@@ -878,11 +902,11 @@ struct ModelDetailsView: View {
                         .foregroundStyle(WorkbenchColor.muted)
                 }
             } else if let error = verification.runError(for: model.item.path) {
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-                    InlineMessage(kind: .warning, text: "Verification could not finish: \(error)")
-                    Button("Dismiss") { verification.dismissError(for: model.item.path) }
-                        .controlSize(.mini)
-                }
+                InlineMessage(
+                    kind: .error,
+                    text: "Verification could not finish: \(error)",
+                    onDismiss: { verification.dismissError(for: model.item.path) }
+                )
             }
             let compatibleRoles = LibraryView.compatibleRoles(for: model)
             if !compatibleRoles.isEmpty, onAssignRole != nil {
@@ -920,7 +944,7 @@ struct ModelDetailsView: View {
                     Text("Upstream")
                     Spacer(minLength: WorkbenchSpacing.xs)
                     Button(updateAlert != nil ? "Review update…" : "Check updates…") {
-                        Task { await appHost.modelUpdates.begin(repo: ownedRepo, alertID: updateAlert?.id) }
+                        Task { await appHost.modelUpdates.begin(repo: ownedRepo, alertID: updateAlert?.id, preferredPath: model.item.path) }
                     }
                     .controlSize(.small)
                     if updateAlert != nil {
@@ -1044,11 +1068,11 @@ struct ModelDetailsView: View {
                 }
             }
             if let error = verification.runError(for: model.item.path) {
-                HStack(alignment: .top, spacing: WorkbenchSpacing.xs) {
-                    InlineMessage(kind: .warning, text: "Verification could not finish: \(error)")
-                    Button("Dismiss") { verification.dismissError(for: model.item.path) }
-                        .controlSize(.small)
-                }
+                InlineMessage(
+                    kind: .error,
+                    text: "Verification could not finish: \(error)",
+                    onDismiss: { verification.dismissError(for: model.item.path) }
+                )
             }
         }
     }
@@ -1081,6 +1105,15 @@ struct ModelDetailsView: View {
         }
         if let ttft = report.timeToFirstTokenSeconds {
             rows.append(DetailRow("First token", String(format: "%.2fs", ttft)))
+        }
+        if let latency = report.latencySeconds {
+            rows.append(DetailRow("Latency", String(format: "%.1fs", latency)))
+        }
+        if let load = report.loadSeconds {
+            rows.append(DetailRow("Cold load", String(format: "%.1fs", load)))
+        }
+        if let runtime = report.runtime, !runtime.isEmpty {
+            rows.append(DetailRow("Runtime", runtime, prose: true))
         }
         for canary in report.canaries {
             rows.append(DetailRow(canary.title, canary.passed ? "Passed" : "Failed: \(canary.failureReason ?? "unknown")", prose: true))

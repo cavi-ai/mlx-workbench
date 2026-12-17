@@ -5,23 +5,25 @@ import UniformTypeIdentifiers
 
 struct InferenceTaskPanel: View {
     @ObservedObject var coordinator: InferenceTaskCoordinator
-    @ObservedObject private var mediaCapabilities: MediaReuseCapabilities
     let model: LibraryModel
     var onEngineSetup: (() -> Void)? = nil
     /// Compare's prompt sets; the classifier lists built-in classification sets, then saved ones.
     var promptSets: [PromptSet] = []
     /// Opens Compare for this model with the given prompt set selected.
     var onScoreSet: ((String) -> Void)? = nil
+    var wideLayout = false
+    @ObservedObject private var mediaCapabilities: MediaReuseCapabilities
     @Environment(\.isRouteActive) private var isRouteActive
     @State private var understandingMode: UnderstandingMode = .image
     @State private var videoPreviewLoadRevision = UUID()
     @State private var submissionReviewID: UUID?
 
     init(coordinator: InferenceTaskCoordinator, model: LibraryModel, onEngineSetup: (() -> Void)? = nil,
-         promptSets: [PromptSet] = [], onScoreSet: ((String) -> Void)? = nil) {
+         promptSets: [PromptSet] = [], onScoreSet: ((String) -> Void)? = nil, wideLayout: Bool = false) {
         _coordinator = ObservedObject(wrappedValue: coordinator)
         self.model = model; self.onEngineSetup = onEngineSetup
         self.promptSets = promptSets; self.onScoreSet = onScoreSet
+        self.wideLayout = wideLayout
         _mediaCapabilities = ObservedObject(wrappedValue: coordinator.mediaCapabilities)
     }
 
@@ -31,37 +33,69 @@ struct InferenceTaskPanel: View {
         var id: String { rawValue }
     }
 
-    var body: some View {
-        WorkbenchSurface {
-            VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-                if model.item.task?.type == .classification {
-                    classifier
-                    ImportRecipeButton(coordinator: coordinator, kind: .classification, path: model.item.path)
+    @ViewBuilder
+    private var composerContent: some View {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+            if model.item.task?.type == .classification {
+                classifier
+                ImportRecipeButton(coordinator: coordinator, kind: .classification, path: model.item.path)
+                    .id(model.item.path)
+            } else if model.item.task?.type == .embedding {
+                embedding
+            } else if model.item.task?.type == .meshGeneration {
+                meshGeneration
+            } else if model.item.task?.type == .musicGeneration {
+                music
+                if coordinator.musicDraft.purpose == .music {
+                    ImportRecipeButton(coordinator: coordinator, kind: .musicGeneration, path: model.item.path)
                         .id(model.item.path)
-                } else if model.item.task?.type == .embedding {
-                    embedding
-                } else if model.item.task?.type == .meshGeneration {
-                    meshGeneration
-                } else if model.item.task?.type == .musicGeneration {
-                    music
-                    if coordinator.musicDraft.purpose == .music {
-                        ImportRecipeButton(coordinator: coordinator, kind: .musicGeneration, path: model.item.path)
-                            .id(model.item.path)
-                    }
-                } else if model.item.task?.type == .speechToText {
-                    transcribe
-                } else if model.item.task?.type == .textToSpeech {
-                    speak
-                } else if model.item.task?.type == .imageGeneration {
-                    imageGeneration
-                } else if model.item.task?.type == .visionLanguage {
-                    understanding
-                } else if model.item.task?.type == .videoGeneration {
-                    videoGeneration
                 }
-                RecentTaskList(coordinator: coordinator, filterModel: model, reuseModel: model,
-                               videoPreviewReloadRevision: videoPreviewLoadRevision,
-                               videoPreviewEnabled: understandingMode == .video)
+            } else if model.item.task?.type == .speechToText {
+                transcribe
+            } else if model.item.task?.type == .textToSpeech {
+                speak
+            } else if model.item.task?.type == .imageGeneration {
+                imageGeneration
+            } else if model.item.task?.type == .visionLanguage {
+                understanding
+            } else if model.item.task?.type == .videoGeneration {
+                videoGeneration
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var recentTasksContent: some View {
+        RecentTaskList(coordinator: coordinator, filterModel: model, reuseModel: model,
+                       videoPreviewReloadRevision: videoPreviewLoadRevision,
+                       videoPreviewEnabled: understandingMode == .video)
+    }
+
+    var body: some View {
+        Group {
+            if wideLayout {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: WorkbenchSpacing.md) {
+                        WorkbenchSurface { composerContent }
+                            .frame(minWidth: WorkbenchSize.Use.taskComposerMinWidth, maxWidth: .infinity, alignment: .topLeading)
+                        WorkbenchSurface { recentTasksContent }
+                            .frame(minWidth: WorkbenchSize.Use.taskRecentMinWidth, maxWidth: .infinity, alignment: .topLeading)
+                    }
+                    WorkbenchSurface {
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+                            composerContent
+                            Divider()
+                            recentTasksContent
+                        }
+                    }
+                }
+            } else {
+                WorkbenchSurface {
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+                        composerContent
+                        recentTasksContent
+                    }
+                }
             }
         }
         .task { if isRouteActive { await coordinator.refreshRecent() } }
@@ -348,7 +382,15 @@ struct InferenceTaskPanel: View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             SectionTitle(text: "Generate image")
             TextField("Describe the image", text: $coordinator.imageGenerationDraft.prompt, axis: .vertical)
-                .lineLimit(2...5).accessibilityIdentifier("task-image-generation-prompt")
+                .lineLimit(3...8)
+                .textFieldStyle(.plain)
+                .padding(WorkbenchSpacing.sm)
+                .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: WorkbenchRadius.control, style: .continuous)
+                        .strokeBorder(WorkbenchColor.hairline, lineWidth: WorkbenchSpacing.hairline)
+                }
+                .accessibilityIdentifier("task-image-generation-prompt")
             Text(coordinator.imageGenerationDraft.settingsSummary)
                 .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                 .accessibilityIdentifier("task-image-generation-settings")
@@ -530,7 +572,7 @@ struct InferenceTaskPanel: View {
             }
             HStack {
                 Button(submittingHere ? "Preparing…" : adaptive ? "Review job" : "Start") { Task { await coordinator.start(kind: kind, model: model) } }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.workbenchPrimary)
                     .disabled(!coordinator.canStart || !coordinator.isDraftValid(for: kind) || (adaptive && !mediaCapabilities.allowsAdaptive(kind: kind, paths: [model.item.path])))
                     .accessibilityIdentifier("task-start")
                 if let task = active {

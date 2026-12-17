@@ -103,6 +103,16 @@ struct ModelUpdateReviewSheet: View {
                     previousSelection
                     if let previous = selectedPrevious, previous.needsSourceConfirmation == true { sourceConfirmation(previous) }
                     if coordinator.isPreparing { ProgressView("Preparing update review…") }
+                    if let upToDate = coordinator.upToDateStatus {
+                        InlineMessage(
+                            notice: UserNotice(
+                                kind: .success,
+                                title: "Already up to date",
+                                detail: "\(upToDate.displayName) is already on the latest revision (\(String(upToDate.revision.prefix(12)))). No download needed."
+                            )
+                        )
+                        .accessibilityIdentifier("model-update-up-to-date")
+                    }
                     if let review = displayedReview {
                         preparationSelection(review)
                         if coordinator.canRevisePreparation, review.conversion != nil { preparationCorrection(review) }
@@ -506,32 +516,40 @@ struct ModelUpdateReviewSheet: View {
 
     private var footer: some View {
         HStack {
-            Button(coordinator.recoveryReview != nil ? "Cancel review" : accepted || coordinator.isRunning ? "Close" : "Cancel") {
-                if coordinator.recoveryReview != nil { coordinator.cancelRecovery() }
-                else { coordinator.close() }
-            }
-                .keyboardShortcut(.cancelAction)
-                .disabled(coordinator.recoveryReview != nil && coordinator.isRunning)
-            Spacer()
-            if let recovery = coordinator.recoveryReview {
-                Button(ModelUpdateReviewPresentation.recoveryAction(recovery)) {
-                    Task { await coordinator.confirmRecovery(recovery) }
+            if coordinator.upToDateStatus != nil, coordinator.recoveryReview == nil, coordinator.preparationReview == nil, !accepted {
+                Spacer()
+                Button("Done") { coordinator.close() }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.workbenchPrimary)
+                    .accessibilityIdentifier("model-update-done")
+            } else {
+                Button(coordinator.recoveryReview != nil ? "Cancel review" : accepted || coordinator.isRunning ? "Close" : "Cancel") {
+                    if coordinator.recoveryReview != nil { coordinator.cancelRecovery() }
+                    else { coordinator.close() }
                 }
-                .buttonStyle(.workbenchPrimary).disabled(coordinator.isRunning || coordinator.isPreparing)
-                .accessibilityIdentifier("model-update-confirm-recovery")
-            } else if let preparation = coordinator.preparationReview {
-                Button(ModelUpdateReviewPresentation.preparationAction(preparation)) {
-                    Task { await coordinator.confirmPreparation(preparation) }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(coordinator.recoveryReview != nil && coordinator.isRunning)
+                Spacer()
+                if let recovery = coordinator.recoveryReview {
+                    Button(ModelUpdateReviewPresentation.recoveryAction(recovery)) {
+                        Task { await coordinator.confirmRecovery(recovery) }
+                    }
+                    .buttonStyle(.workbenchPrimary).disabled(coordinator.isRunning || coordinator.isPreparing)
+                    .accessibilityIdentifier("model-update-confirm-recovery")
+                } else if let preparation = coordinator.preparationReview {
+                    Button(ModelUpdateReviewPresentation.preparationAction(preparation)) {
+                        Task { await coordinator.confirmPreparation(preparation) }
+                    }
+                    .buttonStyle(.workbenchPrimary).disabled(coordinator.isRunning || coordinator.isPreparing || preparationRevisionPending)
+                    .accessibilityIdentifier("model-update-confirm-preparation")
+                } else if !accepted {
+                    Button(ModelUpdateReviewPresentation.downloadTitle(displayedReview)) {
+                        Task { await coordinator.confirm(quarantinePrevious: quarantinePrevious) }
+                    }
+                    .buttonStyle(.workbenchPrimary)
+                    .disabled(!ModelUpdateReviewPresentation.canDownload(review: displayedReview, settingsLocked: settingsLocked))
+                    .accessibilityIdentifier("model-update-download")
                 }
-                .buttonStyle(.workbenchPrimary).disabled(coordinator.isRunning || coordinator.isPreparing || preparationRevisionPending)
-                .accessibilityIdentifier("model-update-confirm-preparation")
-            } else if !accepted {
-                Button(ModelUpdateReviewPresentation.downloadTitle(displayedReview)) {
-                    Task { await coordinator.confirm(quarantinePrevious: quarantinePrevious) }
-                }
-                .buttonStyle(.workbenchPrimary)
-                .disabled(!ModelUpdateReviewPresentation.canDownload(review: displayedReview, settingsLocked: settingsLocked))
-                .accessibilityIdentifier("model-update-download")
             }
         }
     }
