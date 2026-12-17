@@ -560,6 +560,7 @@ extension WorkbenchSize {
         static let reservePickerMaximum: CGFloat = 270
         static let loginSheetWidth: CGFloat = 640
         static let loginSheetHeight: CGFloat = 420
+        static let inspectorTwoColumnWidth: CGFloat = 960
     }
 }
 

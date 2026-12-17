@@ -222,9 +222,23 @@ enum ServingWorkspacePresentation {
         return service(row)?.baseURL
     }
     static func modelID(_ row: ServingRow) -> String {
-        if let server = server(row) { return server.modelIdentity }
-        if case .endpoint(let slot, _, _) = row { return slot.modelPath }
+        if let server = server(row) {
+            if let repo = server.repo, !repo.isEmpty { return repo }
+            if let path = server.path, !path.isEmpty {
+                return HFRepoID.forPath(path) ?? FrontDoorCoordinator.publicModelName(for: path)
+            }
+            return server.modelIdentity
+        }
+        if case .endpoint(let slot, _, _) = row {
+            return HFRepoID.forPath(slot.modelPath) ?? FrontDoorCoordinator.publicModelName(for: slot.modelPath)
+        }
         return service(row)?.modelID ?? ""
+    }
+
+    static func modelPath(_ row: ServingRow) -> String? {
+        if let server = server(row), let path = server.path, !path.isEmpty { return path }
+        if case .endpoint(let slot, _, _) = row, !slot.modelPath.isEmpty { return slot.modelPath }
+        return service(row)?.modelPath
     }
     /// Related endpoints require a concrete local model path and existing model identity evidence.
     static func siblingEndpoints(of row: ServingRow, in rows: [ServingRow]) -> [ServingRow] {
