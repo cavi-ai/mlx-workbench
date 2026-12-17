@@ -1693,8 +1693,9 @@ final class EndpointSupervisor: ObservableObject {
             lastError = "Trained adapter endpoints do not use Splash presets."
             return false
         }
+        let previous = effectiveSlot(old)
         if let preset {
-            guard old.servingProfile == nil else {
+            guard previous.servingProfile == nil else {
                 lastError = "Clear the serving profile before selecting a Splash preset."
                 return false
             }
@@ -1728,10 +1729,16 @@ final class EndpointSupervisor: ObservableObject {
         candidate.accelerationPreviewHash = nil
         guard validate(candidate, isNew: false) else { return false }
         var stopped = false
-        if old.enabled && old.splashPresetName != candidate.splashPresetName {
+        let next = effectiveSlot(candidate)
+        if old.enabled && (previous.splashPresetName != next.splashPresetName || previous.runtime != next.runtime
+                           || previous.usesJIT != next.usesJIT || previous.memoryPolicy != next.memoryPolicy) {
             do {
                 let servers = try await statusProvider()
-                if servers.contains(where: { $0.port == old.port && $0.state?.lowercased() == "running" }) {
+                if let server = servers.first(where: { $0.port == old.port && $0.state?.lowercased() == "running" }) {
+                    if preset != nil && server.runtime == "splash" {
+                        lastError = "Review the Splash preset before changing a running endpoint."
+                        return false
+                    }
                     try await stopIdleRunning([old], purpose: "changing Splash preset")
                     stopped = true
                 }

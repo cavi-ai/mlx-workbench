@@ -75,6 +75,12 @@ final class EndpointSupervisorTests: XCTestCase {
             catch { XCTAssertTrue(error.localizedDescription.contains("active requests")) }
         }
         world.setActive(0)
+        let direct = await supervisor.setSlotSplashPreset(id: slot.id, preset: preset)
+        XCTAssertFalse(direct)
+        XCTAssertTrue(supervisor.lastError?.contains("Review the Splash preset") == true)
+        XCTAssertEqual(world.stopCount, 0)
+        XCTAssertEqual(supervisor.fleet.slots, [slot])
+
         let review = try await supervisor.previewSplashPreset(slot: slot, preset: preset)
         world.replaceGeneration()
         let accepted = await supervisor.confirmSplashPreset(review)

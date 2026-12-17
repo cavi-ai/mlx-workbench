@@ -3398,13 +3398,7 @@ private struct SplashPresetApplySheet: View {
         guard let preset = selectedPreset else { return }
         busy = true; defer { busy = false }
         do { review = try await endpoint.previewSplashPreset(slot: slot, preset: preset); error = nil }
-        catch {
-            if await endpoint.setSlotSplashPreset(id: slot.id, preset: preset) {
-                dismiss()
-            } else {
-                self.error = endpoint.lastError ?? AppHost.render(error)
-            }
-        }
+        catch { self.error = AppHost.render(error) }
     }
 }
 

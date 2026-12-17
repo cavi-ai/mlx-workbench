@@ -640,8 +640,11 @@ struct DuplicatesView: View {
                     Button("Put all back") {
                         let items = reclaim.quarantined
                         Task {
-                            for item in items { await reclaim.restore(item) }
-                            if reclaim.lastError == nil { appHost.requestRescan() }
+                            for item in items {
+                                await reclaim.restore(item)
+                                if reclaim.lastError != nil { break }
+                            }
+                            appHost.requestRescan()
                         }
                     }
                     .buttonStyle(.bordered)
