@@ -291,17 +291,30 @@ final class EndpointSupervisor: ObservableObject {
     /// duplicate port or role, or when the model fails the verified gate.
     /// Returns the saved slot ID so callers can read its startup state.
     @discardableResult
-    func addSlot(modelPath: String, port: Int, role: ServingRole? = nil, allowUnverified: Bool = false, loadOnRequest: Bool? = nil, memoryPolicy: EndpointMemoryPolicy? = nil, requireAPIKey: Bool = false, inference: LocalInferenceOptions = .init(), profile: ServingProfile? = nil, splashPreset: SplashPreset? = nil) async -> UUID? {
+    func addSlot(modelPath: String, port: Int, role: ServingRole? = nil, runtime: String? = nil, allowUnverified: Bool = false, loadOnRequest: Bool? = nil, memoryPolicy: EndpointMemoryPolicy? = nil, requireAPIKey: Bool = false, inference: LocalInferenceOptions = .init(), profile: ServingProfile? = nil, splashPreset: SplashPreset? = nil) async -> UUID? {
         guard beginUserOperation() else { return nil }
         defer { activeUserOperations -= 1 }
         guard passesGate(modelPath: modelPath, allowUnverified: allowUnverified, action: "enable") else { return nil }
-        if let profile, !profile.hasPassedVerification || profile.modelPath != modelPath || profileLifecycle == nil {
-            lastError = "Verify the selected serving profile for this model before enabling it."
+        let normalizedRuntime = runtime?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let storedRuntime = (normalizedRuntime == nil || normalizedRuntime == "auto" || normalizedRuntime?.isEmpty == true) ? nil : normalizedRuntime
+        if let storedRuntime, !Self.supportedSlotRuntimes.contains(storedRuntime) {
+            lastError = "Unsupported runtime selection: \(storedRuntime)."
             return nil
+        }
+        if let profile {
+            if !profile.hasPassedVerification || profile.modelPath != modelPath || profileLifecycle == nil {
+                lastError = "Verify the selected serving profile for this model before enabling it."
+                return nil
+            }
+            if let storedRuntime, storedRuntime != profile.effectiveRuntime {
+                lastError = "The selected serving profile requires \(profile.effectiveRuntime)."
+                return nil
+            }
         }
         let usesJIT = loadOnRequest ?? (lifecycle.jitPreview != nil)
         var candidate = EndpointSlot(enabled: true, port: port, modelPath: modelPath, role: role,
-                                     loadOnRequest: usesJIT, memoryPolicy: usesJIT ? (memoryPolicy ?? .automatic) : nil)
+                                     runtime: storedRuntime, loadOnRequest: usesJIT,
+                                     memoryPolicy: usesJIT ? (memoryPolicy ?? .automatic) : nil)
         candidate.acceleration = inference.requested ? inference : nil
         candidate.servingProfile = profile
         candidate.overrides = ServingSettings.changedKeys(from: .init(), to: inference)
@@ -1666,6 +1679,84 @@ final class EndpointSupervisor: ObservableObject {
         guard beginUserOperation() else { throw WorkflowEvidenceError.invalid("Wait for the endpoint operation to finish.") }
         defer { activeUserOperations -= 1 }
         return try await reviewedSplashPreset(slot: slot, preset: preset)
+    }
+
+    /// Sets or clears a Splash preset directly when clearing or updating a stopped/degraded endpoint;
+    /// live running Splash handovers continue using `previewSplashPreset` + `confirmSplashPreset`.
+    @discardableResult
+    func setSlotSplashPreset(id: UUID, preset: SplashPreset?) async -> Bool {
+        guard beginUserOperation() else { return false }
+        defer { activeUserOperations -= 1 }
+        guard let old = fleet.slots.first(where: { $0.id == id }) else { return false }
+        lastError = nil
+        guard !old.isTrainedAdapter else {
+            lastError = "Trained adapter endpoints do not use Splash presets."
+            return false
+        }
+        if let preset {
+            guard old.servingProfile == nil else {
+                lastError = "Clear the serving profile before selecting a Splash preset."
+                return false
+            }
+            if let lookup = splashPresetLookup {
+                do {
+                    guard try await lookup(preset.name) == preset else {
+                        lastError = "The Splash preset changed. Refresh and try again."
+                        return false
+                    }
+                } catch {
+                    lastError = AppHost.render(error)
+                    return false
+                }
+            }
+        }
+        var candidate = old
+        if let preset {
+            candidate.runtime = "splash"
+            candidate.splashPresetName = preset.name
+            candidate.loadOnRequest = true
+            candidate.memoryPolicy = nil
+            candidate.overrides?.formUnion([.splashPreset, .loadOnRequest, .memoryPolicy])
+        } else {
+            candidate.splashPresetName = nil
+            if candidate.usesJIT, candidate.memoryPolicy == nil {
+                candidate.memoryPolicy = .automatic
+            }
+            candidate.overrides?.insert(.splashPreset)
+        }
+        candidate.profilePreviewHash = nil
+        candidate.accelerationPreviewHash = nil
+        guard validate(candidate, isNew: false) else { return false }
+        var stopped = false
+        if old.enabled && old.splashPresetName != candidate.splashPresetName {
+            do {
+                let servers = try await statusProvider()
+                if servers.contains(where: { $0.port == old.port && $0.state?.lowercased() == "running" }) {
+                    try await stopIdleRunning([old], purpose: "changing Splash preset")
+                    stopped = true
+                }
+            } catch {
+                lastError = AppHost.render(error)
+                return false
+            }
+        }
+        guard commit(replacing: candidate) else {
+            let saveError = lastError
+            if stopped { await restartSavedSlots([old]) }
+            lastError = saveError
+            return false
+        }
+        pendingUserServeBySlot.removeValue(forKey: id)
+        slotAttemptTimestamps[id] = []
+        setSlotRestartAttempts(0, for: id)
+        setSlotLastError(nil, for: id)
+        if candidate.enabled {
+            await reconcile(userRequestedSlotID: id)
+        } else {
+            syncShim()
+        }
+        lastError = lastError ?? slotLastErrors[id]
+        return lastError == nil
     }
 
     func confirmSplashPreset(_ review: SplashPresetReview) async -> Bool {

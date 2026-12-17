@@ -12,7 +12,7 @@ enum ServingInspectorPresentation {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .acceleration: return "Experimental"
+            case .acceleration: return "Runtime options"
             case .access: return "Server"
             default: return rawValue.capitalized
             }
@@ -288,6 +288,8 @@ struct ServingInspector<Content: View>: View {
     let slot: EndpointSlot?
     let context: ServingInferenceContext
     var onManageProfile: ((ServingProfile) -> Void)? = nil
+    var onEditSplashPreset: (() -> Void)? = nil
+    var onManageStrataProfiles: (() -> Void)? = nil
     @ViewBuilder let content: (Section) -> Content
 
     @Environment(\.workbenchViewport) private var viewport
@@ -296,15 +298,20 @@ struct ServingInspector<Content: View>: View {
     @State private var defaultsPreview: ModelDefaultsChangePreview?
     @State private var busy = false
     @State private var error: String?
-    @State private var showsAdvanced = false
+    @State private var showsPresets = false
 
     init(sections: [Section], endpoint: EndpointSupervisor, slot: EndpointSlot?, context: ServingInferenceContext,
-         onManageProfile: ((ServingProfile) -> Void)? = nil, @ViewBuilder content: @escaping (Section) -> Content) {
+         onManageProfile: ((ServingProfile) -> Void)? = nil,
+         onEditSplashPreset: (() -> Void)? = nil,
+         onManageStrataProfiles: (() -> Void)? = nil,
+         @ViewBuilder content: @escaping (Section) -> Content) {
         self.sections = sections
         self.endpoint = endpoint
         self.slot = slot
         self.context = context
         self.onManageProfile = onManageProfile
+        self.onEditSplashPreset = onEditSplashPreset
+        self.onManageStrataProfiles = onManageStrataProfiles
         self.content = content
         _options = State(initialValue: slot.map { endpoint.displayedSlot($0).inferenceOptions } ?? .init())
     }
@@ -345,17 +352,17 @@ struct ServingInspector<Content: View>: View {
                     inferenceReview(slot, effective: effectiveSlot, edited: edited)
                 }
             }
-            if sections.contains(.acceleration) || slot != nil {
-                DisclosureGroup(isExpanded: $showsAdvanced) {
-                    if showsAdvanced {
-                        VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
-                            sectionStack([.acceleration])
-                            if let slot { ServingConfigurationPanel(endpoint: endpoint, slot: slot) }
-                        }
-                        .padding(.top, WorkbenchSpacing.sm)
+            if sections.contains(.acceleration) {
+                sectionStack([.acceleration])
+            }
+            if let slot {
+                DisclosureGroup(isExpanded: $showsPresets) {
+                    if showsPresets {
+                        ServingConfigurationPanel(endpoint: endpoint, slot: slot)
+                            .padding(.top, WorkbenchSpacing.sm)
                     }
                 } label: {
-                    Text("Advanced settings").font(WorkbenchTypography.emphasis)
+                    Text("Presets & JSON").font(WorkbenchTypography.emphasis)
                 }
                 .accessibilityIdentifier("serving-advanced-settings")
             }
@@ -407,7 +414,8 @@ struct ServingInspector<Content: View>: View {
     /// "Model default" / "This endpoint" under a field; Reset previews returning it to the model default.
     @ViewBuilder
     private func marker(_ key: ServingSettingKey, label: String? = nil) -> some View {
-        if let slot, slot.overrides != nil {
+        if let slot, slot.overrides != nil,
+           endpoint.displayedModelDefaults(for: slot.modelPath) != nil || slot.overrides?.contains(key) == true {
             HStack {
                 if let label { Text(label).font(WorkbenchTypography.label) }
                 Text(ServingInspectorPresentation.sourceLabel(key, slot: slot))
@@ -475,18 +483,23 @@ struct ServingInspector<Content: View>: View {
     }
 
     private func accelerationRows(_ slot: EndpointSlot) -> some View {
-        VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+        let manageProfiles = onManageStrataProfiles ?? slot.servingProfile.flatMap { profile in
+            onManageProfile.map { callback in { callback(profile) } }
+        }
+        return VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             Group {
-                ServingAccelerationRows(options: $options, context: context, accessory: { marker($0.settingKey) })
+                ServingAccelerationRows(
+                    options: $options,
+                    context: context,
+                    activeSplashPresetName: slot.splashPresetName,
+                    activeStrataProfileName: slot.servingProfile?.name,
+                    onEditSplashPreset: onEditSplashPreset,
+                    onManageStrataProfiles: manageProfiles,
+                    accessory: { marker($0.settingKey) }
+                )
                 if slot.usesJIT && slot.apiKeySHA256 != nil && slot.splashPresetName == nil && slot.servingProfile == nil && !slot.isTrainedAdapter {
                     sharedPrefixCache
                     marker(.sharedPrefixCacheMiB)
-                }
-            }
-            if let profile = slot.servingProfile {
-                LabeledContent("Strata profile", value: "\(profile.name) · \(profile.options.decodingTitle)")
-                if let onManageProfile {
-                    Button("Manage profile in Serving") { onManageProfile(profile) }
                 }
             }
         }.disabled(busy)
@@ -715,6 +728,8 @@ struct ServingDefaultsEditor: View {
     let context: ServingInferenceContext
     /// Verified serving profiles for this model.
     var profiles: [ServingProfile] = []
+    /// Available Splash presets when editing a Splash-capable model.
+    var splashPresets: [SplashPreset] = []
 
     @State private var options = LocalInferenceOptions()
     @State private var loadOnRequest = true
@@ -728,6 +743,9 @@ struct ServingDefaultsEditor: View {
     @State private var error: String?
     @State private var loaded = false
     private var saved: ModelServingDefaults? { endpoint.displayedModelDefaults(for: model.item.path) }
+    private var supportsSplashPreset: Bool {
+        model.item.splashFamily != nil || model.item.servingRuntime == "strata" || !splashName.isEmpty
+    }
 
     /// Load on request is written only after the user changes it; the saved values of the other fields round-trip.
     private var draft: ModelServingDefaults {
@@ -749,11 +767,26 @@ struct ServingDefaultsEditor: View {
                 Stepper("Unload after \(idleMinutes) min idle", value: $idleMinutes, in: 0...1440)
                 Toggle("Keep loaded", isOn: $keepLoaded).toggleStyle(.checkbox)
             }
-            LabeledContent("Splash preset") { TextField("None", text: $splashName) }
-            Picker("Serving profile", selection: $profileID) {
-                Text("None").tag(UUID?.none)
-                ForEach(profiles) { Text($0.name).tag(Optional($0.id)) }
+            if supportsSplashPreset {
+                if splashPresets.isEmpty {
+                    LabeledContent("Splash preset") { TextField("None", text: $splashName) }
+                } else {
+                    Picker("Splash preset", selection: $splashName) {
+                        Text("None").tag("")
+                        ForEach(splashPresets) { preset in Text(preset.name).tag(preset.name) }
+                        if !splashName.isEmpty, !splashPresets.contains(where: { $0.name == splashName }) {
+                            Text(splashName).tag(splashName)
+                        }
+                    }
+                }
             }
+            if model.item.servingRuntime == "strata" || !profiles.isEmpty || profileID != nil {
+                Picker("Serving profile", selection: $profileID) {
+                    Text("None").tag(UUID?.none)
+                    ForEach(profiles) { Text($0.name).tag(Optional($0.id)) }
+                }
+            }
+            ServingAccelerationRows(options: $options, context: context)
             ServingInferenceRows(options: $options, context: context, allowRequestDefaults: loadOnRequest)
             if let message = options.validationError { InlineMessage(kind: .warning, text: message) }
             if let error { InlineMessage(kind: .error, text: error) }

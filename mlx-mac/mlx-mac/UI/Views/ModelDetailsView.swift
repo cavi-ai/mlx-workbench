@@ -447,6 +447,7 @@ struct ModelDetailsView: View {
     @State private var showRawEvidence = false
     @State private var loadedLineage: ModelLineage?
     @State private var loadedLineagePath: String?
+    @State private var loadedSplashPresets: [SplashPreset] = []
 
     private struct LineageTaskID: Equatable {
         let path: String
@@ -524,12 +525,25 @@ struct ModelDetailsView: View {
                 }
 
                 if model.readiness == .ready {
-                    DisclosureGroup("Serving defaults", isExpanded: $showServingDefaults) {
+                    DisclosureGroup(isExpanded: $showServingDefaults) {
                         if showServingDefaults {
                             ServingDefaultsEditor(endpoint: appHost.endpoint, model: model,
                                                   context: .resolve(model: model, chip: appHost.hardwareProfile.chip),
-                                                  profiles: appHost.servingProfiles.profiles.filter { $0.modelPath == model.item.path && $0.hasPassedVerification })
+                                                  profiles: appHost.servingProfiles.profiles.filter { $0.modelPath == model.item.path && $0.hasPassedVerification },
+                                                  splashPresets: loadedSplashPresets)
                                 .padding(.top, WorkbenchSpacing.sm)
+                        }
+                    } label: {
+                        HStack(spacing: WorkbenchSpacing.xs) {
+                            Text("Serving defaults")
+                            if appHost.endpoint.displayedModelDefaults(for: model.item.path) != nil {
+                                Text("Customized")
+                                    .font(WorkbenchTypography.metadata)
+                                    .foregroundStyle(WorkbenchColor.accent)
+                                    .padding(.horizontal, WorkbenchSpacing.xs)
+                                    .padding(.vertical, WorkbenchSpacing.xxxs)
+                                    .background(WorkbenchColor.accent.opacity(.fill), in: Capsule())
+                            }
                         }
                     }
                 }
@@ -578,6 +592,12 @@ struct ModelDetailsView: View {
             guard !Task.isCancelled, model.item.path == targetPath else { return }
             loadedLineage = lineage
             loadedLineagePath = targetPath
+        }
+        .task(id: showServingDefaults) {
+            guard showServingDefaults, appHost.liveServicesStarted, loadedSplashPresets.isEmpty else { return }
+            if let presets = try? await appHost.api.splashPresets(), !Task.isCancelled {
+                loadedSplashPresets = presets
+            }
         }
     }
 
@@ -818,8 +838,8 @@ struct ModelDetailsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
                         switch option.place {
-                        case .run(let runtime?) where actions.canServe:
-                            Button(runtime == "splash" ? "Serve with Splash" : "Serve") { actions.run(runtime: runtime) }
+                        case .run(let runtime) where actions.canServe:
+                            Button(runtime == "splash" ? "Serve with Splash" : "Serve in Serving") { actions.run(runtime: runtime) }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
                                 .disabled(model.readiness != .ready)
