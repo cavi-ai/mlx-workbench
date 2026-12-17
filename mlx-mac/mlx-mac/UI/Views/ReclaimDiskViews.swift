@@ -67,7 +67,8 @@ struct ReclaimDiskPanel: View {
     @State private var sortOrder = DiskRow.defaultSortOrder
     @State private var focused: DiskRow.ID?
     @State private var selected: Set<String> = []
-    @State private var keep: [String: String] = [:]
+    @Binding var keep: [String: String]
+    @State private var staleDaysOverride: Int?
     @State private var expanded: Set<String> = []
     @State private var allSuggestions = false
     @State private var compareTask: Task<Void, Never>?
@@ -106,7 +107,7 @@ struct ReclaimDiskPanel: View {
 
     private func content(_ storage: ScanStorage) -> some View {
         let ownership = appHost.reclaimOwnership()
-        let staleDays = appHost.config.reclaimStaleDays
+        let staleDays = staleDaysOverride ?? appHost.config.reclaimStaleDays
         let snapshot = ledgerCache.resolve(
             storage: storage,
             families: appHost.scanResult?.families ?? [],
@@ -155,6 +156,25 @@ struct ReclaimDiskPanel: View {
                         }
                     }
                     .pickerStyle(.menu).fixedSize()
+                    if filter == .unused {
+                        let dayChoices = Array(Set([7, 14, 30, 60, 90, 180, staleDays])).sorted()
+                        Picker("Unused window", selection: Binding(
+                            get: { staleDays },
+                            set: { days in
+                                staleDaysOverride = days
+                                var updated = appHost.config
+                                updated.reclaimStaleDays = days
+                                Task { _ = await appHost.saveSettingsConfig(updated) }
+                            }
+                        )) {
+                            ForEach(dayChoices, id: \.self) { days in
+                                Text("\(days) days").tag(days)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .fixedSize()
+                    }
                     Spacer()
                     if snapshot.shown.contains(where: { !$0.extras.isEmpty }) {
                         Button("Select extra versions") { selected.formUnion(snapshot.shown.flatMap(\.extras).map(\.id)) }
@@ -358,10 +378,20 @@ struct ReclaimDiskPanel: View {
                                 .help("Serving, preferred or in use")
                         }
                     }
-                    Text(copy.id).font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                    Text((copy.id as NSString).abbreviatingWithTildeInPath)
+                        .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
                         .lineLimit(1).truncationMode(.middle).help(copy.id)
                 }
                 Spacer(minLength: WorkbenchSpacing.xs)
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: copy.id)])
+                } label: {
+                    Image(systemName: "folder")
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .help("Reveal in Finder")
+                .accessibilityLabel("Reveal \(copy.item.name) in Finder")
                 if several {
                     if isKept {
                         tag(keepTitle(model.keepReason)).foregroundStyle(WorkbenchColor.accent)
@@ -446,7 +476,7 @@ struct ServingRemovalNotice: View {
                     ScrollView { message }
                 }
                 .frame(maxHeight: 140, alignment: .topLeading)
-                Button("Open Serving Doctor", action: openDoctor).controlSize(.small)
+                Button("Open Serving", action: openDoctor).controlSize(.small)
             }
         }
     }
@@ -668,7 +698,8 @@ struct CopyRemovalSheet: View {
                             if let step = removal.step {
                                 Text(step.summary).font(WorkbenchTypography.secondary)
                                 if case .quarantineAsset(let review) = step {
-                                    Text("Keep: " + review.keeper.item.path).font(WorkbenchTypography.metadata).textSelection(.enabled)
+                                    Text("Keep: " + (review.keeper.item.path as NSString).abbreviatingWithTildeInPath)
+                                        .font(WorkbenchTypography.metadata).textSelection(.enabled)
                                         .fixedSize(horizontal: false, vertical: true)
                                     Text("Move: " + review.source.item.path).font(WorkbenchTypography.metadata)
                                         .foregroundStyle(WorkbenchColor.muted).textSelection(.enabled)

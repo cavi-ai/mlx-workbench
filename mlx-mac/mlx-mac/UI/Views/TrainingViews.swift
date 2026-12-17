@@ -98,6 +98,7 @@ struct TrainingJobActions {
     let cancel: (TrainingJobRow) -> Void
     var cancelingPIDs: Set<Int> = []
     var serve: ((TrainingJobRow) -> Void)? = nil
+    var revealAdapter: ((TrainingJobRow) -> Void)? = nil
     var isServingBusy = false
 }
 
@@ -122,6 +123,10 @@ struct TrainingJobRowView: View {
                         .truncationMode(.middle)
                         .textSelection(.enabled)
                         .help(row.outputPath)
+                    let pidPart = row.pid > 0 ? " · PID \(row.pid)" : ""
+                    Text("Job \(String(row.id.prefix(TrainingPresentation.shortIDLength)))\(pidPart)")
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.muted)
                 }
                 Spacer(minLength: WorkbenchSpacing.xs)
                 StatusBadge(status: row.status, pulses: pulses)
@@ -141,6 +146,9 @@ struct TrainingJobRowView: View {
                     }
                     if let log = row.logPath {
                         Button("Open log") { actions.openLog(log) }.buttonStyle(.bordered).controlSize(.small)
+                    }
+                    if let revealAdapter = actions.revealAdapter {
+                        Button("Reveal adapter") { revealAdapter(row) }.buttonStyle(.bordered).controlSize(.small)
                     }
                     if row.canCancel {
                         Button(actions.cancelingPIDs.contains(row.pid) ? "Canceling…" : "Cancel training", role: .destructive) { actions.cancel(row) }
@@ -271,8 +279,11 @@ struct TrainingEvaluationsCard: View {
                 }
                 if let retained {
                     Divider()
-                    Text("Retained evaluation: \(retained.evaluationID)")
+                    let matchedRow = presentation.evaluations.first { $0.id == retained.evaluationID }
+                    let label = matchedRow?.title ?? matchedRow?.shortID ?? retained.shortID
+                    Text("Retained evaluation: \(label)")
                         .font(WorkbenchTypography.emphasis).textSelection(.enabled)
+                        .help(retained.evaluationID)
                         .accessibilityIdentifier("training-retained-evaluation")
                     if let review {
                         Button("Review outputs", action: review).buttonStyle(.bordered).controlSize(.small)

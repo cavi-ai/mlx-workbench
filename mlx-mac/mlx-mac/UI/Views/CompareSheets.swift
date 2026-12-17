@@ -27,6 +27,8 @@ struct ComparisonProgressControls: View {
 
 struct StrataSettingsSearchSheet: View {
     let models: [LibraryModel]
+    var availableMemoryBytes: UInt64? = nil
+    var totalMemoryBytes: UInt64? = nil
     let onUse: (LibraryModel, StrataSettingsSearchSetup) -> String?
     @Environment(\.dismiss) private var dismiss
     @State private var modelPath: String
@@ -38,8 +40,16 @@ struct StrataSettingsSearchSheet: View {
     @State private var warmEachPrompt = false
     @State private var error: String?
 
-    init(models: [LibraryModel], onUse: @escaping (LibraryModel, StrataSettingsSearchSetup) -> String?) {
-        self.models = models; self.onUse = onUse
+    init(
+        models: [LibraryModel],
+        availableMemoryBytes: UInt64? = nil,
+        totalMemoryBytes: UInt64? = nil,
+        onUse: @escaping (LibraryModel, StrataSettingsSearchSetup) -> String?
+    ) {
+        self.models = models
+        self.availableMemoryBytes = availableMemoryBytes
+        self.totalMemoryBytes = totalMemoryBytes
+        self.onUse = onUse
         _modelPath = State(initialValue: models.first?.item.path ?? "")
     }
     private var setup: StrataSettingsSearchSetup? {
@@ -75,6 +85,15 @@ struct StrataSettingsSearchSheet: View {
             HStack {
                 Text("Observed headroom target (GB)")
                 TextField("Headroom", text: $headroom).frame(width: 80).textFieldStyle(.roundedBorder)
+                if let totalMemoryBytes {
+                    let availableText = availableMemoryBytes.map {
+                        ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .memory) + " available · "
+                    } ?? ""
+                    let totalText = ByteCountFormatter.string(fromByteCount: Int64(totalMemoryBytes), countStyle: .memory)
+                    Text("\(availableText)\(totalText) RAM")
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.muted)
+                }
             }
             Text("Four lanes test each budget with speculation off and on, using the same prompt set and context. Use setup prepares the lanes; Run comparison starts them sequentially. Existing memory admission guards still apply.")
                 .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted).fixedSize(horizontal: false, vertical: true)
@@ -90,7 +109,7 @@ struct StrataSettingsSearchSheet: View {
                     if error == nil { dismiss() }
                 }.keyboardShortcut(.defaultAction).disabled(validation != nil || !models.contains(where: { $0.item.path == modelPath }))
             }
-        }.padding(WorkbenchSpacing.lg).frame(width: 540)
+        }.padding(WorkbenchSpacing.lg).frame(minWidth: 480, idealWidth: 540)
     }
 }
 
@@ -100,13 +119,20 @@ struct PromoteWinnerSheet: View {
     let appHost: AppHost
     let context: QuantView.PromoteContext
     let onPromoted: (UUID?) -> Void
+    var onOpenServing: (() -> Void)? = nil
     @ObservedObject private var endpoint: EndpointSupervisor
     @ObservedObject private var verification: VerificationCoordinator
 
-    init(appHost: AppHost, context: QuantView.PromoteContext, onPromoted: @escaping (UUID?) -> Void) {
+    init(
+        appHost: AppHost,
+        context: QuantView.PromoteContext,
+        onPromoted: @escaping (UUID?) -> Void,
+        onOpenServing: (() -> Void)? = nil
+    ) {
         self.appHost = appHost
         self.context = context
         self.onPromoted = onPromoted
+        self.onOpenServing = onOpenServing
         _endpoint = ObservedObject(wrappedValue: appHost.endpoint)
         _verification = ObservedObject(wrappedValue: appHost.verification)
     }
@@ -176,6 +202,13 @@ struct PromoteWinnerSheet: View {
             HStack {
                 Button("Cancel") { dismiss() }.disabled(isApplying)
                     .keyboardShortcut(.cancelAction)
+                if let onOpenServing {
+                    Button("Open in Serving…") {
+                        dismiss()
+                        onOpenServing()
+                    }
+                    .disabled(isApplying)
+                }
                 Spacer()
                 Button(slotID == nil ? "Save preference" : review == nil ? "Review switch" : "Confirm switch") {
                     Task { await apply() }
@@ -186,7 +219,7 @@ struct PromoteWinnerSheet: View {
             }
         }
         .padding(WorkbenchSpacing.pageInset)
-        .frame(width: 460)
+        .frame(minWidth: 440, idealWidth: 480)
         .interactiveDismissDisabled(isApplying)
         .onChange(of: slotID) { review = nil; errorText = nil }
         .onChange(of: allowUnverified) { review = nil; errorText = nil }
@@ -265,7 +298,7 @@ struct StrataComparisonControls: View {
                     Text("\(count) tokens").tag(count)
                 }
             }.fixedSize()
-            if let error = options.validationError { Text(error).foregroundStyle(.red) }
+            if let error = options.validationError { Text(error).foregroundStyle(WorkbenchColor.failure) }
             Text(helpText)
                 .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
         }.padding(.top, WorkbenchSpacing.sm)
