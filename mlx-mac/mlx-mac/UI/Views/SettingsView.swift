@@ -115,6 +115,7 @@ struct SettingsView: View {
     @State private var agentBudgetLimit = "64"
     @State private var agentBudgetReserve = "8"
     @State private var agentBudgetMessage = ""
+    @State private var agentBudgetIsError = false
     @State private var agentBudgetBusy = false
     @State private var layout = SettingsLayout()
     @State private var directories: [String: SettingsDirectoryState] = [:]
@@ -413,6 +414,7 @@ struct SettingsView: View {
                 HStack {
                     TextField("Agent memory limit in GB", text: $agentBudgetLimit)
                         .frame(width: 72).accessibilityIdentifier("agent-memory-limit")
+                        .onSubmit { Task { await applyAgentBudget() } }
                     Text("GB")
                 }
             }
@@ -421,6 +423,7 @@ struct SettingsView: View {
                 HStack {
                     TextField("Transient reserve in GB", text: $agentBudgetReserve)
                         .frame(width: 72).accessibilityIdentifier("agent-memory-reserve")
+                        .onSubmit { Task { await applyAgentBudget() } }
                     Text("GB")
                 }
             }
@@ -435,7 +438,9 @@ struct SettingsView: View {
                         if agentBudgetBusy { ProgressView().controlSize(.small) }
                     }
                     if !agentBudgetMessage.isEmpty {
-                        Text(agentBudgetMessage).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+                        Text(agentBudgetMessage)
+                            .font(WorkbenchTypography.secondary)
+                            .foregroundStyle(agentBudgetIsError ? WorkbenchColor.failure : WorkbenchColor.muted)
                             .textSelection(.enabled)
                     }
                 }
@@ -464,13 +469,22 @@ struct SettingsView: View {
         defer { agentBudgetBusy = false }
         do {
             guard let budget = try await appHost.api.agentMemoryBudget() else {
+                agentBudgetIsError = false
                 agentBudgetMessage = "No shared agent memory budget is configured."
                 return
             }
-            agentBudgetLimit = String(Double(budget.limitBytes) / 1e9)
-            agentBudgetReserve = String(Double(budget.reserveBytes) / 1e9)
+            agentBudgetLimit = Self.formatGigabytes(Double(budget.limitBytes) / 1e9)
+            agentBudgetReserve = Self.formatGigabytes(Double(budget.reserveBytes) / 1e9)
+            agentBudgetIsError = false
             agentBudgetMessage = String(format: "%.1f GB accounted · %.1f GB limit", Double(budget.accountedBytes) / 1e9, Double(budget.limitBytes) / 1e9)
-        } catch { agentBudgetMessage = error.localizedDescription }
+        } catch {
+            agentBudgetIsError = true
+            agentBudgetMessage = error.localizedDescription
+        }
+    }
+
+    private static func formatGigabytes(_ gb: Double) -> String {
+        gb.rounded() == gb ? String(format: "%.0f", gb) : String(format: "%.1f", gb)
     }
 
     @MainActor private func applyAgentBudget() async {
@@ -479,8 +493,12 @@ struct SettingsView: View {
         defer { agentBudgetBusy = false }
         do {
             let budget = try await appHost.api.configureAgentMemoryBudget(limitGB: limit, reserveGB: reserve)
+            agentBudgetIsError = false
             agentBudgetMessage = budget.withinBudget ? "Budget applied. New model jobs use the shared limit." : "Budget applied. Unload an idle model before starting another job."
-        } catch { agentBudgetMessage = error.localizedDescription }
+        } catch {
+            agentBudgetIsError = true
+            agentBudgetMessage = error.localizedDescription
+        }
     }
 
     // MARK: - Conversion defaults
@@ -840,9 +858,11 @@ struct SettingsView: View {
         var newConfig = appHost.config
         newConfig.ggufRoots = roots
         newConfig.mlxRoots = mlx
-        newConfig.outputDir = outputDir.isEmpty ? Config.defaults(ggufRoots: []).outputDir : outputDir
-        newConfig.mlxAgentPath = mlxAgentPath
-        newConfig.quarantineDir = quarantineDir.isEmpty ? Config.defaults(ggufRoots: []).quarantineDir : quarantineDir
+        let trimmedOutput = outputDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedQuarantine = quarantineDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        newConfig.outputDir = trimmedOutput.isEmpty ? Config.defaults(ggufRoots: []).outputDir : trimmedOutput
+        newConfig.mlxAgentPath = mlxAgentPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        newConfig.quarantineDir = trimmedQuarantine.isEmpty ? Config.defaults(ggufRoots: []).quarantineDir : trimmedQuarantine
         newConfig.qBits = qBits
         newConfig.signatures = signatures
         newConfig.verificationEnabled = verificationEnabled
@@ -856,6 +876,9 @@ struct SettingsView: View {
                 notice = appHost.lastError ?? "Settings could not be saved."
                 return
             }
+            outputDir = newConfig.outputDir
+            quarantineDir = newConfig.quarantineDir
+            mlxAgentPath = newConfig.mlxAgentPath
             noticeIsError = false
             notice = "Saved to \(appHost.configPath)"
             loadedSignature = draftSignature

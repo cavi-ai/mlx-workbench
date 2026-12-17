@@ -20,7 +20,7 @@ navigate or stage a preview; they never start conversion, installation or servin
 
 ## Library
 
-**Library** lists the GGUF and MLX models under your configured roots. The output directory is scanned as an MLX root unless another root already reaches it. The list groups models by family by default. **View options** beside search changes the grouping, filters by readiness and quantization, and offers **View as table** for sortable columns. Workbench remembers these choices.
+**Library** lists the GGUF and MLX models under your configured roots. The output directory is scanned as an MLX root unless another root already reaches it. Library defaults to table view with customizable, persistent columns and sort order; **View options** beside search switches between table and list, sets **Sort by** and **Columns**, groups by family, list or type, and filters by readiness, verification state, available updates or quantization. **Verify** runs checks on the selected model or opens a batch sheet for unverified and stale models (queued sequentially with **Cancel** support), and **Check updates** checks Hugging Face for newer releases. Workbench remembers these choices.
 
 The search field searches name, path, key and evidence, plus each model's type, sidebar category and use cases: "Image and video", "speech", "tts", "stt", "vlm", "embedding" or "3D" finds those models. Paste a Hugging Face link there and press Return, or choose **Add**, to open intake for that model; **Add** with no link opens intake empty. Opening intake does not download a model.
 
@@ -44,9 +44,12 @@ In table view, the columns are:
 | Type | What the model produces: **Text**, **Vision**, **Image**, **Video**, **Music**, **Voice**, **Transcription**, **3D**, **Embedding** or **Classifier**; a family of several kinds reads **Mixed**. A flask marks a model with experimental inference, named in its tooltip |
 | Size | Bytes on disk |
 | Fits | A bar for the share of the memory budget the model needs at the selected context; the tooltip says **Fits**, **Tight** or **Won't fit** against current available memory |
-| State | **Serving** while a local server runs the model. For other ready models, the canary verdict for the current files: **Verified**, **Failed checks**, **Verify again** after the files changed, **Verifying…**, or **Unchecked** when never verified. The inspector explains **Files ready · Unchecked**. File readiness alone does not establish quality. Otherwise the readiness, such as **Needs Conversion** or **Needs Runtime** when the backend that runs the model (mlx-audio, mlx-vlm, …) is not installed |
-| Quant | Declared bits or quant type; hidden until shown from the column header menu |
-| Modified | Newest file change on disk, including MLX folders and Hugging Face cache snapshots; hidden until shown from the column header menu |
+| Verified | **Serving** while a local server runs the model; **Queued** while waiting in the verification queue; otherwise the canary verdict (**Verified**, **Failed checks**, **Kept anyway**, **Verify again**, **Verifying…**, **Unchecked**) or readiness (**Needs Conversion**, **Needs Runtime**, …) |
+| Role | The serving role assigned to the model, if any |
+| Update | Whether a newer upstream release was detected on Hugging Face (**Update…** opens the update review sheet) |
+| Quant | Declared bits or quant type; configurable from **View options → Columns** or the column header menu |
+| Source | Where the model lives (**Managed**, **HF Cache**, **LM Studio** or **Local**); configurable from **View options → Columns** or the column header menu |
+| Modified | Newest file change on disk, including MLX folders and Hugging Face cache snapshots; configurable from **View options → Columns** or the column header menu |
 
 Columns collapse as the window narrows. On a wide window, model details appear alongside the list and can be hidden with **Inspector**. In a narrow window, select a model to open its details sheet. The footer gives the model count, storage and reclaimable space. **Refresh** rescans; a failed scan offers **Retry scan**.
 Managed downloads display their repository, checkpoint and shortened revision in Library and Served Models.
@@ -74,8 +77,7 @@ conversation. Ready task models offer **Use** for their typed task workspace.
 
 **Memory** shows the model against this Mac's budget and the space left at the
 selected context. **Measured** lists the recorded speed, whether the canary suite
-verified the current files, and the port of a server running the model; **Verify
-now** sits beside an unverified ready model.
+verified the current files (with **Verify now**, **Re-verify**, **Queue**, **Cancel** and **Keep anyway** controls), **Upstream** update status (**Check updates…** / **Review update…**), and the port of a server running the model.
 
 **Inference** lists the runtimes and options the model can use beyond its default,
 each with where to choose it. Experimental ones carry a flask:

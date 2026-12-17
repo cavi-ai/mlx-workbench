@@ -20,6 +20,14 @@ extension HandoffKind where Value == ServingFocusRequest { static var openServin
 extension HandoffKind where Value == ServeRuntimeRequest { static var serveWithRuntime: Self { Self(name: "serveWithRuntime") } }
 extension HandoffKind where Value == ActivityInferenceRequest { static var revealInference: Self { Self(name: "revealInference") } }
 extension HandoffKind where Value == EndpointTestResumeRequest { static var reopenPromptTest: Self { Self(name: "reopenPromptTest") } }
+extension HandoffKind where Value == ReclaimFocusRequest { static var openReclaim: Self { Self(name: "openReclaim") } }
+
+struct ReclaimFocusRequest: Equatable {
+    let id = UUID()
+    let tab: ReclaimTab
+    var doctorFindings: [DoctorFinding]? = nil
+    var diagnoses: [String: HFCacheFindingDiagnosis]? = nil
+}
 
 struct ActivityInferenceRequest: Equatable {
     let id = UUID()

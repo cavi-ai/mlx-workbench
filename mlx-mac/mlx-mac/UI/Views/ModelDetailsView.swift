@@ -429,9 +429,13 @@ struct ModelDetailsView: View {
     @ObservedObject private var verification: VerificationCoordinator
     @ObservedObject private var comparison: ComparisonCoordinator
     @ObservedObject private var intake: IntakeCoordinator
+    @ObservedObject private var watch: WatchCoordinator
+    @ObservedObject private var endpoint: EndpointSupervisor
 
     let model: LibraryModel
     let prominentTitle: Bool
+    var onAssignRole: ((ServingRole) -> Void)? = nil
+    var onRemoveRole: ((EndpointSlot) -> Void)? = nil
     let onRouteSelection: (AppRoute) -> Void
 
     @State private var showTaskPanel = false
@@ -466,13 +470,24 @@ struct ModelDetailsView: View {
         )
     }
 
-    init(appHost: AppHost, model: LibraryModel, prominentTitle: Bool = false, onRouteSelection: @escaping (AppRoute) -> Void) {
+    init(
+        appHost: AppHost,
+        model: LibraryModel,
+        prominentTitle: Bool = false,
+        onAssignRole: ((ServingRole) -> Void)? = nil,
+        onRemoveRole: ((EndpointSlot) -> Void)? = nil,
+        onRouteSelection: @escaping (AppRoute) -> Void
+    ) {
         self.appHost = appHost
         _verification = ObservedObject(wrappedValue: appHost.verification)
         _comparison = ObservedObject(wrappedValue: appHost.comparison)
         _intake = ObservedObject(wrappedValue: appHost.intake)
+        _watch = ObservedObject(wrappedValue: appHost.watch)
+        _endpoint = ObservedObject(wrappedValue: appHost.endpoint)
         self.model = model
         self.prominentTitle = prominentTitle
+        self.onAssignRole = onAssignRole
+        self.onRemoveRole = onRemoveRole
         self.onRouteSelection = onRouteSelection
     }
 
@@ -815,22 +830,126 @@ struct ModelDetailsView: View {
     }
 
     private func measuredSection(profile: ModelPerformanceProfile?) -> some View {
-        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+        let isQueued = verification.isQueued(model.item.path)
+        let ownedRepo = HFCacheFindingInspector.ownedRepo(for: model, managedInstalls: appHost.managedModelRecords)
+        let updateAlert = ownedRepo.flatMap { repo in
+            watch.activeAlerts.first { $0.kind == .upstreamChange && $0.modelKey.caseInsensitiveCompare(repo) == .orderedSame }
+        }
+        return VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
             InspectorCaption("Measured")
             measuredRow("Speed", speedText(profile: profile))
             HStack(spacing: WorkbenchSpacing.xs) {
                 Text("Verified")
                 Spacer(minLength: WorkbenchSpacing.xs)
-                if model.readiness == .ready, !isVerified {
-                    Button("Verify now") { verifyNow() }
-                        .controlSize(.small)
-                        .disabled(appHost.verification.activeModelPath != nil)
+                if model.readiness == .ready {
+                    if !VerificationCoordinator.supportsVerification(for: model.item.task?.type) {
+                        Text("No automated check")
+                            .help(VerificationCoordinator.unsupportedReason(for: model.item.task?.type) ?? "")
+                    } else {
+                        if case .inProgress = verificationStatus {
+                            Button("Cancel") { verification.cancelVerification() }
+                                .controlSize(.small)
+                        } else if isQueued {
+                            Button("Remove from queue") { verification.removeFromQueue(modelPath: model.item.path) }
+                                .controlSize(.small)
+                        } else {
+                            let title: String = {
+                                if case .verified = verificationStatus { return "Re-verify" }
+                                return verification.activeModelPath == nil ? "Verify now" : "Queue"
+                            }()
+                            Button(title) {
+                                verification.enqueue(modelPath: model.item.path, signature: model.item.signature)
+                            }
+                            .controlSize(.small)
+                        }
+                        Text(isQueued ? "Queued" : verifiedText).foregroundStyle(isQueued ? WorkbenchStatus.ready.color : verifiedTone)
+                    }
+                } else {
+                    Text(verifiedText).foregroundStyle(verifiedTone)
                 }
-                Text(verifiedText).foregroundStyle(verifiedTone)
             }
             .font(WorkbenchTypography.secondary)
             .foregroundStyle(WorkbenchColor.muted)
-            if let servingText { measuredRow("Serving", servingText) }
+            if case .inProgress = verificationStatus {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    ProgressView().controlSize(.mini)
+                    Text(verification.progressMessage ?? "Verifying…")
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.muted)
+                }
+            } else if let error = verification.runError(for: model.item.path) {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                    InlineMessage(kind: .warning, text: "Verification could not finish: \(error)")
+                    Button("Dismiss") { verification.dismissError(for: model.item.path) }
+                        .controlSize(.mini)
+                }
+            }
+            let compatibleRoles = LibraryView.compatibleRoles(for: model)
+            if !compatibleRoles.isEmpty, onAssignRole != nil {
+                let currentSlot = endpoint.fleet.slots.first { ServedModelsSelection.matches($0, model: model) }
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    Text("Role")
+                    Spacer(minLength: WorkbenchSpacing.xs)
+                    Menu(currentSlot?.role?.title ?? "Assign…") {
+                        ForEach(compatibleRoles) { role in
+                            Button {
+                                onAssignRole?(role)
+                            } label: {
+                                if currentSlot?.role == role {
+                                    Label(role.title, systemImage: "checkmark")
+                                } else {
+                                    Text(role.title)
+                                }
+                            }
+                        }
+                        if let currentSlot, let activeRole = currentSlot.role {
+                            Divider()
+                            Button("Remove role (\(activeRole.title))") {
+                                onRemoveRole?(currentSlot)
+                            }
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(endpoint.isChanging)
+                }
+                .font(WorkbenchTypography.secondary)
+                .foregroundStyle(WorkbenchColor.muted)
+            }
+            if let ownedRepo {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    Text("Upstream")
+                    Spacer(minLength: WorkbenchSpacing.xs)
+                    Button(updateAlert != nil ? "Review update…" : "Check updates…") {
+                        Task { await appHost.modelUpdates.begin(repo: ownedRepo, alertID: updateAlert?.id) }
+                    }
+                    .controlSize(.small)
+                    if updateAlert != nil {
+                        Text("Update available").foregroundStyle(WorkbenchColor.warning)
+                    } else {
+                        Text(ownedRepo).lineLimit(1).truncationMode(.middle)
+                    }
+                }
+                .font(WorkbenchTypography.secondary)
+                .foregroundStyle(WorkbenchColor.muted)
+            }
+            if let servingText {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    Text("Serving")
+                    Spacer(minLength: WorkbenchSpacing.xs)
+                    HStack(spacing: WorkbenchSpacing.xxs) {
+                        Circle()
+                            .fill(WorkbenchColor.success)
+                            .frame(width: WorkbenchSize.Library.servingDot, height: WorkbenchSize.Library.servingDot)
+                            .accessibilityHidden(true)
+                        Text(servingText)
+                            .foregroundStyle(WorkbenchColor.success)
+                    }
+                    .font(WorkbenchTypography.secondaryTabular)
+                    .lineLimit(1)
+                }
+                .font(WorkbenchTypography.secondary)
+                .foregroundStyle(WorkbenchColor.muted)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -891,14 +1010,51 @@ struct ModelDetailsView: View {
     private var verificationSection: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             DetailGrid(rows: verificationRows)
-            if let error = appHost.verification.runError(for: model.item.path) {
-                InlineMessage(kind: .warning, text: "Verification could not finish: \(error)")
+            if model.readiness == .ready {
+                if !VerificationCoordinator.supportsVerification(for: model.item.task?.type) {
+                    Text(VerificationCoordinator.unsupportedReason(for: model.item.task?.type) ?? "Automated verification is not available for this model type.")
+                        .font(WorkbenchTypography.secondary)
+                        .foregroundStyle(WorkbenchColor.muted)
+                } else {
+                    HStack(spacing: WorkbenchSpacing.sm) {
+                        if case .inProgress = verificationStatus {
+                            Button("Cancel verification") { verification.cancelVerification() }
+                                .controlSize(.small)
+                        } else if verification.isQueued(model.item.path) {
+                            Button("Remove from queue") { verification.removeFromQueue(modelPath: model.item.path) }
+                                .controlSize(.small)
+                        } else {
+                            let buttonTitle: String = {
+                                if case .verified = verificationStatus { return "Re-verify" }
+                                return verification.activeModelPath == nil ? "Verify now" : "Queue verification"
+                            }()
+                            Button(buttonTitle) {
+                                verification.enqueue(modelPath: model.item.path, signature: model.item.signature)
+                            }
+                            .controlSize(.small)
+                        }
+                        if case .failed = verificationStatus {
+                            Button("Keep anyway") {
+                                Task { await verification.keepAnyway(modelPath: model.item.path, signature: model.item.signature) }
+                            }
+                            .controlSize(.small)
+                            .disabled(verification.activeModelPath != nil)
+                        }
+                    }
+                }
+            }
+            if let error = verification.runError(for: model.item.path) {
+                HStack(alignment: .top, spacing: WorkbenchSpacing.xs) {
+                    InlineMessage(kind: .warning, text: "Verification could not finish: \(error)")
+                    Button("Dismiss") { verification.dismissError(for: model.item.path) }
+                        .controlSize(.small)
+                }
             }
         }
     }
 
     private func verifyNow() {
-        appHost.verification.verifyNow(modelPath: model.item.path, signature: model.item.signature)
+        verification.enqueue(modelPath: model.item.path, signature: model.item.signature)
     }
 
     private var verificationRows: [DetailRow] {

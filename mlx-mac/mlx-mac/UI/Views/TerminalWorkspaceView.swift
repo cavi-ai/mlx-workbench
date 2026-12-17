@@ -54,8 +54,15 @@ struct TerminalWorkspaceView: View {
             }
         }
         .onChange(of: isRouteActive) { _, active in
-            guard !active, let view = session.view, view.window?.firstResponder === view else { return }
-            view.window?.makeFirstResponder(nil)
+            guard let view = session.view else { return }
+            if active {
+                setupNotice = nil
+                if session.state == .running {
+                    DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
+                }
+            } else if view.window?.firstResponder === view {
+                view.window?.makeFirstResponder(nil)
+            }
         }
         .onChange(of: harnessRaw) { _, _ in setupNotice = nil }
         .sheet(isPresented: $showsSetup, onDismiss: { setupNotice = nil }) {
@@ -72,13 +79,18 @@ struct TerminalWorkspaceView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
+            .disabled(session.state == .running || isCheckingSetup)
             Button(action: chooseFolder) {
                 Label(folderName, systemImage: "folder")
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
+            .disabled(session.state == .running || isCheckingSetup)
             .help("Folder the terminal starts in: \(folder.path)")
             Spacer(minLength: WorkbenchSpacing.sm)
+            if isCheckingSetup {
+                ProgressView().controlSize(.small)
+            }
             if session.state == .running {
                 Button("Stop", role: .destructive) { session.stop() }
                     .accessibilityIdentifier("terminal-stop")

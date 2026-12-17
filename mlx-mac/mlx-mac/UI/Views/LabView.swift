@@ -319,6 +319,19 @@ struct LabAuthorSheet: View {
         }
         return LabDraft(baseline: .object(fields), variablePath: variable, alternateValue: alternateValue)
     }
+    private var draftValidationMessage: String? {
+        guard selectedBaseline != nil, draft == nil else { return nil }
+        let sharedPrompt = recipeSource == "cache" ? recipe.draft.prompt : prompt
+        if sharedPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Enter a shared prompt before validating."
+        }
+        if variable == "guidance_scale" {
+            guard let val = Double(alternate), val.isFinite else { return "Enter a valid number for guidance." }
+        } else if Int(alternate) == nil {
+            return "Enter a whole number for \(variable == "seed" ? "seed" : "inference steps")."
+        }
+        return "Complete all baseline fields before validating."
+    }
     private var request: LabRequest? { draft.map { LabRequest(operation: "preview", draft: $0) } }
     private var fingerprint: Data? {
         let encoder = JSONEncoder()
@@ -369,6 +382,11 @@ struct LabAuthorSheet: View {
                 }.disabled(busy || recipe.isBusy || !lab.isCurrent(workspace))
             }
             ErrorBanner(text: error)
+            if let validationMessage = draftValidationMessage {
+                Text(validationMessage)
+                    .font(WorkbenchTypography.secondary)
+                    .foregroundStyle(WorkbenchColor.muted)
+            }
             HStack {
                 Button("Cancel") {
                     if hasDraftChanges { confirmingDiscard = true } else { dismiss() }
@@ -565,10 +583,24 @@ struct LabReviewSheet: View {
                 Button("Close") { dismiss() }.disabled(busy)
                 Spacer()
                 if receipt == nil && !context.reviewed {
+                    let missingScores = context.studyID == nil ? max(0, 10 - scores.count) : 0
+                    if !canReview {
+                        Text("Load both videos to enable scoring.")
+                            .font(WorkbenchTypography.secondary)
+                            .foregroundStyle(WorkbenchColor.muted)
+                    } else if !["left", "tie", "right"].contains(preference) || missingScores > 0 {
+                        let needsPref = !["left", "tie", "right"].contains(preference)
+                        Text(needsPref && missingScores > 0
+                            ? "Select Left, Tie, or Right and complete \(missingScores) remaining score(s)."
+                            : needsPref ? "Select a preference (Left, Tie, or Right)."
+                            : "Complete \(missingScores) remaining rubric score(s).")
+                            .font(WorkbenchTypography.secondary)
+                            .foregroundStyle(WorkbenchColor.muted)
+                    }
                     Button("Submit immutable review") { Task { await submit() } }
                         .buttonStyle(.workbenchPrimary)
                         .disabled(!canSubmit)
-                        .help(canReview ? "Save the scores and preference as an immutable review." : "Load both videos before saving a new review.")
+                        .help(canSubmit ? "Save the scores and preference as an immutable review." : (!canReview ? "Load both videos before saving a new review." : "Choose a preference and all rubric scores to submit."))
                 }
             }
         }

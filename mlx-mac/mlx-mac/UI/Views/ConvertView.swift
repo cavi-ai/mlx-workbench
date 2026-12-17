@@ -616,11 +616,16 @@ struct ConvertView: View {
         .onChange(of: modelWorkflow.workflow.id, initial: true) { _, _ in
             if let bits = modelWorkflow.workflow.destinationBits, presentation.bitWidths.contains(bits) { qBits = bits }
         }
-        .task(id: isRouteActive && (modelWorkflow.workflow.state == .queued || modelWorkflow.workflow.state == .running)) {
-            guard isRouteActive && (modelWorkflow.workflow.state == .queued || modelWorkflow.workflow.state == .running) else { return }
-            while !Task.isCancelled {
+        .task(id: "\(isRouteActive):\(modelWorkflow.workflow.id):\(modelWorkflow.workflow.state.rawValue):\(currentJob?.logPath ?? "")") {
+            guard isRouteActive else { return }
+            let state = modelWorkflow.workflow.state
+            if state == .queued || state == .running {
+                while !Task.isCancelled {
+                    await sampleProgress()
+                    do { try await Task.sleep(for: ActivityPoll.interval) } catch { return }
+                }
+            } else if currentJob?.logPath != nil && [.failed, .completed, .verifying, .verified].contains(state) {
                 await sampleProgress()
-                do { try await Task.sleep(for: ActivityPoll.interval) } catch { return }
             }
         }
 
@@ -715,6 +720,14 @@ struct ConvertView: View {
                 }
             }
             actionRow
+            if [.failed, .verificationFailed, .completed, .verified, .existingModelFound].contains(presentation.state) {
+                Button("Clear workflow") {
+                    Task { await modelWorkflow.dismiss(recordID: modelWorkflow.workflow.id) }
+                }
+                .buttonStyle(.borderless)
+                .font(WorkbenchTypography.secondary)
+                .foregroundStyle(WorkbenchColor.muted)
+            }
         }
     }
 
@@ -907,7 +920,9 @@ struct ConvertView: View {
             appHost.modelWorkflow.prepareServe(model: model, exactPath: path)
             appHost.selectedModelPath = path
             onRouteSelection(.run)
-        case .keepAnyway, .retryPreview:
+        case .keepAnyway(let record):
+            Task { await verification.keepAnyway(recordID: record.id) }
+        case .retryPreview:
             return
         }
     }

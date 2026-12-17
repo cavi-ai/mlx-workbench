@@ -6,18 +6,32 @@ struct FrontDoorEditor: View {
     @ObservedObject var coordinator: FrontDoorCoordinator
     @ObservedObject var endpoint: EndpointSupervisor
     @State private var portText = ""
+    @State private var saveError: String?
+    @State private var saveConfirmation: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
             HStack {
                 TextField("Port", text: $portText).frame(width: 80)
                     .disabled(coordinator.isRunning || coordinator.busy || endpoint.isChanging)
+                    .onChange(of: portText) { _, _ in
+                        saveError = nil
+                        saveConfirmation = nil
+                    }
                     .onSubmit { Task { await save() } }
                     .accessibilityIdentifier("front-door-port")
                 Button("Save") { Task { await save() } }
                     .disabled(coordinator.isRunning || coordinator.busy || endpoint.isChanging || port == nil || port == endpoint.fleet.frontDoor?.port)
             }
-            if let error = endpoint.lastError { InlineMessage(kind: .error, text: error) }
+            if coordinator.isRunning {
+                Text("Stop the Workbench API in Serving before changing its port.")
+                    .font(WorkbenchTypography.metadata)
+                    .foregroundStyle(WorkbenchColor.muted)
+            }
+            if let saveError { InlineMessage(kind: .error, text: saveError) }
+            else if let saveConfirmation {
+                Text(saveConfirmation).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.success)
+            }
         }
         .onAppear { if portText.isEmpty { portText = String(endpoint.fleet.frontDoor?.port ?? Self.defaultPort) } }
     }
@@ -26,7 +40,14 @@ struct FrontDoorEditor: View {
 
     private func save() async {
         guard let port, endpoint.fleet.frontDoor?.port != port else { return }
-        _ = await endpoint.configureFrontDoor(port: port)
+        saveError = nil
+        saveConfirmation = nil
+        let saved = await endpoint.configureFrontDoor(port: port)
+        if saved {
+            saveConfirmation = "Port :\(port) saved."
+        } else {
+            saveError = endpoint.lastError ?? "Port could not be saved."
+        }
     }
 }
 

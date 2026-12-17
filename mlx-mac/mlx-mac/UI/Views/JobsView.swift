@@ -148,6 +148,7 @@ struct JobsView: View {
 
     @State private var isRefreshing = false
     @State private var statusError: String?
+    @State private var queueError: String?
     @State private var trainingRefreshing = false
     @State private var queueRefreshing = false
     @State private var serverRefreshing = false
@@ -218,6 +219,13 @@ struct JobsView: View {
                         if let error = statusError ?? appHost.conversionStatusError { statusRecovery(error, context: "activity") }
                         ErrorBanner(text: modelWorkflow.persistenceError)
                         ActivityComparisonSection(comparison: appHost.comparison) { onRouteSelection(.compare) }
+                        if let verifyError = verification.lastError {
+                            HStack(spacing: WorkbenchSpacing.xs) {
+                                InlineMessage(kind: .warning, text: verifyError)
+                                Button("Dismiss") { verification.dismissError() }
+                                    .controlSize(.small)
+                            }
+                        }
                         if !page.inFlight.isEmpty { rowSection("In flight", rows: page.inFlight) }
                         ActivityStudySection(lab: lab, jobs: currentStudies, error: studyError,
                             isWorking: lab.runningJobID != nil, isRefreshing: lab.isRefreshing,
@@ -448,7 +456,7 @@ struct JobsView: View {
             }
             Text("Reviewed conversion plans are retained by mlx-agent. Run next starts one plan; refresh reconciles its receipt.")
                 .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-            if let problem = webQueue.problem { statusRecovery(problem, context: "queue") }
+            if let problem = queueError ?? webQueue.problem { statusRecovery(problem, context: "queue") }
             ForEach(webQueue.items) { item in
                 Divider()
                 HStack {
@@ -481,7 +489,12 @@ struct JobsView: View {
             do {
                 webQueue = try await appHost.api.conversionQueue(.object(fields)).snapshot()
                 statusError = nil
-            } catch { statusError = AppHost.render(error) }
+                queueError = nil
+            } catch {
+                let message = AppHost.render(error)
+                statusError = message
+                queueError = message
+            }
         }
     }
 
@@ -500,7 +513,12 @@ struct JobsView: View {
                     throw WebConvertQueue.LoadError.invalidSchema("Queue import preview is incomplete.")
                 }
                 queueImport = QueueImport(source: source.path, hash: hash, digest: digest, count: count)
-            } catch { statusError = AppHost.render(error) }
+                queueError = nil
+            } catch {
+                let message = AppHost.render(error)
+                statusError = message
+                queueError = message
+            }
         }
     }
 

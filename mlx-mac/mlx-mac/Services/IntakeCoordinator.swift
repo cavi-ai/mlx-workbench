@@ -79,11 +79,15 @@ final class IntakeCoordinator: ObservableObject {
     @Published private(set) var analysis: PortAnalysis?
     @Published private(set) var draft: PortPlanResult?
     @Published private(set) var draftServer: ServerInfo?
+    @Published private(set) var incompleteDestinationPath: String?
 
     private let api: IntakeAPI
     private let pollInterval: Duration
     private let pollLimit: Int
     private let validateDestination: (String) async throws -> Void
+    private var activeTask: Task<Void, Never>?
+    private var activeTaskID: UUID?
+    private var incompleteDestinationReceipt: String?
     private static let maxLogLines = 40
 
     init(api: IntakeAPI, pollInterval: Duration = .seconds(2), pollLimit: Int = 1800,
@@ -146,7 +150,7 @@ final class IntakeCoordinator: ObservableObject {
         }
         guard let directory = ManagedModelInstallStore.directory(root: "/intake", source: source, file: file) else { return false }
         let suffix = String(directory.dropFirst("/intake".count)) + ((file ?? source.subfolder).map { "/" + $0 } ?? "")
-        return path.hasSuffix(suffix)
+        return path.lowercased().hasSuffix(suffix.lowercased())
     }
 
     /// A recorded download of `resolution`'s source while it is still the cached snapshot of the resolved revision.
@@ -192,11 +196,61 @@ final class IntakeCoordinator: ObservableObject {
         draft = nil
         draftServer = nil
         downloadedPath = nil
+        incompleteDestinationPath = nil
         logTail = []
         activity = .idle
         if Self.looksLikeHFLink(sourceText) {
-            Task { await resolve() }
+            runTask { [weak self] in await self?.resolve() }
         }
+    }
+
+    func runTask(_ operation: @escaping @MainActor () async -> Void) {
+        let previous = activeTask
+        previous?.cancel()
+        let id = UUID()
+        activeTaskID = id
+        activeTask = Task { [weak self] in
+            await previous?.value
+            if !Task.isCancelled { await operation() }
+            if let self, self.activeTaskID == id {
+                self.activeTask = nil
+                self.activeTaskID = nil
+            }
+        }
+    }
+
+    func cancel() {
+        activeTask?.cancel()
+        incompleteDestinationPath = nil
+        activity = .idle
+    }
+
+    func trashIncompleteDestination(_ path: String) async throws {
+        guard path == incompleteDestinationPath, let receipt = incompleteDestinationReceipt,
+              try await failedDownloadReceipt(at: path) == receipt,
+              path == incompleteDestinationPath, incompleteDestinationReceipt == receipt else {
+            throw WorkflowEvidenceError.invalid("The failed download could not be confirmed. Refresh before moving this folder to Trash.")
+        }
+        try Task.checkCancellation()
+        try await WorkbenchIO.perform {
+            Result {
+                try ManagedModelInstallStore.refuseLinks(in: path)
+                let url = URL(fileURLWithPath: path)
+                var trashed: NSURL?
+                try FileManager.default.trashItem(at: url, resultingItemURL: &trashed)
+            }
+        }.get()
+        incompleteDestinationPath = nil
+        incompleteDestinationReceipt = nil
+        if case .failed = activity { activity = .idle }
+    }
+
+    private func failedDownloadReceipt(at path: String) async throws -> String? {
+        let matches = try await api.fetchStatus().filter { $0.localDir == path }
+        guard let failed = matches.first, matches.allSatisfy({
+            $0.state == "failed" && $0.processesQuiescent == true
+        }) else { return nil }
+        return failed.receipt
     }
 
     func resolve() async {
@@ -206,15 +260,20 @@ final class IntakeCoordinator: ObservableObject {
         activity = .resolving
         analysis = nil
         draft = nil
+        incompleteDestinationPath = nil
         do {
             let result = try await api.resolve(text)
+            try Task.checkCancellation()
             resolution = result
             selectedGGUF = result.source.file ?? result.files.gguf.first?.name
             activity = .idle
             if result.verdict == .unsupported {
                 await analyze()
             }
+        } catch is CancellationError {
+            activity = .idle
         } catch {
+            if Task.isCancelled { activity = .idle; return }
             activity = .failed(AppHost.render(error))
         }
     }
@@ -250,7 +309,10 @@ final class IntakeCoordinator: ObservableObject {
                 }
             }
             activity = .failed("Installing \(backend) did not finish in time.")
+        } catch is CancellationError {
+            activity = .idle
         } catch {
+            if Task.isCancelled { activity = .idle; return }
             activity = .failed(AppHost.render(error))
         }
     }
@@ -272,12 +334,14 @@ final class IntakeCoordinator: ObservableObject {
         )
         activity = .downloading(repo: resolution.source.repo)
         completedFetch = nil
+        incompleteDestinationPath = nil
         logTail = []
         do {
             if let localDir {
                 try await validateDestination(localDir)
             }
             let plan = try await api.fetchPreview(request)
+            try Task.checkCancellation()
             guard let hash = plan["preview_hash"] as? String, !hash.isEmpty,
                   previewHash == nil || previewHash == hash else {
                 throw WorkflowEvidenceError.invalid("The download preview changed. Review the current source before continuing.")
@@ -286,6 +350,12 @@ final class IntakeCoordinator: ObservableObject {
             let reusing = storage?["mode"] as? String == "reuse"
             let effectiveDirectory = plan["local_dir"] as? String ?? request.localDir
             if let localDir, FileManager.default.fileExists(atPath: localDir), !reusing {
+                if localDir.contains("/managed/"), let receipt = try? await failedDownloadReceipt(at: localDir) {
+                    try Task.checkCancellation()
+                    incompleteDestinationPath = localDir
+                    incompleteDestinationReceipt = receipt
+                    throw WorkflowEvidenceError.invalid("An earlier incomplete folder already exists at \(localDir). Move it to Trash and retry, or use the existing Library copy.")
+                }
                 throw WorkflowEvidenceError.invalid("The destination already exists. Use the current library copy or review a separate update instead of overwriting it.")
             }
             if let effectiveDirectory, effectiveDirectory != localDir { try await validateDestination(effectiveDirectory) }
@@ -343,7 +413,14 @@ final class IntakeCoordinator: ObservableObject {
                 }
             }
             throw WorkflowEvidenceError.invalid("The download did not finish in time. Refresh its status before retrying.")
+        } catch is CancellationError {
+            activity = .idle
+            throw CancellationError()
         } catch {
+            if Task.isCancelled {
+                activity = .idle
+                throw CancellationError()
+            }
             activity = .failed(AppHost.render(error))
             throw error
         }

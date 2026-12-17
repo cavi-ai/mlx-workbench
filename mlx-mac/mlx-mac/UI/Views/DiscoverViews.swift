@@ -14,6 +14,8 @@ struct DiscoverFitField: View {
     let reserveGB: Double
     let hardware: HardwareProfile
     let library: LibrarySnapshot?
+    var managedInstalls: [ManagedModelInstall] = []
+    @Binding var hideOwned: Bool
     let layout: DiscoverLayout
     /// Whether the running discovery was started in Fast mode.
     let fast: Bool
@@ -21,6 +23,8 @@ struct DiscoverFitField: View {
     let isStopping: Bool
     let onStop: () -> Void
     let onClear: () -> Void
+    var onShowInLibrary: (String) -> Void = { _ in }
+    var onOpenIntake: (() -> Void)? = nil
 
     @Environment(\.openWindow) private var openWindow
     @Environment(\.isRouteActive) private var isRouteActive
@@ -35,7 +39,9 @@ struct DiscoverFitField: View {
             reserveGB: reserveGB,
             contextTokens: resources.contextTokens,
             hardware: hardware,
-            library: library
+            library: library,
+            managedInstalls: managedInstalls,
+            hideOwned: hideOwned
         )
     }
 
@@ -61,6 +67,18 @@ struct DiscoverFitField: View {
                 EmptyView()
             }
             let built = presentation
+            if built.hiddenOwnedCount > 0 {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(WorkbenchColor.success)
+                    Text("Hiding \(built.hiddenOwnedCount) model\(built.hiddenOwnedCount == 1 ? "" : "s") already in your Library.")
+                        .font(WorkbenchTypography.secondary)
+                        .foregroundStyle(WorkbenchColor.muted)
+                    Button("Show all") { hideOwned = false }
+                        .buttonStyle(.borderless)
+                        .font(WorkbenchTypography.secondary)
+                }
+            }
             if !built.rows.isEmpty {
                 resultsHeader(count: built.rows.count)
                 if let snapshot {
@@ -72,6 +90,8 @@ struct DiscoverFitField: View {
                 }
                 legend(built.legend)
                 rows(built.rows)
+            } else if built.hiddenOwnedCount > 0, status.kind == .populated {
+                resultsHeader(count: 0)
             } else if status.kind == .running {
                 legend(built.legend)
                 placeholderRows
@@ -137,6 +157,8 @@ struct DiscoverFitField: View {
                     DiscoverRowView(
                         row: row, isWide: layout.isWideRow, intakeIsBusy: intake.isBusy,
                         onAdd: { DiscoverIntakeAction.perform(repo: row.repo, intake: intake) { openWindow(id: IntakeWindow.id) } },
+                        onOpenIntake: { openWindow(id: IntakeWindow.id) },
+                        onShowInLibrary: row.ownedModelPath.map { path in { onShowInLibrary(path) } },
                         onCopy: { copy(row.repo) },
                         onOpen: { openOnHuggingFace(row.repo) }
                     )
@@ -238,6 +260,8 @@ struct DiscoverRowView: View {
     let isWide: Bool
     let intakeIsBusy: Bool
     let onAdd: () -> Void
+    var onOpenIntake: (() -> Void)? = nil
+    var onShowInLibrary: (() -> Void)? = nil
     let onCopy: () -> Void
     let onOpen: () -> Void
 
@@ -374,12 +398,25 @@ struct DiscoverRowView: View {
         .lineLimit(1)
     }
 
+    @ViewBuilder
     private var addButton: some View {
-        Button(DiscoverIntakeAction.title, action: onAdd)
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(!DiscoverIntakeAction.isEnabled(intakeIsBusy: intakeIsBusy))
-            .help(DiscoverIntakeAction.help(intakeIsBusy: intakeIsBusy))
+        if row.isInLibrary, let onShowInLibrary {
+            Button("Show in Library", action: onShowInLibrary)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Open this model in your Library")
+        } else if intakeIsBusy, let onOpenIntake {
+            Button("View download…", action: onOpenIntake)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("An intake is already in progress. Open the Intake window to view progress or cancel.")
+        } else {
+            Button(DiscoverIntakeAction.title, action: onAdd)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!DiscoverIntakeAction.isEnabled(intakeIsBusy: intakeIsBusy))
+                .help(DiscoverIntakeAction.help(intakeIsBusy: intakeIsBusy))
+        }
     }
 }
 
