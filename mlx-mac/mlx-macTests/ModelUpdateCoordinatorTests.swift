@@ -457,6 +457,9 @@ final class ModelUpdateCoordinatorTests: XCTestCase {
         let original = EndpointSlot(enabled: true, port: 8090, modelPath: "/models/old", memoryPolicy: .automatic)
         var current = original; current.modelPath = installed.path
         XCTAssertTrue(AppHost.matchesSwitchedUpdate(expected: [original], current: [current], installed: installed))
+        var pinnedAdapter = EndpointSlot(enabled: false, port: 8092, modelPath: original.modelPath)
+        pinnedAdapter.trainingReceipt = "/receipts/pinned-adapter.json"
+        XCTAssertTrue(AppHost.matchesSwitchedUpdate(expected: [original], current: [current, pinnedAdapter], installed: installed))
         current.port += 1
         XCTAssertFalse(AppHost.matchesSwitchedUpdate(expected: [original], current: [current], installed: installed))
         current = original; current.modelPath = installed.path; current.enabled = false
