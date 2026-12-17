@@ -40,7 +40,7 @@ It also counts verified models whose verification still matches this environment
 
 | Finding | Meaning |
 |---|---|
-| Incomplete download | A Hugging Face cache entry that never finished; reclaim it in [Disk space](reclaim.md) |
+| Incomplete download | A Hugging Face cache entry flagged by Doctor. Workbench inspects each entry locally to distinguish intact revision-pinned downloads (safe to keep), stale attempts that already have a complete copy in Library, and partial or broken downloads, showing disk size and direct **Reveal**, **Show in Library**, **Re-download…** and **Move to Trash…** actions (plus batch cleanup to macOS Trash and a direct link to [Disk space](reclaim.md)) |
 | Client config names a missing model | A wired client points at a model that is gone |
 | Wired file changed after wiring | A client config differs from what the wiring wrote |
 | Wired file missing | A client config the wiring wrote no longer exists |

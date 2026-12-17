@@ -1765,7 +1765,8 @@ actor WorkbenchAPI {
                 backend: backend,
                 splashFamily: (raw["splash"] as? [String: Any])?.string("family"),
                 precision: raw.string("precision"),
-                projector: projector
+                projector: projector,
+                repo: repos[path] ?? raw.string("repo")
             )
         }
         guard let totalsDict = data["totals"] as? [String: Any] else {

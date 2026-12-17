@@ -617,8 +617,14 @@ struct HealthFindingGroupView: View {
     let isCompact: Bool
     let wrapsHeader: Bool
     let onOpenReclaim: () -> Void
+    var onReveal: ((String) -> Void)? = nil
+    var onShowInLibrary: ((String) -> Void)? = nil
+    var onRedownload: ((String) -> Void)? = nil
+    var onTrashItem: ((HFCacheFindingDiagnosis) -> Void)? = nil
+    var onTrashSafeBatch: (([HFCacheFindingDiagnosis]) -> Void)? = nil
 
     var body: some View {
+        let safeTrashCandidates = group.rows.compactMap(\.diagnosis).filter(\.isSafeBatchTrashCandidate)
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
             HStack(alignment: .firstTextBaseline, spacing: WorkbenchSpacing.sm) {
                 Image(systemName: group.symbol)
@@ -629,29 +635,56 @@ struct HealthFindingGroupView: View {
                 Text(group.heading)
                     .font(WorkbenchTypography.label)
             }
+            if let summary = group.summaryLine {
+                Text(summary)
+                    .font(WorkbenchTypography.secondary)
+                    .foregroundStyle(WorkbenchColor.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, WorkbenchSize.Health.findingSymbol + WorkbenchSpacing.sm)
+            }
             VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
                 ForEach(group.rows) { row in
-                    HealthFindingRowView(row: row, isCompact: isCompact)
+                    HealthFindingRowView(
+                        row: row,
+                        isCompact: isCompact,
+                        onReveal: onReveal,
+                        onShowInLibrary: onShowInLibrary,
+                        onRedownload: onRedownload,
+                        onTrashItem: onTrashItem
+                    )
+                    if row.id != group.rows.last?.id { Divider() }
                 }
-                if let line = group.prunableLine { prunable(line) }
+                if let line = group.prunableLine {
+                    prunable(line, safeTrashCandidates: safeTrashCandidates)
+                }
             }
             .padding(.leading, WorkbenchSize.Health.findingSymbol + WorkbenchSpacing.sm)
         }
     }
 
     @ViewBuilder
-    private func prunable(_ line: String) -> some View {
+    private func prunable(_ line: String, safeTrashCandidates: [HFCacheFindingDiagnosis]) -> some View {
+        let totalSafeBytes = safeTrashCandidates.reduce(Int64(0)) { $0 + $1.totalBytes }
         let text = Text(line)
             .font(WorkbenchTypography.secondary)
             .foregroundStyle(WorkbenchColor.warning)
             .fixedSize(horizontal: false, vertical: true)
-        let button = Button("Open Disk space", action: onOpenReclaim)
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+        let buttons = HStack(spacing: WorkbenchSpacing.sm) {
+            if !safeTrashCandidates.isEmpty, let onTrashSafeBatch {
+                Button("Move stale & partial to Trash… (\(safeTrashCandidates.count) · \(ReclaimFormat.byteCount(totalSafeBytes)))") {
+                    onTrashSafeBatch(safeTrashCandidates)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            Button("Open Disk space", action: onOpenReclaim)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
         if wrapsHeader {
-            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) { text; button }
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) { text; buttons }
         } else {
-            HStack(spacing: WorkbenchSpacing.sm) { text; Spacer(minLength: WorkbenchSpacing.sm); button }
+            HStack(spacing: WorkbenchSpacing.sm) { text; Spacer(minLength: WorkbenchSpacing.sm); buttons }
         }
     }
 }
@@ -659,6 +692,10 @@ struct HealthFindingGroupView: View {
 private struct HealthFindingRowView: View {
     let row: HealthFindingRow
     let isCompact: Bool
+    var onReveal: ((String) -> Void)? = nil
+    var onShowInLibrary: ((String) -> Void)? = nil
+    var onRedownload: ((String) -> Void)? = nil
+    var onTrashItem: ((HFCacheFindingDiagnosis) -> Void)? = nil
 
     private var remediationLine: String? {
         let parts = [row.remediation, isCompact ? row.size : nil].compactMap { $0 }
@@ -667,12 +704,17 @@ private struct HealthFindingRowView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: WorkbenchSpacing.sm) {
-            VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                Text(row.title)
-                    .font(WorkbenchTypography.emphasis)
-                    .lineLimit(2)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    Text(row.title)
+                        .font(WorkbenchTypography.emphasis)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                    if let diagnosis = row.diagnosis {
+                        badge(diagnosis)
+                    }
+                }
                 if let detail = row.detail {
                     Text(detail)
                         .font(WorkbenchTypography.compactValue)
@@ -688,6 +730,9 @@ private struct HealthFindingRowView: View {
                         .foregroundStyle(WorkbenchColor.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if let diagnosis = row.diagnosis {
+                    actionBar(diagnosis)
+                }
             }
             .frame(minWidth: isCompact ? nil : WorkbenchSize.Health.findingNameMinimum, maxWidth: .infinity, alignment: .leading)
             if !isCompact, let size = row.size {
@@ -696,5 +741,53 @@ private struct HealthFindingRowView: View {
                     .frame(width: WorkbenchSize.Health.findingSizeColumn, alignment: .trailing)
             }
         }
+    }
+
+    private func badge(_ diagnosis: HFCacheFindingDiagnosis) -> some View {
+        let color: Color
+        switch diagnosis.status {
+        case .intactRevisionPinned: color = WorkbenchStatus.verified.color
+        case .staleWithCompleteCopy: color = WorkbenchStatus.warning.color
+        case .partialDownload, .brokenSnapshot, .metadataOnly: color = WorkbenchColor.warning
+        case .missingOnDisk: color = WorkbenchColor.muted
+        }
+        return Text(diagnosis.badgeTitle)
+            .font(WorkbenchTypography.metadata)
+            .foregroundStyle(color)
+            .padding(.horizontal, WorkbenchSpacing.xs)
+            .padding(.vertical, WorkbenchSpacing.xxxs)
+            .background(color.opacity(WorkbenchTint.fill), in: Capsule())
+    }
+
+    @ViewBuilder
+    private func actionBar(_ diagnosis: HFCacheFindingDiagnosis) -> some View {
+        HStack(spacing: WorkbenchSpacing.sm) {
+            if let path = diagnosis.cachePath, diagnosis.status != .missingOnDisk, let onReveal {
+                Button("Reveal") { onReveal(path) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            if let libraryPath = diagnosis.primaryLibraryPath, let onShowInLibrary {
+                Button("Show in Library") { onShowInLibrary(libraryPath) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            if diagnosis.canResumeOrRedownload, let onRedownload {
+                Button("Re-download…") { onRedownload(diagnosis.repo) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            if !diagnosis.isProtected, diagnosis.cachePath != nil, diagnosis.status != .missingOnDisk, let onTrashItem {
+                Button("Move to Trash…", role: .destructive) { onTrashItem(diagnosis) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            if diagnosis.isProtected {
+                Text("Protected (serving or preferred)")
+                    .font(WorkbenchTypography.metadata)
+                    .foregroundStyle(WorkbenchColor.muted)
+            }
+        }
+        .padding(.top, WorkbenchSpacing.xxxs)
     }
 }

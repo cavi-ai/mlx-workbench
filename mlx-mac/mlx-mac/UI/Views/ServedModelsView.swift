@@ -102,7 +102,7 @@ enum ServingInventoryPresentation {
     static func linkedServices(for model: LibraryModel, in snapshot: ServingInventorySnapshot) -> [ServingServiceObservation] {
         let paths = Set(([model.item.path] + model.sourcePaths + model.outputPaths).map(normalizedPath))
         return localServices(snapshot).filter { service in
-            guard let path = service.modelPath else { return false }
+            guard service.isActivelyServing, let path = service.modelPath else { return false }
             return paths.contains(normalizedPath(path))
         }
     }

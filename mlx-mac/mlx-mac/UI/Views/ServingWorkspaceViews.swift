@@ -7,6 +7,8 @@ struct ServingDoctorSheet: View {
         let title: String
         let detail: String
         var openEndpoint: (() -> Void)?
+        var fixTitle: String? = nil
+        var fixAction: (() -> Void)? = nil
     }
 
     let issues: [Finding]
@@ -69,8 +71,15 @@ struct ServingDoctorSheet: View {
             Text(finding.title).font(WorkbenchTypography.emphasis)
             Text(finding.detail).font(WorkbenchTypography.secondary)
                 .foregroundStyle(WorkbenchColor.muted).textSelection(.enabled)
-            if let open = finding.openEndpoint {
-                Button("Open endpoint", action: open)
+            HStack(spacing: WorkbenchSpacing.sm) {
+                if let open = finding.openEndpoint {
+                    Button("Open endpoint", action: open)
+                }
+                if let fixTitle = finding.fixTitle, let fixAction = finding.fixAction {
+                    Button(fixTitle, action: fixAction)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                }
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -186,7 +195,7 @@ enum ServingWorkspacePresentation {
                 if !slot.enabled { return WorkbenchColor.muted }
             }
         }
-        if attentionReason(row) != nil { return WorkbenchColor.failure }
+        if attentionReason(row, states: states) != nil { return WorkbenchColor.failure }
         return isRunning(row) ? WorkbenchColor.success : WorkbenchColor.muted
     }
     static func baseURL(_ row: ServingRow) -> String? {
@@ -223,23 +232,36 @@ enum ServingWorkspacePresentation {
         return service(row).map { !$0.stale && [.loaded, .loading, .unloading].contains($0.residency) && $0.modelID != "__inventory__" } ?? false
     }
 
-    /// Why a running row needs attention, in the engine's words; nil when it does not.
-    static func attentionReason(_ row: ServingRow) -> String? {
+    /// Why a row needs attention, in the engine's or supervisor's words; nil when it does not.
+    static func attentionReason(_ row: ServingRow, states: [UUID: EndpointState] = [:]) -> String? {
+        if case .endpoint(let slot, _, _) = row {
+            switch states[slot.id] {
+            case .degraded(let reason):
+                return reason
+            case .modelMismatch(let served, let port):
+                return "Port \(port) is serving \(served) instead of the configured model."
+            case .statusUnavailable(let reason):
+                return reason
+            default:
+                break
+            }
+        }
         guard isRunning(row), let server = server(row), server.modelState == "failed" else { return nil }
         return server.lastError.flatMap { $0.isEmpty ? nil : $0 } ?? "The model failed to load. The server log has the details."
     }
 
     static let attentionNextStep = "The next request loads the model again. Stop the server to release it."
+    static let degradedNextStep = "Restart the server after checking the error or server log, or switch to another model."
 
     /// Running rows that need attention first, the rest in their order.
-    static func attentionFirst(_ rows: [ServingRow]) -> [ServingRow] {
-        rows.filter { attentionReason($0) != nil } + rows.filter { attentionReason($0) == nil }
+    static func attentionFirst(_ rows: [ServingRow], states: [UUID: EndpointState] = [:]) -> [ServingRow] {
+        rows.filter { attentionReason($0, states: states) != nil } + rows.filter { attentionReason($0, states: states) == nil }
     }
 
     /// Running rows counted the way their status reads: attention, in memory, loading, or loaded on request.
-    static func tally(_ rows: [ServingRow]) -> ServingTally {
+    static func tally(_ rows: [ServingRow], states: [UUID: EndpointState] = [:]) -> ServingTally {
         rows.filter(isRunning).reduce(into: ServingTally()) { tally, row in
-            if attentionReason(row) != nil { tally.attention += 1; return }
+            if attentionReason(row, states: states) != nil { tally.attention += 1; return }
             switch server(row)?.modelState ?? service(row)?.residency.rawValue {
             case "loaded": tally.loaded += 1
             case "unloaded": tally.onRequest += 1
@@ -289,7 +311,11 @@ struct ServingStatusLabel: View {
 
     var body: some View {
         let status = text ?? ServingWorkspacePresentation.status(row, states: states)
-        if let reason = ServingWorkspacePresentation.attentionReason(row) {
+        if let reason = ServingWorkspacePresentation.attentionReason(row, states: states) {
+            let isDegraded: Bool = {
+                if case .endpoint(let slot, _, _) = row, case .degraded = states[slot.id] { return true }
+                return false
+            }()
             Button { explaining = true } label: {
                 Label(status, systemImage: "exclamationmark.triangle.fill")
             }
@@ -301,7 +327,8 @@ struct ServingStatusLabel: View {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
                     Text(status).font(WorkbenchTypography.emphasis)
                     Text(reason).textSelection(.enabled)
-                    Text(ServingWorkspacePresentation.attentionNextStep).foregroundStyle(WorkbenchColor.muted)
+                    Text(isDegraded ? ServingWorkspacePresentation.degradedNextStep : ServingWorkspacePresentation.attentionNextStep)
+                        .foregroundStyle(WorkbenchColor.muted)
                 }
                 .font(WorkbenchTypography.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -616,13 +643,15 @@ struct ServingModelList: View {
     let monitor: () -> Void
     let refresh: () -> Void
     let showSources: () -> Void
+    var recommendRoles: (() -> Void)? = nil
     @State private var showsKeyWizard = false
     @State private var othersExpanded = true
     @State private var rolesExpanded = false
     private func roleModelMenu(_ title: String, role: ServingRole, assigned: Bool, candidates: [LibraryModel], pick: @escaping (LibraryModel) -> Void) -> some View {
         Menu(title) {
             ForEach(candidates, id: \.item.path) { model in
-                Button(model.displayName) { pick(model) }
+                let hasUnassigned = slots.contains { $0.role == nil && ServedModelsSelection.matches($0, model: model) }
+                Button(hasUnassigned ? "\(model.displayName) (assign existing)" : model.displayName) { pick(model) }
             }
         }
         .menuStyle(.borderlessButton).fixedSize()
@@ -726,8 +755,25 @@ struct ServingModelList: View {
                 Section {
                     DisclosureGroup(ServingRolesPresentation.rolesTitle(roleRows), isExpanded: $rolesExpanded) {
                         if rolesExpanded {
-                            let baseCandidates = ServedModelsSelection.candidates(models: models, slots: slots, query: "")
-                            ForEach(roleRows) { roleRow($0, baseCandidates: baseCandidates) }
+                            if let recommendRoles {
+                                Button {
+                                    recommendRoles()
+                                } label: {
+                                    Label("Recommend models for roles…", systemImage: "wand.and.stars")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .padding(.vertical, WorkbenchSpacing.xxs)
+                                .accessibilityIdentifier("serving-recommend-roles")
+                            }
+                            let assignedSlots = slots.filter { $0.role != nil }
+                            let baseCandidates = ServedModelsSelection.candidates(models: models, slots: assignedSlots, query: "")
+                            ForEach(roleRows) { entry in
+                                let rowCandidates = entry.isAssigned
+                                    ? ServedModelsSelection.candidates(models: models, slots: slots, query: "")
+                                    : baseCandidates
+                                roleRow(entry, baseCandidates: rowCandidates)
+                            }
                         }
                     }.accessibilityIdentifier("serving-roles")
                 }
@@ -743,6 +789,15 @@ struct ServingModelList: View {
                 Toggle("Include available models", isOn: $includesAvailable).toggleStyle(.checkbox)
                     .font(WorkbenchTypography.secondary).accessibilityIdentifier("serving-include-available")
                 Button("Open live Monitor", action: monitor).buttonStyle(.borderless)
+                if let recommendRoles {
+                    Button {
+                        recommendRoles()
+                    } label: {
+                        Label("Recommend roles…", systemImage: "wand.and.stars")
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("serving-recommend-roles-footer")
+                }
                 Button(sourceIssueCount > 0 ? "Serving Doctor (\(sourceIssueCount))" : "Serving Doctor", action: showSources)
                     .buttonStyle(.borderless).foregroundStyle(WorkbenchColor.muted)
                     .help(sourceIssueCount > 0 ? ServingWorkspacePresentation.sourceIssueTitle(sourceIssueCount) : "Check serving connections and endpoints that need attention.")

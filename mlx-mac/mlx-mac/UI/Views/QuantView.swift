@@ -750,7 +750,13 @@ struct QuantView: View {
                 Button("Use selected Library model") { consumeModelComparisonRequest() }
                     .disabled(!canApplyLibrarySelection)
             }
-            ErrorBanner(text: reuseError)
+            if let errorText = reuseError {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    ErrorBanner(text: errorText)
+                    Button("Dismiss") { reuseError = nil }
+                        .controlSize(.small)
+                }
+            }
             ErrorBanner(text: comparison.lastError)
             ErrorBanner(text: comparison.persistenceError)
             ErrorBanner(text: comparison.promptSetManagementError)
@@ -818,6 +824,7 @@ struct QuantView: View {
                 .foregroundStyle(WorkbenchColor.accent)
                 .help("Add a model")
                 .accessibilityLabel("Add a model")
+                .disabled(comparison.activeRunID != nil)
         }
     }
 
@@ -865,12 +872,14 @@ struct QuantView: View {
                 .accessibilityLabel("Model \(ComparePresentation.letter(index))")
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .help(variantSlots[index].map { shortName($0) } ?? "Choose a model")
+                .disabled(comparison.activeRunID != nil)
 
                 if index >= 2 {
                     Button { removeSlot(index) } label: { Image(systemName: "minus") }
                         .buttonStyle(.borderless)
                         .help("Remove this model")
                         .accessibilityLabel("Remove model \(ComparePresentation.letter(index))")
+                        .disabled(comparison.activeRunID != nil)
                 } else {
                     // Keeps model names the same width in every tile.
                     Image(systemName: "minus").hidden().accessibilityHidden(true)
@@ -932,7 +941,8 @@ struct QuantView: View {
     private var promptSetPicker: some View {
         HStack(spacing: WorkbenchSpacing.xs) {
             ComparisonPromptSetPicker(sets: modePromptSets, selection: $selectedPromptSetID, temporaryID: reusedPromptSet?.id)
-            .frame(maxWidth: WorkbenchSize.Compare.promptSetMaximum, alignment: .leading)
+                .frame(maxWidth: WorkbenchSize.Compare.promptSetMaximum, alignment: .leading)
+                .disabled(comparison.activeRunID != nil)
             PromptSetActions(name: selectedPromptSet?.name,
                 isEnabled: comparison.activeRunID == nil && comparison.canManagePromptSet(id: selectedPromptSetID),
                 isCopyEnabled: selectedPromptSet != nil && comparison.activeRunID == nil && !comparison.savingPromptSet,
@@ -947,6 +957,7 @@ struct QuantView: View {
         Button("New set…") { showingSetEditor = true }
             .buttonStyle(.bordered)
             .help("Build a prompt set\(mode.inputKind.map { " with your own \($0.rawValue) files" } ?? "").")
+            .disabled(comparison.activeRunID != nil)
     }
 
     @ViewBuilder private var importPromptsButton: some View {
@@ -958,6 +969,7 @@ struct QuantView: View {
             }
             .buttonStyle(.bordered)
             .help("Read-only import of your opencode user prompts as a prompt set.")
+            .disabled(comparison.activeRunID != nil)
         }
     }
 

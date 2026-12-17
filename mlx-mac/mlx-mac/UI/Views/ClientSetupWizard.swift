@@ -76,14 +76,14 @@ struct ClientSetupWizard: View {
                 }
                 if !found { Text("You can save the connection now and install the app later.").font(WorkbenchTypography.secondary) }
             }
-            if session.servers.isEmpty && (session.frontDoor == nil || session.client != .opencode) {
+            if session.servers.isEmpty && (session.frontDoor == nil || !session.client.supportsFrontDoor) {
                 Text("Start a chat or vision-language endpoint in Serving, then return to connect your app.")
                     .font(WorkbenchTypography.secondary)
                 Button("Open Serving") { dismiss(); onRouteSelection(.run) }
             } else {
                 Picker("Model endpoint", selection: Binding(get: { session.selectedID }, set: { session.choose(serverID: $0) })) {
                     Text("Choose a running endpoint").tag(String?.none)
-                    if session.client == .opencode, let door = session.frontDoor {
+                    if session.client.supportsFrontDoor, let door = session.frontDoor {
                         Text("Workbench API · \(door.models.count) models · :" + String(ClientEndpointURL.port(of: door.baseURL) ?? 0))
                             .tag(Optional(ClientSetupSession.frontDoorID))
                     }
@@ -243,10 +243,15 @@ struct ClientSetupWizard: View {
             case .saved:
                 if session.busy {
                     Button("Stop test") { operation?.cancel() }
+                } else if session.outdated {
+                    Button("Done") { dismiss() }
+                    Button("Choose endpoint") { session.back() }
+                        .buttonStyle(.workbenchPrimary)
                 } else if session.result != nil {
                     Button("Test again") { run { await session.test() } }.accessibilityIdentifier("connect-app-test")
                     Button("Done") { dismiss() }.buttonStyle(.workbenchPrimary).keyboardShortcut(.defaultAction)
                 } else {
+                    Button("Done") { dismiss() }
                     Button(session.error == nil ? "Test connection" : "Retry connection") { run { await session.test() } }
                         .buttonStyle(.workbenchPrimary).accessibilityIdentifier("connect-app-test")
                 }

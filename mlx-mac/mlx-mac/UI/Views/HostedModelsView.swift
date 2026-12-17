@@ -461,7 +461,12 @@ struct ModelHostEditor: View {
     @State private var token = ""
     @State private var replaceToken = false
     @State private var error: String?
+    @State private var confirmingRemove = false
     @StateObject private var connectionCheck = ModelHostConnectionCheck()
+
+    private var isExistingHost: Bool {
+        coordinator.hosts.contains { $0.id == host.id }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
@@ -515,6 +520,10 @@ struct ModelHostEditor: View {
             }.font(WorkbenchTypography.secondary)
             ErrorBanner(text: error)
             HStack {
+                if isExistingHost {
+                    Button("Remove provider…", role: .destructive) { confirmingRemove = true }
+                        .accessibilityIdentifier("remove-model-host")
+                }
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Save host") {
@@ -524,6 +533,15 @@ struct ModelHostEditor: View {
                     .disabled(host.validationMessage != nil || connectionCheck.isChecking)
             }
         }.padding(WorkbenchSpacing.pageInset).frame(width: 500, height: 540)
+            .confirmationDialog("Remove \"\(host.name)\"?", isPresented: $confirmingRemove) {
+                Button("Remove provider", role: .destructive) {
+                    do { try coordinator.remove(host.id); dismiss() }
+                    catch { self.error = AppHost.render(error) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Removes the saved provider connection and any Keychain token. Running local servers are untouched.")
+            }
             .onChange(of: host) { _, _ in connectionCheck.invalidate(); error = nil }
             .onChange(of: token) { _, _ in connectionCheck.invalidate(); error = nil }
             .onChange(of: replaceToken) { _, _ in connectionCheck.invalidate(); error = nil }

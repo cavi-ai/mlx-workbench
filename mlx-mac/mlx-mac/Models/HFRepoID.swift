@@ -14,8 +14,12 @@ enum HFRepoID {
             .standardizedFileURL
             .pathComponents
         guard let marker = components.first(where: { $0.hasPrefix("models--") }) else { return nil }
-        let id = marker.dropFirst("models--".count).replacingOccurrences(of: "--", with: "/")
-        return id.isEmpty || id.hasPrefix("/") ? nil : id
+        let body = marker.dropFirst("models--".count)
+        guard let separator = body.range(of: "--") else { return nil }
+        let org = body[..<separator.lowerBound]
+        let name = body[separator.upperBound...]
+        guard !org.isEmpty, !name.isEmpty else { return nil }
+        return "\(org)/\(name)"
     }
 
     /// The identity serve status reports for a model: its repo id when the

@@ -240,7 +240,10 @@ struct WireView: View {
                 promptPresentation = nil
                 appHost.handoffs.send(ActivityInferenceRequest(target: .prompt(id)), as: .revealInference)
                 onRouteSelection(.activity)
-            }, configureClients: {})
+            }, configureClients: {
+                promptPresentation = nil
+                showsConnectWizard = true
+            })
         }
         .sheet(item: $capture, onDismiss: {
             if importAfterCapture { importAfterCapture = false; reviewReport() }

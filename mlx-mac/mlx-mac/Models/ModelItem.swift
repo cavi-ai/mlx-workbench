@@ -265,9 +265,10 @@ struct MLXOutput: Codable, Equatable, Identifiable, Hashable {
     var splashFamily: String? = nil
     var precision: String? = nil
     var projector: Projector? = nil
+    var repo: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case path, name, quantization, provenance, task, runtime, backend, precision, projector
+        case path, name, quantization, provenance, task, runtime, backend, precision, projector, repo
         case modelKey = "model_key"
         case splashFamily = "splash_family"
     }

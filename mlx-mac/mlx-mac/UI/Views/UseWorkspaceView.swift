@@ -41,10 +41,17 @@ struct UseWorkspaceView: View {
         _servedTasks = ObservedObject(wrappedValue: appHost.servedTasks)
     }
     private var libraryIndex: UseLibraryIndex { libraryIndexCache.index(for: appHost.librarySnapshot) }
+    private func endpointIsLive(_ server: ServerInfo) -> Bool {
+        workflow.servers.contains { $0.sameProcess(as: server) && $0.state == "running" }
+    }
     private func sendBlockReason(_ session: UseSession, index: UseLibraryIndex) -> String? {
         guard session.mode == .chat else { return nil }
         if let serversError = workflow.serversError { return serversError }
-        guard session.endpoint == nil, index.model(for: session.modelPath) != nil else { return nil }
+        guard index.model(for: session.modelPath) != nil else { return nil }
+        if let endpoint = session.endpoint, !endpointIsLive(endpoint) {
+            return "\(index.displayName(for: session))'s server is disconnected. Start it or choose another running server."
+        }
+        guard session.endpoint == nil else { return nil }
         return "\(index.displayName(for: session)) is not running. Choose a server, or set one up. Your message stays here."
     }
     private func adoptSelectedLibraryName() async {
@@ -194,6 +201,7 @@ struct UseWorkspaceView: View {
                 do {
                     try await coordinator.select(id: id)
                     showHistory = false
+                    inlineStartError = nil
                     await adoptSelectedLibraryName()
                 } catch { coordinator.showError(error) }
             }
@@ -283,8 +291,10 @@ struct UseWorkspaceView: View {
     private func endpointPicker(_ session: UseSession) -> some View {
         Picker("Server", selection: Binding(get: { session.endpoint.map { UseConnectionChoice($0).id } ?? "" }, set: { id in
             Task {
-                do { try await coordinator.setEndpoint(choices.first(where: { $0.id == id })?.server) }
-                catch { coordinator.showError(error) }
+                do {
+                    try await coordinator.setEndpoint(choices.first(where: { $0.id == id })?.server)
+                    inlineStartError = nil
+                } catch { coordinator.showError(error) }
             }
         })) {
             Text("Choose a server").tag("")
@@ -374,6 +384,13 @@ struct UseWorkspaceView: View {
             }
             if chatServerBusy { ProgressView("Starting server…").controlSize(.small) }
             HStack {
+                if chatServerReview != nil && chatServerRoleModel != nil {
+                    Button("Back") {
+                        chatServerReview = nil
+                        chatServerError = nil
+                        chatServerHold = nil
+                    }.disabled(chatServerBusy)
+                }
                 Button(chatServerBusy ? "Close" : "Cancel") { showChatServer = false }.keyboardShortcut(.cancelAction)
                 Spacer()
                 if let session = coordinator.selected, session.id == chatServerSessionID {
@@ -437,16 +454,15 @@ struct UseWorkspaceView: View {
         case .completed:
             guard let session = coordinator.selected, session.id == sessionID else { return .completed }
             let candidates = workflow.servers.filter { UseChatClient.matches($0, modelPath: session.modelPath) && UseChatClient.supports($0) }
-            guard workflow.serversError == nil, candidates.contains(where: {
+            let startedServer = candidates.first(where: {
                 $0.port == review.port && $0.matchesUnadaptedModel(review.swapTo?.item.path ?? review.slot?.modelPath ?? session.modelPath)
                     && $0.apiKeySHA256 == review.slot?.apiKeySHA256 && ($0.jit == true) == review.loadOnRequest
-            }) else {
+            })
+            guard workflow.serversError == nil, let server = startedServer else {
                 return .refused(workflow.serversError ?? "Serving did not report a running Chat connection for this endpoint. Check its status in Serving.")
             }
-            if candidates.count == 1, let server = candidates.first {
-                do { try await coordinator.setEndpoint(server, forSessionID: sessionID) }
-                catch { return .refused(AppHost.render(error)) }
-            }
+            do { try await coordinator.setEndpoint(server, forSessionID: sessionID) }
+            catch { return .refused(AppHost.render(error)) }
             return .completed
         }
     }
@@ -557,9 +573,13 @@ struct UseWorkspaceView: View {
                 isDisabled: coordinator.isSending || coordinator.isChanging,
                 isSending: coordinator.isSending
             ) { coordinator.updateDraft($0) }
-            if let inlineStartError {
-                InlineMessage(kind: .error, text: inlineStartError)
-                    .accessibilityIdentifier("use-start-error")
+            if let startError = inlineStartError {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    InlineMessage(kind: .error, text: startError)
+                    Button("Dismiss") { inlineStartError = nil }
+                        .controlSize(.small)
+                }
+                .accessibilityIdentifier("use-start-error")
             } else if let reason = sendBlockReason(session, index: index) {
                 Text(reason).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                     .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("use-send-reason")
@@ -579,9 +599,10 @@ struct UseWorkspaceView: View {
     }
     private func actionRow(_ session: UseSession, index: UseLibraryIndex, hasModel: Bool) -> some View {
         HStack(spacing: WorkbenchSpacing.sm) {
+            let hasLiveEndpoint = session.endpoint.map(endpointIsLive) ?? false
             if !hasModel {
                 Button("Find model in Library") { onRouteSelection(.library) }
-            } else if session.endpoint == nil {
+            } else if session.endpoint == nil || !hasLiveEndpoint {
                 HStack(spacing: WorkbenchSpacing.xs) {
                     if let model = index.model(for: session.modelPath) {
                         Button {
@@ -607,7 +628,7 @@ struct UseWorkspaceView: View {
                     .disabled(!coordinator.canChange || session.draftImages.count >= 4)
                     .accessibilityIdentifier("use-add-image")
             }
-            if hasModel, let server = session.endpoint {
+            if hasModel, hasLiveEndpoint, let server = session.endpoint {
                 Button { chooseSource(session.id, server: server) } label: {
                     Label(session.draftSource == nil ? "Text or PDF" : "Replace text", systemImage: "doc.plaintext")
                 }
@@ -626,7 +647,7 @@ struct UseWorkspaceView: View {
                     coordinator.send()
                 } label: { Label("Send", systemImage: "arrow.up") }
                 .buttonStyle(.workbenchPrimary)
-                .disabled(!isRouteActive || !coordinator.canSend || !hasModel || workflow.serversError != nil)
+                .disabled(!isRouteActive || !coordinator.canSend || !hasModel || workflow.serversError != nil || !hasLiveEndpoint)
                 .accessibilityIdentifier("use-send")
             }
         }
@@ -899,11 +920,17 @@ enum UseChatServerSetup {
         if let slot = appHost.endpoint.fleet.slot(for: role) {
             return .review(changes.reviewSwap(slot: slot, to: model))
         }
-        let port = appHost.endpoint.fleet.port(for: role)
-        guard ServeView.isUsablePort(port, slots: appHost.endpoint.fleet.slots, servers: changes.occupiedServers) else {
-            return .portRejected("Port \(port) is in use. Open More settings to choose a port.")
+        if let existing = appHost.endpoint.fleet.slots.first(where: { $0.role == nil && ServedModelsSelection.matches($0, model: model) }) {
+            return .review(EndpointChangeReview(model: model, slot: existing, port: existing.port, role: role,
+                                                loadOnRequest: existing.usesJIT, keepLoaded: false, requireKey: false,
+                                                memoryWarning: nil, unverified: !appHost.isModelVerified(model.item.path), remove: false))
         }
-        return changes.reviewAdd(model: model, portText: "", suggestedPort: port, role: role,
+        let reserved = appHost.endpoint.fleet.frontDoor.map { Set([$0.port]) } ?? []
+        let preferred = appHost.endpoint.fleet.port(for: role)
+        guard ServeView.isUsablePort(preferred, slots: appHost.endpoint.fleet.slots, servers: changes.occupiedServers, reservedPorts: reserved) else {
+            return .portRejected("Port \(preferred) is in use. Open More settings to choose a port.")
+        }
+        return changes.reviewAdd(model: model, portText: "", suggestedPort: preferred, role: role,
                                  loadOnRequest: true, keepLoaded: false, requireKey: false)
     }
 }

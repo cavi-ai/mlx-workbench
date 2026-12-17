@@ -265,7 +265,7 @@ final class QuickChatSession {
         generation = UUID()
         task?.cancel()
         task = nil
-        reply = ""
+        if destination != .device { reply = "" }
         issue = destination == .device ? "Reply stopped." : "Stopped waiting. The server may continue processing."
     }
 
@@ -294,7 +294,12 @@ final class QuickChatSession {
                         let ids = try await client.models()
                         guard generation == attempt else { return }
                         models = ids
-                        if ids.count == 1 { self.selected = ids[0] }
+                        if ids.isEmpty {
+                            self.selected = ""
+                            issue = "This endpoint returned no loaded models."
+                        } else if ids.count == 1 {
+                            self.selected = ids[0]
+                        }
                     } else {
                         let schema = structured ? try ReplySchema(definition) : nil
                         let answer = try await client.reply(model: selected, prompt: prompt, schema: schema)

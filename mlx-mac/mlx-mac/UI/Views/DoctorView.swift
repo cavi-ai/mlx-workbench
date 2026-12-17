@@ -52,6 +52,10 @@ struct DoctorView: View {
 
     @State private var checkState: DoctorCheckState = .notRun
     @State private var lastCheckedAt: Date?
+    @State private var diagnoses: [String: HFCacheFindingDiagnosis] = [:]
+    @State private var pendingTrashTargets: [HFCacheFindingDiagnosis]?
+    @State private var isTrashing = false
+    @State private var trashError: String?
     @State private var layout = HealthLayout()
     @StateObject private var backends: HealthBackendSession
     @StateObject private var recovery: ModelRuntimeRecoverySession
@@ -159,16 +163,52 @@ struct DoctorView: View {
                     HealthDoctor.groups(
                         findings: checkState.findings,
                         prunableCount: checkState.pruneCount,
-                        models: appHost.librarySnapshot?.models ?? []
+                        models: appHost.librarySnapshot?.models ?? [],
+                        diagnoses: diagnoses
                     )
                 ) { group in
                     HealthFindingGroupView(
                         group: group,
                         isCompact: layout.compactFindings,
                         wrapsHeader: layout.wrapsHeader,
-                        onOpenReclaim: { onRouteSelection(.reclaim) }
+                        onOpenReclaim: {
+                            appHost.handoffs.send(
+                                ReclaimFocusRequest(tab: .cleanup, doctorFindings: checkState.findings, diagnoses: diagnoses),
+                                as: .openReclaim
+                            )
+                            onRouteSelection(.reclaim)
+                        },
+                        onReveal: { HFCacheFindingInspector.revealInFinder($0) },
+                        onShowInLibrary: { modelPath in
+                            appHost.handoffs.send(LibraryRevealRequest(modelPath: modelPath), as: .revealModel)
+                            onRouteSelection(.library)
+                        },
+                        onRedownload: { repo in
+                            guard !appHost.intake.isBusy else { return }
+                            appHost.intake.open(with: repo)
+                            openWindow(id: IntakeWindow.id)
+                        },
+                        onTrashItem: { diagnosis in
+                            trashError = nil
+                            pendingTrashTargets = [diagnosis]
+                        },
+                        onTrashSafeBatch: { items in
+                            trashError = nil
+                            pendingTrashTargets = items
+                        }
                     )
                 }
+                if let trashError {
+                    InlineMessage(kind: .warning, text: trashError)
+                }
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { isRouteActive && pendingTrashTargets != nil },
+            set: { if !$0 && !isTrashing { pendingTrashTargets = nil } }
+        )) {
+            if let targets = pendingTrashTargets {
+                trashConfirmationSheet(targets)
             }
         }
     }
@@ -195,6 +235,8 @@ struct DoctorView: View {
             Button("Clear") {
                 checkState = .notRun
                 lastCheckedAt = nil
+                diagnoses = [:]
+                trashError = nil
             }
             .buttonStyle(.borderless)
             .controlSize(.small)
@@ -250,16 +292,136 @@ struct DoctorView: View {
     private func runDoctor() {
         guard !isRunning else { return }
         checkState = .running
+        trashError = nil
         Task {
             do {
                 let result = try await appHost.runDoctor()
                 lastCheckedAt = Date()
                 checkState = .completed(result)
+                await inspectFindings(result.findings ?? [])
             } catch let error as BridgeError {
                 checkState = .failed(error.errorDescription ?? error.localizedDescription)
             } catch {
                 checkState = .failed(error.localizedDescription)
             }
+        }
+    }
+
+    private func inspectFindings(_ findings: [DoctorFinding]) async {
+        let cacheRoot = appHost.selectedHFCache
+        let models = appHost.librarySnapshot?.models ?? []
+        let installs = (try? await appHost.managedModels.records()) ?? []
+        let protected = appHost.reclaimOwnership().paths
+        let inspected = await WorkbenchIO.perform {
+            HFCacheFindingInspector.inspect(
+                findings: findings,
+                hfCacheRoot: cacheRoot,
+                models: models,
+                managedInstalls: installs,
+                protectedPaths: protected
+            )
+        }
+        diagnoses = inspected
+    }
+
+    private func trashConfirmationSheet(_ targets: [HFCacheFindingDiagnosis]) -> some View {
+        let totalBytes = targets.reduce(Int64(0)) { $0 + $1.totalBytes }
+        return VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+            Text(targets.count == 1 ? "Move incomplete cache to Trash?" : "Move \(targets.count) cache folders to Trash?")
+                .font(WorkbenchTypography.cardTitle)
+            Text("These Hugging Face cache folders move to the macOS Trash (recoverable in Finder). Intact Library models elsewhere are not touched.")
+                .font(WorkbenchTypography.secondary)
+                .foregroundStyle(WorkbenchColor.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                    ForEach(targets, id: \.repo) { item in
+                        HStack(alignment: .top) {
+                            VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                                Text(item.repo).font(WorkbenchTypography.emphasis)
+                                if let path = item.cachePath {
+                                    Text(path).font(WorkbenchTypography.compactValue).foregroundStyle(WorkbenchColor.muted).textSelection(.enabled)
+                                }
+                            }
+                            Spacer()
+                            Text(ReclaimFormat.byteCount(item.totalBytes)).font(WorkbenchTypography.tabular)
+                        }
+                        .padding(WorkbenchSpacing.xs)
+                        .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+                    }
+                }
+            }
+            .frame(maxHeight: 240)
+            HStack {
+                Text("Total: \(ReclaimFormat.byteCount(totalBytes))")
+                    .font(WorkbenchTypography.secondary)
+                    .foregroundStyle(WorkbenchColor.muted)
+                Spacer()
+                Button("Cancel") { pendingTrashTargets = nil }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(isTrashing)
+                Button("Move to Trash", role: .destructive) {
+                    Task { await confirmTrash(targets) }
+                }
+                .buttonStyle(.workbenchPrimary)
+                .disabled(isTrashing)
+            }
+        }
+        .padding(WorkbenchSpacing.lg)
+        .frame(width: 520)
+        .interactiveDismissDisabled(isTrashing)
+    }
+
+    private func confirmTrash(_ targets: [HFCacheFindingDiagnosis]) async {
+        guard let cacheRoot = appHost.selectedHFCache else {
+            trashError = "Hugging Face cache root is not configured."
+            pendingTrashTargets = nil
+            return
+        }
+        let ownership = appHost.reclaimOwnership()
+        if let refusal = ownership.refusal {
+            trashError = refusal
+            pendingTrashTargets = nil
+            return
+        }
+        isTrashing = true
+        defer { isTrashing = false }
+        let protected = Array(ownership.paths)
+        var errors: [String] = []
+        var removedRepos = Set<String>()
+        for target in targets {
+            guard let cachePath = target.cachePath else { continue }
+            do {
+                _ = try await WorkbenchIO.perform {
+                    Result { try Quarantine.trashCacheRepository(at: cachePath, hfCacheRoot: cacheRoot, protected: protected) }
+                }.get()
+                removedRepos.insert(target.repo.lowercased())
+            } catch {
+                errors.append("\(target.repo): \(AppHost.render(error))")
+            }
+        }
+        pendingTrashTargets = nil
+        if !errors.isEmpty {
+            trashError = errors.joined(separator: "\n")
+        }
+        if !removedRepos.isEmpty {
+            if case .completed(let previous) = checkState {
+                let remaining = (previous.findings ?? []).filter { finding in
+                    let key = (finding.model ?? HFRepoID.forPath(finding.path) ?? finding.path).lowercased()
+                    return !removedRepos.contains(key)
+                }
+                let updated = DoctorResult(
+                    findings: remaining,
+                    prune_count: remaining.filter { $0.kind == DoctorFinding.incompleteDownloadCode }.count,
+                    preview_hash: previous.preview_hash,
+                    reclaimedBytes: previous.reclaimedBytes,
+                    removed: previous.removed,
+                    summary: previous.summary
+                )
+                checkState = .completed(updated)
+                await inspectFindings(remaining)
+            }
+            appHost.requestRescan()
         }
     }
 }
