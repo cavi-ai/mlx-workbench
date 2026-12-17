@@ -136,10 +136,11 @@ struct ServingMonitorView: View {
             }.width(min: 110, ideal: 160)
             TableColumn("Status / memory") { row in
                 let full = ServingWorkspacePresentation.status(row, states: endpoint.slotStates)
+                let compact = ServingWorkspacePresentation.compactStatus(row, states: endpoint.slotStates)
                 let display = memoryDisplay(memoryRow(row))
                 MonitorTableCell { selected in
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-                        ServingStatusLabel(row: row, states: endpoint.slotStates, text: shortStatus(full)).help(full)
+                        ServingStatusLabel(row: row, states: endpoint.slotStates, text: shortStatus(compact)).help(full)
                         Text(display.amount == "—" ? "Memory unknown" : "\(display.amount) · \(display.origin)")
                             .font(WorkbenchTypography.metadata).monospacedDigit()
                             .foregroundStyle(selected ? WorkbenchColor.onSelection : WorkbenchColor.muted)
@@ -255,7 +256,7 @@ struct ServingMonitorView: View {
                 Text(ServingWorkspacePresentation.name(row, models: models)).font(WorkbenchTypography.section)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: WorkbenchSpacing.xs) {
-                    ServingStatusLabel(row: row, states: endpoint.slotStates)
+                    ServingStatusLabel(row: row, states: endpoint.slotStates, compact: true)
                     let runtime = ServingWorkspacePresentation.service(row)?.runtime ?? ServingWorkspacePresentation.server(row)?.runtime
                     if let title = ServingWorkspacePresentation.runtimeTitle(runtime) ?? runtime { MonitorChip(text: title) }
                     if let port = ServingWorkspacePresentation.server(row)?.port { MonitorChip(text: ":\(port)") }
@@ -280,6 +281,13 @@ struct ServingMonitorView: View {
                                     .controlSize(.small)
                                     .disabled(endpoint.isChanging)
                                     .accessibilityIdentifier("monitor-restart-endpoint")
+                                if slot.enabled {
+                                    Button("Disable") { Task { await endpoint.setSlotEnabled(id: slot.id, false) } }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                                        .accessibilityIdentifier("monitor-disable-endpoint")
+                                }
                                 if let logPath = endpoint.lastLogPath(for: slot.id), FileManager.default.fileExists(atPath: logPath) {
                                     Button("Reveal log") {
                                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: logPath)])

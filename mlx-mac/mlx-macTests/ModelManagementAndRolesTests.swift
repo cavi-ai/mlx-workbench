@@ -526,6 +526,116 @@ final class ModelManagementAndRolesTests: XCTestCase {
         )
         XCTAssertEqual(samePlan, .alreadyAssigned)
     }
+
+    // MARK: - Stale JIT receipt cleanup & compact sidebar status
+
+    func testReconcileCleansStaleManagedJITReceiptBeforeStarting() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mlx-workbench-stale-jit-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        final class HarnessState: @unchecked Sendable {
+            var staleReceiptPresent = true
+            var isRunning = false
+            var stoppedPorts: [Int] = []
+        }
+        let state = HarnessState()
+
+        let modelPath = "/Users/dev/.models/mlx/Qwen3-VL-8B-Instruct-MLX-4bit"
+        let managedReceipts = root.appendingPathComponent("receipts", isDirectory: true).path
+        let staleReceipt = ServerInfo(
+            repo: nil,
+            path: modelPath,
+            runtime: "mlx-vlm",
+            port: 8093,
+            pid: 53360,
+            state: "stopped",
+            logPath: nil,
+            startedAt: "2026-12-12T07:35:40+00:00",
+            receipt: "\(managedReceipts)/.mlx-agent-receipts/serve/8093.json",
+            jit: true,
+            receiptsDirectory: managedReceipts
+        )
+        let runningReceipt = ServerInfo(
+            repo: nil,
+            path: modelPath,
+            runtime: "mlx-vlm",
+            port: 8093,
+            pid: 53400,
+            state: "running",
+            logPath: nil,
+            startedAt: "2026-12-17T08:00:00+00:00",
+            receipt: "\(managedReceipts)/.mlx-agent-receipts/serve/8093.json",
+            jit: true,
+            modelState: "unloaded",
+            memoryPolicy: .automatic,
+            receiptsDirectory: managedReceipts
+        )
+
+        let lifecycle = ServeLifecycle(
+            preview: { _, _ in "preview-hash" },
+            start: { _, _, _ in state.isRunning = true },
+            stop: { port in
+                state.stoppedPorts.append(port)
+                if port == 8093 { state.staleReceiptPresent = false }
+            },
+            jitPreview: { _, _, _ in "jit-hash" },
+            jitStart: { _, _, _, _ in
+                if state.staleReceiptPresent {
+                    throw WorkflowEvidenceError.invalid("Model ownership cannot be established. Inspect the model service and its owned processes before retrying.")
+                }
+                state.isRunning = true
+            }
+        )
+
+        let supervisor = EndpointSupervisor(
+            lifecycle: lifecycle,
+            statusProvider: {
+                if state.isRunning { return [runningReceipt] }
+                return state.staleReceiptPresent ? [staleReceipt] : []
+            },
+            store: JSONStore<EndpointConfig>(fileURL: root.appendingPathComponent("legacy.json")),
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: root.appendingPathComponent("fleet.json")),
+            now: { Date(timeIntervalSince1970: 2_000_000) }
+        )
+        supervisor.managedReceiptsDirectory = managedReceipts
+
+        await supervisor.addSlot(modelPath: modelPath, port: 8093, role: .vision, allowUnverified: true, loadOnRequest: true)
+        guard let slot = supervisor.fleet.slots.first else {
+            return XCTFail("Expected vision slot to be added")
+        }
+
+        XCTAssertEqual(state.stoppedPorts, [8093], "Expected stale JIT receipt to be stopped before jitStart")
+        XCTAssertFalse(state.staleReceiptPresent)
+        XCTAssertTrue(state.isRunning)
+
+        await supervisor.reconcile()
+        XCTAssertEqual(supervisor.slotStates[slot.id], EndpointState.running(modelPath: modelPath, port: 8093))
+    }
+
+    func testCompactServingStatusStaysConciseWhilePreservingAttentionReason() {
+        let slot = EndpointSlot(
+            enabled: true,
+            port: 8093,
+            modelPath: "/Models/Qwen3-VL-8B-Instruct-MLX-4bit",
+            role: .vision
+        )
+        let longError = "Model ownership cannot be established. Inspect the model service and its owned processes before retrying."
+        let degradedRow = ServingRow.endpoint(slot: slot, server: nil, service: nil)
+        let degradedStates: [UUID: EndpointState] = [slot.id: .degraded(reason: longError)]
+
+        XCTAssertEqual(ServingWorkspacePresentation.compactStatus(degradedRow, states: degradedStates), "Degraded")
+        XCTAssertEqual(ServingWorkspacePresentation.status(degradedRow, states: degradedStates), "Degraded: \(longError)")
+        XCTAssertEqual(ServingWorkspacePresentation.attentionReason(degradedRow, states: degradedStates), longError)
+        XCTAssertEqual(MenuBarPresentation.rowStatus(degradedRow, states: degradedStates), ":8093 · Degraded")
+
+        let mismatchStates: [UUID: EndpointState] = [slot.id: .modelMismatch(servedModel: "other-model", port: 8093)]
+        XCTAssertEqual(ServingWorkspacePresentation.compactStatus(degradedRow, states: mismatchStates), "Model mismatch")
+
+        let unavailableStates: [UUID: EndpointState] = [slot.id: .statusUnavailable(reason: "Engine timed out")]
+        XCTAssertEqual(ServingWorkspacePresentation.compactStatus(degradedRow, states: unavailableStates), "Status unavailable")
+    }
 }
 
 private struct CanaryPassingProber: EndpointProbing {
