@@ -39,21 +39,20 @@ enum FleetRouterPresentation {
             ?? FrontDoorCoordinator.publicModelName(for: slot.modelPath)
         let port = portLabel(slot.port)
 
-        guard let role = slot.role else {
-            if plan.assignments.contains(where: { $0.port == slot.port }) {
-                return (.info, "\(name) (\(port)) is active as an inferred direct route.")
-            }
-            return (.info, "\(name) (\(port)) has no assigned role yet. Assign a role in Serving to include it in fleet routing.")
-        }
-
         if let skipped = plan.skipped.first(where: { $0.slotID == slot.id }) {
-            return (.warning, "Selected endpoint \(name) (\(role.title) · \(port)) is currently skipped: \(skippedDetail(for: skipped, state: state))")
+            let role = slot.role?.title ?? skipped.routeRole.title
+            return (.warning, "Selected endpoint \(name) (\(role) · \(port)) is currently skipped: \(skippedDetail(for: skipped, state: state))")
         }
-        if plan.multimodalAssignments.contains(where: { $0.role == role && $0.port == slot.port }) {
-            return (.info, "Selected endpoint \(name) (\(role.title) · \(port)) is active directly on \(port). Audio and media routes are not written to fleet-router.yaml.")
+        if let assignment = plan.multimodalAssignments.first(where: { $0.slotID == slot.id }) {
+            let role = slot.role?.title ?? assignment.routeRole.title
+            return (.info, "Selected endpoint \(name) (\(role) · \(port)) is active on \(portLabel(assignment.port)). Audio and media routes are not written to fleet-router.yaml.")
         }
-        if plan.cliAssignments.contains(where: { $0.role == role }) {
-            return (.success, "Selected endpoint \(name) (\(role.title) · \(port)) is ready and included in fleet-router.yaml below.")
+        if let assignment = plan.cliAssignments.first(where: { $0.slotID == slot.id }) {
+            let role = slot.role?.title ?? assignment.routeRole.title
+            return (.success, "Selected endpoint \(name) (\(role) · \(port)) is ready and included in fleet-router.yaml below.")
+        }
+        if slot.role == nil {
+            return (.info, "\(name) (\(port)) has no assigned role yet. Assign a role in Serving to include it in fleet routing.")
         }
         return nil
     }
@@ -199,8 +198,7 @@ struct FleetRouterSheet: View {
                     ForEach(plan.cliAssignments) { assignment in
                         assignmentRow(
                             assignment,
-                            isSelected: selectedSlot?.role == assignment.role
-                                && !plan.skipped.contains(where: { $0.slotID == selectedSlotID })
+                            isSelected: selectedSlotID.map { $0 == assignment.slotID } ?? false
                         )
                     }
                 }
@@ -262,9 +260,7 @@ struct FleetRouterSheet: View {
                     .foregroundStyle(WorkbenchColor.muted)
                     .fixedSize(horizontal: false, vertical: true)
                 ForEach(plan.multimodalAssignments) { assignment in
-                    let isSelected = selectedSlot.map {
-                        $0.role == assignment.role && $0.port == assignment.port
-                    } ?? false
+                    let isSelected = selectedSlotID.map { $0 == assignment.slotID } ?? false
                     assignmentRow(assignment, isSelected: isSelected)
                 }
             }

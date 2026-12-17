@@ -71,6 +71,7 @@ enum FleetRouter {
     struct Assignment: Equatable, Sendable, Identifiable {
         let role: ServingRole?
         let routeRole: RouteRole
+        let slotID: UUID?
         let repo: String
         let port: Int
         let authMode: AuthMode
@@ -87,10 +88,12 @@ enum FleetRouter {
             port: Int,
             authMode: AuthMode = .none,
             routeKind: RouteKind = .chat,
-            isLocalRoute: Bool = false
+            isLocalRoute: Bool = false,
+            slotID: UUID? = nil
         ) {
             self.role = role
             self.routeRole = FleetRouter.routeRole(for: role)
+            self.slotID = slotID
             self.repo = repo
             self.port = port
             self.authMode = authMode
@@ -105,10 +108,12 @@ enum FleetRouter {
             port: Int,
             authMode: AuthMode = .none,
             routeKind: RouteKind = .chat,
-            isLocalRoute: Bool = false
+            isLocalRoute: Bool = false,
+            slotID: UUID? = nil
         ) {
             self.role = role
             self.routeRole = routeRole
+            self.slotID = slotID
             self.repo = repo
             self.port = port
             self.authMode = authMode
@@ -370,7 +375,8 @@ enum FleetRouter {
                 port: effectivePort,
                 authMode: authMode,
                 routeKind: routeKind,
-                isLocalRoute: HFRepoID.forPath(modelPath) == nil
+                isLocalRoute: HFRepoID.forPath(modelPath) == nil,
+                slotID: slot.id
             ))
         }
         return Plan(assignments: assignments, skipped: skipped, targetPath: targetPath)

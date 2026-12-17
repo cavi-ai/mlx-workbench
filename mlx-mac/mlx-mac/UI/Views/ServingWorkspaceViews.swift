@@ -236,6 +236,7 @@ enum ServingWorkspacePresentation {
     }
 
     static func modelPath(_ row: ServingRow) -> String? {
+        if service(row)?.isLocal == false { return nil }
         if let server = server(row), let path = server.path, !path.isEmpty { return path }
         if case .endpoint(let slot, _, _) = row, !slot.modelPath.isEmpty { return slot.modelPath }
         return service(row)?.modelPath
