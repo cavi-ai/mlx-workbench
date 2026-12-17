@@ -126,6 +126,10 @@ final class ModelManagementAndRolesTests: XCTestCase {
         let row = ServingRow.endpoint(slot: slot, server: nil, service: nil)
         XCTAssertEqual(ServingWorkspacePresentation.attentionReason(row, states: supervisor.slotStates), reason)
 
+        let failedRestart = await supervisor.restartSlot(id: slot.id)
+        XCTAssertFalse(failedRestart)
+        XCTAssertTrue(supervisor.lastError?.contains("Backend startup failed") == true)
+
         // Fix backend and restart directly.
         state.shouldFail = false
         let restarted = await supervisor.restartSlot(id: slot.id)
@@ -304,7 +308,7 @@ final class ModelManagementAndRolesTests: XCTestCase {
         XCTAssertEqual(coordinator.queuedModelPaths.count, 1)
         coordinator.cancelVerification()
         XCTAssertTrue(coordinator.queuedModelPaths.isEmpty)
-        XCTAssertNil(coordinator.activeModelPath)
+        XCTAssertEqual(coordinator.activeModelPath, "/Models/a")
 
         // Check LibrarySortColumn parameters & verification sorting
         let m1 = ModelItem(path: "/m/a", name: "Alpha", bytes: 4_000_000_000, modifiedAt: nil, shard: nil,
@@ -538,7 +542,7 @@ final class ModelManagementAndRolesTests: XCTestCase {
         final class HarnessState: @unchecked Sendable {
             var staleReceiptPresent = true
             var isRunning = false
-            var stoppedPorts: [Int] = []
+            var stoppedPIDs: [Int] = []
         }
         let state = HarnessState()
 
@@ -576,9 +580,12 @@ final class ModelManagementAndRolesTests: XCTestCase {
         let lifecycle = ServeLifecycle(
             preview: { _, _ in "preview-hash" },
             start: { _, _, _ in state.isRunning = true },
-            stop: { port in
-                state.stoppedPorts.append(port)
-                if port == 8093 { state.staleReceiptPresent = false }
+            stop: { _ in
+                throw WorkflowEvidenceError.invalid("Stale receipt cleanup must use its captured identity.")
+            },
+            stopStaleReceipt: { receipt in
+                if let pid = receipt.pid { state.stoppedPIDs.append(pid) }
+                if receipt.port == 8093 { state.staleReceiptPresent = false }
             },
             jitPreview: { _, _, _ in "jit-hash" },
             jitStart: { _, _, _, _ in
@@ -606,7 +613,7 @@ final class ModelManagementAndRolesTests: XCTestCase {
             return XCTFail("Expected vision slot to be added")
         }
 
-        XCTAssertEqual(state.stoppedPorts, [8093], "Expected stale JIT receipt to be stopped before jitStart")
+        XCTAssertEqual(state.stoppedPIDs, [53360], "Expected stale JIT receipt to be stopped before jitStart")
         XCTAssertFalse(state.staleReceiptPresent)
         XCTAssertTrue(state.isRunning)
 

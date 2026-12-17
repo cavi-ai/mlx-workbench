@@ -1365,6 +1365,20 @@ actor WorkbenchAPI {
         ])
     }
 
+    func stopStaleServeReceipt(_ expected: ServerInfo) async throws {
+        let root = URL(fileURLWithPath: receiptDirectory).standardizedFileURL
+        guard expected.state?.lowercased() == "stopped", expected.jit == true,
+              let port = expected.port, (1...65535).contains(port), let pid = expected.pid, pid > 0,
+              let expectedRoot = expected.receiptsDirectory, URL(fileURLWithPath: expectedRoot).standardizedFileURL.path == root.path,
+              let receipt = expected.receipt, URL(fileURLWithPath: receipt).standardizedFileURL.path ==
+                root.appendingPathComponent(".mlx-agent-receipts/serve/\(port).json").standardizedFileURL.path else {
+            throw WorkflowEvidenceError.invalid("The stopped endpoint receipt could not be identified.")
+        }
+        _ = try await raw([
+            "serve", "stop", "--port", String(port), "--receipts-dir", receiptDirectory, "--expected-pid", String(pid),
+        ])
+    }
+
     /// Recover a recorded comparison's server through the existing receipt-owned stop boundary.
     func recoverComparisonServer(_ expected: ComparisonServerReceipt,
         mayBeAlive: @Sendable (Int) -> Bool = WorkbenchAPI.processOrGroupMayBeAlive) async throws {

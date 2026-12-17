@@ -559,6 +559,10 @@ final class EndpointSupervisor: ObservableObject {
         defer { activeUserOperations -= 1 }
         guard var slot = fleet.slots.first(where: { $0.id == id }) else { return false }
         lastError = nil
+        if slot.enabled, mayStopSlot?(effectiveSlot(slot)) == false {
+            lastError = "Finish active work before restarting this endpoint."
+            return false
+        }
         pendingUserServeBySlot.removeValue(forKey: id)
         slotAttemptTimestamps[id] = []
         setSlotRestartAttempts(0, for: id)
@@ -567,9 +571,16 @@ final class EndpointSupervisor: ObservableObject {
             slot.enabled = true
             guard commit(replacing: slot) else { return false }
         } else {
-            _ = await stopServing(slot)
+            guard await stopServing(slot) else { syncShim(); return false }
         }
         await reconcile(userRequestedSlotID: id)
+        switch slotStates[id] {
+        case .degraded(let reason), .statusUnavailable(let reason):
+            lastError = reason
+            return false
+        default:
+            break
+        }
         return lastError == nil
     }
 
@@ -2393,7 +2404,7 @@ final class EndpointSupervisor: ObservableObject {
     }
 
     private func isManagedReceipt(_ server: ServerInfo) -> Bool {
-        guard let managedReceiptsDirectory, let dir = server.receiptsDirectory else { return true }
+        guard let managedReceiptsDirectory, let dir = server.receiptsDirectory else { return false }
         return URL(fileURLWithPath: dir).standardizedFileURL.path == managedReceiptsDirectory
     }
 
@@ -2406,6 +2417,7 @@ final class EndpointSupervisor: ObservableObject {
                   let port = server.port,
                   !activePorts.contains(port),
                   isManagedReceipt(server),
+                  !fleet.slots.contains(where: { $0.id != slot.id && $0.port == port && $0.enabled }),
                   port == slot.port || (!slot.isTrainedAdapter && server.matchesUnadaptedModel(slot.modelPath)),
                   seenPorts.insert(port).inserted else { continue }
             result.append(server)
@@ -2414,9 +2426,13 @@ final class EndpointSupervisor: ObservableObject {
     }
 
     private func cleanupStaleManagedJITReceipts(_ receipts: [ServerInfo]) async throws {
-        for port in receipts.compactMap(\.port) {
+        guard !receipts.isEmpty else { return }
+        guard let stop = lifecycle.stopStaleReceipt else {
+            throw WorkflowEvidenceError.invalid("Identity-checked stale receipt cleanup is unavailable.")
+        }
+        for receipt in receipts {
             do {
-                try await lifecycle.stop(port)
+                try await stop(receipt)
             } catch let error as BridgeError where error.code == "receipt_not_found" {
                 continue
             }
@@ -2790,10 +2806,11 @@ final class EndpointSupervisor: ObservableObject {
                 guard !after.contains(where: { $0.state?.lowercased() == "running" && $0.port == slot.port }) else {
                     throw WorkflowEvidenceError.invalid("The server is still running on port \(slot.port).")
                 }
-            } else if servers.contains(where: {
-                $0.state?.lowercased() == "stopped" && $0.jit == true && $0.port == slot.port && isManagedReceipt($0)
+            } else if let stale = servers.first(where: {
+                $0.state?.lowercased() == "stopped" && $0.jit == true && $0.port == slot.port
+                    && isManagedReceipt($0) && $0.matchesModel(of: slot)
             }) {
-                try? await lifecycle.stop(slot.port)
+                try await cleanupStaleManagedJITReceipts([stale])
             }
             pendingStops.removeValue(forKey: slot.id)
             setSlotState(.disabled, for: slot.id)

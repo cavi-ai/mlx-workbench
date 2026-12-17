@@ -164,11 +164,9 @@ final class VerificationCoordinator: ObservableObject {
     func cancelVerification() {
         queuedTargets.removeAll()
         queuedModelPaths = []
-        activeRunID = nil
-        activeTask?.cancel()
-        activeTask = nil
-        activeModelPath = nil
-        progressMessage = nil
+        guard let activeTask else { return }
+        activeTask.cancel()
+        progressMessage = "Cancelling verification."
     }
 
     func dismissError(for path: String? = nil) {
@@ -337,7 +335,7 @@ extension VerificationCoordinator: ConversionCompletionVerifying {
                     activeModelPath = nil
                     progressMessage = nil
                     activeRunID = nil
-                    if !Task.isCancelled, !queuedTargets.isEmpty {
+                    if !queuedTargets.isEmpty {
                         let next = queuedTargets.removeFirst()
                         queuedModelPaths = queuedTargets.map { canonical($0.path) }
                         run(modelPath: next.path, signature: next.signature, recordID: nil)
@@ -346,10 +344,12 @@ extension VerificationCoordinator: ConversionCompletionVerifying {
             }
             let startedAt = now()
             do {
+                try Task.checkCancellation()
                 guard Self.supportsVerification(for: kind) else {
                     throw WorkflowEvidenceError.invalid(Self.unsupportedReason(for: kind) ?? "Automated verification is not available for this model type.")
                 }
                 await waitForHistory()
+                try Task.checkCancellation()
                 guard hasLoadedHistory else {
                     throw WorkflowEvidenceError.invalid(persistenceError ?? "Saved verification reports are unavailable.")
                 }
@@ -402,6 +402,7 @@ extension VerificationCoordinator: ConversionCompletionVerifying {
                     outcome: outcome,
                     environmentFingerprint: self.environmentFingerprint()
                 )
+                try Task.checkCancellation()
                 progressMessage = "Saving verification report."
                 try await persist(report)
                 errorsByCanonicalPath.removeValue(forKey: target)
