@@ -662,15 +662,27 @@ struct RecentTaskList: View {
                 .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
         }
         ForEach(visibleTasks, id: \.id) { task in
+            let isSelected = coordinator.selectedTask?.id == task.id
             HStack {
                 Button {
                     Task { await coordinator.selectTask(id: task.id) }
                 } label: {
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                        Text("\(task.kind.title) · \(taskStatusTitle(task))")
+                        HStack(spacing: WorkbenchSpacing.xs) {
+                            Text("\(task.kind.title) · \(taskStatusTitle(task))")
+                            if let dateText = formattedTimestamp(task.createdAt) {
+                                Text(dateText)
+                                    .font(WorkbenchTypography.metadata)
+                                    .foregroundStyle(WorkbenchColor.muted)
+                            }
+                        }
                         Text(URL(fileURLWithPath: task.modelPath).lastPathComponent).font(WorkbenchTypography.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, WorkbenchSpacing.xxs)
+                    .padding(.horizontal, WorkbenchSpacing.xs)
+                    .background(isSelected ? WorkbenchColor.accent.opacity(.fill) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: WorkbenchRadius.chip))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -714,7 +726,6 @@ struct RecentTaskList: View {
                 }
                 if let taskError = task.error { InlineMessage(kind: .warning, text: "\(taskError.message) · \(taskError.remediation)") }
                 if task.executionUnresolved { InlineMessage(kind: .warning, text: "The engine could not verify whether the task process exited.") }
-                if resultTaskID == nil { taskDetails(task) }
                 if task.kind == .classification,
                    let raw = coordinator.verifiedResult?.json {
                     ClassificationTaskAnswerSummary(projection: TaskResultProjection(raw: raw))
@@ -766,8 +777,9 @@ struct RecentTaskList: View {
                         Text("This mesh exceeds the 100 MB preview limit. Export the verified GLB to inspect it in a 3D app.")
                             .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                     }
-                    Text("Verified GLB · \(output.reference.bytes) bytes · \(output.reference.sha256)")
+                    Text("Verified GLB · \(Self.formattedBytes(output.reference.bytes)) · \(output.reference.sha256.prefix(12))")
                         .font(WorkbenchTypography.secondary).textSelection(.enabled)
+                        .help(output.reference.sha256)
                     Button("Export GLB…") {
                         let panel = NSSavePanel()
                         panel.nameFieldStringValue = "task-\(task.id)-output.glb"
@@ -789,14 +801,16 @@ struct RecentTaskList: View {
                             .accessibilityIdentifier("task-transcript")
                     }
                     if let input = coordinator.verifiedInput {
-                        Text("Verified input audio · \(input.reference.bytes) bytes · \(input.reference.sha256)")
+                        Text("Verified input audio · \(Self.formattedBytes(input.reference.bytes)) · \(input.reference.sha256.prefix(12))")
                             .font(WorkbenchTypography.secondary).textSelection(.enabled)
+                            .help(input.reference.sha256)
                     }
                 }
                 if task.kind == .imageUnderstanding {
                     if let input = coordinator.verifiedInput {
-                        Text("Verified input image · \(input.reference.bytes) bytes · \(input.reference.sha256)")
+                        Text("Verified input image · \(Self.formattedBytes(input.reference.bytes)) · \(input.reference.sha256.prefix(12))")
                             .font(WorkbenchTypography.secondary).textSelection(.enabled)
+                            .help(input.reference.sha256)
                         TaskImagePreview(artifact: input, label: "Verified input image")
                             .accessibilityIdentifier("task-image-input")
                     }
@@ -811,8 +825,9 @@ struct RecentTaskList: View {
                     SectionTitle(text: "Generated image")
                     TaskImagePreview(artifact: output, label: "Generated image")
                         .accessibilityIdentifier("task-image-output")
-                    Text("Verified PNG · \(output.reference.bytes) bytes · \(output.reference.sha256)")
+                    Text("Verified PNG · \(Self.formattedBytes(output.reference.bytes)) · \(output.reference.sha256.prefix(12))")
                         .font(WorkbenchTypography.secondary).textSelection(.enabled)
+                        .help(output.reference.sha256)
                     Button("Export PNG…") {
                         let panel = NSSavePanel()
                         panel.nameFieldStringValue = "task-\(task.id)-output.png"
@@ -882,11 +897,11 @@ struct RecentTaskList: View {
                             Slider(value: Binding(get: { audio.position }, set: { audio.seek(to: $0) }), in: 0...max(audio.duration, 0.01))
                         }
                     }
-                    Text("Verified WAV · \(output.reference.bytes) bytes · \(output.reference.sha256)").font(WorkbenchTypography.secondary).textSelection(.enabled)
+                    Text("Verified WAV · \(Self.formattedBytes(output.reference.bytes)) · \(output.reference.sha256.prefix(12))")
+                        .font(WorkbenchTypography.secondary).textSelection(.enabled)
+                        .help(output.reference.sha256)
                 }
-                if resultTaskID != nil {
-                    DisclosureGroup("Task details") { taskDetails(task) }
-                }
+                DisclosureGroup("Details & verification") { taskDetails(task) }
                 if resultTaskID == nil || coordinator.selectedResult != nil {
                     resultJSON(task)
                 }
@@ -906,14 +921,27 @@ struct RecentTaskList: View {
 
     @ViewBuilder
     private func taskDetails(_ task: TaskRecord) -> some View {
-        Text("Task ID: \(task.id)").font(WorkbenchTypography.secondary).textSelection(.enabled)
-        Text("Recorded model: \(task.modelPath)").font(WorkbenchTypography.secondary).textSelection(.enabled)
-        Text("Engine \(task.identity.engineVersion ?? "unknown") · \(task.identity.backend ?? "backend unknown") \(task.identity.backendVersion ?? "") · Python \(task.identity.pythonVersion ?? "unknown")")
-            .font(WorkbenchTypography.secondary).textSelection(.enabled)
-        if let inputs = task.inputArtifacts {
-            Text("Conditioning inputs: \(inputs.summary)").font(WorkbenchTypography.secondary).textSelection(.enabled)
-                .accessibilityIdentifier("task-conditioning-inputs")
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+            Text("Task ID: \(task.id)").font(WorkbenchTypography.secondary).textSelection(.enabled)
+            Text("Recorded model: \((task.modelPath as NSString).abbreviatingWithTildeInPath)").font(WorkbenchTypography.secondary).textSelection(.enabled)
+            Text("Engine \(task.identity.engineVersion ?? "unknown") · \(task.identity.backend ?? "backend unknown") \(task.identity.backendVersion ?? "") · Python \(task.identity.pythonVersion ?? "unknown")")
+                .font(WorkbenchTypography.secondary).textSelection(.enabled)
+            if let inputs = task.inputArtifacts {
+                Text("Conditioning inputs: \(inputs.summary)").font(WorkbenchTypography.secondary).textSelection(.enabled)
+                    .accessibilityIdentifier("task-conditioning-inputs")
+            }
         }
+    }
+
+    private static func formattedBytes(_ count: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)
+    }
+
+    private func formattedTimestamp(_ iso: String) -> String? {
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let date = parser.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
+        return date?.formatted(date: .omitted, time: .shortened)
     }
 
     private func resultJSON(_ task: TaskRecord) -> some View {

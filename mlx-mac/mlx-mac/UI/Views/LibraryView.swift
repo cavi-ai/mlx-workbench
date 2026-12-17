@@ -25,13 +25,13 @@ struct LibraryEmptyPresentation: Equatable {
     let description: String
     let symbol: String
 
-    init(modelCount: Int, search: String, readiness: ModelReadiness?, quantization: String?) {
+    init(modelCount: Int, search: String, readiness: ModelReadiness?, quantization: String?, hasOtherFilters: Bool = false) {
         showsAcquisition = modelCount == 0
         hasSearch = !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        hasFilters = readiness != nil || quantization != nil
+        hasFilters = readiness != nil || quantization != nil || hasOtherFilters
         if showsAcquisition {
             title = "No models found"
-            description = "Add a model from Hugging Face, or choose model folders in Settings and scan again."
+            description = "Add a model from Hugging Face, or choose model folders in Sources or Settings and scan again."
             symbol = "books.vertical"
         } else if hasSearch {
             title = "No models matched that search"
@@ -39,7 +39,7 @@ struct LibraryEmptyPresentation: Equatable {
             symbol = "magnifyingglass"
         } else if hasFilters {
             title = "No models matched the current filters"
-            description = "Clear the readiness and quantization filters to reveal models already in this library."
+            description = "Clear the active filters to reveal models already in this library."
             symbol = "line.3.horizontal.decrease.circle"
         } else {
             title = "No visible models"
@@ -1048,7 +1048,7 @@ struct LibraryView: View {
                                 }
                             }.buttonStyle(.workbenchPrimary)
                         }.disabled(reclaim.isApplying)
-                    }.padding(WorkbenchSpacing.lg).frame(width: 480)
+                    }.padding(WorkbenchSpacing.lg).frame(minWidth: 460, idealWidth: 480)
                         .interactiveDismissDisabled(reclaim.isApplying)
                 }
             }
@@ -1058,10 +1058,10 @@ struct LibraryView: View {
                     Text("The model could not be moved to Trash. Check whether it is in use, then try again.")
                     DisclosureGroup("Details") {
                         ScrollView { Text(trashError ?? "").textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                            .frame(maxHeight: 180)
+                            .frame(minHeight: 100, maxHeight: 240)
                     }
                     HStack {
-                        Button("Open Serving Doctor") {
+                        Button("Open Serving") {
                             trashError = nil
                             appHost.handoffs.send(ServingFocusRequest(showDoctor: true), as: .openServing)
                             onRouteSelection(.run)
@@ -1069,7 +1069,7 @@ struct LibraryView: View {
                         Spacer()
                         Button("Done") { trashError = nil }.keyboardShortcut(.cancelAction)
                     }
-                }.padding(WorkbenchSpacing.lg).frame(width: 480)
+                }.padding(WorkbenchSpacing.lg).frame(minWidth: 460, idealWidth: 500)
             }
             .sheet(isPresented: inspectorSheetBinding) {
                 let size = LibraryInspectorPresentation.sheetSize(in: viewport)
@@ -1085,7 +1085,7 @@ struct LibraryView: View {
                     inspector(projection, selectedModel: selectedModel)
                     .disabled(refreshing)
                 }
-                .frame(width: size.width, height: size.height)
+                .frame(minWidth: min(460, size.width), idealWidth: size.width, minHeight: min(460, size.height), idealHeight: size.height)
             }
             .sheet(isPresented: $showRecentTasks) {
                 LibraryRecentTasks(appHost: appHost, model: selectedModel)
@@ -1266,10 +1266,16 @@ struct LibraryView: View {
                     Text(note).font(WorkbenchTypography.secondary).textSelection(.enabled)
                         .padding(.horizontal, WorkbenchSpacing.sm)
                 }
+                activeFilterChips
                 if projection.rows.isEmpty {
                     LibraryEmptyView(
-                        presentation: LibraryEmptyPresentation(modelCount: projection.summary?.models ?? snapshot.models.count, search: search,
-                            readiness: readinessFilter, quantization: quantizationFilter),
+                        presentation: LibraryEmptyPresentation(
+                            modelCount: projection.summary?.models ?? snapshot.models.count,
+                            search: search,
+                            readiness: readinessFilter,
+                            quantization: quantizationFilter,
+                            hasOtherFilters: verificationFilter != .all || updatesOnlyFilter || !sidebarFilterRaw.isEmpty
+                        ),
                         intake: appHost.intake,
                         isScanning: appHost.isScanning,
                         onSettings: { onRouteSelection(.settings) },
@@ -1280,6 +1286,7 @@ struct LibraryView: View {
                             quantizationFilter = nil
                             verificationFilter = .all
                             updatesOnlyFilter = false
+                            sidebarFilterRaw = ""
                         }
                     )
                 } else {
@@ -1485,14 +1492,14 @@ struct LibraryView: View {
                     reserveGB: appHost.config.fitReserveGB,
                     hardware: appHost.hardwareProfile,
                     showsGauge: tier.showsGauge,
-                    gaugeOnly: true
+                    gaugeOnly: false
                 )
             }
             .width(min: WorkbenchSize.Library.fitsMinimum, ideal: WorkbenchSize.Library.fitsIdeal, max: WorkbenchSize.Library.fitsMaximum)
             .customizationID(LibraryColumnID.fits.rawValue)
             .disabledCustomizationBehavior(.visibility)
 
-            TableColumn("Verified", value: \.verificationSortKey) { row in
+            TableColumn("Status", value: \.verificationSortKey) { row in
                 LibraryReadinessCell(row: row, verification: verification, isServing: isServing(row))
             }
             .width(min: WorkbenchSize.Library.statusMinimum, ideal: WorkbenchSize.Library.statusIdeal, max: WorkbenchSize.Library.statusMaximum)
@@ -1505,7 +1512,7 @@ struct LibraryView: View {
             .customizationID(LibraryColumnID.role.rawValue)
 
             TableColumn("Update", value: \.updateSortKey) { row in
-                LibraryUpdateCell(row: row) { repo, alertID, preferredPath in
+                LibraryUpdateCell(row: row, hasCheckedUpstream: watch.lastUpstreamSuccessAt != nil) { repo, alertID, preferredPath in
                     Task { await appHost.modelUpdates.begin(repo: repo, alertID: alertID, preferredPath: preferredPath) }
                 }
             }
@@ -1579,12 +1586,8 @@ struct LibraryView: View {
     private func applyTier(_ tier: LibraryColumnTier) {
         performProgrammaticColumnSync {
             let chosen = visibleColumns
-            if !chosen.contains(.size) {
-                columnCustomization[visibility: LibraryColumnID.size.rawValue] = tier.showsSize ? .automatic : .hidden
-            }
-            if !chosen.contains(.verified) {
-                columnCustomization[visibility: LibraryColumnID.verified.rawValue] = tier.showsStatus ? .automatic : .hidden
-            }
+            columnCustomization[visibility: LibraryColumnID.size.rawValue] = (chosen.contains(.size) && tier.showsSize) ? .visible : .hidden
+            columnCustomization[visibility: LibraryColumnID.verified.rawValue] = (chosen.contains(.verified) && tier.showsStatus) ? .visible : .hidden
         }
     }
 
@@ -1870,8 +1873,60 @@ struct LibraryView: View {
             }
         }
         .padding(WorkbenchSpacing.lg)
-        .frame(width: 460)
+        .frame(minWidth: 440, idealWidth: 480)
         .interactiveDismissDisabled(roleReviewBusy)
+    }
+
+    @ViewBuilder
+    private var activeFilterChips: some View {
+        let hasChips = readinessFilter != nil || quantizationFilter != nil || verificationFilter != .all || updatesOnlyFilter || !sidebarFilterRaw.isEmpty
+        if hasChips {
+            ReclaimFlowLayout(spacing: WorkbenchSpacing.xs, lineSpacing: WorkbenchSpacing.xs) {
+                if !sidebarFilterRaw.isEmpty {
+                    filterChip("Group: \(sidebarFilterRaw)") { sidebarFilterRaw = "" }
+                }
+                if let readinessFilter {
+                    filterChip("Readiness: \(readinessFilter.title)") { self.readinessFilter = nil }
+                }
+                if verificationFilter != .all {
+                    filterChip("Verification: \(verificationFilter.title)") { verificationFilter = .all }
+                }
+                if updatesOnlyFilter {
+                    filterChip("Updates available") { updatesOnlyFilter = false }
+                }
+                if let quantizationFilter {
+                    filterChip("Quant: \(quantizationFilter)") { self.quantizationFilter = nil }
+                }
+                Button("Clear filters") {
+                    readinessFilter = nil
+                    quantizationFilter = nil
+                    verificationFilter = .all
+                    updatesOnlyFilter = false
+                    sidebarFilterRaw = ""
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .font(WorkbenchTypography.metadata)
+            }
+            .padding(.horizontal, WorkbenchSpacing.pageInset)
+            .padding(.vertical, WorkbenchSpacing.xs)
+        }
+    }
+
+    private func filterChip(_ title: String, clear: @escaping () -> Void) -> some View {
+        Button(action: clear) {
+            HStack(spacing: WorkbenchSpacing.xxs) {
+                Text(title)
+                Image(systemName: "xmark")
+            }
+            .font(WorkbenchTypography.metadata)
+            .foregroundStyle(WorkbenchColor.ink)
+            .padding(.horizontal, WorkbenchSpacing.xs)
+            .padding(.vertical, WorkbenchSpacing.xxxs)
+            .background(WorkbenchColor.well, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .help("Remove filter")
     }
 
     // MARK: - Inspector
@@ -1887,6 +1942,13 @@ struct LibraryView: View {
                     appHost: appHost,
                     model: selectedModel,
                     prominentTitle: usesInspectorColumn,
+                    snapshotModels: snapshot?.models ?? [],
+                    onTrash: {
+                        Task {
+                            await reclaim.previewLibraryTrash(selectedModel.item.path)
+                            if let error = reclaim.libraryTrashError { trashError = error }
+                        }
+                    },
                     onAssignRole: { role in assignModel(selectedModel, to: role) },
                     onRemoveRole: { slot in removeRole(from: slot) },
                     onRouteSelection: onRouteSelection
@@ -2049,7 +2111,7 @@ struct LibraryView: View {
                 Label("Recent tasks", systemImage: "clock.arrow.circlepath")
             }
             .accessibilityIdentifier("task-history-open")
-            .help("Review recent classification and music tasks")
+            .help("Review recent inference tasks")
             Button {
                 appHost.requestRescan()
             } label: {
@@ -2189,7 +2251,7 @@ struct LibraryView: View {
             }
         }
         .padding(WorkbenchSpacing.lg)
-        .frame(width: 560)
+        .frame(minWidth: 500, idealWidth: 580)
     }
 }
 

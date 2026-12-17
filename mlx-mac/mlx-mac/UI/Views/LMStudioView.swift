@@ -192,8 +192,25 @@ struct LMStudioView: View {
             run: run,
             showInLibrary: showInLibrary,
             reveal: reveal,
-            copyPath: copy
+            copyPath: copy,
+            addFolderAndScan: addFolderAndScan
         )
+    }
+
+    private func addFolderAndScan(_ path: String) {
+        let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
+        Task { @MainActor in
+            var updated = appHost.config
+            if !updated.ggufRoots.contains(where: { URL(fileURLWithPath: $0).standardizedFileURL.path == normalized }) {
+                updated.ggufRoots.append(normalized)
+            }
+            if !updated.mlxRoots.contains(where: { URL(fileURLWithPath: $0).standardizedFileURL.path == normalized }) {
+                updated.mlxRoots.append(normalized)
+            }
+            if await appHost.saveSettingsConfig(updated) {
+                appHost.requestRescan()
+            }
+        }
     }
 
     private func scan() {

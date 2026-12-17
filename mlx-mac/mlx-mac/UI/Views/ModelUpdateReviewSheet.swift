@@ -139,7 +139,7 @@ struct ModelUpdateReviewSheet: View {
             footer
         }
         .padding(WorkbenchSpacing.lg)
-        .frame(width: 680, height: 680)
+        .frame(minWidth: 580, idealWidth: 680, minHeight: 540, idealHeight: 680)
         .onChange(of: coordinator.repo) { _, _ in quarantinePrevious = false }
         .onChange(of: coordinator.activeRecordID) { _, _ in revisedBits = nil }
         .onChange(of: coordinator.activeRecord?.review.conversion?.qBits) { _, _ in revisedBits = nil }
@@ -168,6 +168,16 @@ struct ModelUpdateReviewSheet: View {
                 }
                 .disabled(busy || pendingRecovery)
                 .accessibilityIdentifier("model-update-revised-bits")
+                .onChange(of: revisedBits) { _, newValue in
+                    guard let bits = newValue,
+                          ModelUpdateReviewPresentation.canReviewPreparationSettings(
+                            review, bits: bits,
+                            canRevise: coordinator.canRevisePreparation,
+                            isBusy: busy,
+                            recoveryPending: pendingRecovery
+                          ) else { return }
+                    Task { _ = await coordinator.revisePreparation(bits: bits) }
+                }
                 Button("Review preparation settings") {
                     guard let bits else { return }
                     Task { _ = await coordinator.revisePreparation(bits: bits) }
@@ -207,7 +217,10 @@ struct ModelUpdateReviewSheet: View {
                     Task { await coordinator.selectPrevious(path: path.isEmpty ? nil : path) }
                 })) {
                     Text("Choose a local model").tag("")
-                    ForEach(candidates) { candidate in Text(candidate.displayName + " · " + candidate.path).tag(candidate.path) }
+                    ForEach(candidates) { candidate in
+                        Text(candidate.displayName + " · " + (candidate.path as NSString).abbreviatingWithTildeInPath)
+                            .tag(candidate.path)
+                    }
                 }
                 .disabled(settingsLocked).accessibilityIdentifier("model-update-previous")
             } else if !coordinator.candidates.isEmpty {
@@ -342,13 +355,21 @@ struct ModelUpdateReviewSheet: View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             GroupBox("Previous version") {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-                    Text(review.previous.path).font(WorkbenchTypography.compactValue).textSelection(.enabled)
-                    if let revision = review.previous.revision { Text("Revision " + revision).textSelection(.enabled) }
+                    Text((review.previous.path as NSString).abbreviatingWithTildeInPath)
+                        .font(WorkbenchTypography.compactValue).textSelection(.enabled)
+                    if let revision = review.previous.revision {
+                        Text("Revision " + shortRevision(revision))
+                            .help(revision)
+                            .textSelection(.enabled)
+                    }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             GroupBox("New revision") {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                    Text(review.targetRevision).font(WorkbenchTypography.compactValue).textSelection(.enabled)
+                    Text(shortRevision(review.targetRevision))
+                        .font(WorkbenchTypography.compactValue)
+                        .help(review.targetRevision)
+                        .textSelection(.enabled)
                     pathLine("Downloaded source", review.downloadedModelPath)
                     if review.downloadedModelPath != review.destinationPath { pathLine("Prepared model", review.destinationPath) }
                     if let bytes = review.downloadBytes { Text("Download: " + LibraryTablePresentation.byteCount(bytes)) }
@@ -364,8 +385,11 @@ struct ModelUpdateReviewSheet: View {
                         ForEach(dependencies, id: \.modelPath) { dependency in
                             VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
                                 Text(dependency.resolution.source.repo).font(WorkbenchTypography.label)
-                                Text("Revision " + dependency.resolution.source.fetchRevision).textSelection(.enabled)
-                                Text(dependency.modelPath).font(WorkbenchTypography.compactValue).textSelection(.enabled)
+                                Text("Revision " + shortRevision(dependency.resolution.source.fetchRevision))
+                                    .help(dependency.resolution.source.fetchRevision)
+                                    .textSelection(.enabled)
+                                Text((dependency.modelPath as NSString).abbreviatingWithTildeInPath)
+                                    .font(WorkbenchTypography.compactValue).textSelection(.enabled)
                             }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
@@ -421,7 +445,8 @@ struct ModelUpdateReviewSheet: View {
                 DisclosureGroup("Downloaded source files checked") {
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
                         ForEach(preparation.sourceFiles, id: \.path) { source in
-                            Text(source.path).font(WorkbenchTypography.compactValue).textSelection(.enabled)
+                            Text((source.path as NSString).abbreviatingWithTildeInPath)
+                                .font(WorkbenchTypography.compactValue).textSelection(.enabled)
                         }
                     }.padding(.top, WorkbenchSpacing.xs)
                 }
@@ -449,7 +474,10 @@ struct ModelUpdateReviewSheet: View {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
                 if let record = coordinator.records.first(where: { $0.id == recovery.recordID }) {
                     pathLine("Previous version retained", record.review.previous.path)
-                    Text("Pinned revision " + record.review.targetRevision).font(WorkbenchTypography.compactValue).textSelection(.enabled)
+                    Text("Pinned revision " + shortRevision(record.review.targetRevision))
+                        .font(WorkbenchTypography.compactValue)
+                        .help(record.review.targetRevision)
+                        .textSelection(.enabled)
                 }
                 if recovery.snapshots.isEmpty {
                     Text("No staging files will be moved. Retry the saved update using its pinned source and settings.")
@@ -563,7 +591,12 @@ struct ModelUpdateReviewSheet: View {
     private func pathLine(_ label: String, _ path: String) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
             Text(label).foregroundStyle(WorkbenchColor.muted)
-            Text(path).font(WorkbenchTypography.compactValue).textSelection(.enabled)
+            Text((path as NSString).abbreviatingWithTildeInPath)
+                .font(WorkbenchTypography.compactValue).textSelection(.enabled)
         }
+    }
+
+    private func shortRevision(_ revision: String) -> String {
+        revision.count > 12 ? String(revision.prefix(12)) : revision
     }
 }

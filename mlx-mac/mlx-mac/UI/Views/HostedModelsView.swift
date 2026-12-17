@@ -479,10 +479,16 @@ struct ModelHostEditor: View {
                     }
                 TextField("Name", text: $host.name).accessibilityIdentifier("model-host-name")
                 TextField("Server URL", text: $host.baseURL).accessibilityIdentifier("model-host-url")
-                Toggle("Replace saved API token", isOn: $replaceToken)
-                if replaceToken { SecureField("API token (optional)", text: $token) }
+                if isExistingHost {
+                    Toggle("Replace saved API token", isOn: $replaceToken)
+                    if replaceToken { SecureField("API token (optional)", text: $token) }
+                } else {
+                    SecureField("API token (optional)", text: $token)
+                }
             }.formStyle(.grouped)
-            Text("Local servers only. Tokens are stored in Keychain; leaving the replacement token blank removes it.")
+            Text(isExistingHost
+                 ? "Local servers only. Tokens are stored in Keychain; leaving the replacement token blank removes it."
+                 : "Local servers only. Tokens are stored in Keychain when provided.")
                 .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             if let message = host.validationMessage {
                 Label(message, systemImage: "exclamationmark.circle")
@@ -492,8 +498,9 @@ struct ModelHostEditor: View {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
                 HStack {
                     Button("Test connection") {
-                        let host = host, token = token, replaceToken = replaceToken
-                        connectionCheck.check { try await coordinator.checkConnection(host, token: token, replaceToken: replaceToken) }
+                        let host = host, token = token
+                        let shouldReplace = isExistingHost ? replaceToken : !token.isEmpty
+                        connectionCheck.check { try await coordinator.checkConnection(host, token: token, replaceToken: shouldReplace) }
                     }
                     .disabled(host.validationMessage != nil || connectionCheck.isChecking)
                     .accessibilityIdentifier("test-model-host-connection")
@@ -527,12 +534,14 @@ struct ModelHostEditor: View {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Save host") {
-                    do { try coordinator.save(host, token: token, replaceToken: replaceToken); onSaved(host); dismiss() }
+                    let shouldReplace = isExistingHost ? replaceToken : !token.isEmpty
+                    do { try coordinator.save(host, token: token, replaceToken: shouldReplace); onSaved(host); dismiss() }
                     catch { self.error = AppHost.render(error) }
                 }.keyboardShortcut(.defaultAction).buttonStyle(.workbenchPrimary)
                     .disabled(host.validationMessage != nil || connectionCheck.isChecking)
             }
-        }.padding(WorkbenchSpacing.pageInset).frame(width: 500, height: 540)
+        }.padding(WorkbenchSpacing.pageInset)
+            .frame(minWidth: 480, idealWidth: 520, minHeight: 500, idealHeight: 560)
             .confirmationDialog("Remove \"\(host.name)\"?", isPresented: $confirmingRemove) {
                 Button("Remove provider", role: .destructive) {
                     do { try coordinator.remove(host.id); dismiss() }
