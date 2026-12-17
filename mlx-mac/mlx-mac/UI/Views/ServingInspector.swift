@@ -57,7 +57,7 @@ enum ServingInspectorPresentation {
 
     static func caption(_ control: Control) -> String {
         switch control {
-        case .runtime: return "Engine that serves this model; set when the endpoint is created."
+        case .runtime: return "Engine that serves this model; changing it restarts the endpoint."
         case .splashPreset: return "Splash launch and memory settings; review a preset to change them."
         case .loadOnRequest: return "Keeps the endpoint reachable without resident weights; changing it restarts the endpoint."
         case .memoryPolicy: return "Checks free memory before loading; estimates can differ from actual use."
@@ -67,6 +67,46 @@ enum ServingInspectorPresentation {
         case .port: return "Loopback port from \(ServingPortBounds.range.lowerBound) to \(ServingPortBounds.range.upperBound); stop the server to change it."
         case .requireKey: return "Requires an API key on every request; stop the server to change it."
         }
+    }
+
+    struct ColumnPlan: Equatable {
+        let leading: [Section]
+        let trailing: [Section]
+    }
+
+    /// Packs body sections greedily across two columns using approximate heights
+    /// so heavy sections (`Load` and `Inference`) sit side-by-side instead of
+    /// leaving a void below a lone `Server` card.
+    static func balancedColumns(for sections: [Section], isRunning: Bool) -> ColumnPlan {
+        let body = sections.filter { $0 != .status && $0 != .acceleration }
+        guard !body.isEmpty else { return ColumnPlan(leading: [], trailing: []) }
+        func weight(_ section: Section) -> Int {
+            switch section {
+            case .load: return 6
+            case .inference: return 6
+            case .tasks: return 6
+            case .access: return isRunning ? 4 : 2
+            case .status, .acceleration: return 2
+            }
+        }
+        var leading: [Section] = []
+        var trailing: [Section] = []
+        var leadingWeight = 0
+        var trailingWeight = 0
+        let ordered = body.enumerated().sorted { lhs, rhs in
+            let wl = weight(lhs.element), wr = weight(rhs.element)
+            return wl == wr ? lhs.offset < rhs.offset : wl > wr
+        }.map(\.element)
+        for section in ordered {
+            if leadingWeight <= trailingWeight {
+                leading.append(section)
+                leadingWeight += weight(section)
+            } else {
+                trailing.append(section)
+                trailingWeight += weight(section)
+            }
+        }
+        return ColumnPlan(leading: leading, trailing: trailing)
     }
 }
 
@@ -270,20 +310,40 @@ struct ServingInspector<Content: View>: View {
     }
 
     var body: some View {
-        let twoColumn = viewport.width >= 1160
+        let twoColumn = viewport.width >= WorkbenchSize.Run.inspectorTwoColumnWidth
         let effectiveSlot = slot.map { endpoint.displayedSlot($0) }
         let edited = effectiveSlot.map { ServingInspectorPresentation.hasUnsavedEdits(options, effective: $0) } ?? false
+        let isRunning = slot.map {
+            if case .running = endpoint.slotStates[$0.id] { return true }
+            return false
+        } ?? false
+        let columnPlan = ServingInspectorPresentation.balancedColumns(for: sections, isRunning: isRunning)
+        let showInferenceReview = slot != nil && effectiveSlot != nil && sections.contains(.inference)
+            && (!(slot?.enabled ?? true) || error != nil || preview != nil || edited || options.validationError != nil)
         VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
             sectionStack([.status])
             if twoColumn {
                 HStack(alignment: .top, spacing: WorkbenchSpacing.lg) {
-                    sectionStack([.load, .inference])
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                    sectionStack([.access, .tasks])
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
+                        sectionStack(columnPlan.leading)
+                        if columnPlan.leading.contains(.inference), showInferenceReview, let slot, let effectiveSlot {
+                            inferenceReview(slot, effective: effectiveSlot, edited: edited)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
+                        sectionStack(columnPlan.trailing)
+                        if columnPlan.trailing.contains(.inference), showInferenceReview, let slot, let effectiveSlot {
+                            inferenceReview(slot, effective: effectiveSlot, edited: edited)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
             } else {
                 sectionStack([.load, .inference, .access, .tasks])
+                if showInferenceReview, let slot, let effectiveSlot {
+                    inferenceReview(slot, effective: effectiveSlot, edited: edited)
+                }
             }
             if sections.contains(.acceleration) || slot != nil {
                 DisclosureGroup(isExpanded: $showsAdvanced) {
@@ -298,10 +358,6 @@ struct ServingInspector<Content: View>: View {
                     Text("Advanced settings").font(WorkbenchTypography.emphasis)
                 }
                 .accessibilityIdentifier("serving-advanced-settings")
-            }
-            if let slot, let effectiveSlot, sections.contains(.inference),
-               !slot.enabled || error != nil || preview != nil || edited || options.validationError != nil {
-                inferenceReview(slot, effective: effectiveSlot, edited: edited)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -130,7 +130,7 @@ struct ServeView: View {
             case profile(EndpointSlot)
             case splashEditor
             case splashPreset(EndpointSlot)
-            case router
+            case router(selectedSlotID: UUID?)
             case recommendRoles
         }
 
@@ -437,8 +437,8 @@ struct ServeView: View {
             }
         case .splashPreset(let slot):
             SplashPresetApplySheet(slot: slot, endpoint: endpoint, api: appHost.api)
-        case .router:
-            FleetRouterSheet(appHost: appHost)
+        case .router(let selectedSlotID):
+            FleetRouterSheet(appHost: appHost, selectedSlotID: selectedSlotID)
         case .recommendRoles:
             RoleRecommendationsSheet(appHost: appHost, endpoint: endpoint) { panel = nil }
         }
@@ -962,8 +962,47 @@ struct ServeView: View {
     @ViewBuilder
     private func statusConnection(_ row: ServingRow) -> some View {
         let server = ServingWorkspacePresentation.server(row)
+        let apiModelID = ServingWorkspacePresentation.modelID(row)
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-            ServingConnectionField(title: "Model ID", value: ServingWorkspacePresentation.modelID(row), identifier: "serving-copy-model-id", compact: true)
+            ServingConnectionField(title: "Model ID", value: apiModelID, identifier: "serving-copy-model-id", compact: true)
+            if let filePath = ServingWorkspacePresentation.modelPath(row), filePath != apiModelID {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                    Text("Model files")
+                        .font(WorkbenchTypography.label)
+                        .foregroundStyle(WorkbenchColor.muted)
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        Text(filePath)
+                            .font(WorkbenchTypography.compactValue)
+                            .foregroundStyle(WorkbenchColor.muted)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                        Spacer(minLength: WorkbenchSpacing.xxs)
+                        Button { ServedModelsSelection.copy(filePath) } label: {
+                            Image(systemName: "doc.on.doc")
+                                .font(WorkbenchTypography.metadata)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Copy model folder path")
+                        .accessibilityLabel("Copy model folder path")
+                        Button {
+                            let url = URL(fileURLWithPath: filePath)
+                            if FileManager.default.fileExists(atPath: filePath) {
+                                NSWorkspace.shared.activateFileViewerSelecting([url])
+                            } else {
+                                NSWorkspace.shared.open(url.deletingLastPathComponent())
+                            }
+                        } label: {
+                            Image(systemName: "folder")
+                                .font(WorkbenchTypography.metadata)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Reveal in Finder")
+                        .accessibilityLabel("Reveal in Finder")
+                    }
+                    .accessibilityIdentifier("serving-model-files")
+                }
+            }
             if let server {
                 Text(server.runtime == "tasks" ? "Typed task API · /v1/tasks" : server.jit == true ? "OpenAI Chat Completions · Responses · Anthropic Messages" : "OpenAI Chat Completions")
                     .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
@@ -1180,7 +1219,9 @@ struct ServeView: View {
                     .disabled(endpoint.isUnloading || slot.splashPresetName != nil)
                     .accessibilityIdentifier("endpoint-memory-review")
             }
-            Button("Model router…") { present(.router) }
+            let selectedRouterSlotID: UUID? = if case .endpoint(let slot, _, _) = row { slot.id } else { nil }
+            Button("Fleet router…") { present(.router(selectedSlotID: selectedRouterSlotID)) }
+                .help("Export fleet-router.yaml for all running role endpoints across your serving fleet.")
             loginItemSection
         }
         .controlSize(.small)

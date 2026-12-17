@@ -89,4 +89,34 @@ final class ServingInspectorPresentationTests: XCTestCase {
         XCTAssertEqual(ServingInspectorPresentation.differences(effective, from: modelDefault), [.temperature])
         XCTAssertEqual(ServingInspectorPresentation.differences(modelDefault, from: modelDefault), [])
     }
+
+    func testBalancedColumnsPlacesLoadAndServerOppositeInference() {
+        let chatSections = ServingInspectorPresentation.sections(for: .coding, typedTasks: false)
+        let stoppedPlan = ServingInspectorPresentation.balancedColumns(for: chatSections, isRunning: false)
+        XCTAssertEqual(stoppedPlan.leading, [.load, .access])
+        XCTAssertEqual(stoppedPlan.trailing, [.inference])
+
+        let runningPlan = ServingInspectorPresentation.balancedColumns(for: chatSections, isRunning: true)
+        XCTAssertEqual(runningPlan.leading, [.load, .access])
+        XCTAssertEqual(runningPlan.trailing, [.inference])
+
+        let typedSections = ServingInspectorPresentation.sections(for: .image, typedTasks: true)
+        let typedPlan = ServingInspectorPresentation.balancedColumns(for: typedSections, isRunning: true)
+        XCTAssertEqual(typedPlan.leading, [.load, .access])
+        XCTAssertEqual(typedPlan.trailing, [.tasks])
+    }
+
+    func testServingWorkspaceModelIDStaysPortableAndSeparatesFilePath() {
+        let hfSnapshot = "/Users/dev/.models/hf/hub/models--mlx-community--Qwen4-35B-A3B-4bit/snapshots/8f55c0174eea7d6ee46ccaefdc1b59b219800289"
+        let hfSlot = EndpointSlot(enabled: true, port: 8095, modelPath: hfSnapshot, role: .coding)
+        let hfRow = ServingRow.endpoint(slot: hfSlot, server: nil, service: nil)
+        XCTAssertEqual(ServingWorkspacePresentation.modelID(hfRow), "mlx-community/Qwen4-35B-A3B-4bit")
+        XCTAssertEqual(ServingWorkspacePresentation.modelPath(hfRow), hfSnapshot)
+
+        let localFolder = "/Models/custom-local-qwen"
+        let localSlot = EndpointSlot(enabled: false, port: 8096, modelPath: localFolder, role: .general)
+        let localRow = ServingRow.endpoint(slot: localSlot, server: nil, service: nil)
+        XCTAssertEqual(ServingWorkspacePresentation.modelID(localRow), "custom-local-qwen")
+        XCTAssertEqual(ServingWorkspacePresentation.modelPath(localRow), localFolder)
+    }
 }
