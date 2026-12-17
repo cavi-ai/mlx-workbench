@@ -155,4 +155,52 @@ final class MenuBarTests: XCTestCase {
                                                   hosts: [], managedReceipts: managedReceipts, capturedAt: Date(timeIntervalSince1970: 1_000))
         XCTAssertEqual(ResourceHeaderPresentation.serverActions(service: stale.services.first).map(\.title), ["Stop server…"])
     }
+
+    func testStatusToneAndFleetToneReflectHealthyActiveAttentionAndIdleStates() {
+        let vision = EndpointSlot(enabled: true, port: 8093, modelPath: "/models/vision", role: .vision)
+        let coding = EndpointSlot(enabled: true, port: 8095, modelPath: "/models/coding", role: .coding)
+        let stopped = EndpointSlot(enabled: false, port: 8097, modelPath: "/models/image", role: .image)
+
+        let runningServer = engineServer(vision.modelPath, port: vision.port, pid: 10, managed: true, residency: "loaded")
+        let runningRow = ServingRow.endpoint(slot: vision, server: runningServer, service: nil)
+        XCTAssertEqual(MenuBarPresentation.statusTone(for: runningRow, states: [vision.id: .running(modelPath: vision.modelPath, port: vision.port)]), .healthy)
+
+        let startingRow = ServingRow.endpoint(slot: coding, server: nil, service: nil)
+        XCTAssertEqual(MenuBarPresentation.statusTone(for: startingRow, states: [coding.id: .starting]), .active)
+        XCTAssertEqual(MenuBarPresentation.statusTone(for: startingRow, states: [coding.id: .waitingForServer]), .active)
+        XCTAssertEqual(MenuBarPresentation.statusTone(for: startingRow, states: [coding.id: .statusUnavailable(reason: "Timeout")]), .warning)
+        XCTAssertEqual(MenuBarPresentation.statusTone(for: startingRow, states: [coding.id: .degraded(reason: "Failed")]), .attention)
+        XCTAssertEqual(MenuBarPresentation.statusTone(for: startingRow, states: [coding.id: .modelMismatch(servedModel: "other", port: coding.port)]), .attention)
+
+        let stoppedRow = ServingRow.endpoint(slot: stopped, server: nil, service: nil)
+        XCTAssertEqual(MenuBarPresentation.statusTone(for: stoppedRow, states: [stopped.id: .disabled]), .idle)
+
+        XCTAssertEqual(
+            MenuBarPresentation.fleetTone(
+                slots: [vision, coding, stopped],
+                states: [vision.id: .running(modelPath: vision.modelPath, port: vision.port), coding.id: .degraded(reason: "Failed"), stopped.id: .disabled]
+            ),
+            .attention
+        )
+        XCTAssertEqual(
+            MenuBarPresentation.fleetTone(
+                slots: [vision, coding, stopped],
+                states: [vision.id: .running(modelPath: vision.modelPath, port: vision.port), coding.id: .starting, stopped.id: .disabled]
+            ),
+            .active
+        )
+        XCTAssertEqual(
+            MenuBarPresentation.fleetTone(
+                slots: [vision, stopped],
+                states: [vision.id: .running(modelPath: vision.modelPath, port: vision.port), stopped.id: .disabled]
+            ),
+            .healthy
+        )
+        XCTAssertEqual(MenuBarPresentation.fleetTone(slots: [stopped], states: [stopped.id: .disabled]), .idle)
+
+        // Ensure every ServingRole maps cleanly to a role tone color.
+        for role in ServingRole.allCases {
+            _ = MenuBarPresentation.roleTone(role)
+        }
+    }
 }
