@@ -912,4 +912,14 @@ extension WorkbenchSize {
         static let popoverWidth: CGFloat = 420
         static let popoverMaxHeight: CGFloat = 620
     }
+
+    /// Menu bar popout dimensions.
+    enum MenuBar {
+        static let width: CGFloat = 404
+        static let iconChip: CGFloat = 28
+        static let smallIconChip: CGFloat = 24
+        static let statusDot: CGFloat = 7
+        static let maxRolesHeight: CGFloat = 340
+        static let otherServersHeight: CGFloat = 178
+    }
 }
