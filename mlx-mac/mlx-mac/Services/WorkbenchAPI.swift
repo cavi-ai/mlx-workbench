@@ -1260,7 +1260,7 @@ actor WorkbenchAPI {
         }
         let plan = Self.unwrapPlan(try await readCurrent(argv, timeout: timeout))
         if let maximumTokens {
-            guard (256...65536).contains(maximumTokens), let resolvedRuntime = plan.string("runtime"), ["mlx_lm", "strata"].contains(resolvedRuntime),
+            guard LocalInferenceBounds.maximumTokens.contains(maximumTokens), let resolvedRuntime = plan.string("runtime"), ["mlx_lm", "strata"].contains(resolvedRuntime),
                   plan.int("max_tokens") == maximumTokens else {
                 throw WorkflowEvidenceError.invalid("Default output length is supported by MLX-LM and Strata. Set output length in the client for other runtimes.")
             }

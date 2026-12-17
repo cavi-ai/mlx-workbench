@@ -275,7 +275,19 @@ struct ServingMonitorView: View {
                         } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(WorkbenchColor.failure) }
                         .accessibilityIdentifier("monitor-attention-reason")
                         if case .endpoint(let slot, _, _) = row {
+                            let needsBackendHelp = reason.localizedCaseInsensitiveContains("backend")
+                                || reason.localizedCaseInsensitiveContains("architecture")
+                                || reason.localizedCaseInsensitiveContains("unsupported")
                             HStack(spacing: WorkbenchSpacing.xs) {
+                                if needsBackendHelp && !slot.isTrainedAdapter && slot.runtime != "splash" {
+                                    Button("Switch to Splash & restart") {
+                                        Task { _ = await endpoint.updateSlotRuntime(id: slot.id, runtime: "splash") }
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                    .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                                    .accessibilityIdentifier("monitor-switch-splash")
+                                }
                                 Button("Restart endpoint") { Task { await endpoint.restartSlot(id: slot.id) } }
                                     .buttonStyle(.borderedProminent)
                                     .controlSize(.small)
@@ -288,9 +300,14 @@ struct ServingMonitorView: View {
                                         .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
                                         .accessibilityIdentifier("monitor-disable-endpoint")
                                 }
-                                if let logPath = endpoint.lastLogPath(for: slot.id), FileManager.default.fileExists(atPath: logPath) {
+                                if let logPath = endpoint.lastLogPath(for: slot.id) {
                                     Button("Reveal log") {
-                                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: logPath)])
+                                        let url = URL(fileURLWithPath: logPath)
+                                        if FileManager.default.fileExists(atPath: logPath) {
+                                            NSWorkspace.shared.activateFileViewerSelecting([url])
+                                        } else {
+                                            NSWorkspace.shared.open(url.deletingLastPathComponent())
+                                        }
                                     }
                                     .buttonStyle(.bordered)
                                     .controlSize(.small)

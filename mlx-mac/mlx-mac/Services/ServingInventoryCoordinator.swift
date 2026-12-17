@@ -367,7 +367,7 @@ final class ServingInventoryCoordinator: ObservableObject {
         actionErrorSurface = surface
         actionError = nil
         actionReview = nil
-        await refresh()
+        await refresh(refreshHosts: !service.isWorkbenchManaged)
         guard preparation?.id == token else { return }
         guard let fresh = snapshot.services.first(where: { $0.id == service.id }), !fresh.stale,
               mayChange(fresh), fresh.allows(action) else {
@@ -393,7 +393,7 @@ final class ServingInventoryCoordinator: ObservableObject {
             actionReview = nil
             actionError = nil
         } catch { actionError = AppHost.render(error) }
-        await refresh()
+        await refresh(refreshHosts: !review.service.isWorkbenchManaged)
     }
 
     private var untilHostRefresh = Duration.zero

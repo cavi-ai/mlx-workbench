@@ -592,12 +592,12 @@ struct ServeView: View {
         }
     }
 
-    /// The selected row's runtime: the running server's, else the endpoint's model and profile.
+    /// The selected row's runtime: explicit slot override, else running server's, else the endpoint's model and profile.
     private func workspaceContext(_ row: ServingRow, modelIndex: LibraryModelIndex) -> ServingInferenceContext {
         let server = ServingWorkspacePresentation.server(row)
         if case .endpoint(let slot, _, _) = row {
             return ServingInferenceContext.resolve(model: modelIndex.model(for: slot.modelPath),
-                override: server?.runtime ?? "auto", profile: slot.servingProfile, chip: appHost.hardwareProfile.chip)
+                override: slot.runtime ?? server?.runtime ?? "auto", profile: slot.servingProfile, chip: appHost.hardwareProfile.chip)
         }
         return ServingInferenceContext(runtime: server?.runtime ?? "auto", chip: appHost.hardwareProfile.chip)
     }
@@ -838,7 +838,22 @@ struct ServeView: View {
                                     let logPath = server?.logPath ?? endpoint.lastLogPath(for: slot.id)
                                     let needsBackendHelp = reason.localizedCaseInsensitiveContains("backend")
                                         || reason.localizedCaseInsensitiveContains("architecture")
+                                        || reason.localizedCaseInsensitiveContains("unsupported")
+                                    let canSwitchToSplash = needsBackendHelp && !slot.isTrainedAdapter && slot.runtime != "splash"
                                     let primaryActions = Group {
+                                        if canSwitchToSplash {
+                                            Button("Switch to Splash & restart") {
+                                                actionError = nil
+                                                Task {
+                                                    _ = await endpoint.updateSlotRuntime(id: slot.id, runtime: "splash")
+                                                    actionError = endpoint.lastError
+                                                }
+                                            }
+                                            .buttonStyle(.borderedProminent)
+                                            .controlSize(.small)
+                                            .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                                            .accessibilityIdentifier("serving-switch-splash")
+                                        }
                                         Button("Restart server") {
                                             actionError = nil
                                             Task {
@@ -865,9 +880,14 @@ struct ServeView: View {
                                         }
                                     }
                                     let secondaryActions = Group {
-                                        if let logPath, FileManager.default.fileExists(atPath: logPath) {
+                                        if let logPath {
                                             Button("Reveal log") {
-                                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: logPath)])
+                                                let url = URL(fileURLWithPath: logPath)
+                                                if FileManager.default.fileExists(atPath: logPath) {
+                                                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                                                } else {
+                                                    NSWorkspace.shared.open(url.deletingLastPathComponent())
+                                                }
                                             }
                                             .buttonStyle(.bordered)
                                             .controlSize(.small)
@@ -1084,12 +1104,41 @@ struct ServeView: View {
         let server = ServingWorkspacePresentation.server(row)
         let context = workspaceContext(row, modelIndex: modelIndex)
         HStack(alignment: .firstTextBaseline, spacing: WorkbenchSpacing.md) {
-            LabeledContent("Runtime") { Text(ServingWorkspacePresentation.runtimeTitle(context.runtime) ?? "Chosen at start") }
+            if case .endpoint(let slot, _, _) = row, !slot.isTrainedAdapter {
+                LabeledContent("Runtime") {
+                    Picker("Runtime", selection: Binding(
+                        get: { slot.runtime ?? "auto" },
+                        set: { selected in
+                            actionError = nil
+                            Task {
+                                _ = await endpoint.updateSlotRuntime(id: slot.id, runtime: selected == "auto" ? nil : selected)
+                                actionError = endpoint.lastError
+                            }
+                        }
+                    )) {
+                        let resolvedLabel = ServingWorkspacePresentation.runtimeTitle(server?.runtime)
+                        Text(resolvedLabel.map { "Automatic (\($0))" } ?? "Automatic").tag("auto")
+                        Text("Splash").tag("splash")
+                        Text("MLX-LM").tag("mlx_lm")
+                        Text("MLX-VLM").tag("mlx-vlm")
+                        Text("Strata").tag("strata")
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                    .accessibilityIdentifier("serving-slot-runtime-picker")
+                }
                 .help(ServingInspectorPresentation.caption(.runtime)
-                      + (context.runtime == "auto" ? " The engine picks it when the endpoint starts." : ""))
+                      + ((slot.runtime ?? "auto") == "auto" ? " The engine picks it when the endpoint starts." : ""))
+            } else {
+                LabeledContent("Runtime") { Text(ServingWorkspacePresentation.runtimeTitle(context.runtime) ?? "Chosen at start") }
+                    .help(ServingInspectorPresentation.caption(.runtime)
+                          + (context.runtime == "auto" ? " The engine picks it when the endpoint starts." : ""))
+            }
             ServingSystemHeadroom(resources: appHost.resources).lineLimit(1).fixedSize()
         }
-        if case .endpoint(let slot, _, _) = row, server?.runtime == "splash" || slot.splashPresetName != nil {
+        if case .endpoint(let slot, _, _) = row,
+           slot.runtime == "splash" || server?.runtime == "splash" || slot.splashPresetName != nil {
             LabeledContent("Splash preset") {
                 Text(slot.splashPresetName ?? "None").lineLimit(1)
                 Button("Splash presets…") { present(.splashPreset(slot)) }.disabled(endpoint.pendingStops[slot.id] != nil)
@@ -1614,6 +1663,7 @@ struct ServeView: View {
                 Text("Text · MLX-LM").tag("mlx_lm")
                 Text("Vision · MLX-VLM").tag("mlx-vlm")
                 Text("Text · Splash").tag("splash")
+                Text("Text · Strata").tag("strata")
             }
             .frame(width: WorkbenchSize.Run.runtimeWidth)
             .disabled(modelWorkflow.servingProfile != nil)
@@ -1938,7 +1988,7 @@ struct ServeView: View {
             if slot.usesJIT {
                 Button("Memory management…") { inspectorScroll = .load }
             }
-            if server?.runtime == "splash" || slot.splashPresetName != nil {
+            if slot.runtime == "splash" || server?.runtime == "splash" || slot.splashPresetName != nil {
                 Button("Splash presets…") { present(.splashPreset(slot)) }
                     .disabled(endpoint.pendingStops[slot.id] != nil)
             }

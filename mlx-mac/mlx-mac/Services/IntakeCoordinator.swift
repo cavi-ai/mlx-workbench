@@ -225,7 +225,18 @@ final class IntakeCoordinator: ObservableObject {
         activity = .idle
     }
 
-    func trashIncompleteDestination(_ path: String) async throws {
+    func trashIncompleteDestination(_ path: String, outputDir: String? = nil) async throws {
+        if let outputDir {
+            let managedRoot = Quarantine.resolve(
+                URL(fileURLWithPath: outputDir, isDirectory: true)
+                    .appendingPathComponent("managed", isDirectory: true)
+                    .path
+            )
+            let resolvedPath = Quarantine.resolve(path)
+            guard resolvedPath.hasPrefix(managedRoot + "/") else {
+                throw WorkflowEvidenceError.invalid("Refusing to trash a folder outside the managed models directory.")
+            }
+        }
         guard path == incompleteDestinationPath, let receipt = incompleteDestinationReceipt,
               try await failedDownloadReceipt(at: path) == receipt,
               path == incompleteDestinationPath, incompleteDestinationReceipt == receipt else {

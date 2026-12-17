@@ -835,6 +835,7 @@ struct LibraryView: View {
     @State private var handledRevealID: UUID?
     @State private var columnCustomization = TableColumnCustomization<LibraryRow>()
     @State private var isSyncingColumns = false
+    @State private var columnSyncGeneration = 0
     @State private var tier = LibraryColumnTier.resolve(width: WorkbenchSize.assumedContentWidth)
     /// The fit context the rows sort by. Follows the monitor's context
     /// picker only; memory readings never reach the Library body.
@@ -1172,6 +1173,7 @@ struct LibraryView: View {
                 search = ""
                 readinessFilter = nil
                 quantizationFilter = nil
+                sidebarFilterRaw = ""
                 verificationFilter = .all
                 updatesOnlyFilter = false
                 selection = path
@@ -1217,42 +1219,27 @@ struct LibraryView: View {
                         snapshot.models.first { HFRepoID.matches($0.item.path, errPath) }?.displayName
                             ?? URL(fileURLWithPath: errPath).lastPathComponent
                     }
-                    HStack(spacing: WorkbenchSpacing.sm) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(WorkbenchColor.warning)
-                        Text((failedName.map { "\($0): " } ?? "") + verifyError)
-                            .font(WorkbenchTypography.secondary)
-                            .textSelection(.enabled)
-                        Spacer()
-                        if verifyError.localizedCaseInsensitiveContains("serving")
+                    let openServingAction: (title: String, perform: () -> Void)? = (
+                        verifyError.localizedCaseInsensitiveContains("serving")
                             || verifyError.localizedCaseInsensitiveContains("duplicate")
-                            || verifyError.localizedCaseInsensitiveContains("port") {
-                            Button("Open Serving") { onRouteSelection(.run) }
-                                .controlSize(.small)
-                        }
-                        Button("Dismiss") { verification.dismissError() }
-                            .controlSize(.small)
-                    }
-                    .padding(.horizontal, WorkbenchSpacing.pageInset)
-                    .padding(.vertical, WorkbenchSpacing.xs)
-                    .background(WorkbenchColor.warning.opacity(WorkbenchTint.wash))
+                            || verifyError.localizedCaseInsensitiveContains("port")
+                    ) ? (title: "Open Serving", perform: { onRouteSelection(.run) }) : nil
+                    InlineMessage(
+                        kind: .error,
+                        text: (failedName.map { "\($0): " } ?? "") + verifyError,
+                        action: openServingAction,
+                        onDismiss: { verification.dismissError() }
+                    )
+                    .padding([.horizontal, .top], WorkbenchSpacing.sm)
                 }
                 if let roleError = roleAssignError {
-                    HStack(spacing: WorkbenchSpacing.sm) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(WorkbenchColor.warning)
-                        Text(roleError)
-                            .font(WorkbenchTypography.secondary)
-                            .textSelection(.enabled)
-                        Spacer()
-                        Button("Open Serving") { onRouteSelection(.run) }
-                            .controlSize(.small)
-                        Button("Dismiss") { roleAssignError = nil }
-                            .controlSize(.small)
-                    }
-                    .padding(.horizontal, WorkbenchSpacing.pageInset)
-                    .padding(.vertical, WorkbenchSpacing.xs)
-                    .background(WorkbenchColor.warning.opacity(WorkbenchTint.wash))
+                    InlineMessage(
+                        kind: .error,
+                        text: roleError,
+                        action: (title: "Open Serving", perform: { onRouteSelection(.run) }),
+                        onDismiss: { roleAssignError = nil }
+                    )
+                    .padding([.horizontal, .top], WorkbenchSpacing.sm)
                 }
                 if let issue = watch.upstreamIssue {
                     InlineMessage(kind: .warning, text: issue)
@@ -1518,8 +1505,8 @@ struct LibraryView: View {
             .customizationID(LibraryColumnID.role.rawValue)
 
             TableColumn("Update", value: \.updateSortKey) { row in
-                LibraryUpdateCell(row: row) { repo, alertID in
-                    Task { await appHost.modelUpdates.begin(repo: repo, alertID: alertID) }
+                LibraryUpdateCell(row: row) { repo, alertID, preferredPath in
+                    Task { await appHost.modelUpdates.begin(repo: repo, alertID: alertID, preferredPath: preferredPath) }
                 }
             }
             .width(min: WorkbenchSize.Library.updateMinimum, ideal: WorkbenchSize.Library.updateIdeal, max: WorkbenchSize.Library.updateMaximum)
@@ -1581,23 +1568,36 @@ struct LibraryView: View {
 
     /// Syncs persisted user column visibility without letting narrow viewport tiers clobber chosen columns.
     private func syncColumnCustomizationFromVisibleColumns() {
-        isSyncingColumns = true
-        defer { isSyncingColumns = false }
-        let chosen = visibleColumns
-        for column in LibraryColumnID.allCases where !column.isRequired {
-            columnCustomization[visibility: column.rawValue] = chosen.contains(column) ? .visible : .hidden
+        performProgrammaticColumnSync {
+            let chosen = visibleColumns
+            for column in LibraryColumnID.allCases where !column.isRequired {
+                columnCustomization[visibility: column.rawValue] = chosen.contains(column) ? .visible : .hidden
+            }
         }
     }
 
     private func applyTier(_ tier: LibraryColumnTier) {
-        let chosen = visibleColumns
-        isSyncingColumns = true
-        defer { isSyncingColumns = false }
-        if !chosen.contains(.size) {
-            columnCustomization[visibility: LibraryColumnID.size.rawValue] = tier.showsSize ? .automatic : .hidden
+        performProgrammaticColumnSync {
+            let chosen = visibleColumns
+            if !chosen.contains(.size) {
+                columnCustomization[visibility: LibraryColumnID.size.rawValue] = tier.showsSize ? .automatic : .hidden
+            }
+            if !chosen.contains(.verified) {
+                columnCustomization[visibility: LibraryColumnID.verified.rawValue] = tier.showsStatus ? .automatic : .hidden
+            }
         }
-        if !chosen.contains(.verified) {
-            columnCustomization[visibility: LibraryColumnID.verified.rawValue] = tier.showsStatus ? .automatic : .hidden
+    }
+
+    private func performProgrammaticColumnSync(_ updates: () -> Void) {
+        columnSyncGeneration &+= 1
+        let generation = columnSyncGeneration
+        isSyncingColumns = true
+        updates()
+        // SwiftUI fires onChange(of: columnCustomization) asynchronously on the next tick.
+        DispatchQueue.main.async {
+            if columnSyncGeneration == generation {
+                isSyncingColumns = false
+            }
         }
     }
 
@@ -1738,7 +1738,7 @@ struct LibraryView: View {
         let meta = currentRowMetadata.update(for: actions.model)
         if let repo = meta.repo ?? HFCacheFindingInspector.ownedRepo(for: actions.model, managedInstalls: appHost.managedModelRecords) {
             Button(meta.sortKey == 0 ? "Review update…" : "Check for newer release…") {
-                Task { await appHost.modelUpdates.begin(repo: repo, alertID: meta.alertID) }
+                Task { await appHost.modelUpdates.begin(repo: repo, alertID: meta.alertID, preferredPath: actions.model.item.path) }
             }
         }
         Divider()

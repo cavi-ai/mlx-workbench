@@ -123,7 +123,7 @@ final class EndpointSupervisorTests: XCTestCase {
     func testInferenceOptionBoundsAndLegacyFleetDecoding() throws {
         let legacy = try JSONDecoder().decode(LocalInferenceOptions.self, from: Data(#"{"promptLookup":true}"#.utf8))
         XCTAssertTrue(legacy.promptLookup); XCTAssertFalse(legacy.thinkingOff); XCTAssertNil(legacy.maximumTokens)
-        for value in [255, 65537] { XCTAssertNotNil(LocalInferenceOptions(maximumTokens: value).validationError) }
+        for value in [255, 1_048_577] { XCTAssertNotNil(LocalInferenceOptions(maximumTokens: value).validationError) }
         XCTAssertNotNil(LocalInferenceOptions(visionCache: true, thinkingOff: true).validationError)
         XCTAssertNil(LocalInferenceOptions(thinkingOff: true, maximumTokens: 2048).validationError)
     }

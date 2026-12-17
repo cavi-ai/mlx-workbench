@@ -206,14 +206,24 @@ final class VerificationCoordinator: ObservableObject {
         }) else { return }
         var updated = report
         updated.outcome = .keptDespiteFailure
-        activeModelPath = canonical(report.modelPath)
+        let key = canonical(report.modelPath)
+        activeModelPath = key
         progressMessage = "Saving verification override."
-        defer { activeModelPath = nil; progressMessage = nil }
+        defer { activeModelPath = nil; progressMessage = nil; drainQueue() }
         do {
             try await persist(updated)
-            lastError = nil
+            errorsByCanonicalPath.removeValue(forKey: key)
+            if lastErrorModelPath == key {
+                lastError = nil
+                lastErrorModelPath = nil
+            }
             await onResolution?(recordID, .keptAnyway)
-        } catch { lastError = AppHost.render(error) }
+        } catch {
+            let rendered = AppHost.render(error)
+            errorsByCanonicalPath[key] = rendered
+            lastError = rendered
+            lastErrorModelPath = key
+        }
     }
 
     /// Explicit user override by model path for manual verifications without a workflow record.
@@ -232,11 +242,20 @@ final class VerificationCoordinator: ObservableObject {
         updated.outcome = .keptDespiteFailure
         activeModelPath = key
         progressMessage = "Saving verification override."
-        defer { activeModelPath = nil; progressMessage = nil }
+        defer { activeModelPath = nil; progressMessage = nil; drainQueue() }
         do {
             try await persist(updated)
-            lastError = nil
-        } catch { lastError = AppHost.render(error) }
+            errorsByCanonicalPath.removeValue(forKey: key)
+            if lastErrorModelPath == key {
+                lastError = nil
+                lastErrorModelPath = nil
+            }
+        } catch {
+            let rendered = AppHost.render(error)
+            errorsByCanonicalPath[key] = rendered
+            lastError = rendered
+            lastErrorModelPath = key
+        }
     }
 
     /// Why the latest verification of this model could not produce a verdict, if it could not.
@@ -335,11 +354,7 @@ extension VerificationCoordinator: ConversionCompletionVerifying {
                     activeModelPath = nil
                     progressMessage = nil
                     activeRunID = nil
-                    if !queuedTargets.isEmpty {
-                        let next = queuedTargets.removeFirst()
-                        queuedModelPaths = queuedTargets.map { canonical($0.path) }
-                        run(modelPath: next.path, signature: next.signature, recordID: nil)
-                    }
+                    drainQueue()
                 }
             }
             let startedAt = now()
@@ -356,11 +371,16 @@ extension VerificationCoordinator: ConversionCompletionVerifying {
                 try Task.checkCancellation()
                 let canaries: [CanaryResult]
                 let metricsEstimated: Bool
+                var loadSeconds: Double? = nil
+                var latencySeconds: Double? = nil
+                var runtime: String? = nil
                 if kind == .speechToText {
                     guard let speech else { throw SpeechCanaryError.unavailable }
                     let clip = try await speech.synthesize(SpeechCanary.phrase)
                     defer { try? FileManager.default.removeItem(at: clip) }
-                    canaries = [SpeechCanary.evaluate(try await speech.transcribe(modelPath, clip, SpeechCanary.language))]
+                    let transcription = try await speech.transcribe(modelPath, clip, SpeechCanary.language)
+                    canaries = [SpeechCanary.evaluate(transcription)]
+                    latencySeconds = transcription.seconds
                     metricsEstimated = false
                 } else if kind == .classification {
                     guard let decide else { throw DecisionCanaryError.unavailable }
@@ -368,20 +388,29 @@ extension VerificationCoordinator: ConversionCompletionVerifying {
                         .appendingPathComponent("decision-canary-\(UUID().uuidString).json")
                     try Data(DecisionCanary.request.utf8).write(to: request)
                     defer { try? FileManager.default.removeItem(at: request) }
-                    canaries = [DecisionCanary.evaluate(try await decide(modelPath, request))]
+                    let decision = try await decide(modelPath, request)
+                    canaries = [DecisionCanary.evaluate(decision)]
+                    loadSeconds = decision.loadSeconds
+                    latencySeconds = decision.seconds
                     metricsEstimated = false
                 } else if kind == .imageGeneration {
                     guard let render else { throw ImageCanaryError.unavailable }
                     let image = FileManager.default.temporaryDirectory
                         .appendingPathComponent("image-canary-\(UUID().uuidString).png")
                     defer { try? FileManager.default.removeItem(at: image) }
-                    canaries = [ImageCanary.evaluate(try await render(modelPath, image, ImageCanary.request))]
+                    let generated = try await render(modelPath, image, ImageCanary.request)
+                    canaries = [ImageCanary.evaluate(generated)]
+                    loadSeconds = generated.loadSeconds
+                    latencySeconds = generated.seconds
                     metricsEstimated = false
                 } else {
                     let result = try await selectedProbe.run(modelPath: modelPath)
                     canaries = CanarySuite.cases.compactMap { kase -> CanaryResult? in
                         result.samples[kase.id].map { CanarySuite.evaluate(kase, sample: $0) }
                     }
+                    loadSeconds = result.startupSeconds
+                    latencySeconds = CanarySuite.medianDuration(result.samples.values.map(\.durationSeconds))
+                    runtime = result.servingEvidence?.summary ?? result.servingEvidence?.runtime
                     metricsEstimated = result.samples.values.contains(where: \.metricsEstimated)
                 }
                 let finishedAt = now()
@@ -400,7 +429,10 @@ extension VerificationCoordinator: ConversionCompletionVerifying {
                     startedAt: startedAt,
                     finishedAt: finishedAt,
                     outcome: outcome,
-                    environmentFingerprint: self.environmentFingerprint()
+                    environmentFingerprint: self.environmentFingerprint(),
+                    loadSeconds: loadSeconds,
+                    latencySeconds: latencySeconds,
+                    runtime: runtime
                 )
                 try Task.checkCancellation()
                 progressMessage = "Saving verification report."
@@ -437,6 +469,13 @@ extension VerificationCoordinator: ConversionCompletionVerifying {
         }
     }
 
+    private func drainQueue() {
+        guard activeModelPath == nil, !queuedTargets.isEmpty else { return }
+        let next = queuedTargets.removeFirst()
+        queuedModelPaths = queuedTargets.map { canonical($0.path) }
+        run(modelPath: next.path, signature: next.signature, recordID: nil)
+    }
+
     /// Runs the agent canary after the task verdict is published and saves its
     /// evidence on the same report; a failure here never changes that verdict.
     private func recordAgentReadiness(_ report: VerificationReport, agent: any AgentEndpointProbing) async {
@@ -458,9 +497,14 @@ extension VerificationCoordinator: ConversionCompletionVerifying {
         var parts = [report.outcome.summary]
         if let tps = report.tokensPerSecond {
             parts.append(String(format: "%.1f tok/s", tps) + (report.metricsEstimated ? " (estimated)" : ""))
+        } else if let latency = report.latencySeconds {
+            parts.append(String(format: "%.1fs", latency))
         }
         if let ttft = report.timeToFirstTokenSeconds {
             parts.append(String(format: "TTFT %.2fs", ttft))
+        }
+        if let load = report.loadSeconds {
+            parts.append(String(format: "load %.1fs", load))
         }
         return parts.joined(separator: " · ")
     }

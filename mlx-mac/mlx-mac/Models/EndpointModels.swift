@@ -5,7 +5,7 @@ enum LocalInferenceBounds {
     static let systemPromptBytes = 8192
     static let temperature: ClosedRange<Double> = 0...2
     static let topP: ClosedRange<Double> = 0...1
-    static let maximumTokens: ClosedRange<Int> = 256...65536
+    static let maximumTokens: ClosedRange<Int> = 256...65_536
     static let sharedPrefixCacheMiB: ClosedRange<Int> = 16...2048
 
     static var systemPromptBytesText: String { systemPromptBytes.formatted(.number.locale(Locale(identifier: "en_US"))) }
@@ -584,6 +584,8 @@ struct EndpointSlot: Codable, Equatable, Sendable, Identifiable {
     var port: Int
     var modelPath: String
     var role: ServingRole?
+    /// Explicit serving runtime (`"splash"`, `"strata"`, `"mlx_lm"`, `"mlx-vlm"`), or nil for automatic engine selection.
+    var runtime: String? = nil
     /// The slot is disabled and retained until its removal can confirm the server stopped.
     var removalStopPending: Bool? = nil
     /// Absent in legacy fleets: preserve their eager-serving behavior.
@@ -605,12 +607,13 @@ struct EndpointSlot: Codable, Equatable, Sendable, Identifiable {
     var isTrainedAdapter: Bool { trainingReceipt != nil }
     var usesJIT: Bool { loadOnRequest == true }
 
-    init(id: UUID = UUID(), enabled: Bool, port: Int, modelPath: String, role: ServingRole? = nil, loadOnRequest: Bool? = nil, memoryPolicy: EndpointMemoryPolicy? = nil) {
+    init(id: UUID = UUID(), enabled: Bool, port: Int, modelPath: String, role: ServingRole? = nil, runtime: String? = nil, loadOnRequest: Bool? = nil, memoryPolicy: EndpointMemoryPolicy? = nil) {
         self.id = id
         self.enabled = enabled
         self.port = port
         self.modelPath = modelPath
         self.role = role
+        self.runtime = runtime
         self.loadOnRequest = loadOnRequest
         self.memoryPolicy = memoryPolicy
     }
