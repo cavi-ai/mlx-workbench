@@ -217,15 +217,18 @@ enum ServingWorkspacePresentation {
         return isRunning(row) ? WorkbenchColor.success : WorkbenchColor.muted
     }
     static func baseURL(_ row: ServingRow) -> String? {
-        baseURL(row, frontDoor: nil)
+        baseURL(row, frontDoorPort: nil, frontDoorKeySHA256: nil)
     }
 
     static func baseURL(_ row: ServingRow, frontDoor: FrontDoorSettings?) -> String? {
+        baseURL(row, frontDoorPort: frontDoor?.port, frontDoorKeySHA256: frontDoor?.apiKeySHA256)
+    }
+
+    static func baseURL(_ row: ServingRow, frontDoorPort: Int?, frontDoorKeySHA256: String?) -> String? {
         if case .endpoint(let slot, _, _) = row,
-           let frontDoor,
-           let slotKey = slot.apiKeySHA256,
-           slotKey == frontDoor.apiKeySHA256 {
-            return "http://127.0.0.1:\(frontDoor.port)/v1"
+           let frontDoorPort,
+           slot.apiKeySHA256 == frontDoorKeySHA256 {
+            return "http://127.0.0.1:\(frontDoorPort)/v1"
         }
         if case .endpoint(let slot, _, _) = row { return "http://127.0.0.1:\(slot.port)/v1" }
         if let server = server(row), let port = server.port { return "http://127.0.0.1:\(port)/v1" }
@@ -393,7 +396,8 @@ private struct ServingModelRow: View {
     let row: ServingRow
     let models: [LibraryModel]
     let states: [UUID: EndpointState]
-    var frontDoor: FrontDoorSettings? = nil
+    var frontDoorPort: Int? = nil
+    var frontDoorKeySHA256: String? = nil
     @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
@@ -403,23 +407,21 @@ private struct ServingModelRow: View {
             return nil
         }()
         let isUnified: Bool = {
-            if case .endpoint(let slot, _, _) = row,
-               let frontDoor,
-               let slotKey = slot.apiKeySHA256 {
-                return slotKey == frontDoor.apiKeySHA256
+            if case .endpoint(let slot, _, _) = row, frontDoorPort != nil {
+                return slot.apiKeySHA256 == frontDoorKeySHA256
             }
             return false
         }()
         let subtitle = [roleTitle, ServingWorkspacePresentation.provider(row)].compactMap { $0 }.joined(separator: " · ")
         let helpText = ServingWorkspacePresentation.attentionReason(row, states: states)
-            ?? ServingWorkspacePresentation.baseURL(row, frontDoor: frontDoor)
+            ?? ServingWorkspacePresentation.baseURL(row, frontDoorPort: frontDoorPort, frontDoorKeySHA256: frontDoorKeySHA256)
             ?? ""
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
             HStack {
                 Text(ServingWorkspacePresentation.name(row, models: models)).font(WorkbenchTypography.emphasis).lineLimit(2)
                 Spacer(minLength: WorkbenchSpacing.xs)
-                if isUnified, let frontDoor {
-                    Text(verbatim: ":\(frontDoor.port)").font(WorkbenchTypography.compactValue).foregroundStyle(secondaryColor)
+                if isUnified, let frontDoorPort {
+                    Text(verbatim: ":\(frontDoorPort)").font(WorkbenchTypography.compactValue).foregroundStyle(secondaryColor)
                 } else if let port = ServingWorkspacePresentation.server(row)?.port {
                     Text(verbatim: ":\(port)").font(WorkbenchTypography.compactValue).foregroundStyle(secondaryColor)
                 } else if case .endpoint(let slot, _, _) = row {
@@ -801,8 +803,9 @@ struct ServingModelList: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     ForEach(inventory.endpoints) { row in
-                        let frontDoor = appHost.endpoint.fleet.frontDoor
-                        ServingModelRow(row: row, models: models, states: states, frontDoor: frontDoor)
+                        let fdPort = appHost.frontDoor.listening?.port ?? appHost.endpoint.fleet.frontDoor?.port ?? ServingRole.workbenchAPIDefaultPort
+                        let fdKey = appHost.endpoint.fleet.frontDoor?.apiKeySHA256
+                        ServingModelRow(row: row, models: models, states: states, frontDoorPort: fdPort, frontDoorKeySHA256: fdKey)
                             .padding(.vertical, WorkbenchSpacing.xs).tag(row.id)
                             .accessibilityIdentifier("serving-model-\(row.id)")
                             .contextMenu {

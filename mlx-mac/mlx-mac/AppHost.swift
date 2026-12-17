@@ -351,6 +351,7 @@ class AppHost {
             )
         }
         self.endpoint = supervised
+        self.frontDoor.fleetFileURL = supervised.fleetFileURL
         self.usage = usage ?? UsageTracker(
             store: JSONStore<UsageStamp>(fileURL: JSONStore<UsageStamp>.defaultFileURL("usage-stamps.json"))
         )
@@ -1771,11 +1772,10 @@ class AppHost {
             await self.refreshManagedModelRecords()
             await self.comparison.waitForHistory()
             await self.endpoint.startMonitoring(on: self.liveClock)
-            if self.endpoint.fleet.frontDoor == nil, self.endpoint.fleet.slots.contains(where: \.enabled) {
-                try? await self.endpoint.ensureWorkbenchKey()
-            }
-            if let door = self.endpoint.fleet.frontDoor, !self.frontDoor.isRunning {
-                await self.frontDoor.start(door)
+            let doorPort = self.endpoint.fleet.frontDoor?.port ?? ServingRole.workbenchAPIDefaultPort
+            let doorDigest = self.endpoint.fleet.frontDoor?.apiKeySHA256
+            if !self.frontDoor.isRunning {
+                await self.frontDoor.start(port: doorPort, apiKeySHA256: doorDigest, fleetFileURL: self.endpoint.fleetFileURL)
             }
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled else { return }

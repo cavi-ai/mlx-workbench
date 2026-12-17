@@ -158,7 +158,7 @@ struct ServeView: View {
     @State private var openingExistingEndpoint = false
     @State private var newSlotResidency: EndpointResidency = .unloadAfterIdle(seconds: EndpointResidency.defaultIdleSeconds)
     @State private var newSlotRole: ServingRole? = nil
-    @State private var requireAPIKey = true
+    @State private var requireAPIKey = false
     @State private var showsInternalPort = false
     @State private var splashPresets: [SplashPreset] = []
     @State private var loadedSplashPresets = false
@@ -204,6 +204,7 @@ struct ServeView: View {
          onRouteSelection: @escaping (AppRoute) -> Void = { _ in }) {
         self.appHost = appHost
         _action = State(initialValue: initialReview)
+        _requireAPIKey = State(initialValue: appHost.endpoint.fleet.frontDoor != nil)
         _fleetHold = StateObject(wrappedValue: fleetHold ?? FleetOverrideHold())
         _modelWorkflow = ObservedObject(wrappedValue: appHost.modelWorkflow)
         _endpoint = ObservedObject(wrappedValue: appHost.endpoint)
@@ -697,7 +698,9 @@ struct ServeView: View {
 
     @ViewBuilder
     private func connectionAddress(_ row: ServingRow) -> some View {
-        if let url = ServingWorkspacePresentation.baseURL(row, frontDoor: endpoint.fleet.frontDoor) {
+        let fdPort = appHost.frontDoor.listening?.port ?? endpoint.fleet.frontDoor?.port ?? ServingRole.workbenchAPIDefaultPort
+        let fdKey = endpoint.fleet.frontDoor?.apiKeySHA256
+        if let url = ServingWorkspacePresentation.baseURL(row, frontDoorPort: fdPort, frontDoorKeySHA256: fdKey) {
             HStack(spacing: WorkbenchSpacing.xs) {
                 Text(url).font(WorkbenchTypography.value).textSelection(.enabled)
                     .lineLimit(1).truncationMode(.middle)
@@ -722,7 +725,7 @@ struct ServeView: View {
                         changeModel(of: slot, to: model)
                     }
                 }
-                let isUnified = slot.apiKeySHA256 != nil && slot.apiKeySHA256 == endpoint.fleet.frontDoor?.apiKeySHA256
+                let isUnified = slot.apiKeySHA256 == endpoint.fleet.frontDoor?.apiKeySHA256
                 if !isUnified {
                     ServingPortControl(
                         slot: slot,
@@ -1362,6 +1365,7 @@ struct ServeView: View {
     private func openServerSetup() {
         showsServerSetup = true; workspaceSelection = nil
         actionError = nil
+        requireAPIKey = (endpoint.fleet.frontDoor != nil)
         let initial = suggestedPort
         endpointPortText = String(initial)
         endpointPortError = nil
@@ -2549,7 +2553,7 @@ struct ServeView: View {
         Task {
             let port = await endpoint.allocateFreeInternalPort()
             switch changes.reviewAdd(model: model, portText: "", suggestedPort: port, role: role,
-                                     loadOnRequest: true, keepLoaded: false, requireKey: true) {
+                                     loadOnRequest: true, keepLoaded: false, requireKey: endpoint.fleet.frontDoor != nil) {
             case .noModel, .chooseRole: return
             case .portRejected(let message): actionError = message
             case .review(let review): actionError = nil; action = review
