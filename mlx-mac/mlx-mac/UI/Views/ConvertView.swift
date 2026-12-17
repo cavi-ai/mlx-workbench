@@ -600,7 +600,7 @@ struct ConvertView: View {
                         sourceCleanupActions
                     }
                     if currentJob?.logPath != nil {
-                        ConversionLogAccordion(lines: progress?.logLines ?? [], isExpanded: $isLogExpanded)
+                        ConversionLogAccordion(lines: progress?.logLines ?? [], isExpanded: $isLogExpanded, logPath: currentJob?.logPath)
                     }
                 }
             }
@@ -615,6 +615,11 @@ struct ConvertView: View {
         // A new workflow (intake, Library) names its destination's width; the tiles follow it.
         .onChange(of: modelWorkflow.workflow.id, initial: true) { _, _ in
             if let bits = modelWorkflow.workflow.destinationBits, presentation.bitWidths.contains(bits) { qBits = bits }
+        }
+        .onChange(of: modelWorkflow.workflow.state, initial: true) { _, newState in
+            if newState == .failed || newState == .verificationFailed {
+                isLogExpanded = true
+            }
         }
         .task(id: "\(isRouteActive):\(modelWorkflow.workflow.id):\(modelWorkflow.workflow.state.rawValue):\(currentJob?.logPath ?? "")") {
             guard isRouteActive else { return }
@@ -645,11 +650,13 @@ struct ConvertView: View {
         let output = modelWorkflow.workflow.outputPath
         let logPath = currentJob?.logPath
         let estimate = ConversionProgressSnapshot.estimate(for: modelWorkflow.workflow)
+        let isQueuedState = modelWorkflow.workflow.state == .queued
         let reading = await Task.detached(priority: .utility) {
             ConversionProgressSnapshot(
                 writtenBytes: ConversionProgressReader.writtenBytes(at: output),
                 estimatedBytes: estimate,
-                logLines: ConversionProgressReader.logTail(at: logPath)
+                logLines: ConversionProgressReader.logTail(at: logPath),
+                isQueued: isQueuedState
             )
         }.value
         guard !Task.isCancelled, modelWorkflow.workflow.id == workflowID else { return }
@@ -800,24 +807,41 @@ struct ConvertView: View {
         let highlighted = presentation.highlightedBits(selected: qBits)
         let taskModel = outputModel ?? sourceModel
         let intakeTask = PrepareWorkflowPresentation.intakeTask(appHost.intake.resolution, repoID: presentation.repoID)
+        let canSwitchDuringPreview = presentation.state == .readyToConfirm && !modelWorkflow.isConversionSubmissionInFlight
+        let tilesEnabled = !presentation.isQuantizationLocked || canSwitchDuringPreview
         return VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             if !presentation.bitWidths.contains(qBits) {
                 Text("Selected format is unavailable. Choose a supported output format.")
                     .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: WorkbenchSpacing.sm)], alignment: .leading, spacing: WorkbenchSpacing.sm) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: WorkbenchSpacing.sm)], alignment: .leading, spacing: WorkbenchSpacing.sm) {
                 ForEach(presentation.bitWidths, id: \.self) { bits in
                     let label = bits == 32 && presentation.isRepoSource && presentation.sourceBackend != "mlx-lm" ? "Unquantized" : PrepareTile(bits: bits, size: .unknown).widthLabel
-                    Button { qBits = bits } label: {
-                        Text(label).font(WorkbenchTypography.emphasis)
-                            .foregroundStyle(highlighted == bits ? WorkbenchColor.onAccentFill : WorkbenchColor.ink)
-                            .padding(.horizontal, WorkbenchSpacing.md).padding(.vertical, WorkbenchSpacing.sm)
-                            .frame(minWidth: 76)
-                            .background(highlighted == bits ? WorkbenchColor.accent : WorkbenchColor.surface,
-                                        in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
-                    }.buttonStyle(.plain).disabled(presentation.isQuantizationLocked)
+                    let tileSize = presentation.size(forBits: bits, actualBytes: presentation.actualBytes(outputModel: outputModel))
+                    let isSelected = highlighted == bits
+                    Button {
+                        if presentation.state == .readyToConfirm && bits != highlighted {
+                            qBits = bits
+                            modelWorkflow.changePrecision()
+                            Task { await modelWorkflow.preview(qBits: bits, out: nil) }
+                        } else {
+                            qBits = bits
+                        }
+                    } label: {
+                        PreparePrecisionTileLabel(
+                            label: label,
+                            size: tileSize,
+                            isSelected: isSelected,
+                            resources: appHost.resources,
+                            parameters: taskModel?.item.parameters,
+                            task: taskModel?.item.task?.type ?? intakeTask,
+                            taskIsLabelled: taskModel != nil || intakeTask != nil,
+                            reserveGB: appHost.config.fitReserveGB,
+                            hardware: appHost.hardwareProfile
+                        )
+                    }.buttonStyle(.plain).disabled(!tilesEnabled)
                         .accessibilityIdentifier("prepare-precision-\(bits)")
-                        .accessibilityAddTraits(highlighted == bits ? .isSelected : [])
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
             if (highlighted ?? qBits) >= 16, sourceModel?.item.quantization?.lowercased().hasPrefix("q") == true {
@@ -945,6 +969,7 @@ struct ConvertView: View {
                 .accessibilityValue(presentation.message ?? "")
             if let error = presentation.errorMessage {
                 ErrorBanner(text: error)
+                blockedDestinationActions
             }
             // A finished conversion's message restates the status line and the
             // all-complete track; it stays in the help tag. In-flight and failed
@@ -975,12 +1000,34 @@ struct ConvertView: View {
     private var notices: some View {
         if let error = presentation.errorMessage {
             ErrorBanner(text: error)
+            blockedDestinationActions
         }
         if let message = presentation.message, !message.isEmpty {
             Text(message)
                 .font(WorkbenchTypography.secondary)
                 .foregroundStyle(WorkbenchColor.muted)
                 .textSelection(.enabled)
+        }
+    }
+
+    @ViewBuilder
+    private var blockedDestinationActions: some View {
+        if presentation.isBlockedDestination, !presentation.destinationPath.isEmpty {
+            HStack(spacing: WorkbenchSpacing.xs) {
+                Button("Reveal in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: presentation.destinationPath)])
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                if let existing = presentation.outputModel(in: appHost.librarySnapshot) {
+                    Button("Show in Library") {
+                        appHost.handoffs.send(LibraryRevealRequest(modelPath: existing.item.path), as: .revealModel)
+                        onRouteSelection(.library)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
         }
     }
 
@@ -1045,5 +1092,54 @@ private struct PrepareSelectedSummary: View {
                                       contextTokens: resources.contextTokens, reserveGB: reserveGB, hardware: hardware)
         Text(size.text + (fit.state == .estimated ? " · " + fit.word : ""))
             .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted).help(fit.help)
+    }
+}
+
+private struct PreparePrecisionTileLabel: View {
+    let label: String
+    let size: PrepareTile.Size
+    let isSelected: Bool
+    @ObservedObject var resources: SystemResourceMonitor
+    let parameters: String?
+    let task: ModelTaskType?
+    let taskIsLabelled: Bool
+    let reserveGB: Double
+    let hardware: HardwareProfile
+
+    var body: some View {
+        let fit = PrepareTileFit.make(
+            size: size, parameters: parameters, task: task, taskIsLabelled: taskIsLabelled,
+            memory: resources.memory, hasProbed: resources.hasProbed,
+            contextTokens: resources.contextTokens, reserveGB: reserveGB, hardware: hardware
+        )
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+            Text(label)
+                .font(WorkbenchTypography.emphasis)
+                .foregroundStyle(isSelected ? WorkbenchColor.onAccentFill : WorkbenchColor.ink)
+            if size != .unknown {
+                Text(size.text)
+                    .font(WorkbenchTypography.metadata)
+                    .foregroundStyle(isSelected ? WorkbenchColor.onAccentFill : WorkbenchColor.muted)
+                    .lineLimit(1)
+            }
+            if fit.state == .estimated {
+                Text(fit.word)
+                    .font(WorkbenchTypography.metadata)
+                    .foregroundStyle(isSelected ? WorkbenchColor.onAccentFill : fit.tone.color)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, WorkbenchSpacing.md)
+        .padding(.vertical, WorkbenchSpacing.sm)
+        .frame(minWidth: 112, alignment: .leading)
+        .background(
+            isSelected ? WorkbenchColor.accent : WorkbenchColor.surface,
+            in: RoundedRectangle(cornerRadius: WorkbenchRadius.control)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: WorkbenchRadius.control)
+                .stroke(isSelected ? WorkbenchColor.accent : WorkbenchColor.hairline)
+        )
+        .help(fit.help)
     }
 }

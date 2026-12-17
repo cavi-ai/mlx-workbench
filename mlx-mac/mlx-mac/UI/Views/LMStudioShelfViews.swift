@@ -10,6 +10,7 @@ struct LMStudioShelfActions {
     let showInLibrary: (String) -> Void
     let reveal: (String) -> Void
     let copyPath: (String) -> Void
+    var addFolderAndScan: ((String) -> Void)? = nil
 }
 
 // MARK: - Shelf
@@ -108,7 +109,10 @@ struct LMStudioShelf: View {
             notice("arrow.triangle.2.circlepath", LMStudioShelfState.configuredNotScannedSentence)
         case .notConfigured(let path):
             notice("folder.badge.questionmark", LMStudioShelfState.notConfiguredSentence(path: abbreviated(path)))
-            HStack(spacing: WorkbenchSpacing.xs) {
+            ReclaimFlowLayout(spacing: WorkbenchSpacing.xs, lineSpacing: WorkbenchSpacing.xs) {
+                if let addFolderAndScan = actions.addFolderAndScan {
+                    Button("Add folder & scan") { addFolderAndScan(path) }.buttonStyle(.bordered)
+                }
                 Button("Open Settings", action: actions.openSettings).buttonStyle(.bordered)
                 Button("Copy Path") { actions.copyPath(path) }.buttonStyle(.bordered)
             }
@@ -334,7 +338,8 @@ struct LMStudioRowView: View {
             Button(title, action: performAction)
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .help(row.action == .prepare ? "Opens a conversion preview for this file" : "Opens Run with this model")
+            .fixedSize()
+            .help(row.action == .prepare ? "Opens a conversion preview for this file" : "Opens Serving with this model")
         } else {
             Color.clear.frame(width: 1, height: 1)
         }

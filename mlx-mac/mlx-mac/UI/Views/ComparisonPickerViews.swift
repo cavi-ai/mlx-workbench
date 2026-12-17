@@ -242,7 +242,17 @@ struct ComparisonHistoryPanel: View {
                             } label: {
                                 HStack(spacing: WorkbenchSpacing.sm) {
                                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                                        let modelNames = Array(Set(run.variants.map { URL(fileURLWithPath: $0).lastPathComponent }))
+                                            .sorted()
+                                            .joined(separator: ", ")
                                         Text(run.promptSetName).font(WorkbenchTypography.label).lineLimit(1)
+                                        if !modelNames.isEmpty {
+                                            Text(modelNames)
+                                                .font(WorkbenchTypography.metadata)
+                                                .foregroundStyle(WorkbenchColor.muted)
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
+                                        }
                                         Text("\(run.startedAt.formatted(date: .abbreviated, time: .shortened)) · \(ComparisonHistoryLogic.modelCount(run)) · \(run.state.rawValue.capitalized)")
                                             .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
                                     }

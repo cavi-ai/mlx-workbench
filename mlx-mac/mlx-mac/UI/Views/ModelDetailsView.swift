@@ -434,6 +434,8 @@ struct ModelDetailsView: View {
 
     let model: LibraryModel
     let prominentTitle: Bool
+    let snapshotModels: [LibraryModel]
+    var onTrash: (() -> Void)? = nil
     var onAssignRole: ((ServingRole) -> Void)? = nil
     var onRemoveRole: ((EndpointSlot) -> Void)? = nil
     let onRouteSelection: (AppRoute) -> Void
@@ -447,6 +449,7 @@ struct ModelDetailsView: View {
     @State private var showRawEvidence = false
     @State private var loadedLineage: ModelLineage?
     @State private var loadedLineagePath: String?
+    @State private var loadedSplashPresets: [SplashPreset] = []
 
     private struct LineageTaskID: Equatable {
         let path: String
@@ -474,6 +477,8 @@ struct ModelDetailsView: View {
         appHost: AppHost,
         model: LibraryModel,
         prominentTitle: Bool = false,
+        snapshotModels: [LibraryModel] = [],
+        onTrash: (() -> Void)? = nil,
         onAssignRole: ((ServingRole) -> Void)? = nil,
         onRemoveRole: ((EndpointSlot) -> Void)? = nil,
         onRouteSelection: @escaping (AppRoute) -> Void
@@ -486,6 +491,8 @@ struct ModelDetailsView: View {
         _endpoint = ObservedObject(wrappedValue: appHost.endpoint)
         self.model = model
         self.prominentTitle = prominentTitle
+        self.snapshotModels = snapshotModels
+        self.onTrash = onTrash
         self.onAssignRole = onAssignRole
         self.onRemoveRole = onRemoveRole
         self.onRouteSelection = onRouteSelection
@@ -524,12 +531,25 @@ struct ModelDetailsView: View {
                 }
 
                 if model.readiness == .ready {
-                    DisclosureGroup("Serving defaults", isExpanded: $showServingDefaults) {
+                    DisclosureGroup(isExpanded: $showServingDefaults) {
                         if showServingDefaults {
                             ServingDefaultsEditor(endpoint: appHost.endpoint, model: model,
                                                   context: .resolve(model: model, chip: appHost.hardwareProfile.chip),
-                                                  profiles: appHost.servingProfiles.profiles.filter { $0.modelPath == model.item.path && $0.hasPassedVerification })
+                                                  profiles: appHost.servingProfiles.profiles.filter { $0.modelPath == model.item.path && $0.hasPassedVerification },
+                                                  splashPresets: loadedSplashPresets)
                                 .padding(.top, WorkbenchSpacing.sm)
+                        }
+                    } label: {
+                        HStack(spacing: WorkbenchSpacing.xs) {
+                            Text("Serving defaults")
+                            if appHost.endpoint.displayedModelDefaults(for: model.item.path) != nil {
+                                Text("Customized")
+                                    .font(WorkbenchTypography.metadata)
+                                    .foregroundStyle(WorkbenchColor.accent)
+                                    .padding(.horizontal, WorkbenchSpacing.xs)
+                                    .padding(.vertical, WorkbenchSpacing.xxxs)
+                                    .background(WorkbenchColor.accent.opacity(.fill), in: Capsule())
+                            }
                         }
                     }
                 }
@@ -578,6 +598,12 @@ struct ModelDetailsView: View {
             guard !Task.isCancelled, model.item.path == targetPath else { return }
             loadedLineage = lineage
             loadedLineagePath = targetPath
+        }
+        .task(id: showServingDefaults) {
+            guard showServingDefaults, appHost.liveServicesStarted, loadedSplashPresets.isEmpty else { return }
+            if let presets = try? await appHost.api.splashPresets(), !Task.isCancelled {
+                loadedSplashPresets = presets
+            }
         }
     }
 
@@ -818,8 +844,8 @@ struct ModelDetailsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
                         switch option.place {
-                        case .run(let runtime?) where actions.canServe:
-                            Button(runtime == "splash" ? "Serve with Splash" : "Serve") { actions.run(runtime: runtime) }
+                        case .run(let runtime) where actions.canServe:
+                            Button(runtime == "splash" ? "Serve with Splash" : "Serve in Serving") { actions.run(runtime: runtime) }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
                                 .disabled(model.readiness != .ready)
@@ -885,6 +911,12 @@ struct ModelDetailsView: View {
                                 verification.enqueue(modelPath: model.item.path, signature: model.item.signature)
                             }
                             .controlSize(.small)
+                            if case .failed = verificationStatus {
+                                Button("Keep anyway") {
+                                    Task { await verification.keepAnyway(modelPath: model.item.path, signature: model.item.signature) }
+                                }
+                                .controlSize(.small)
+                            }
                         }
                         Text(isQueued ? "Queued" : verifiedText).foregroundStyle(isQueued ? WorkbenchStatus.ready.color : verifiedTone)
                     }
@@ -916,15 +948,7 @@ struct ModelDetailsView: View {
                     Spacer(minLength: WorkbenchSpacing.xs)
                     Menu(currentSlot?.role?.title ?? "Assign…") {
                         ForEach(compatibleRoles) { role in
-                            Button {
-                                onAssignRole?(role)
-                            } label: {
-                                if currentSlot?.role == role {
-                                    Label(role.title, systemImage: "checkmark")
-                                } else {
-                                    Text(role.title)
-                                }
-                            }
+                            roleMenuItem(for: role, currentSlot: currentSlot)
                         }
                         if let currentSlot, let activeRole = currentSlot.role {
                             Divider()
@@ -1003,10 +1027,36 @@ struct ModelDetailsView: View {
         .foregroundStyle(WorkbenchColor.muted)
     }
 
+    @ViewBuilder
+    private func roleMenuItem(for role: ServingRole, currentSlot: EndpointSlot?) -> some View {
+        let existingSlot = endpoint.fleet.slots.first {
+            $0.role == role && !ServedModelsSelection.matches($0, model: model)
+        }
+        let existingName = existingSlot.map { slot in
+            snapshotModels.first { ServedModelsSelection.matches(slot, model: $0) }?.displayName
+                ?? URL(fileURLWithPath: slot.modelPath).lastPathComponent
+        }
+        Button {
+            onAssignRole?(role)
+        } label: {
+            if currentSlot?.role == role {
+                Label(role.title, systemImage: "checkmark")
+            } else if let existingName {
+                Text("\(role.title) (Replaces \(existingName))")
+            } else {
+                Text(role.title)
+            }
+        }
+    }
+
     private var overflowMenu: some View {
         Menu {
             Button("Copy Path") { actions.copyPath() }
             Button("Reveal in Finder") { actions.revealInFinder() }
+            if let onTrash {
+                Divider()
+                Button("Move to Trash…", role: .destructive) { onTrash() }
+            }
         } label: {
             Label("More actions", systemImage: "ellipsis.circle")
                 .labelStyle(.iconOnly)

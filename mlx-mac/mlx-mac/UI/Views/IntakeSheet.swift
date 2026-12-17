@@ -64,6 +64,7 @@ struct IntakeSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var readyPaths: Set<String> = []
     @State private var logOverride: Bool?
+    @State private var selectedQBits: Int?
 
     /// `resources` lets a render hold the window at a fixed memory budget.
     init(
@@ -94,7 +95,10 @@ struct IntakeSheet: View {
                         summary(resolution)
                         actions(resolution)
                         if let analysis = intake.analysis {
-                            PortAnalysisPanel(intake: intake, analysis: analysis)
+                            PortAnalysisPanel(intake: intake, analysis: analysis) {
+                                dismiss()
+                                onRouteSelection(.run)
+                            }
                         }
                     } else if intake.activity == .idle {
                         Text(IntakeActivityPresentation.idleSentence)
@@ -127,6 +131,9 @@ struct IntakeSheet: View {
             minWidth: WorkbenchSize.Intake.minWidth, idealWidth: WorkbenchSize.Intake.idealWidth,
             minHeight: WorkbenchSize.Intake.minHeight, idealHeight: WorkbenchSize.Intake.idealHeight
         )
+        .onChange(of: intake.resolution?.source.reference) { _, _ in
+            selectedQBits = nil
+        }
         .onChange(of: appHost.librarySnapshot?.generatedAt, initial: true) {
             readyPaths = IntakeLibraryMatch.sourcePaths(in: appHost.librarySnapshot)
         }
@@ -135,13 +142,27 @@ struct IntakeSheet: View {
         }
     }
 
+    private func availableBitWidths(for resolution: IntakeResolution) -> [Int] {
+        if let supported = resolution.qBits, !supported.isEmpty { return supported }
+        if resolution.verdict == .gguf { return [2, 3, 4, 5, 6, 8] }
+        if resolution.verdict == .convertible || resolution.verdict == .convertibleAfterInstall { return [4, 8] }
+        return []
+    }
+
+    private func effectiveQBits(for resolution: IntakeResolution) -> Int {
+        let choices = availableBitWidths(for: resolution)
+        if let selectedQBits, choices.contains(selectedQBits) { return selectedQBits }
+        if choices.contains(appHost.config.qBits) { return appHost.config.qBits }
+        return choices.first ?? appHost.config.qBits
+    }
+
     private func isInLibrary(_ resolution: IntakeResolution) -> Bool {
         if IntakeLibraryMatch.path(for: resolution, readyPaths: readyPaths, selectedFile: intake.selectedGGUF) != nil {
             return true
         }
         return IntakeCoordinator.existingConversion(
             resolution,
-            qBits: appHost.config.qBits,
+            qBits: effectiveQBits(for: resolution),
             history: appHost.modelWorkflow.history,
             readyPaths: readyPaths
         ) != nil
@@ -220,8 +241,23 @@ struct IntakeSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .combine)
+                let bits = effectiveQBits(for: resolution)
+                let bitChoices = availableBitWidths(for: resolution)
+                if !bitChoices.isEmpty {
+                    Picker("Conversion precision", selection: Binding(
+                        get: { bits },
+                        set: { selectedQBits = $0 }
+                    )) {
+                        ForEach(bitChoices, id: \.self) { width in
+                            Text(width >= 16 ? "FP\(width)" : "\(width)-bit").tag(width)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .frame(maxWidth: 260, alignment: .leading)
+                    .disabled(intake.isBusy)
+                }
                 ReclaimFlowLayout(spacing: WorkbenchSpacing.lg, lineSpacing: WorkbenchSpacing.sm) {
-                    ForEach(IntakePresentation.items(resolution, qBits: appHost.config.qBits)) { item in
+                    ForEach(IntakePresentation.items(resolution, qBits: bits)) { item in
                         VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
                             Text(item.figure)
                                 .font(item.isNumeric ? WorkbenchTypography.tabular : WorkbenchTypography.body)
@@ -236,7 +272,7 @@ struct IntakeSheet: View {
                     }
                 }
                 IntakeFitView(
-                    resources: resources, resolution: resolution, qBits: appHost.config.qBits,
+                    resources: resources, resolution: resolution, qBits: bits,
                     selectedGGUF: intake.selectedGGUF,
                     reserveGB: appHost.config.fitReserveGB, hardware: appHost.hardwareProfile
                 )
@@ -268,7 +304,7 @@ struct IntakeSheet: View {
                     .buttonStyle(.workbenchPrimary)
                     .disabled(intake.isBusy)
             case .convertible:
-                Button(isInLibrary(resolution) ? "Open in Prepare" : "Download and prepare") { intake.runTask { await finish(resolution) } }
+                Button(isInLibrary(resolution) ? "Open in Convert" : "Download and convert") { intake.runTask { await finish(resolution) } }
                     .buttonStyle(.workbenchPrimary)
                     .disabled(intake.isBusy)
             case .alreadyMLX:
@@ -288,7 +324,7 @@ struct IntakeSheet: View {
                     }
                 }
                 .frame(maxWidth: 420)
-                Button(isInLibrary(resolution) ? "Open in Prepare" : "Download and prepare") { intake.runTask { await finish(resolution) } }
+                Button(isInLibrary(resolution) ? "Open in Convert" : "Download and convert") { intake.runTask { await finish(resolution) } }
                     .buttonStyle(.workbenchPrimary)
                     .disabled(intake.isBusy || intake.selectedGGUF == nil)
             case .unknown:
@@ -302,14 +338,15 @@ struct IntakeSheet: View {
     }
 
     private func finish(_ resolution: IntakeResolution) async {
-        if let route = await appHost.reuseIntake(resolution) {
+        let bits = effectiveQBits(for: resolution)
+        if let route = await appHost.reuseIntake(resolution, qBits: bits) {
             dismiss()
             onRouteSelection(route)
             return
         }
         let directory = appHost.intakeDownloadDirectory(for: resolution)
         guard let path = await intake.download(localDir: directory) else { return }
-        if let route = await appHost.finishIntake(resolution, downloadedPath: path, selectedFile: intake.selectedGGUF) {
+        if let route = await appHost.finishIntake(resolution, downloadedPath: path, selectedFile: intake.selectedGGUF, qBits: bits) {
             dismiss()
             onRouteSelection(route)
         }

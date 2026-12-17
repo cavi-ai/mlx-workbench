@@ -73,6 +73,10 @@ struct ServingMonitorView: View {
                                     .font(WorkbenchTypography.cardTitle)
                                 Text("Start an endpoint in Serving. Other detected local services appear here too.")
                                     .foregroundStyle(WorkbenchColor.muted)
+                                Button("Open Serving") { onRouteSelection(.run) }
+                                    .buttonStyle(.workbenchPrimary)
+                                    .controlSize(.small)
+                                    .accessibilityIdentifier("monitor-empty-open-serving")
                             }
                             memoryOverview(current)
                         }
@@ -147,7 +151,7 @@ struct ServingMonitorView: View {
                     }
                 }
             }.width(min: 125, ideal: 170)
-            TableColumn("Decode") { row in
+            TableColumn("Decode (tok/s)") { row in
                 MonitorTableCell { selected in
                     Text(MonitorFormat.rate(telemetry(row)?.lastRequest?.decodeTokensPerSecond ?? telemetry(row)?.lastRequest?.outputTokensPerSecond))
                         .font(WorkbenchTypography.secondaryTabular)
@@ -239,8 +243,11 @@ struct ServingMonitorView: View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             headerCard(row)
             performanceCard(row)
-            if let server = ServingWorkspacePresentation.server(row) { reportedSettingsCard(server, row: row) }
-            if case .endpoint(let slot, _, _) = row { settingsCard(endpoint.displayedSlot(slot), row: row) }
+            if case .endpoint(let slot, _, _) = row {
+                settingsCard(endpoint.displayedSlot(slot), row: row)
+            } else if let server = ServingWorkspacePresentation.server(row) {
+                reportedSettingsCard(server, row: row)
+            }
             memoryCard(row)
             connectionCard(row)
             ServingSiblingEndpoints(row: row, rows: rows) { selection = $0 }
@@ -264,7 +271,46 @@ struct ServingMonitorView: View {
                     Button(settingsActionTitle(row)) { openSettings(row) }
                         .accessibilityIdentifier("monitor-open-settings")
                 }
-                if let reason = ServingWorkspacePresentation.attentionReason(row, states: endpoint.slotStates) {
+                let service = ServingWorkspacePresentation.service(row)
+                let attentionReason = ServingWorkspacePresentation.attentionReason(row, states: endpoint.slotStates)
+                if attentionReason == nil {
+                    ReclaimFlowLayout(spacing: WorkbenchSpacing.xs, lineSpacing: WorkbenchSpacing.xs) {
+                        if let service, service.canUnload {
+                            Button(ServingInventoryPresentation.unloadTitle(for: service)) {
+                                Task { await inventory.prepare(.unload, service: service) }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(inventory.isChanging || !inventory.mayChange(service))
+                            .accessibilityIdentifier("monitor-unload-model")
+                        }
+                        if case .endpoint(let slot, _, _) = row, slot.enabled {
+                            Button("Stop") { Task { await endpoint.setSlotEnabled(id: slot.id, false) } }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                                .accessibilityIdentifier("monitor-stop-endpoint")
+                        } else if let service, service.canStop {
+                            Button("Stop server…") { Task { await inventory.prepare(.stop, service: service) } }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(inventory.isChanging || !inventory.mayChange(service))
+                        }
+                        if case .endpoint(let slot, _, _) = row, let logPath = endpoint.lastLogPath(for: slot.id) {
+                            Button("Reveal log") {
+                                let url = URL(fileURLWithPath: logPath)
+                                if FileManager.default.fileExists(atPath: logPath) {
+                                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                                } else {
+                                    NSWorkspace.shared.open(url.deletingLastPathComponent())
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                if let reason = attentionReason {
                     let isDegraded: Bool = {
                         if case .endpoint(let slot, _, _) = row, case .degraded = endpoint.slotStates[slot.id] { return true }
                         return false
@@ -278,8 +324,9 @@ struct ServingMonitorView: View {
                             let needsBackendHelp = reason.localizedCaseInsensitiveContains("backend")
                                 || reason.localizedCaseInsensitiveContains("architecture")
                                 || reason.localizedCaseInsensitiveContains("unsupported")
-                            HStack(spacing: WorkbenchSpacing.xs) {
-                                if needsBackendHelp && !slot.isTrainedAdapter && slot.runtime != "splash" {
+                            let canSwitchToSplash = needsBackendHelp && !slot.isTrainedAdapter && slot.runtime != "splash"
+                            ReclaimFlowLayout(spacing: WorkbenchSpacing.xs, lineSpacing: WorkbenchSpacing.xs) {
+                                if canSwitchToSplash {
                                     Button("Switch to Splash & restart") {
                                         Task { _ = await endpoint.updateSlotRuntime(id: slot.id, runtime: "splash") }
                                     }
@@ -287,12 +334,18 @@ struct ServingMonitorView: View {
                                     .controlSize(.small)
                                     .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
                                     .accessibilityIdentifier("monitor-switch-splash")
+                                    Button("Restart endpoint") { Task { await endpoint.restartSlot(id: slot.id) } }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .disabled(endpoint.isChanging)
+                                        .accessibilityIdentifier("monitor-restart-endpoint")
+                                } else {
+                                    Button("Restart endpoint") { Task { await endpoint.restartSlot(id: slot.id) } }
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                        .disabled(endpoint.isChanging)
+                                        .accessibilityIdentifier("monitor-restart-endpoint")
                                 }
-                                Button("Restart endpoint") { Task { await endpoint.restartSlot(id: slot.id) } }
-                                    .buttonStyle(.borderedProminent)
-                                    .controlSize(.small)
-                                    .disabled(endpoint.isChanging)
-                                    .accessibilityIdentifier("monitor-restart-endpoint")
                                 if slot.enabled {
                                     Button("Disable") { Task { await endpoint.setSlotEnabled(id: slot.id, false) } }
                                         .buttonStyle(.bordered)
@@ -465,7 +518,7 @@ struct ServingMonitorView: View {
             } else {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
                     MonitorField(label: "Model", value: ServingWorkspacePresentation.modelID(row))
-                    if let path { MonitorField(label: "Model path", value: path, monospaced: true) }
+                    if let path { MonitorField(label: "Model path", value: (path as NSString).abbreviatingWithTildeInPath, monospaced: true) }
                 }
             }
         }
@@ -644,7 +697,13 @@ private struct MonitorMemoryCard<Tiles: View>: View {
             }
             let top = Array((resources.processMemory?.processes ?? []).prefix(6))
             if top.isEmpty {
-                Text(resources.processError ?? "Reading processes…").foregroundStyle(WorkbenchColor.muted)
+                HStack(spacing: WorkbenchSpacing.sm) {
+                    Text(resources.processError ?? "Reading processes…").foregroundStyle(WorkbenchColor.muted)
+                    if resources.processError != nil {
+                        Button("Retry") { Task { await resources.refreshProcesses() } }
+                            .controlSize(.small)
+                    }
+                }
             } else {
                 let largest = Double(max(top[0].memoryBytes, 1))
                 ForEach(top) { process in

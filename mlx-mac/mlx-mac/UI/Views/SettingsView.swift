@@ -136,8 +136,8 @@ struct SettingsView: View {
                             advisorsSection
                             updatesSection
                         }
-                        .frame(maxWidth: WorkbenchSize.Settings.contentMaxWidth, alignment: .leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: 840, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .center)
                         .padding(WorkbenchSpacing.pageInset)
                     }
                     .defaultScrollAnchor(.top)
@@ -234,13 +234,20 @@ struct SettingsView: View {
                 }
             }
         } footer: {
-            Text("The vendored mlx-agent checkout used for scan, prepare, and run.")
-            Text(appHost.configPath)
-                .font(WorkbenchTypography.compactValue)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
-                .help(appHost.configPath)
+            Text("The vendored mlx-agent checkout used for scan, convert, and serve.")
+            HStack(spacing: WorkbenchSpacing.xs) {
+                Text((appHost.configPath as NSString).abbreviatingWithTildeInPath)
+                    .font(WorkbenchTypography.compactValue)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .help(appHost.configPath)
+                Button("Reveal") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: appHost.configPath)])
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+            }
         }
     }
 
@@ -413,6 +420,7 @@ struct SettingsView: View {
             SettingsRow(label: "Agent memory limit", hint: "Shared by MLX Agent model workers and included agent processes.", stacked: layout.stacksRows) {
                 HStack {
                     TextField("Agent memory limit in GB", text: $agentBudgetLimit)
+                        .textFieldStyle(.roundedBorder)
                         .frame(width: 72).accessibilityIdentifier("agent-memory-limit")
                         .onSubmit { Task { await applyAgentBudget() } }
                     Text("GB")
@@ -420,11 +428,19 @@ struct SettingsView: View {
             }
             SettingsSeparator()
             SettingsRow(label: "Transient reserve", hint: "Kept inside the agent limit for temporary allocations.", stacked: layout.stacksRows) {
-                HStack {
-                    TextField("Transient reserve in GB", text: $agentBudgetReserve)
-                        .frame(width: 72).accessibilityIdentifier("agent-memory-reserve")
-                        .onSubmit { Task { await applyAgentBudget() } }
-                    Text("GB")
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                    HStack {
+                        TextField("Transient reserve in GB", text: $agentBudgetReserve)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 72).accessibilityIdentifier("agent-memory-reserve")
+                            .onSubmit { Task { await applyAgentBudget() } }
+                        Text("GB")
+                    }
+                    if !agentBudgetInputValid {
+                        Text("Enter a positive memory limit greater than the reserve (>= 0).")
+                            .font(WorkbenchTypography.metadata)
+                            .foregroundStyle(WorkbenchColor.failure)
+                    }
                 }
             }
             SettingsSeparator()
@@ -509,9 +525,9 @@ struct SettingsView: View {
                 Picker("Default bits", selection: $qBits) {
                     ForEach(Config.Q_BITS_CHOICES.sorted(), id: \.self) { bits in Text(bits == 32 ? "FP32 / Unquantized" : bits == 16 ? "FP16" : "\(bits)-bit").tag(bits) }
                 }
-                .pickerStyle(.segmented)
+                .pickerStyle(.menu)
                 .labelsHidden()
-                .frame(width: WorkbenchSize.Settings.bitsPickerWidth, alignment: .leading)
+                .fixedSize()
             }
             SettingsSeparator()
             SettingsToggleRow(title: "Sign converted outputs", isOn: $signatures, stacked: layout.stacksRows)
@@ -1026,19 +1042,21 @@ struct DuplicationPolicyEditor: View {
                 ForEach(allowlist, id: \.self) { path in
                     HStack {
                         Text(MenuBarPresentation.modelName(path, models: models)).help(path)
+                        Spacer(minLength: WorkbenchSpacing.sm)
                         Button("Remove…") { Task { await coordinator.propose(removing: path) } }
                             .disabled(coordinator.busy)
                     }
                 }
             }
+            let availableChoices = DuplicationPolicyPresentation.choices(models, excluding: coordinator.allowlist ?? [])
             HStack {
                 Menu("Allow a model…") {
-                    ForEach(DuplicationPolicyPresentation.choices(models)) { choice in
+                    ForEach(availableChoices) { choice in
                         Button(choice.name) { Task { await coordinator.propose(adding: choice.path) } }
                     }
                 }
                 .fixedSize()
-                .disabled(coordinator.busy || coordinator.allowlist == nil)
+                .disabled(coordinator.busy || coordinator.allowlist == nil || availableChoices.isEmpty)
                 .accessibilityIdentifier("duplication-allow-model")
                 Button("Refresh") { Task { await coordinator.load() } }.disabled(coordinator.busy)
                 if coordinator.busy { ProgressView().controlSize(.small) }

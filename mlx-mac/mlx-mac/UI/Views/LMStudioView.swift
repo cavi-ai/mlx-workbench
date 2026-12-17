@@ -192,8 +192,15 @@ struct LMStudioView: View {
             run: run,
             showInLibrary: showInLibrary,
             reveal: reveal,
-            copyPath: copy
+            copyPath: copy,
+            addFolderAndScan: addFolderAndScan
         )
+    }
+
+    private func addFolderAndScan(_ path: String) {
+        Task { @MainActor in
+            await appHost.registerModelRootAndRescan(path)
+        }
     }
 
     private func scan() {

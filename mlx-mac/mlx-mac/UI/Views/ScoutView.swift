@@ -57,8 +57,13 @@ struct DiscoveryWorkspace: View {
 
     @ViewBuilder private func modeView(_ mode: DiscoveryMode) -> some View {
         switch mode {
-        case .browse: ScoutView(appHost: appHost, onRouteSelection: onRouteSelection)
-        case .recommend: AdoptView(appHost: appHost, onRouteSelection: onRouteSelection)
+        case .browse:
+            ScoutView(appHost: appHost, onRouteSelection: onRouteSelection) {
+                self.mode = .recommend
+                visitedModes.insert(.recommend)
+            }
+        case .recommend:
+            AdoptView(appHost: appHost, onRouteSelection: onRouteSelection)
         }
     }
 }
@@ -70,6 +75,7 @@ struct ScoutView: View {
     let appHost: AppHost
     private let resources: SystemResourceMonitor
     private let onRouteSelection: (AppRoute) -> Void
+    private let onOpenRecommend: (() -> Void)?
 
     @State private var role = ""
     @State private var limit = DiscoverLimit.initial
@@ -84,10 +90,12 @@ struct ScoutView: View {
 
     /// `resources` and `initialState` let a render hold the page at a fixed budget and result.
     init(appHost: AppHost, resources: SystemResourceMonitor? = nil, initialState: DiscoveryState = .notRun,
-         onRouteSelection: @escaping (AppRoute) -> Void = { _ in }) {
+         onRouteSelection: @escaping (AppRoute) -> Void = { _ in },
+         onOpenRecommend: (() -> Void)? = nil) {
         self.appHost = appHost
         self.resources = resources ?? appHost.resources
         self.onRouteSelection = onRouteSelection
+        self.onOpenRecommend = onOpenRecommend
         _session = StateObject(wrappedValue: DiscoverySession(initialState: initialState) { request in
             let response = try await appHost.api.discover(
                 role: request.role, limit: request.limit, fast: request.fast, new: false,
@@ -126,7 +134,8 @@ struct ScoutView: View {
                         onShowInLibrary: { path in
                             appHost.handoffs.send(LibraryRevealRequest(modelPath: path), as: .revealModel)
                             onRouteSelection(.library)
-                        }
+                        },
+                        onOpenRecommend: onOpenRecommend
                     )
                     if appHost.catalog.snapshot != nil || appHost.catalogRefreshUnavailableReason == nil {
                         catalogSection
@@ -345,33 +354,39 @@ struct ScoutView: View {
                     .font(WorkbenchTypography.secondary)
                     .foregroundStyle(WorkbenchColor.muted)
             }
-            List(snapshot.records, id: \.self) { record in
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-                    Text(record.repoIdentity)
-                        .font(WorkbenchTypography.body)
-                    HStack(spacing: WorkbenchSpacing.xs) {
-                        if let roles = record.roles, !roles.isEmpty {
-                            Text(roles.map(\.title).joined(separator: ", "))
+            WorkbenchSurface {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                    ForEach(Array(snapshot.records.enumerated()), id: \.offset) { index, record in
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                            Text(record.repoIdentity)
+                                .font(WorkbenchTypography.body)
+                            HStack(spacing: WorkbenchSpacing.xs) {
+                                if let roles = record.roles, !roles.isEmpty {
+                                    Text(roles.map(\.title).joined(separator: ", "))
+                                        .font(WorkbenchTypography.secondary)
+                                        .foregroundStyle(WorkbenchColor.muted)
+                                }
+                                if !record.formats.isEmpty {
+                                    Text(record.formats.joined(separator: ", "))
+                                        .font(WorkbenchTypography.secondary)
+                                        .foregroundStyle(WorkbenchColor.muted)
+                                }
+                                Text(Self.timestampFormatter.string(from: record.updatedAt))
+                                    .font(WorkbenchTypography.secondary)
+                                    .foregroundStyle(WorkbenchColor.muted)
+                            }
+                            Text(record.sourceURL.absoluteString)
                                 .font(WorkbenchTypography.secondary)
                                 .foregroundStyle(WorkbenchColor.muted)
+                                .textSelection(.enabled)
                         }
-                        if !record.formats.isEmpty {
-                            Text(record.formats.joined(separator: ", "))
-                                .font(WorkbenchTypography.secondary)
-                                .foregroundStyle(WorkbenchColor.muted)
+                        .padding(.vertical, WorkbenchSpacing.xxxs)
+                        if index < snapshot.records.count - 1 {
+                            Divider()
                         }
-                        Text(Self.timestampFormatter.string(from: record.updatedAt))
-                            .font(WorkbenchTypography.secondary)
-                            .foregroundStyle(WorkbenchColor.muted)
                     }
-                    Text(record.sourceURL.absoluteString)
-                        .font(WorkbenchTypography.secondary)
-                        .foregroundStyle(WorkbenchColor.muted)
-                        .textSelection(.enabled)
                 }
-                .padding(.vertical, WorkbenchSpacing.xxxs)
             }
-            .frame(height: 240)
         }
     }
 

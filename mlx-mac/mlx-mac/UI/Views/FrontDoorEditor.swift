@@ -12,7 +12,9 @@ struct FrontDoorEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
             HStack {
-                TextField("Port", text: $portText).frame(width: 80)
+                TextField("Port", text: $portText)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 84)
                     .disabled(coordinator.isRunning || coordinator.busy || endpoint.isChanging)
                     .onChange(of: portText) { _, _ in
                         saveError = nil
@@ -22,9 +24,18 @@ struct FrontDoorEditor: View {
                     .accessibilityIdentifier("front-door-port")
                 Button("Save") { Task { await save() } }
                     .disabled(coordinator.isRunning || coordinator.busy || endpoint.isChanging || port == nil || port == endpoint.fleet.frontDoor?.port)
+                if coordinator.isRunning {
+                    Button("Stop API") { Task { await coordinator.stop() } }
+                        .disabled(coordinator.busy)
+                }
+            }
+            if !portText.isEmpty && port == nil {
+                Text("Enter a port from 1 to 65,535.")
+                    .font(WorkbenchTypography.metadata)
+                    .foregroundStyle(WorkbenchColor.failure)
             }
             if coordinator.isRunning {
-                Text("Stop the Workbench API in Serving before changing its port.")
+                Text("Stop the Workbench API above before changing its port.")
                     .font(WorkbenchTypography.metadata)
                     .foregroundStyle(WorkbenchColor.muted)
             }
@@ -34,6 +45,9 @@ struct FrontDoorEditor: View {
             }
         }
         .onAppear { if portText.isEmpty { portText = String(endpoint.fleet.frontDoor?.port ?? Self.defaultPort) } }
+        .onChange(of: endpoint.fleet.frontDoor?.port) { _, updated in
+            if let updated { portText = String(updated) }
+        }
     }
 
     private var port: Int? { Int(portText).flatMap { (1...65535).contains($0) ? $0 : nil } }
@@ -88,6 +102,12 @@ struct WorkbenchAPIRowView: View {
                     .fixedSize().accessibilityIdentifier("front-door-models")
                     .help("Endpoints that use the Workbench key are reachable through this address.")
                 Spacer(minLength: 0)
+                Button { ServedModelsSelection.copy(row.address) } label: {
+                    Image(systemName: "doc.on.doc")
+                }
+                .buttonStyle(.borderless)
+                .help("Copy address")
+                .accessibilityLabel("Copy Workbench API address")
                 Menu {
                     Button(row.copyAddressTitle) { ServedModelsSelection.copy(row.address) }
                     Button(row.keyTitle) { showsKeyWizard = true }

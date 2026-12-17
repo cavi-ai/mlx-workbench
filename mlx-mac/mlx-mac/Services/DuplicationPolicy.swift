@@ -116,12 +116,14 @@ enum DuplicationPolicyPresentation {
         var id: String { path }
     }
 
-    /// Library models with a local path, by name.
-    static func choices(_ models: [LibraryModel]) -> [Choice] {
+    /// Library models with a local path, by name, excluding any already allowlisted.
+    static func choices(_ models: [LibraryModel], excluding allowlisted: [String] = []) -> [Choice] {
+        let excluded = Set(allowlisted.map { URL(fileURLWithPath: $0).standardizedFileURL.path })
         var seen = Set<String>()
         return models.compactMap { model in
             let path = model.item.path
-            guard path.hasPrefix("/"), seen.insert(path).inserted else { return nil }
+            let canonical = URL(fileURLWithPath: path).standardizedFileURL.path
+            guard path.hasPrefix("/"), !excluded.contains(canonical), seen.insert(canonical).inserted else { return nil }
             return Choice(name: model.displayName, path: path)
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }

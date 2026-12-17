@@ -815,20 +815,21 @@ class AppHost {
     }
 
     /// Hands a finished download to the existing flows; returns the route to show.
-    func reuseIntake(_ resolution: IntakeResolution) async -> AppRoute? {
+    func reuseIntake(_ resolution: IntakeResolution, qBits: Int? = nil) async -> AppRoute? {
+        let targetBits = qBits ?? config.qBits
         await rescan()
         let ready = resolution.verdict == .gguf ? IntakeLibraryMatch.sourcePaths(in: librarySnapshot) : IntakeLibraryMatch.readyPaths(in: librarySnapshot)
-        guard let path = IntakeCoordinator.existingModelPath(resolution, qBits: config.qBits, history: modelWorkflow.history,
+        guard let path = IntakeCoordinator.existingModelPath(resolution, qBits: targetBits, history: modelWorkflow.history,
             readyPaths: ready, selectedFile: intake.selectedGGUF) else { return nil }
         selectedModelPath = path
         if resolution.verdict == .gguf, let model = librarySnapshot?.models.first(where: { $0.item.path == path }) {
-            modelWorkflow.inspect(source: model.item, snapshot: librarySnapshot, qBits: config.qBits)
+            modelWorkflow.inspect(source: model.item, snapshot: librarySnapshot, qBits: targetBits)
             return .prepare
         }
         if resolution.verdict == .convertible {
-            let conversion = IntakeCoordinator.existingConversion(resolution, qBits: config.qBits, history: modelWorkflow.history, readyPaths: ready)
+            let conversion = IntakeCoordinator.existingConversion(resolution, qBits: targetBits, history: modelWorkflow.history, readyPaths: ready)
             modelWorkflow.inspect(intake: resolution, outputDirectory: URL(fileURLWithPath: path).deletingLastPathComponent().path,
-                                  qBits: config.qBits, snapshot: librarySnapshot,
+                                  qBits: targetBits, snapshot: librarySnapshot,
                                   downloadedPath: IntakeCoordinator.reusableSource(conversion?.localSourcePath, for: resolution))
             return .prepare
         }
@@ -836,11 +837,12 @@ class AppHost {
         return .library
     }
 
-    func finishIntake(_ resolution: IntakeResolution, downloadedPath: String?, selectedFile: String?) async -> AppRoute? {
+    func finishIntake(_ resolution: IntakeResolution, downloadedPath: String?, selectedFile: String?, qBits: Int? = nil) async -> AppRoute? {
+        let targetBits = qBits ?? config.qBits
         switch resolution.verdict {
         case .convertible:
             let source = downloadedPath.map { path in resolution.source.subfolder.map { URL(fileURLWithPath: path).appendingPathComponent($0).path } ?? path }
-            modelWorkflow.inspect(intake: resolution, outputDirectory: config.outputDir, qBits: config.qBits, snapshot: librarySnapshot, downloadedPath: source)
+            modelWorkflow.inspect(intake: resolution, outputDirectory: config.outputDir, qBits: targetBits, snapshot: librarySnapshot, downloadedPath: source)
             return .prepare
         case .alreadyMLX:
             let modelPath = downloadedPath.map { path in resolution.source.subfolder.map { URL(fileURLWithPath: path).appendingPathComponent($0).path } ?? path }
@@ -859,7 +861,7 @@ class AppHost {
             let path = URL(fileURLWithPath: downloadedPath).appendingPathComponent(selectedFile).path
             selectedModelPath = path
             if let model = librarySnapshot?.models.first(where: { $0.item.path == path }) {
-                modelWorkflow.inspect(source: model.item, snapshot: librarySnapshot, qBits: config.qBits)
+                modelWorkflow.inspect(source: model.item, snapshot: librarySnapshot, qBits: targetBits)
                 return .prepare
             }
             handoffs.send(LibraryRevealRequest(modelPath: path), as: .revealModel)
@@ -1037,6 +1039,20 @@ class AppHost {
 
     func saveSettingsConfig(_ newConfig: Config) async -> Bool {
         await persistConfig(newConfig, preserveConnection: true)
+    }
+
+    func registerModelRootAndRescan(_ path: String) async {
+        let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
+        var updated = config
+        if !updated.ggufRoots.contains(where: { URL(fileURLWithPath: $0).standardizedFileURL.path == normalized }) {
+            updated.ggufRoots.append(normalized)
+        }
+        if !updated.mlxRoots.contains(where: { URL(fileURLWithPath: $0).standardizedFileURL.path == normalized }) {
+            updated.mlxRoots.append(normalized)
+        }
+        if await saveSettingsConfig(updated) {
+            requestRescan()
+        }
     }
 
     private func persistConfig(_ newConfig: Config, preserveConnection: Bool) async -> Bool {

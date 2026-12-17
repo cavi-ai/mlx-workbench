@@ -40,6 +40,8 @@ enum ServingRuntimeText {
 /// The Splash runtime's experimental launch settings: the draft model and chat template files.
 struct ServingSplashExperimentalControls: View {
     @Binding var options: LocalInferenceOptions
+    var activePresetName: String? = nil
+    var onEditPreset: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
@@ -50,19 +52,39 @@ struct ServingSplashExperimentalControls: View {
                                  choosesFolder: true, path: $options.splashDraftModel, identifier: "serve-splash-draft-model")
             ServingPathChoiceRow(title: "Chat template", help: ServingRuntimeHelp.chatTemplate, unsetText: "Model's own template",
                                  choosesFolder: false, path: $options.splashChatTemplate, identifier: "serve-splash-chat-template")
-            ServingCaption("Decoding, reasoning, SSD cache and memory limits are saved in the Splash preset.")
+            HStack(spacing: WorkbenchSpacing.sm) {
+                ServingCaption(activePresetName.map { "Decoding, cache, and memory limits use preset “\($0)”." }
+                               ?? "Decoding, reasoning, SSD cache, and memory limits live in Splash presets.")
+                if let onEditPreset {
+                    Spacer(minLength: WorkbenchSpacing.xs)
+                    Button(activePresetName != nil ? "Edit preset…" : "Manage presets…", action: onEditPreset)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("serve-splash-edit-preset")
+                }
+            }
         }
     }
 }
 
 /// The Strata runtime's experimental settings, owned by the verified serving profile.
 struct ServingStrataExperimentalControls: View {
+    var activeProfileName: String? = nil
+    var onManageProfiles: (() -> Void)? = nil
+
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             ServingFeatureCard(title: "Strata decoding", detail: "Standard, lookup or MTP decoding, expert memory and context come from the verified serving profile.",
                                availability: "Strata profiles") { EmptyView() }
                 .help(ServingRuntimeHelp.strata)
-            ServingCaption("Expert memory \(ServingRuntimeText.range(ServingRuntimeBounds.strataExpertMemoryGB, unit: "GB")); context \(ServingRuntimeText.range(ServingRuntimeBounds.strataContextTokens, unit: "tokens")). A changed profile is verified again before serving.")
+            HStack(spacing: WorkbenchSpacing.sm) {
+                ServingCaption("Expert memory \(ServingRuntimeText.range(ServingRuntimeBounds.strataExpertMemoryGB, unit: "GB")); context \(ServingRuntimeText.range(ServingRuntimeBounds.strataContextTokens, unit: "tokens")).")
+                if let onManageProfiles {
+                    Spacer(minLength: WorkbenchSpacing.xs)
+                    Button(activeProfileName != nil ? "Manage profiles…" : "Choose profile…", action: onManageProfiles)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("serve-strata-manage-profiles")
+                }
+            }
         }
     }
 }

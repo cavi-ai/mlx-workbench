@@ -22,6 +22,7 @@ struct ReplySchemaEditor: View {
 
 struct LocalChatButton: View {
     var compact = false
+    var servers: [ServerInfo] = []
     @State private var presented = false
     var body: some View {
         Button { presented = true } label: {
@@ -33,12 +34,13 @@ struct LocalChatButton: View {
         }
             .help("Try Apple’s on-device model or a running local server without setting up Python")
             .accessibilityIdentifier("local-chat")
-            .sheet(isPresented: $presented) { LocalChatView() }
+            .sheet(isPresented: $presented) { LocalChatView(servers: servers) }
     }
 }
 
 @MainActor
 struct LocalChatView: View {
+    var servers: [ServerInfo] = []
     @Environment(\.dismiss) private var dismiss
     @State var session = QuickChatSession()
     private enum Field { case address, prompt }
@@ -98,7 +100,7 @@ struct LocalChatView: View {
             }
         }
         .padding(WorkbenchSpacing.lg)
-        .frame(width: WorkbenchSize.Use.settingsWidth, height: 510)
+        .frame(minWidth: WorkbenchSize.Use.settingsWidth, idealWidth: 520, minHeight: 460, idealHeight: 540)
         .task { session.updateAvailability(await OnDeviceChat.availability()) }
         .onDisappear { session.stop() }
     }
@@ -143,6 +145,25 @@ struct LocalChatView: View {
     }
 
     @ViewBuilder private var serverOptions: some View {
+        let liveServers = servers.filter { $0.state?.lowercased() == "running" && $0.port != nil && UseChatClient.supports($0) }
+        if !liveServers.isEmpty {
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                Text("Running endpoints").font(WorkbenchTypography.label).foregroundStyle(WorkbenchColor.muted)
+                ReclaimFlowLayout(spacing: WorkbenchSpacing.xs, lineSpacing: WorkbenchSpacing.xs) {
+                    ForEach(liveServers, id: \.modelIdentity) { server in
+                        if let port = server.port {
+                            let label = URL(fileURLWithPath: server.modelIdentity).lastPathComponent + " :\(port)"
+                            Button(label) {
+                                session.address = "http://127.0.0.1:\(port)/v1"
+                                checkModels()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+            }
+        }
         HStack {
             TextField("Local server URL", text: $session.address)
                 .textFieldStyle(.roundedBorder).accessibilityIdentifier("local-chat-address")

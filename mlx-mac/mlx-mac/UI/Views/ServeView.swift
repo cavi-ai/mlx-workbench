@@ -128,7 +128,7 @@ struct ServeView: View {
             case clientSetup(ServerInfo)
             case memory(EndpointSlot)
             case profile(EndpointSlot)
-            case splashEditor
+            case splashEditor(existing: SplashPreset?, slotID: UUID?)
             case splashPreset(EndpointSlot)
             case router(selectedSlotID: UUID?)
             case recommendRoles
@@ -156,7 +156,8 @@ struct ServeView: View {
     @State private var portReview: ServingPortReview?
     @State private var actionError: String?
     @State private var openingExistingEndpoint = false
-    @State private var keepModelLoaded = false
+    @State private var newSlotResidency: EndpointResidency = .unloadAfterIdle(seconds: EndpointResidency.defaultIdleSeconds)
+    @State private var newSlotRole: ServingRole? = nil
     @State private var requireAPIKey = false
     @State private var splashPresets: [SplashPreset] = []
     @State private var loadedSplashPresets = false
@@ -363,7 +364,11 @@ struct ServeView: View {
             selectedModelPath: selectedModel?.item.path,
             servers: modelWorkflow.servers,
             serversError: modelWorkflow.serversError,
-            onSelectedModelChanged: { selectedSplashPresetName = "" },
+            onSelectedModelChanged: {
+                selectedSplashPresetName = ""
+                runtime = "auto"
+                newSlotRole = nil
+            },
             onServersChanged: { servers in trainedAdapters.receiveServers(servers, error: modelWorkflow.serversError) },
             onServersErrorChanged: { error in trainedAdapters.receiveServers(modelWorkflow.servers, error: error) }
         ))
@@ -430,13 +435,27 @@ struct ServeView: View {
             EndpointMemoryReviewSheet(slot: slot, endpoint: endpoint, api: appHost.api)
         case .profile(let slot):
             EndpointProfileSheet(slot: slot, endpoint: endpoint, profiles: appHost.servingProfiles)
-        case .splashEditor:
-            SplashPresetEditor(api: appHost.api) { preset in
+        case .splashEditor(let existing, let slotID):
+            SplashPresetEditor(api: appHost.api, existing: existing) { preset in
                 await loadSplashPresets(force: true)
-                selectedSplashPresetName = preset.name
+                if let slotID, let slot = endpoint.fleet.slots.first(where: { $0.id == slotID }) {
+                    let isRunningHealthy: Bool = {
+                        if case .running = endpoint.slotStates[slotID] { return true }
+                        return false
+                    }()
+                    if isRunningHealthy {
+                        present(.splashPreset(slot))
+                    } else {
+                        _ = await endpoint.setSlotSplashPreset(id: slot.id, preset: preset)
+                        actionError = endpoint.lastError
+                    }
+                } else {
+                    selectedSplashPresetName = preset.name
+                }
             }
         case .splashPreset(let slot):
-            SplashPresetApplySheet(slot: slot, endpoint: endpoint, api: appHost.api)
+            SplashPresetApplySheet(slot: slot, endpoint: endpoint, api: appHost.api,
+                                   onEditPreset: { preset in present(.splashEditor(existing: preset, slotID: slot.id)) })
         case .router(let selectedSlotID):
             FleetRouterSheet(appHost: appHost, selectedSlotID: selectedSlotID)
         case .recommendRoles:
@@ -750,15 +769,19 @@ struct ServeView: View {
         return ServingInspector(
             sections: sections,
             endpoint: endpoint, slot: slot, context: context,
-            onManageProfile: { profile in
-                guard let slot, let model = appHost.libraryIndex.model(at: slot.modelPath),
-                      model.readiness == .ready else { return }
-                appHost.selectedModelPath = model.item.path
-                modelWorkflow.prepareServe(model: model)
-                modelWorkflow.selectServingProfile(profile)
-                inferenceOptions = slot.inferenceOptions
-                revealInferenceRevision = UUID()
-            }
+            onManageProfile: { _ in
+                if let slot { present(.profile(slot)) }
+            },
+            onEditSplashPreset: slot.map { s in
+                {
+                    if let name = s.splashPresetName, let existing = splashPresets.first(where: { $0.name == name }) {
+                        present(.splashEditor(existing: existing, slotID: s.id))
+                    } else {
+                        present(.splashPreset(s))
+                    }
+                }
+            },
+            onManageStrataProfiles: slot.map { s in { present(.profile(s)) } }
         ) { section in
             switch section {
             case .status: statusSection(row, rows: rows, structural: structural, modelIndex: modelIndex)
@@ -1178,22 +1201,88 @@ struct ServeView: View {
         }
         if case .endpoint(let slot, _, _) = row,
            slot.runtime == "splash" || server?.runtime == "splash" || slot.splashPresetName != nil {
-            LabeledContent("Splash preset") {
-                Text(slot.splashPresetName ?? "None").lineLimit(1)
-                Button("Splash presets…") { present(.splashPreset(slot)) }.disabled(endpoint.pendingStops[slot.id] != nil)
-            }
-            .help(ServingInspectorPresentation.caption(.splashPreset))
-        }
-        if case .endpoint(let slot, _, _) = row, slot.splashPresetName == nil, context.isStrata {
-            LabeledContent("Serving profile") {
-                Text(slot.servingProfile?.name ?? "Runtime defaults").lineLimit(1)
-                if let profile = slot.servingProfile, !profile.hasPassedVerification || profile.modelPath != slot.modelPath {
-                    Text("Invalid profile").foregroundStyle(WorkbenchColor.failure)
+            let activePreset = slot.splashPresetName.flatMap { name in splashPresets.first { $0.name == name } }
+            let isRunningHealthy: Bool = {
+                if case .running = endpoint.slotStates[slot.id] { return true }
+                return false
+            }()
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                LabeledContent("Splash preset") {
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        Picker("Splash preset", selection: Binding(
+                            get: { slot.splashPresetName ?? "" },
+                            set: { chosen in
+                                guard chosen != (slot.splashPresetName ?? "") else { return }
+                                actionError = nil
+                                if chosen.isEmpty {
+                                    Task {
+                                        _ = await endpoint.setSlotSplashPreset(id: slot.id, preset: nil)
+                                        actionError = endpoint.lastError
+                                    }
+                                } else if let preset = splashPresets.first(where: { $0.name == chosen }) {
+                                    if isRunningHealthy && server?.runtime == "splash" {
+                                        present(.splashPreset(slot))
+                                    } else {
+                                        Task {
+                                            _ = await endpoint.setSlotSplashPreset(id: slot.id, preset: preset)
+                                            actionError = endpoint.lastError
+                                        }
+                                    }
+                                }
+                            }
+                        )) {
+                            Text("Default settings").tag("")
+                            ForEach(splashPresets) { preset in Text(preset.name).tag(preset.name) }
+                            if let name = slot.splashPresetName, !splashPresets.contains(where: { $0.name == name }) {
+                                Text(name).tag(name)
+                            }
+                        }
+                        .labelsHidden().fixedSize()
+                        .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                        if let activePreset {
+                            Button("Edit…") { present(.splashEditor(existing: activePreset, slotID: slot.id)) }
+                                .buttonStyle(.bordered).controlSize(.small)
+                                .accessibilityIdentifier("serving-edit-splash-preset")
+                        }
+                        Button("New…") { present(.splashEditor(existing: nil, slotID: slot.id)) }
+                            .buttonStyle(.bordered).controlSize(.small)
+                            .accessibilityIdentifier("serving-new-splash-preset")
+                        Button("Presets…") { present(.splashPreset(slot)) }
+                            .buttonStyle(.borderless).controlSize(.small)
+                            .disabled(endpoint.pendingStops[slot.id] != nil)
+                    }
                 }
-                Button("Change serving profile…") { present(.profile(slot)) }
-                    .disabled(slot.enabled || endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                .help(ServingInspectorPresentation.caption(.splashPreset))
+                if let activePreset {
+                    Text(activePreset.summary)
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .help("Stop the endpoint to change its verified profile. The endpoint stays stopped after the change.")
+        }
+        if case .endpoint(let slot, _, _) = row, slot.splashPresetName == nil, (context.isStrata || slot.servingProfile != nil) {
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                LabeledContent("Strata profile") {
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        Text(slot.servingProfile?.name ?? "Runtime defaults").lineLimit(1)
+                        if let profile = slot.servingProfile, !profile.hasPassedVerification || profile.modelPath != slot.modelPath {
+                            Text("Needs verification").foregroundStyle(WorkbenchColor.failure)
+                        }
+                        Button(slot.servingProfile == nil ? "Choose / create…" : "Manage profiles…") { present(.profile(slot)) }
+                            .buttonStyle(.bordered).controlSize(.small)
+                            .disabled(endpoint.pendingStops[slot.id] != nil)
+                            .accessibilityIdentifier("serving-manage-strata-profiles")
+                    }
+                }
+                .help("Configure, verify, or switch Strata decoding, expert memory, and context profiles for this endpoint.")
+                if let profile = slot.servingProfile {
+                    Text("\(profile.options.decodingTitle) · expert memory \(profile.options.expertMemoryGB.map { "\($0.formatted()) GB" } ?? "automatic") · \(profile.options.contextTokens.formatted()) tokens")
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
         if case .endpoint(let slot, _, _) = row {
             LabeledContent("Loading") {
@@ -1565,7 +1654,9 @@ struct ServeView: View {
     }
 
     private var inferenceContext: ServingInferenceContext {
-        let selectedRuntime = mode == .startNow ? runtime : ServingInferenceContext.savedEndpointOverride(model: selectedModel, presetSelected: selectedSplashPreset != nil, profile: modelWorkflow.servingProfile)
+        let selectedRuntime = (mode == .startNow || runtime != "auto")
+            ? runtime
+            : ServingInferenceContext.savedEndpointOverride(model: selectedModel, presetSelected: selectedSplashPreset != nil, profile: modelWorkflow.servingProfile)
         return ServingInferenceContext.resolve(model: selectedModel, override: selectedRuntime, profile: modelWorkflow.servingProfile, chip: appHost.hardwareProfile.chip)
     }
 
@@ -1655,17 +1746,21 @@ struct ServeView: View {
                     .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
             }
         }
-        if mode == .saveEndpoint && ServingInferenceContext.supportsSavedSplashPreset(model: selectedModel, profile: modelWorkflow.servingProfile) {
+        if mode == .saveEndpoint && (runtime == "splash" || inferenceContext.isSplash || ServingInferenceContext.supportsSavedSplashPreset(model: selectedModel, profile: modelWorkflow.servingProfile)) {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                HStack {
+                HStack(spacing: WorkbenchSpacing.xs) {
                     Picker("Splash preset", selection: $selectedSplashPresetName) {
                         Text("Default settings").tag("")
                         ForEach(splashPresets) { preset in Text(preset.name).tag(preset.name) }
                     }
-                    Button("New preset…") { present(.splashEditor) }
+                    if let preset = selectedSplashPreset {
+                        Button("Edit…") { present(.splashEditor(existing: preset, slotID: nil)) }
+                    }
+                    Button("New preset…") { present(.splashEditor(existing: nil, slotID: nil)) }
                 }
                 if let preset = selectedSplashPreset {
                     Text(preset.summary).font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if let splashPresetError { InlineMessage(kind: .warning, text: splashPresetError) }
             }
@@ -2091,9 +2186,24 @@ struct ServeView: View {
         let policy = slot.memoryPolicy ?? endpoint.slotMemoryPolicies[slot.id] ?? .legacy
         let residency = EndpointResidency(policy)
         Group {
-            if slot.splashPresetName != nil {
-                Text("Memory settings come from the selected Splash preset. Review another preset to change them.")
-                    .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+            if let presetName = slot.splashPresetName {
+                HStack(spacing: WorkbenchSpacing.sm) {
+                    Text("Managed by preset “\(presetName)”.")
+                        .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                    if let existing = splashPresets.first(where: { $0.name == presetName }) {
+                        Button("Edit preset…") { present(.splashEditor(existing: existing, slotID: slot.id)) }
+                            .buttonStyle(.bordered).controlSize(.small)
+                    }
+                    Button("Use endpoint defaults") {
+                        actionError = nil
+                        Task {
+                            _ = await endpoint.setSlotSplashPreset(id: slot.id, preset: nil)
+                            actionError = endpoint.lastError
+                        }
+                    }
+                    .buttonStyle(.borderless).controlSize(.small)
+                    .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                }
             }
             LabeledContent("Residency") {
                 if effectiveViewportWidth >= 600 {
@@ -2201,57 +2311,18 @@ struct ServeView: View {
         }
     }
 
-    /// The full form owns profile and preset selection, customized values,
-    /// validation errors and preview evidence. Never collapse those controls.
-    private var canSummarizeSetup: Bool {
-        let context = inferenceContext
-        return (context.isText || context.isVision) && !inferenceOptions.requested
-            && modelWorkflow.servingProfile == nil && modelWorkflow.inferenceEvidence.isEmpty
-            && selectedSplashPresetName.isEmpty
-            && !ServingInferenceContext.supportsSavedSplashPreset(model: selectedModel, profile: nil)
-    }
-
     @ViewBuilder
     private var endpointSetupControls: some View {
-        let canSummarize = canSummarizeSetup
-        if canSummarize && !showsSetupOptions {
-            let split = layout.fitsSummaryColumns
-            let stack = split ? AnyLayout(HStackLayout(alignment: .top, spacing: WorkbenchSpacing.md))
-                              : AnyLayout(VStackLayout(alignment: .leading, spacing: WorkbenchSpacing.sm))
-            stack {
-                addEndpointLoadCard.frame(width: split ? RunLayout.loadColumnWidth : nil)
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-                    Label("Inference and experiments", systemImage: "slider.horizontal.3")
-                        .font(WorkbenchTypography.cardTitle)
-                    Text(inferenceContext.isVision
-                         ? "Use the defaults or configure image feature reuse."
-                         : "Use the defaults or adjust output length, reasoning and acceleration.")
-                        .font(WorkbenchTypography.secondary)
-                        .foregroundStyle(WorkbenchColor.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button("Customize settings") { showsSetupOptions = true }
-                        .accessibilityIdentifier("serve-setup-options")
-                }
-                .padding(WorkbenchSpacing.md)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+        if layout.fitsSetupColumns {
+            HStack(alignment: .top, spacing: WorkbenchSpacing.lg) {
+                addEndpointLoadColumn.frame(width: RunLayout.loadColumnWidth, alignment: .topLeading)
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) { inferenceSettings }
+                    .frame(minWidth: RunLayout.inferenceColumnMinimum, maxWidth: 620, alignment: .topLeading)
             }
         } else {
-            if canSummarize {
-                Button("Hide settings") { showsSetupOptions = false }
-                    .accessibilityIdentifier("serve-hide-options")
-            }
-            if layout.fitsSetupColumns {
-                HStack(alignment: .top, spacing: WorkbenchSpacing.lg) {
-                    addEndpointLoadColumn.frame(width: RunLayout.loadColumnWidth, alignment: .topLeading)
-                    VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) { inferenceSettings }
-                        .frame(minWidth: RunLayout.inferenceColumnMinimum, maxWidth: 620, alignment: .topLeading)
-                }
-            } else {
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-                    addEndpointLoadColumn
-                    inferenceSettings
-                }
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+                addEndpointLoadColumn
+                inferenceSettings
             }
         }
     }
@@ -2260,29 +2331,93 @@ struct ServeView: View {
     private var addEndpointLoadColumn: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             addEndpointLoadCard
-            ServingExperimentalCard(options: $inferenceOptions, context: inferenceContext)
-                .modifier(ServeProfileActivityGate(profiles: appHost.servingProfiles, serveInFlight: modelWorkflow.isServeSubmissionInFlight))
+            ServingExperimentalCard(
+                options: $inferenceOptions,
+                context: inferenceContext,
+                activeSplashPresetName: selectedSplashPreset?.name,
+                activeStrataProfileName: modelWorkflow.servingProfile?.name,
+                onEditSplashPreset: (mode == .saveEndpoint && (runtime == "splash" || inferenceContext.isSplash || ServingInferenceContext.supportsSavedSplashPreset(model: selectedModel, profile: modelWorkflow.servingProfile))) ? {
+                    present(.splashEditor(existing: selectedSplashPreset, slotID: nil))
+                } : nil
+            )
+            .modifier(ServeProfileActivityGate(profiles: appHost.servingProfiles, serveInFlight: modelWorkflow.isServeSubmissionInFlight))
+        }
+    }
+
+    private var availableNewSlotRoles: [ServingRole] {
+        guard let model = selectedModel else { return [] }
+        return ServingRole.allCases.filter { role in
+            !endpoint.fleet.slots.contains { $0.role == role } && ServingRolesPresentation.accepts(role, model)
         }
     }
 
     private var addEndpointLoadCard: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-            Label("Load", systemImage: "memorychip").font(WorkbenchTypography.cardTitle)
+            Label("Load & identity", systemImage: "memorychip").font(WorkbenchTypography.cardTitle)
+            LabeledContent("Runtime") {
+                Picker("Runtime", selection: $runtime) {
+                    Text("Automatic").tag("auto")
+                    Text("Splash").tag("splash")
+                    Text("MLX-LM").tag("mlx_lm")
+                    Text("MLX-VLM").tag("mlx-vlm")
+                    Text("Strata").tag("strata")
+                }
+                .labelsHidden()
+                .disabled(modelWorkflow.servingProfile != nil)
+                .accessibilityIdentifier("serve-new-slot-runtime")
+            }
+            if !availableNewSlotRoles.isEmpty {
+                LabeledContent("Role") {
+                    Picker("Role", selection: $newSlotRole) {
+                        Text("Unassigned").tag(ServingRole?.none)
+                        ForEach(availableNewSlotRoles) { role in
+                            Text(role.title).tag(Optional(role))
+                        }
+                    }
+                    .labelsHidden()
+                    .onChange(of: newSlotRole) { _, role in
+                        let reserved = endpoint.fleet.frontDoor.map { Set([$0.port]) } ?? []
+                        if let role,
+                           let port = ServeView.nextUsablePort(preferred: endpoint.fleet.port(for: role),
+                                                               slots: endpoint.fleet.slots,
+                                                               servers: changes.occupiedServers,
+                                                               reservedPorts: reserved) {
+                            endpointPortText = String(port)
+                        } else if role == nil {
+                            endpointPortText = String(suggestedPort)
+                        }
+                    }
+                    .accessibilityIdentifier("serve-new-slot-role")
+                }
+            }
             addEndpointPortAndRole
             if let endpointPortError {
                 Text(endpointPortError).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.failure)
             }
             addEndpointLoadToggle
             if newSlotLoadOnRequest {
-                Text("After each request").font(WorkbenchTypography.label)
-                Picker("After each request", selection: $keepModelLoaded) {
-                    Text("Release weights").tag(false)
-                    Text("Keep loaded").tag(true)
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                    Text("Residency").font(WorkbenchTypography.label)
+                    Picker("Residency", selection: Binding(get: { newSlotResidency.kind }, set: { kind in
+                        newSlotResidency = EndpointResidency(kind, from: newSlotResidency.applied(to: .automatic))
+                    })) {
+                        ForEach(EndpointResidency.Kind.allCases) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden()
+                    .accessibilityIdentifier("serve-model-residency")
+                    if case .unloadAfterIdle(let seconds) = newSlotResidency {
+                        Picker("Idle unload", selection: Binding(get: { seconds }, set: { value in
+                            newSlotResidency = .unloadAfterIdle(seconds: value)
+                        })) {
+                            ForEach(EndpointResidency.idleChoices, id: \.self) { Text(EndpointResidency.duration($0)).tag($0) }
+                        }
+                        .labelsHidden()
+                    }
                 }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .accessibilityIdentifier("serve-model-residency")
-                .help("Release weights after each request, or keep them loaded between requests.")
+                .disabled(selectedSplashPreset != nil)
+                .help(selectedSplashPreset != nil
+                      ? "Residency is controlled by the selected Splash preset."
+                      : "Release weights after each request, unload after idle time, or keep weights resident.")
             }
             Toggle("Require API key", isOn: $requireAPIKey)
                 .toggleStyle(.checkbox)
@@ -2336,8 +2471,17 @@ struct ServeView: View {
     private var changes: EndpointChanges { EndpointChanges(appHost: appHost) }
 
     private func prepareAddEndpoint() {
-        switch changes.reviewAdd(model: selectedModel, portText: endpointPortText, suggestedPort: suggestedPort, role: nil,
-                                 loadOnRequest: newSlotLoadOnRequest, keepLoaded: keepModelLoaded, requireKey: requireAPIKey, inference: inferenceOptions, profile: modelWorkflow.servingProfile, splashPreset: inferenceContext.isSplash ? selectedSplashPreset : nil) {
+        let keepLoaded: Bool
+        if case .keepLoaded = newSlotResidency { keepLoaded = true } else { keepLoaded = false }
+        let chosenRuntime = runtime == "auto" ? nil : runtime
+        let explicitPolicy = newSlotLoadOnRequest && (runtime == "splash" ? selectedSplashPreset == nil : true)
+            ? newSlotResidency.applied(to: .automatic)
+            : nil
+        switch changes.reviewAdd(model: selectedModel, portText: endpointPortText, suggestedPort: suggestedPort, role: newSlotRole,
+                                 runtime: chosenRuntime, loadOnRequest: newSlotLoadOnRequest, keepLoaded: keepLoaded,
+                                 memoryPolicy: explicitPolicy, requireKey: requireAPIKey, inference: inferenceOptions,
+                                 profile: modelWorkflow.servingProfile,
+                                 splashPreset: (runtime == "splash" || inferenceContext.isSplash || ServingInferenceContext.supportsSavedSplashPreset(model: selectedModel, profile: modelWorkflow.servingProfile)) ? selectedSplashPreset : nil) {
         case .noModel, .chooseRole: return
         case .portRejected(let message): endpointPortError = message
         case .review(let review): endpointPortError = nil; action = review
@@ -2700,8 +2844,10 @@ struct EndpointChangeReview: Identifiable {
     let slot: EndpointSlot?
     let port: Int
     let role: ServingRole?
+    var runtime: String? = nil
     let loadOnRequest: Bool
     let keepLoaded: Bool
+    var memoryPolicy: EndpointMemoryPolicy? = nil
     let requireKey: Bool
     let memoryWarning: String?
     let unverified: Bool
@@ -2743,12 +2889,13 @@ struct EndpointChanges {
         appHost.endpoint.fleet.frontDoor.map { Set([$0.port]) } ?? []
     }
 
-    func reviewAdd(model: LibraryModel?, portText: String, suggestedPort: Int, role: ServingRole?, loadOnRequest: Bool,
-                   keepLoaded: Bool, requireKey: Bool, inference: LocalInferenceOptions = .init(), profile: ServingProfile? = nil, splashPreset: SplashPreset? = nil) -> AddOutcome {
+    func reviewAdd(model: LibraryModel?, portText: String, suggestedPort: Int, role: ServingRole?, runtime: String? = nil, loadOnRequest: Bool,
+                   keepLoaded: Bool, memoryPolicy: EndpointMemoryPolicy? = nil, requireKey: Bool, inference: LocalInferenceOptions = .init(), profile: ServingProfile? = nil, splashPreset: SplashPreset? = nil) -> AddOutcome {
         guard let model else { return .noModel }
         if let error = inference.validationError { return .portRejected(error) }
         if splashPreset != nil && (!loadOnRequest || profile != nil) { return .portRejected("Splash presets require a load-on-request endpoint.") }
-        if inference.sharedPrefixCacheRequested && !ServeLaunch.sharedPrefixCacheIsLegal(runtime: "mlx_lm", jit: loadOnRequest, hasAPIKey: requireKey, hasSplashPreset: splashPreset != nil, hasServingProfile: profile != nil, options: inference) {
+        let launchRuntime = profile?.effectiveRuntime ?? (splashPreset != nil ? "splash" : (runtime ?? "mlx_lm"))
+        if inference.sharedPrefixCacheRequested && !ServeLaunch.sharedPrefixCacheIsLegal(runtime: launchRuntime, jit: loadOnRequest, hasAPIKey: requireKey, hasSplashPreset: splashPreset != nil, hasServingProfile: profile != nil, options: inference) {
             return .portRejected("Shared prefix cache requires a keyed MLX-LM load-on-request endpoint with a 16–2048 MiB budget and no incompatible options.")
         }
         if let profile, !profile.hasPassedVerification || profile.modelPath != model.item.path {
@@ -2759,8 +2906,8 @@ struct EndpointChanges {
         guard ServeView.isUsablePort(port, slots: appHost.endpoint.fleet.slots, servers: occupiedServers, reservedPorts: reservedPorts) else {
             return .portRejected("Choose a port from 1024 to 65535 that no endpoint or server uses.")
         }
-        return .review(EndpointChangeReview(model: model, slot: nil, port: port, role: role, loadOnRequest: loadOnRequest,
-            keepLoaded: keepLoaded, requireKey: requireKey, memoryWarning: memoryWarning(for: model.item.path),
+        return .review(EndpointChangeReview(model: model, slot: nil, port: port, role: role, runtime: runtime, loadOnRequest: loadOnRequest,
+            keepLoaded: keepLoaded, memoryPolicy: memoryPolicy, requireKey: requireKey, memoryWarning: memoryWarning(for: model.item.path),
             unverified: !appHost.isModelVerified(model.item.path), remove: false, inference: inference, profile: profile, splashPreset: splashPreset))
     }
 
@@ -2858,10 +3005,12 @@ struct EndpointChanges {
             return .refused("Model, port or memory conditions changed; review the endpoint again.")
         }
         if !overrideMemory, let hold = memoryHold(for: model.item.path) { return .memoryHold(hold) }
-        let slotID = await endpoint.addSlot(modelPath: model.item.path, port: review.port, role: review.role, allowUnverified: review.unverified,
-            loadOnRequest: review.loadOnRequest,
-            memoryPolicy: review.loadOnRequest ? EndpointMemoryPolicy(idleTimeoutSeconds: 0, keepLoaded: review.keepLoaded,
-                minimumHeadroomGB: 2, releaseAfterRequest: !review.keepLoaded) : nil,
+        let policy = review.loadOnRequest
+            ? (review.memoryPolicy ?? EndpointMemoryPolicy(idleTimeoutSeconds: 0, keepLoaded: review.keepLoaded,
+                                                           minimumHeadroomGB: 2, releaseAfterRequest: !review.keepLoaded))
+            : nil
+        let slotID = await endpoint.addSlot(modelPath: model.item.path, port: review.port, role: review.role, runtime: review.runtime,
+            allowUnverified: review.unverified, loadOnRequest: review.loadOnRequest, memoryPolicy: policy,
             requireAPIKey: review.requireKey, inference: review.inference, profile: review.profile, splashPreset: review.splashPreset)
         guard let slotID else { return .refused(endpoint.lastError ?? "The endpoint could not be saved.") }
         return startResult(slotID: slotID)
@@ -2889,117 +3038,140 @@ struct EndpointChanges {
 
 private struct SplashPresetEditor: View {
     let api: WorkbenchAPI
+    var existing: SplashPreset? = nil
     let saved: (SplashPreset) async -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
+    @State private var name: String
     @State private var start = SplashTuning.StartingPoint.balanced
-    @State private var tuning = SplashTuning()
-    @State private var thinkingBudget = ""
-    @State private var cacheQuota = ""
-    @State private var memory = ""
-    @State private var context = ""
-    @State private var headroom = "2"
-    @State private var idle = "300"
-    @State private var executionWait = ""
-    @State private var keepLoaded = false
-    @State private var releaseAfterRequest = false
-    @State private var pressure = true
+    @State private var tuning: SplashTuning
+    @State private var memoryGB: Double?
+    @State private var contextTokens: Int?
+    @State private var headroomGB: Double
+    @State private var residency: EndpointResidency
+    @State private var executionWaitSeconds: Double?
+    @State private var unloadUnderPressure: Bool
     @State private var busy = false
     @State private var error: String?
 
+    init(api: WorkbenchAPI, existing: SplashPreset? = nil, saved: @escaping (SplashPreset) async -> Void) {
+        self.api = api
+        self.existing = existing
+        self.saved = saved
+        _name = State(initialValue: existing?.name ?? "")
+        _tuning = State(initialValue: existing?.tuning ?? SplashTuning())
+        _memoryGB = State(initialValue: existing?.memoryGB)
+        _contextTokens = State(initialValue: existing?.contextTokens)
+        _headroomGB = State(initialValue: existing?.headroomGB ?? 2)
+        if let existing {
+            if existing.releaseAfterRequest == true {
+                _residency = State(initialValue: .releaseAfterRequest)
+            } else if existing.keepLoaded {
+                _residency = State(initialValue: .keepLoaded)
+            } else {
+                _residency = State(initialValue: .unloadAfterIdle(seconds: existing.idleSeconds))
+            }
+        } else {
+            _residency = State(initialValue: .unloadAfterIdle(seconds: 300))
+        }
+        _executionWaitSeconds = State(initialValue: existing?.executionWaitSeconds.map(Double.init))
+        _unloadUnderPressure = State(initialValue: existing?.unloadUnderPressure ?? true)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-            Text("New Splash preset").font(WorkbenchTypography.cardTitle)
+            Text(existing == nil ? "New Splash preset" : "Edit Splash preset").font(WorkbenchTypography.cardTitle)
             Form {
                 Section {
-                    TextField("Name", text: $name)
-                    Picker("Start from", selection: $start) {
-                        ForEach(SplashTuning.StartingPoint.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .onChange(of: start) { _, point in
-                        tuning = point.tuning
-                        thinkingBudget = point.tuning.thinkingBudget.map(String.init) ?? ""
-                        cacheQuota = ""
-                    }
-                    Text(start.detail).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
-                }
-                Section("Decoding") {
-                    choice("Verify draft rows", $tuning.verifyRows, [("auto", "Adaptive, faster"), ("all", "Every row, repeatable")])
-                    Picker("Reasoning effort", selection: $tuning.reasoningEffort) {
-                        Text("Each request sets it").tag(String?.none)
-                        ForEach(SplashTuning.efforts, id: \.self) { effort in
-                            Text(effort == "none" ? "None, thinking off" : effort.capitalized).tag(String?.some(effort))
+                    if existing == nil {
+                        TextField("Name", text: $name)
+                        Picker("Start from", selection: $start) {
+                            ForEach(SplashTuning.StartingPoint.allCases) { Text($0.rawValue).tag($0) }
                         }
+                        .onChange(of: start) { _, point in
+                            tuning = point.tuning
+                        }
+                        Text(start.detail).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+                    } else {
+                        LabeledContent("Name", value: name)
                     }
-                    TextField("Thinking budget in tokens (optional)", text: $thinkingBudget)
                 }
-                Section("Cache") {
-                    choice("KV cache", $tuning.kvFormat, [("int8", "int8, half the memory"), ("bf16", "bf16, full precision")])
-                    choice("Cached states", $tuning.cachedStates, [("int8", "int8 codes"), ("exact", "Exact")])
-                    Toggle("Keep the SSD cache across restarts", isOn: Binding(
-                        get: { tuning.persistentCache == true }, set: { tuning.persistentCache = $0 ? true : nil }))
-                    TextField("SSD cache quota in GB (optional, 0 turns it off)", text: $cacheQuota)
-                }
-                Section("Limits") {
-                    TextField("Maximum memory in GB (optional)", text: $memory)
-                    TextField("Maximum context tokens (optional)", text: $context)
+                Section {
+                    SplashPresetTuningControls(tuning: $tuning, memoryGB: $memoryGB, contextTokens: $contextTokens)
                 }
                 Section("Residency") {
-                    TextField("Headroom reserve in GB", text: $headroom)
-                    TextField("Idle timeout in seconds", text: $idle).disabled(keepLoaded || releaseAfterRequest)
-                    TextField("Execution wait in seconds (optional, 0–3600)", text: $executionWait)
-                    Toggle("Keep loaded", isOn: $keepLoaded).onChange(of: keepLoaded) { _, value in
-                        if value { pressure = false; releaseAfterRequest = false }
+                    Picker("Residency", selection: Binding(get: { residency.kind }, set: { kind in
+                        let currentPolicy = EndpointMemoryPolicy(idleTimeoutSeconds: 300, keepLoaded: false, minimumHeadroomGB: headroomGB)
+                        residency = EndpointResidency(kind, from: residency.applied(to: currentPolicy))
+                        if case .keepLoaded = residency { unloadUnderPressure = false }
+                    })) {
+                        ForEach(EndpointResidency.Kind.allCases) { Text($0.title).tag($0) }
                     }
-                    Toggle("Release weights after each request", isOn: $releaseAfterRequest).onChange(of: releaseAfterRequest) { _, value in
-                        if value { keepLoaded = false }
+                    if case .unloadAfterIdle(let seconds) = residency {
+                        Picker("Idle timeout", selection: Binding(get: { seconds }, set: { value in
+                            residency = .unloadAfterIdle(seconds: value)
+                        })) {
+                            let choices = EndpointResidency.idleChoices + (EndpointResidency.idleChoices.contains(seconds) ? [] : [seconds])
+                            ForEach(choices, id: \.self) { Text(EndpointResidency.duration($0)).tag($0) }
+                        }
                     }
-                    Toggle("Unload under memory pressure", isOn: $pressure).disabled(keepLoaded)
+                    LabeledContent("Headroom reserve") {
+                        Picker("Headroom reserve", selection: $headroomGB) {
+                            ForEach([0.0, 1.0, 2.0, 4.0, 8.0, 16.0] + ([0.0, 1.0, 2.0, 4.0, 8.0, 16.0].contains(headroomGB) ? [] : [headroomGB]), id: \.self) { value in
+                                Text("\(value.formatted()) GB").tag(value)
+                            }
+                        }.labelsHidden().fixedSize()
+                    }
+                    ServingOptionalValueRow(title: "Execution wait",
+                                            help: "Wait up to this many seconds for host compute before rejecting a queued request (0–3,600 s).",
+                                            value: $executionWaitSeconds,
+                                            range: 0...3600, step: 30, start: 60, unit: "seconds", unsetText: "Off",
+                                            identifier: "splash-preset-execution-wait")
+                    Toggle("Unload under memory pressure", isOn: $unloadUnderPressure)
+                        .disabled(residency.kind == .keepLoaded)
                 }
             }.formStyle(.grouped)
             if let error { InlineMessage(kind: .warning, text: error) }
             HStack {
-                Button("Cancel") { dismiss() }
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
                 Spacer()
-                Button("Save preset") { Task { await save() } }.buttonStyle(.workbenchPrimary).disabled(busy)
+                Button(existing == nil ? "Save preset" : "Update preset") { Task { await save() } }
+                    .buttonStyle(.workbenchPrimary).disabled(busy || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-        }.padding(WorkbenchSpacing.lg).frame(width: 540, height: 640)
-    }
-
-    private func choice(_ title: String, _ selection: Binding<String?>, _ options: [(value: String, label: String)]) -> some View {
-        Picker(title, selection: selection) {
-            Text("Splash default").tag(String?.none)
-            ForEach(options, id: \.value) { option in Text(option.label).tag(String?.some(option.value)) }
         }
+        .padding(WorkbenchSpacing.lg)
+        .frame(minWidth: 560, idealWidth: 620, minHeight: 540, idealHeight: 680)
+        .interactiveDismissDisabled(busy)
     }
 
     private func save() async {
-        guard let reserve = Double(headroom), let seconds = Int(idle),
-              memory.isEmpty || Double(memory) != nil, context.isEmpty || Int(context) != nil,
-              thinkingBudget.isEmpty || Int(thinkingBudget) != nil, cacheQuota.isEmpty || Double(cacheQuota) != nil,
-              executionWait.isEmpty || Int(executionWait) != nil else {
-            error = "Enter numbers for the values you set, a headroom reserve, and an idle timeout."; return
+        if let problem = tuning.problem { error = problem; return }
+        if let memoryGB, !ServingRuntimeBounds.splashMemoryGB.contains(memoryGB) {
+            error = "Memory ceiling must be \(ServingRuntimeText.range(ServingRuntimeBounds.splashMemoryGB, unit: "GB"))."; return
         }
-        if let wait = Int(executionWait), !(0...3600).contains(wait) {
+        if let contextTokens, !ServingRuntimeBounds.splashContextTokens.contains(contextTokens) {
+            error = "Context limit must be \(ServingRuntimeText.range(ServingRuntimeBounds.splashContextTokens, unit: "tokens"))."; return
+        }
+        if let wait = executionWaitSeconds, !(0...3600).contains(Int(wait.rounded())) {
             error = "Execution wait must be between 0 and 3,600 seconds."; return
         }
-        var chosen = tuning
-        chosen.thinkingBudget = Int(thinkingBudget)
-        chosen.maxCacheDiskGB = Double(cacheQuota)
-        if let problem = chosen.problem { error = problem; return }
-        var values: [String: Any] = ["min_headroom_gb": reserve, "idle_timeout": seconds,
-                                     "keep_loaded": keepLoaded, "unload_under_pressure": pressure]
-        if releaseAfterRequest { values["release_after_request"] = true }
-        if let wait = Int(executionWait) { values["execution_wait_seconds"] = wait }
-        if let value = Double(memory) { values["splash_max_memory_gb"] = value }
-        if let value = Int(context) { values["splash_max_context_tokens"] = value }
-        values.merge(chosen.settings) { _, tuned in tuned }
-        guard let preset = SplashPreset(name: name, settings: values) else {
-            error = "Set a limit or a Splash setting; with none, choose Default settings instead."; return
+        let policy = residency.applied(to: EndpointMemoryPolicy(idleTimeoutSeconds: 300, keepLoaded: false, minimumHeadroomGB: headroomGB))
+        var values: [String: Any] = [
+            "min_headroom_gb": headroomGB,
+            "idle_timeout": policy.idleTimeoutSeconds,
+            "keep_loaded": policy.keepLoaded,
+            "unload_under_pressure": policy.keepLoaded ? false : unloadUnderPressure,
+        ]
+        if policy.releaseAfterRequest == true { values["release_after_request"] = true }
+        if let wait = executionWaitSeconds { values["execution_wait_seconds"] = Int(wait.rounded()) }
+        if let memoryGB { values["splash_max_memory_gb"] = memoryGB }
+        if let contextTokens { values["splash_max_context_tokens"] = contextTokens }
+        values.merge(tuning.settings) { _, tuned in tuned }
+        guard let preset = SplashPreset(name: name.trimmingCharacters(in: .whitespacesAndNewlines), settings: values) else {
+            error = "Set a Splash limit, cache, or decoding option before saving a preset."; return
         }
         busy = true
         defer { busy = false }
-        do { try await api.saveSplashPreset(preset); await saved(preset); dismiss() }
+        do { try await api.saveSplashPreset(preset, replace: existing != nil); await saved(preset); dismiss() }
         catch { self.error = AppHost.render(error) }
     }
 }
@@ -3013,29 +3185,88 @@ private struct EndpointProfileSheet: View {
     @State private var review: EndpointServingProfileReview?
     @State private var error: String?
     @State private var busy = false
+    @State private var creatingProfile = false
+    @State private var copyTarget: ServingProfile?
 
-    private var choices: [ServingProfile] {
-        profiles.profiles.filter { $0.modelPath == slot.modelPath && $0.hasPassedVerification }
+    private var modelProfiles: [ServingProfile] {
+        profiles.profiles.filter { $0.modelPath == slot.modelPath }
+    }
+    private var verifiedChoices: [ServingProfile] {
+        modelProfiles.filter(\.hasPassedVerification)
+    }
+    private var currentSlot: EndpointSlot {
+        endpoint.fleet.slots.first { $0.id == slot.id } ?? slot
+    }
+    private var highlightedProfile: ServingProfile? {
+        selected.flatMap { id in modelProfiles.first { $0.id == id } }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-            Text("Serving profile").font(WorkbenchTypography.cardTitle)
-            Text("Endpoint on port \(slot.port)")
+            HStack {
+                Text("Strata serving profiles").font(WorkbenchTypography.cardTitle)
+                Spacer()
+                Button("New profile…") { creatingProfile = true }
+                    .disabled(busy || profiles.activeID != nil)
+            }
+            Text("Endpoint on port \(String(currentSlot.port))\(currentSlot.enabled ? " · Running" : " · Stopped")")
+                .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             Picker("Profile", selection: $selected) {
                 Text("Runtime defaults").tag(Optional<UUID>.none)
-                ForEach(choices) { profile in Text(profile.name).tag(Optional(profile.id)) }
+                ForEach(modelProfiles) { profile in
+                    Text(profile.hasPassedVerification ? profile.name : "\(profile.name) (Unverified)")
+                        .tag(Optional(profile.id))
+                }
             }.onChange(of: selected) { _, _ in review = nil; error = nil }
-            if review != nil { Text("Confirm the launch settings for this stopped endpoint. It will not start automatically.").font(WorkbenchTypography.secondary) }
+            if let profile = highlightedProfile {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                    Text("\(profile.options.decodingTitle) · expert memory \(profile.options.expertMemoryGB.map { "\($0.formatted()) GB" } ?? "automatic") · \(profile.options.contextTokens.formatted()) tokens")
+                        .font(WorkbenchTypography.secondary)
+                    Text(profile.hasPassedVerification ? "Verified for this model and runtime." : "Verification is required before applying this profile.")
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(profile.hasPassedVerification ? WorkbenchColor.success : WorkbenchColor.warning)
+                    HStack(spacing: WorkbenchSpacing.sm) {
+                        Button(profiles.activeID == profile.id ? "Verifying…" : (profile.hasPassedVerification ? "Re-verify" : "Verify profile now")) {
+                            Task { await profiles.verify(id: profile.id); error = profiles.lastError }
+                        }
+                        .disabled(busy || profiles.activeID != nil)
+                        Button("Customize copy…") { copyTarget = profile }
+                            .disabled(busy || profiles.activeID != nil)
+                    }
+                    .controlSize(.small)
+                }
+                .padding(WorkbenchSpacing.sm)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+            } else {
+                Text("Uses the engine's automatic Strata decoding, expert memory, and context defaults.")
+                    .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+            }
+            if currentSlot.enabled {
+                InlineMessage(kind: .info, text: "Stop this endpoint to apply a profile change, then start it again.")
+            }
+            if review != nil {
+                Text("Confirm the launch settings for this stopped endpoint. It will stay stopped until you start it.")
+                    .font(WorkbenchTypography.secondary)
+            }
             if let error { InlineMessage(kind: .error, text: error) }
             HStack {
-                Button("Cancel") { dismiss() }
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
-                if let review {
+                if currentSlot.enabled {
+                    Button("Stop endpoint") {
+                        Task {
+                            busy = true
+                            await endpoint.setSlotEnabled(id: currentSlot.id, false)
+                            error = endpoint.lastError
+                            busy = false
+                        }
+                    }.disabled(busy || endpoint.isChanging)
+                } else if let review {
                     Button("Save profile") {
                         Task {
                             busy = true
-                            if let profile = review.profile, !choices.contains(profile) {
+                            if let profile = review.profile, !verifiedChoices.contains(profile) {
                                 error = "The verified profile changed. Review it again."
                                 self.review = nil
                             } else if await endpoint.confirmSlotProfile(review) { dismiss() }
@@ -3048,22 +3279,40 @@ private struct EndpointProfileSheet: View {
                         Task {
                             busy = true
                             do {
-                                let profile = selected.flatMap { id in choices.first { $0.id == id } }
-                                guard selected == nil || profile != nil else { throw WorkflowEvidenceError.invalid("The verified profile is no longer available.") }
-                                review = try await endpoint.previewSlotProfile(slot: slot, profile: profile)
+                                let profile = selected.flatMap { id in verifiedChoices.first { $0.id == id } }
+                                guard selected == nil || profile != nil else {
+                                    throw WorkflowEvidenceError.invalid("Verify the selected profile before applying it.")
+                                }
+                                review = try await endpoint.previewSlotProfile(slot: currentSlot, profile: profile)
                                 error = nil
                             } catch { self.error = AppHost.render(error) }
                             busy = false
                         }
-                    }.buttonStyle(.workbenchPrimary).disabled(busy)
+                    }
+                    .buttonStyle(.workbenchPrimary)
+                    .disabled(busy || (highlightedProfile?.hasPassedVerification == false))
                 }
             }
-        }.padding(WorkbenchSpacing.lg).frame(width: 460)
+        }
+        .padding(WorkbenchSpacing.lg)
+        .frame(minWidth: 500, idealWidth: 540)
         .onAppear {
             let current = endpoint.effectiveSlot(slot).servingProfile?.id
-            selected = choices.contains(where: { $0.id == current }) ? current : nil
+            selected = modelProfiles.contains(where: { $0.id == current }) ? current : nil
         }
-        .interactiveDismissDisabled(busy)
+        .sheet(isPresented: $creatingProfile) {
+            CreateServingProfileSheet(profiles: profiles, modelPath: slot.modelPath) { created in
+                selected = created.id
+                review = nil
+            }
+        }
+        .sheet(item: $copyTarget) { profile in
+            ServingProfileCopySheet(profiles: profiles, profile: profile) { copy in
+                selected = copy.id
+                review = nil
+            }
+        }
+        .interactiveDismissDisabled(busy || profiles.activeID != nil)
     }
 }
 
@@ -3071,6 +3320,7 @@ private struct SplashPresetApplySheet: View {
     let slot: EndpointSlot
     @ObservedObject var endpoint: EndpointSupervisor
     let api: WorkbenchAPI
+    var onEditPreset: ((SplashPreset?) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var presets: [SplashPreset] = []
     @State private var selected = ""
@@ -3078,16 +3328,37 @@ private struct SplashPresetApplySheet: View {
     @State private var error: String?
     @State private var busy = false
 
+    private var selectedPreset: SplashPreset? {
+        presets.first { $0.name == selected }
+    }
+    private var isLiveSplash: Bool {
+        if case .running = endpoint.slotStates[slot.id] { return slot.enabled }
+        return false
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-            Text("Splash preset").font(WorkbenchTypography.cardTitle)
-            Text("Endpoint on port \(slot.port)")
+            HStack {
+                Text("Splash preset").font(WorkbenchTypography.cardTitle)
+                Spacer()
+                if let onEditPreset {
+                    if let selectedPreset {
+                        Button("Edit…") { dismiss(); onEditPreset(selectedPreset) }
+                    }
+                    Button("New preset…") { dismiss(); onEditPreset(nil) }
+                }
+            }
+            Text("Endpoint on port \(String(slot.port))").font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             Picker("Preset", selection: $selected) {
-                Text("Choose a preset").tag("")
+                Text("Default settings (no preset)").tag("")
                 ForEach(presets) { preset in Text(preset.name).tag(preset.name) }
-            }.onChange(of: selected) { _, _ in review = nil }
-            if let preset = presets.first(where: { $0.name == selected }) {
+            }.onChange(of: selected) { _, _ in review = nil; error = nil }
+            if let preset = selectedPreset {
                 Text(preset.summary).font(WorkbenchTypography.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Clears any active Splash preset and uses the endpoint's own residency and memory settings.")
+                    .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             }
             if review != nil {
                 Text("The endpoint will restart with these settings. Requests must be idle when you confirm.")
@@ -3095,17 +3366,28 @@ private struct SplashPresetApplySheet: View {
             }
             if let error { InlineMessage(kind: .warning, text: error) }
             HStack {
-                Button("Cancel") { dismiss() }
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
                 if let review {
                     Button("Apply preset") {
                         Task { busy = true; if await endpoint.confirmSplashPreset(review) { dismiss() } else { error = endpoint.lastError }; busy = false }
                     }.buttonStyle(.workbenchPrimary).disabled(busy)
+                } else if selected.isEmpty || !isLiveSplash {
+                    Button(selected.isEmpty ? "Clear preset" : (slot.enabled ? "Apply & restart" : "Save preset")) {
+                        Task {
+                            busy = true
+                            if await endpoint.setSlotSplashPreset(id: slot.id, preset: selectedPreset) { dismiss() }
+                            else { error = endpoint.lastError }
+                            busy = false
+                        }
+                    }.buttonStyle(.workbenchPrimary).disabled(busy || (selected.isEmpty && slot.splashPresetName == nil))
                 } else {
                     Button("Review change") { Task { await prepare() } }.buttonStyle(.workbenchPrimary).disabled(busy || selected.isEmpty)
                 }
             }
-        }.padding(WorkbenchSpacing.lg).frame(width: 460)
+        }
+        .padding(WorkbenchSpacing.lg)
+        .frame(minWidth: 480, idealWidth: 520)
         .task {
             do { presets = try await api.splashPresets(); selected = slot.splashPresetName ?? "" }
             catch { self.error = AppHost.render(error) }
@@ -3113,7 +3395,7 @@ private struct SplashPresetApplySheet: View {
     }
 
     private func prepare() async {
-        guard let preset = presets.first(where: { $0.name == selected }) else { return }
+        guard let preset = selectedPreset else { return }
         busy = true; defer { busy = false }
         do { review = try await endpoint.previewSplashPreset(slot: slot, preset: preset); error = nil }
         catch { self.error = AppHost.render(error) }

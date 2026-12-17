@@ -53,7 +53,7 @@ struct UseTurnView: View {
                     Button("Copy") {
                         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(turn.answer, forType: .string)
                     }.disabled(turn.answer.isEmpty)
-                    if turn.state != .sending {
+                    if turn.state != .sending && (turn.settings.schema != nil || turn.answer.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{")) {
                         Button("Check JSON") { checkingJSON = true }
                             .sheet(isPresented: $checkingJSON) { ReplyContractSheet(turn: turn) }
                             .accessibilityIdentifier("use-check-json")
@@ -70,8 +70,66 @@ struct UseTurnView: View {
     }
 }
 
+struct UseInlineRequestSettings: View {
+    let session: UseSession
+    @ObservedObject var coordinator: UseWorkspaceCoordinator
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+            LabeledContent("Response limit") {
+                Picker("Response limit", selection: Binding(
+                    get: { session.settings.maximumTokens },
+                    set: { value in apply { $0.maximumTokens = value } }
+                )) {
+                    let choices = Array(Set([512, 1024, 2048, 4096, 8192, 16384, 32768, session.settings.maximumTokens])).sorted()
+                    ForEach(choices, id: \.self) { count in
+                        Text("\(count.formatted()) tokens").tag(count)
+                    }
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+            LabeledContent("Temperature") {
+                Picker("Temperature", selection: Binding(
+                    get: { (session.settings.temperature * 10).rounded() / 10 },
+                    set: { value in apply { $0.temperature = value } }
+                )) {
+                    let choices = Array(Set([0.0, 0.2, 0.5, 0.7, 0.8, 1.0, 1.2, 1.5, (session.settings.temperature * 10).rounded() / 10])).sorted()
+                    ForEach(choices, id: \.self) { temp in
+                        Text(String(format: "%.1f", temp)).tag(temp)
+                    }
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+            if !session.settings.systemPrompt.isEmpty {
+                Text("System instructions: \(session.settings.systemPrompt)")
+                    .font(WorkbenchTypography.metadata)
+                    .foregroundStyle(WorkbenchColor.muted)
+                    .lineLimit(2)
+            }
+            if let schema = session.settings.schema {
+                Text("JSON schema: \(schema.fields.count) required fields")
+                    .font(WorkbenchTypography.metadata)
+                    .foregroundStyle(WorkbenchColor.muted)
+            }
+        }
+        .font(WorkbenchTypography.secondary)
+    }
+
+    private func apply(_ mutate: (inout UseRequestDefaults) -> Void) {
+        var next = session.settings
+        mutate(&next)
+        Task {
+            do { try await coordinator.setSettings(next, saveDefaults: false) }
+            catch { coordinator.showError(error) }
+        }
+    }
+}
+
 struct UseSettingsSheet: View {
     @ObservedObject var coordinator: UseWorkspaceCoordinator
+    var onOpenServing: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var limit: String
     @State private var temperature: String
@@ -81,8 +139,9 @@ struct UseSettingsSheet: View {
     @State private var makeDefault = false
     @State private var saving = false
     @State private var error: String?
-    init(settings: UseRequestDefaults, coordinator: UseWorkspaceCoordinator) {
+    init(settings: UseRequestDefaults, coordinator: UseWorkspaceCoordinator, onOpenServing: (() -> Void)? = nil) {
         self.coordinator = coordinator
+        self.onOpenServing = onOpenServing
         _limit = State(initialValue: String(settings.maximumTokens))
         _temperature = State(initialValue: String(settings.temperature))
         _instructions = State(initialValue: settings.systemPrompt)
@@ -93,8 +152,8 @@ struct UseSettingsSheet: View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             Text("Request settings").font(WorkbenchTypography.title)
             Form {
-                TextField("Response limit", text: $limit).accessibilityIdentifier("use-token-limit")
-                TextField("Temperature", text: $temperature).accessibilityIdentifier("use-temperature")
+                TextField("Response limit (1–32,768)", text: $limit).accessibilityIdentifier("use-token-limit")
+                TextField("Temperature (0–2)", text: $temperature).accessibilityIdentifier("use-temperature")
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
                     Text("System instructions").font(WorkbenchTypography.label)
                     TextEditor(text: $instructions).font(WorkbenchTypography.body)
@@ -104,8 +163,16 @@ struct UseSettingsSheet: View {
                 ReplySchemaEditor(enabled: $structured, definition: $definition)
                 Toggle("Use these defaults for new conversations", isOn: $makeDefault)
             }
-            Text("Server inference settings and memory policy are managed in Run.")
-                .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+            HStack(spacing: WorkbenchSpacing.sm) {
+                Text("Server inference settings and memory policy belong to Serving.")
+                    .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+                if let onOpenServing {
+                    Spacer(minLength: WorkbenchSpacing.xs)
+                    Button("Open Serving…", action: onOpenServing)
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                }
+            }
             if let error { Text(error).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.failure) }
             HStack {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -162,9 +229,20 @@ struct UseTaskHistory: View {
 struct ReplyContractSheet: View {
     let turn: UseTurn
     @Environment(\.dismiss) private var dismiss
-    @State private var fields = [ReplyContract.Field(key: "", type: "string")]
+    @State private var fields: [ReplyContract.Field]
     @State private var result: ReplyContract.Result?
     @State private var running = false
+
+    init(turn: UseTurn) {
+        self.turn = turn
+        if let schema = turn.settings.schema, !schema.fields.isEmpty {
+            _fields = State(initialValue: schema.fields.keys.sorted().compactMap { key in
+                schema.fields[key].map { ReplyContract.Field(key: key, type: $0.rawValue) }
+            })
+        } else {
+            _fields = State(initialValue: [ReplyContract.Field(key: "", type: "string")])
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
@@ -218,6 +296,7 @@ struct ReplyContractSheet: View {
             }.buttonStyle(.workbenchPrimary).disabled(running)
         }
         .onChange(of: fields) { _, _ in result = nil }
-        .padding(WorkbenchSpacing.pageInset).frame(width: 560, height: 460)
+        .padding(WorkbenchSpacing.pageInset)
+        .frame(minWidth: 520, idealWidth: 580, minHeight: 420, idealHeight: 500)
     }
 }
