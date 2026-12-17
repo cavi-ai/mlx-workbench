@@ -25,6 +25,7 @@ struct DiscoverFitField: View {
     let onClear: () -> Void
     var onShowInLibrary: (String) -> Void = { _ in }
     var onOpenIntake: (() -> Void)? = nil
+    var onOpenRecommend: (() -> Void)? = nil
 
     @Environment(\.openWindow) private var openWindow
     @Environment(\.isRouteActive) private var isRouteActive
@@ -138,10 +139,18 @@ struct DiscoverFitField: View {
                     .buttonStyle(.bordered)
                     .disabled(state.isRunning)
             }
-            Text("Memory fit is an estimate. Use Recommend for a task to check installed candidates through local runtimes.")
-                .font(WorkbenchTypography.secondary)
-                .foregroundStyle(WorkbenchColor.muted)
-                .fixedSize(horizontal: false, vertical: true)
+            ReclaimFlowLayout(spacing: WorkbenchSpacing.xxs, lineSpacing: WorkbenchSpacing.xxs) {
+                Text("Memory fit is an estimate.")
+                if let onOpenRecommend {
+                    Button("Recommend for a task", action: onOpenRecommend)
+                        .buttonStyle(.link)
+                } else {
+                    Text("Use Recommend for a task")
+                }
+                Text("to check installed candidates through local runtimes.")
+            }
+            .font(WorkbenchTypography.secondary)
+            .foregroundStyle(WorkbenchColor.muted)
         }
     }
 

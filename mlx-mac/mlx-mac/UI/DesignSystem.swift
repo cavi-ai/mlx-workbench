@@ -763,7 +763,7 @@ extension WorkbenchSize {
         static let symbolColumn: CGFloat = Health.symbolColumn
         static let fitColumn: CGFloat = Discover.barWidth
         static let figuresWidth: CGFloat = Discover.figuresWidth
-        static let actionWidth: CGFloat = 96
+        static let actionWidth: CGFloat = 130
         static let nameMinimum: CGFloat = 300
         static let columnGap: CGFloat = WorkbenchSpacing.sm
         /// The symbol, name, fit, figures and action columns with the gaps between them, inside the lane surface.
@@ -793,7 +793,12 @@ struct WorkbenchPrimaryButtonStyle: PrimitiveButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         if configuration.role == .destructive {
-            Button(configuration).buttonStyle(.bordered)
+            Button(role: .destructive, action: configuration.trigger) {
+                configuration.label
+                    .foregroundStyle(isEnabled ? (appearsActive ? WorkbenchColor.onAccentFill : WorkbenchColor.ink) : WorkbenchColor.muted)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(WorkbenchColor.failure)
         } else {
             Button(role: configuration.role, action: configuration.trigger) {
                 configuration.label

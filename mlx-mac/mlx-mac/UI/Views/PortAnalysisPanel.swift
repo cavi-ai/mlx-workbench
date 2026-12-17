@@ -4,6 +4,7 @@ import AppKit
 struct PortAnalysisPanel: View {
     @ObservedObject var intake: IntakeCoordinator
     let analysis: PortAnalysis
+    var onOpenServing: (() -> Void)? = nil
 
     var body: some View {
         WorkbenchSurface {
@@ -44,9 +45,16 @@ struct PortAnalysisPanel: View {
             Button("Draft port plan with \(server.modelIdentity)") { Task { await intake.draftPlan() } }
                 .disabled(intake.isBusy)
         } else {
-            Text("Start a model in Run to draft a plan with it; the analysis above needs no model.")
-                .font(WorkbenchTypography.secondary)
-                .foregroundStyle(WorkbenchColor.muted)
+            HStack(spacing: WorkbenchSpacing.xs) {
+                Text("Start a model in Serving to draft a plan with it; the analysis above needs no model.")
+                    .font(WorkbenchTypography.secondary)
+                    .foregroundStyle(WorkbenchColor.muted)
+                if let onOpenServing {
+                    Spacer(minLength: WorkbenchSpacing.xs)
+                    Button("Open Serving", action: onOpenServing)
+                        .controlSize(.small)
+                }
+            }
         }
     }
 }

@@ -406,9 +406,9 @@ struct AdoptRecommendationView: View {
                     .symbolRenderingMode(.hierarchical)
                 AdoptFitView(resources: resources, model: model, reserveGB: reserveGB, hardware: hardware)
                 if canRun {
-                    Button("Run…") { onRun(model) }
+                    Button("Serve…") { onRun(model) }
                         .buttonStyle(.bordered)
-                        .help("Prepare this model in Serving")
+                        .help("Open this model in Serving")
                 } else if let onShowInLibrary {
                     Button("Show in Library") { onShowInLibrary(model.item.path) }
                         .buttonStyle(.bordered)
@@ -436,7 +436,7 @@ struct AdoptRecommendationView: View {
             ReclaimFlowLayout(spacing: WorkbenchSpacing.lg, lineSpacing: WorkbenchSpacing.xs) {
                 ForEach(items, id: \.label) { item in
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                        Text(item.figure)
+                        Text(Self.humanizeOutcomeValue(item.figure))
                             .font(WorkbenchTypography.tabular)
                             .foregroundStyle(WorkbenchColor.ink)
                             .textSelection(.enabled)
@@ -448,6 +448,23 @@ struct AdoptRecommendationView: View {
                 }
             }
             .accessibilityIdentifier("adopt-outcome")
+        }
+    }
+
+    private static func humanizeOutcomeValue(_ raw: String) -> String {
+        switch raw.lowercased() {
+        case "complete", "completed": return "Complete"
+        case "recommended": return "Recommended"
+        case "no_recommendation", "no-recommendation": return "No recommendation"
+        case "running", "in_progress": return "In progress"
+        case "failed", "error": return "Failed"
+        case "strong": return "Strong"
+        case "moderate": return "Moderate"
+        case "weak": return "Weak"
+        case "none": return "None"
+        default:
+            let spaced = raw.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
+            return spaced.prefix(1).uppercased() + spaced.dropFirst()
         }
     }
 }

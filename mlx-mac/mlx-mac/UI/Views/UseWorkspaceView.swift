@@ -32,6 +32,8 @@ struct UseWorkspaceView: View {
     @State private var chatServerHold: String?
     @State private var startingChatInline = false
     @State private var inlineStartError: String?
+    @State private var sessionSearch = ""
+    @State private var showModelChooserSheet = false
     @State private var libraryIndexCache = UseLibraryIndexCache()
     private var controlsPresented: Bool { showHistory || showSettings || filePanelPresented || review != nil || showChatServer }
 
@@ -128,7 +130,30 @@ struct UseWorkspaceView: View {
                 .frame(width: WorkbenchSize.Use.settingsWidth, height: WorkbenchSize.Use.historyHeight)
         }
         .sheet(isPresented: gated($showSettings)) {
-            if let session = coordinator.selected { UseSettingsSheet(settings: session.settings, coordinator: coordinator) }
+            if let session = coordinator.selected {
+                UseSettingsSheet(settings: session.settings, coordinator: coordinator) {
+                    showSettings = false
+                    openServingReview(session, index: libraryIndex)
+                }
+            }
+        }
+        .sheet(isPresented: gated($showModelChooserSheet)) {
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+                HStack {
+                    Text("New session").font(WorkbenchTypography.cardTitle)
+                    Spacer()
+                    Button("Cancel") { showModelChooserSheet = false }.keyboardShortcut(.cancelAction)
+                }
+                UseModelChooser(models: libraryIndex.usable, choose: { model in
+                    showModelChooserSheet = false
+                    Task { await create(model) }
+                }, openLibrary: {
+                    showModelChooserSheet = false
+                    onRouteSelection(.library)
+                })
+            }
+            .padding(WorkbenchSpacing.lg)
+            .frame(minWidth: 520, idealWidth: 600, minHeight: 420, idealHeight: 520)
         }
         .sheet(isPresented: gated($showChatServer)) { chatServerSheet }
 
@@ -186,7 +211,7 @@ struct UseWorkspaceView: View {
                     } label: { Image(systemName: "square.and.arrow.up") }
                     .accessibilityLabel("Export conversation").accessibilityIdentifier("use-export")
                 }
-                LocalChatButton(compact: coordinator.selected != nil)
+                LocalChatButton(compact: coordinator.selected != nil, servers: workflow.servers)
                     .disabled(!coordinator.canChange)
             }
             if !showContext, let session = coordinator.selected, session.mode == .chat {
@@ -205,11 +230,16 @@ struct UseWorkspaceView: View {
     }
     private func newMenu(_ index: UseLibraryIndex) -> some View {
         Menu {
+            if !index.usable.isEmpty {
+                Button("Choose model…") { showModelChooserSheet = true }
+                Divider()
+            }
             ForEach(index.usable, id: \.item.path) { model in
                 Button(model.displayName) { Task { await create(model) } }
             }
             if let path = coordinator.selected?.modelPath, let model = index.model(for: path),
                UseMode.modes(for: model).count > 1, coordinator.selected?.mode == .chat {
+                Divider()
                 Button("New model task") { Task { await create(model, mode: .tasks) } }
             }
             if index.usable.isEmpty { Button("Open Library") { onRouteSelection(.library) } }
@@ -218,29 +248,50 @@ struct UseWorkspaceView: View {
         .accessibilityIdentifier("use-new")
     }
     private func history(_ index: UseLibraryIndex) -> some View {
-        List(selection: Binding(get: { coordinator.selected?.id }, set: { id in
-            guard let id else { return }
-            Task {
-                do {
-                    try await coordinator.select(id: id)
-                    showHistory = false
-                    inlineStartError = nil
-                    await adoptSelectedLibraryName()
-                } catch { coordinator.showError(error) }
+        let term = sessionSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filteredSessions = term.isEmpty ? coordinator.sessions : coordinator.sessions.filter { session in
+            session.title.localizedCaseInsensitiveContains(term)
+                || index.displayName(for: session).localizedCaseInsensitiveContains(term)
+        }
+        return VStack(spacing: WorkbenchSpacing.xs) {
+            if coordinator.sessions.count > 3 || !term.isEmpty {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    TextField("Filter sessions", text: $sessionSearch)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                    if !sessionSearch.isEmpty {
+                        Button("Clear", systemImage: "xmark.circle.fill") { sessionSearch = "" }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, WorkbenchSpacing.sm)
+                .padding(.top, WorkbenchSpacing.xs)
             }
-        })) {
-            ForEach(coordinator.sessions) { session in
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-                    Text(session.title).font(WorkbenchTypography.emphasis).lineLimit(2)
-                    Label(index.displayName(for: session), systemImage: session.mode == .chat ? "bubble.left" : "tray.full")
-                        .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted).lineLimit(1)
-                }.tag(session.id).padding(.vertical, WorkbenchSpacing.xxs)
-                    .accessibilityIdentifier("use-session-\(session.id)")
-            }
-        }.listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
-            .disabled(!coordinator.canChange)
-            .accessibilityIdentifier("use-session-list")
+            List(selection: Binding(get: { coordinator.selected?.id }, set: { id in
+                guard let id else { return }
+                Task {
+                    do {
+                        try await coordinator.select(id: id)
+                        showHistory = false
+                        inlineStartError = nil
+                        await adoptSelectedLibraryName()
+                    } catch { coordinator.showError(error) }
+                }
+            })) {
+                ForEach(filteredSessions) { session in
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                        Text(session.title).font(WorkbenchTypography.emphasis).lineLimit(2)
+                        Label(index.displayName(for: session), systemImage: session.mode == .chat ? "bubble.left" : "tray.full")
+                            .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted).lineLimit(1)
+                    }.tag(session.id).padding(.vertical, WorkbenchSpacing.xxs)
+                        .accessibilityIdentifier("use-session-\(session.id)")
+                }
+            }.listStyle(.sidebar)
+                .scrollContentBackground(.hidden)
+                .disabled(!coordinator.canChange)
+                .accessibilityIdentifier("use-session-list")
+        }
     }
     private var emptyState: some View {
         ContentUnavailableView {
@@ -278,21 +329,19 @@ struct UseWorkspaceView: View {
                 HStack {
                     Text("Request settings").font(WorkbenchTypography.emphasis)
                     Spacer()
-                    Button { showSettings = true } label: { Image(systemName: "slider.horizontal.3") }
+                    Button("More…") { showSettings = true }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
                         .accessibilityLabel("Request settings").accessibilityIdentifier("use-settings")
                         .disabled(!coordinator.canChange)
                 }
-                HStack {
-                    Text("Response limit")
-                    Spacer()
-                    Text("\(session.settings.maximumTokens) tokens")
+                UseInlineRequestSettings(session: session, coordinator: coordinator)
+                    .disabled(!coordinator.canChange)
+                if session.endpoint != nil {
+                    Button("Server inference in Serving…") { openServingReview(session, index: index) }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
                 }
-                HStack {
-                    Text("Temperature")
-                    Spacer()
-                    Text(session.settings.temperature.formatted())
-                }
-                .font(WorkbenchTypography.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(WorkbenchSpacing.md)
@@ -670,6 +719,8 @@ struct UseWorkspaceView: View {
                     coordinator.send()
                 } label: { Label("Send", systemImage: "arrow.up") }
                 .buttonStyle(.workbenchPrimary)
+                .keyboardShortcut(.return, modifiers: .command)
+                .help("Send message (⌘Return)")
                 .disabled(!isRouteActive || !coordinator.canSend || !hasModel || workflow.serversError != nil || !hasLiveEndpoint)
                 .accessibilityIdentifier("use-send")
             }
@@ -836,7 +887,8 @@ private struct UseComposerEditorView: View {
         TextEditor(text: Binding(get: { composer.text }, set: onUpdate))
             .font(WorkbenchTypography.body)
             .scrollContentBackground(.hidden)
-            .frame(height: WorkbenchSize.Use.composerMinimum)
+            .frame(minHeight: WorkbenchSize.Use.composerMinimum, maxHeight: 180)
+            .fixedSize(horizontal: false, vertical: true)
             .focused(messageFocused)
             .overlay(alignment: .topLeading) {
                 if composer.text.isEmpty && !isSending {

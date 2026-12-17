@@ -207,13 +207,13 @@ struct ModelFlightPathPresentation: Equatable {
         }
         if ComparisonMode.preferred(for: model.item) != nil {
             stages.append(.init(stage: .measured, state: measured ? .complete : .pending,
-                detail: measured ? "A compatible completed comparison has a usable measurement for this path and signature."
-                    : "No compatible completed comparison has a usable measurement for this path and signature."))
+                detail: measured ? "Measured in a completed comparison matching this model."
+                    : "Open Compare to run and measure this model."))
         }
         if ModelTaskPresentation.supportsEndpoint(model) {
             stages.append(.init(stage: .serving, state: serving ? .complete : .pending,
-                detail: serving ? "Endpoint state and authoritative server agree on this identity."
-                    : "Endpoint state and server receipts do not both confirm this identity."))
+                detail: serving ? "Endpoint is running and confirmed for this model."
+                    : "Not serving yet. Open Serving to configure or start an endpoint."))
         }
         return .init(modelPath: path, stages: stages)
     }
@@ -328,38 +328,79 @@ struct HomeView: View {
     private var regions: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
             hero
+            if let free = diskFreeFraction, free < 0.15, appHost.reclaim.totalReclaimableBytes >= ReclaimAdvisor.badgeThresholdBytes {
+                let amount = ByteCountFormatter.string(fromByteCount: appHost.reclaim.totalReclaimableBytes, countStyle: .file)
+                InlineMessage(
+                    kind: .warning,
+                    text: "Free disk space is below 15%. Reclaim \(amount) safely via Quarantine.",
+                    action: (title: "Open Disk space", perform: { onRouteSelection(.reclaim) })
+                )
+            }
             ErrorBanner(text: watch.persistenceError)
             ErrorBanner(text: watch.upstreamIssue)
             if appHost.config.watchEnabled {
-                HStack {
-                    VStack(alignment: .leading) {
-                        Text("Model update checks").font(WorkbenchTypography.section)
-                        if watch.isChecking {
-                            Text("Checking for updates…")
-                        } else if watch.upstreamCheckFailed {
-                            if let checked = watch.lastUpstreamSuccessAt {
-                                Text("Check unavailable · Last successful check \(checked.formatted(date: .abbreviated, time: .shortened))")
-                            } else {
-                                Text("Check unavailable · No successful check recorded")
+                WorkbenchSurface {
+                    HStack {
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                            Text("Model update checks").font(WorkbenchTypography.section).foregroundStyle(WorkbenchColor.ink)
+                            Group {
+                                if watch.isChecking {
+                                    Text("Checking for updates…")
+                                } else if watch.upstreamCheckFailed {
+                                    if let checked = watch.lastUpstreamSuccessAt {
+                                        Text("Check unavailable · Last successful check \(checked.formatted(date: .abbreviated, time: .shortened))")
+                                    } else {
+                                        Text("Check unavailable · No successful check recorded")
+                                    }
+                                } else if let checked = watch.lastUpstreamSuccessAt {
+                                    Text("Last successful check \(checked.formatted(date: .abbreviated, time: .shortened))")
+                                } else {
+                                    Text("No successful check recorded")
+                                }
                             }
-                        } else if let checked = watch.lastUpstreamSuccessAt {
-                            Text("Last successful check \(checked.formatted(date: .abbreviated, time: .shortened))")
-                        } else {
-                            Text("No successful check recorded")
+                            .font(WorkbenchTypography.secondary)
+                            .foregroundStyle(WorkbenchColor.muted)
                         }
-                    }.foregroundStyle(WorkbenchColor.muted)
-                    Spacer()
-                    Button("Check now") { Task { await watch.checkNow() } }
-                        .disabled(watch.isChecking || watch.isLoadingHistory)
-                        .accessibilityIdentifier("watch-check-now")
+                        Spacer()
+                        Button("Check now") { Task { await watch.checkNow() } }
+                            .disabled(watch.isChecking || watch.isLoadingHistory)
+                            .accessibilityIdentifier("watch-check-now")
+                    }
                 }
             }
             ErrorBanner(text: usage.persistenceError)
             FlightPathPanel(
                 model: selectedModel,
+                models: appHost.librarySnapshot?.models ?? [],
                 flightPath: flightPath,
                 showsStateText: OverviewLayoutMode.showsStageState(contentWidth: contentWidth),
-                chooseModel: { onRouteSelection(.library) }
+                chooseModel: { onRouteSelection(.library) },
+                onSelectModel: { appHost.selectedModelPath = $0 },
+                onSelectStage: { stage in
+                    switch stage {
+                    case .discovered: onRouteSelection(.library)
+                    case .prepared:
+                        onRouteSelection(selectedModel?.readiness == .ready ? .library : .prepare)
+                    case .verified:
+                        if let model = selectedModel, model.readiness == .ready,
+                           VerificationCoordinator.supportsVerification(for: model.item.task?.type),
+                           verification.activeModelPath == nil {
+                            verification.enqueue(modelPath: model.item.path, signature: model.item.signature)
+                        } else {
+                            onRouteSelection(.library)
+                        }
+                    case .measured:
+                        if let model = selectedModel, let request = ComparisonModelRequest(model: model, promptSetID: nil) {
+                            appHost.handoffs.send(request, as: .compareModel)
+                        }
+                        onRouteSelection(.compare)
+                    case .serving:
+                        if let model = selectedModel, model.readiness == .ready {
+                            appHost.modelWorkflow.prepareServe(model: model)
+                        }
+                        onRouteSelection(.run)
+                    }
+                }
             )
             LibraryStrip(
                 presentation: LibraryStripPresentation(
@@ -409,9 +450,16 @@ struct HomeView: View {
     }
 
     private var runtimeWarning: some View {
-        InlineMessage(
+        let broken = [
+            appHost.runtimeReport.convert.ok ? nil : "Convert",
+            appHost.runtimeReport.serve.ok ? nil : "Serving",
+        ].compactMap { $0 }
+        let detail = broken.isEmpty
+            ? "Base runtime setup needs attention."
+            : "Base runtime setup needs attention for " + broken.joined(separator: " and ") + "."
+        return InlineMessage(
             kind: .warning,
-            text: "Base runtime setup needs attention.",
+            text: detail,
             action: (title: "Open Health", perform: { onRouteSelection(.health) })
         )
     }

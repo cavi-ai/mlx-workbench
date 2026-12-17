@@ -933,6 +933,7 @@ struct LibrarySourceCell: View {
 
 struct LibraryUpdateCell: View {
     let row: LibraryRow
+    var hasCheckedUpstream: Bool = true
     let onReviewUpdate: (String, UUID?, String?) -> Void
     @Environment(\.backgroundProminence) private var prominence
 
@@ -946,7 +947,7 @@ struct LibraryUpdateCell: View {
             .tint(WorkbenchColor.warning)
             .help("Review newer revision for \(repo)")
         } else if row.updateSortKey == 1 {
-            Text("Up to date")
+            Text(hasCheckedUpstream ? "Up to date" : "Tracked")
                 .font(WorkbenchTypography.metadata)
                 .foregroundStyle(prominence == .increased ? WorkbenchColor.onSelection : WorkbenchColor.muted)
                 .lineLimit(1)

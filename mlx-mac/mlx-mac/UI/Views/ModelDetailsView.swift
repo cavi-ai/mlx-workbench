@@ -434,6 +434,8 @@ struct ModelDetailsView: View {
 
     let model: LibraryModel
     let prominentTitle: Bool
+    let snapshotModels: [LibraryModel]
+    var onTrash: (() -> Void)? = nil
     var onAssignRole: ((ServingRole) -> Void)? = nil
     var onRemoveRole: ((EndpointSlot) -> Void)? = nil
     let onRouteSelection: (AppRoute) -> Void
@@ -475,6 +477,8 @@ struct ModelDetailsView: View {
         appHost: AppHost,
         model: LibraryModel,
         prominentTitle: Bool = false,
+        snapshotModels: [LibraryModel] = [],
+        onTrash: (() -> Void)? = nil,
         onAssignRole: ((ServingRole) -> Void)? = nil,
         onRemoveRole: ((EndpointSlot) -> Void)? = nil,
         onRouteSelection: @escaping (AppRoute) -> Void
@@ -487,6 +491,8 @@ struct ModelDetailsView: View {
         _endpoint = ObservedObject(wrappedValue: appHost.endpoint)
         self.model = model
         self.prominentTitle = prominentTitle
+        self.snapshotModels = snapshotModels
+        self.onTrash = onTrash
         self.onAssignRole = onAssignRole
         self.onRemoveRole = onRemoveRole
         self.onRouteSelection = onRouteSelection
@@ -905,6 +911,12 @@ struct ModelDetailsView: View {
                                 verification.enqueue(modelPath: model.item.path, signature: model.item.signature)
                             }
                             .controlSize(.small)
+                            if case .failed = verificationStatus {
+                                Button("Keep anyway") {
+                                    Task { await verification.keepAnyway(modelPath: model.item.path, signature: model.item.signature) }
+                                }
+                                .controlSize(.small)
+                            }
                         }
                         Text(isQueued ? "Queued" : verifiedText).foregroundStyle(isQueued ? WorkbenchStatus.ready.color : verifiedTone)
                     }
@@ -936,15 +948,7 @@ struct ModelDetailsView: View {
                     Spacer(minLength: WorkbenchSpacing.xs)
                     Menu(currentSlot?.role?.title ?? "Assign…") {
                         ForEach(compatibleRoles) { role in
-                            Button {
-                                onAssignRole?(role)
-                            } label: {
-                                if currentSlot?.role == role {
-                                    Label(role.title, systemImage: "checkmark")
-                                } else {
-                                    Text(role.title)
-                                }
-                            }
+                            roleMenuItem(for: role, currentSlot: currentSlot)
                         }
                         if let currentSlot, let activeRole = currentSlot.role {
                             Divider()
@@ -1023,10 +1027,36 @@ struct ModelDetailsView: View {
         .foregroundStyle(WorkbenchColor.muted)
     }
 
+    @ViewBuilder
+    private func roleMenuItem(for role: ServingRole, currentSlot: EndpointSlot?) -> some View {
+        let existingSlot = endpoint.fleet.slots.first {
+            $0.role == role && !ServedModelsSelection.matches($0, model: model)
+        }
+        let existingName = existingSlot.map { slot in
+            snapshotModels.first { ServedModelsSelection.matches(slot, model: $0) }?.displayName
+                ?? URL(fileURLWithPath: slot.modelPath).lastPathComponent
+        }
+        Button {
+            onAssignRole?(role)
+        } label: {
+            if currentSlot?.role == role {
+                Label(role.title, systemImage: "checkmark")
+            } else if let existingName {
+                Text("\(role.title) (Replaces \(existingName))")
+            } else {
+                Text(role.title)
+            }
+        }
+    }
+
     private var overflowMenu: some View {
         Menu {
             Button("Copy Path") { actions.copyPath() }
             Button("Reveal in Finder") { actions.revealInFinder() }
+            if let onTrash {
+                Divider()
+                Button("Move to Trash…", role: .destructive) { onTrash() }
+            }
         } label: {
             Label("More actions", systemImage: "ellipsis.circle")
                 .labelStyle(.iconOnly)
