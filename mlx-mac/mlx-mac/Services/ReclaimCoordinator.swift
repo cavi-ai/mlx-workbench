@@ -730,6 +730,8 @@ final class ReclaimCoordinator: ObservableObject {
                         now: movedAt, fileManager: manager)
                 } }.get()
                 results.append(ReclaimMoveResult(path: item.path, destination: record.to, error: nil))
+            } catch is CancellationError {
+                break
             } catch {
                 results.append(ReclaimMoveResult(path: item.path, destination: nil, error: AppHost.render(error)))
             }
@@ -761,6 +763,10 @@ final class ReclaimCoordinator: ObservableObject {
             let key = (finding.model ?? HFRepoID.forPath(finding.path) ?? finding.path).lowercased()
             return total + (cacheDiagnoses[key]?.totalBytes ?? 0)
         }
+    }
+
+    func reportError(_ message: String) {
+        lastError = message
     }
 
     /// Hydrates cache findings and local diagnoses (for example when handed off from Health / Doctor).

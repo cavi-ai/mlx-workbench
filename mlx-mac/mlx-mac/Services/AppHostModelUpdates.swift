@@ -116,6 +116,9 @@ extension AppHost {
     func updateCandidates(repo: String) async throws -> [ModelUpdatePreviousModel] {
         await modelPurposes.waitForHistory()
         guard modelPurposes.hasLoadedHistory else { throw ModelUpdateError.invalid("Saved model purposes are unavailable. Resolve them before reviewing replacement.") }
+        if librarySnapshot == nil {
+            await loadLibraryIfNeeded().value
+        }
         let records = try await managedModels.records()
         let jobs = try await api.convertStatus()
         let root = URL(fileURLWithPath: config.outputDir).standardizedFileURL.path
@@ -209,6 +212,9 @@ extension AppHost {
         let cleanupDone = modelUpdates.activeRecord?.cleanupCompleted == true
         let signature = cleanupDone ? review.previous.signature : try await WorkbenchIO.perform { Result { try ManagedModelInstallStore.signature(path: oldPath) } }.get()
         guard signature == review.previous.signature else { throw ModelUpdateError.invalid("The previous model changed. Its files were kept; review the update again.") }
+        if librarySnapshot == nil {
+            await loadLibraryIfNeeded().value
+        }
         let records = try await managedModels.records()
         guard cleanupDone || records.first(where: { $0.path == oldPath }) == modelUpdateCaptures[review.id]?.sourceInstall else {
             throw ModelUpdateError.invalid("The previous installation's source record changed. Review the update again.")
@@ -216,7 +222,7 @@ extension AppHost {
 
         if mutation != .quarantinePrevious && modelUpdates.activeRecord?.endpointsSwitched != true {
             guard expected.allSatisfy({ slot in endpoint.fleet.slots.contains(slot) }),
-                  endpoint.fleet.slots.filter({ $0.modelPath == oldPath }) == expected else {
+                  endpoint.fleet.slots.filter({ $0.modelPath == oldPath && !$0.isTrainedAdapter }) == expected else {
                 throw ModelUpdateError.invalid("Endpoint settings changed. Review the update again.")
             }
         }
@@ -276,10 +282,19 @@ extension AppHost {
             guard signature == installed.signature else { throw ModelUpdateError.invalid("The new model files changed during profile verification. The previous model was kept.") }
             return result
         }
+        let canonicalInstalledPath = Quarantine.resolve(installed.path)
         guard verification.activeModelPath == nil else { throw ModelUpdateError.invalid("Another verification is active. The previous files were kept.") }
         verification.verifyNow(modelPath: installed.path, signature: installed.signature)
-        while verification.activeModelPath != nil {
-            try await Task.sleep(for: .milliseconds(250))
+        try await withTaskCancellationHandler {
+            while verification.activeModelPath == canonicalInstalledPath {
+                try await Task.sleep(for: .milliseconds(250))
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                if self?.verification.activeModelPath == canonicalInstalledPath {
+                    self?.verification.cancelVerification()
+                }
+            }
         }
         guard case .verified = verification.status(for: installed.path, signature: installed.signature) else {
             throw ModelUpdateError.invalid(verification.lastError ?? "The new revision did not pass verification. The previous model and endpoints were kept.")

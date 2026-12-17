@@ -643,6 +643,253 @@ final class ModelManagementAndRolesTests: XCTestCase {
         let unavailableStates: [UUID: EndpointState] = [slot.id: .statusUnavailable(reason: "Engine timed out")]
         XCTAssertEqual(ServingWorkspacePresentation.compactStatus(degradedRow, states: unavailableStates), "Status unavailable")
     }
+
+    func testEndpointSlotRuntimeCodableAndServeLaunch() throws {
+        let legacyJSON = """
+        {
+          "id": "22222222-2222-2222-2222-222222222222",
+          "enabled": true,
+          "port": 8095,
+          "modelPath": "/Models/Qwen4-35B-A3B-4bit"
+        }
+        """
+        let decodedLegacy = try JSONDecoder().decode(EndpointSlot.self, from: Data(legacyJSON.utf8))
+        XCTAssertNil(decodedLegacy.runtime)
+        XCTAssertEqual(try ServeLaunch.saved(decodedLegacy).runtime, "auto")
+
+        var splashSlot = decodedLegacy
+        splashSlot.runtime = "splash"
+        let encoded = try JSONEncoder().encode(splashSlot)
+        let roundTripped = try JSONDecoder().decode(EndpointSlot.self, from: encoded)
+        XCTAssertEqual(roundTripped.runtime, "splash")
+        XCTAssertEqual(try ServeLaunch.saved(roundTripped).runtime, "splash")
+
+        var strataSlot = decodedLegacy
+        strataSlot.runtime = "strata"
+        XCTAssertEqual(try ServeLaunch.saved(strataSlot).runtime, "strata")
+    }
+
+    func testLargeContextAndTokenLimits() throws {
+        XCTAssertTrue(LocalInferenceBounds.maximumTokens.contains(256))
+        XCTAssertTrue(LocalInferenceBounds.maximumTokens.contains(65_536))
+        XCTAssertTrue(LocalInferenceBounds.maximumTokens.contains(262_144))
+        XCTAssertTrue(LocalInferenceBounds.maximumTokens.contains(1_048_576))
+        XCTAssertFalse(LocalInferenceBounds.maximumTokens.contains(255))
+        XCTAssertFalse(LocalInferenceBounds.maximumTokens.contains(1_048_577))
+
+        var opts = LocalInferenceOptions()
+        opts.maximumTokens = 262_144
+        let encoded = try JSONEncoder().encode(opts)
+        let decoded = try JSONDecoder().decode(LocalInferenceOptions.self, from: encoded)
+        XCTAssertEqual(decoded.maximumTokens, 262_144)
+
+        for largeContext in [131_072, 262_144, 524_288, 1_048_576] {
+            XCTAssertTrue(SystemResourceMonitor.contextOptions.contains(largeContext))
+        }
+    }
+
+    func testEndpointSupervisorUpdateSlotRuntimeAndLastErrorPreservation() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("endpoint-runtime-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+
+        let modelPath = root.appendingPathComponent("Qwen4-35B-A3B-4bit").path
+        try FileManager.default.createDirectory(atPath: modelPath, withIntermediateDirectories: true)
+
+        final class Box: @unchecked Sendable {
+            var startedRuntimes: [String] = []
+            var runningRuntime: String?
+            var failNextStart = false
+        }
+        let box = Box()
+
+        let supervisor = EndpointSupervisor(
+            lifecycle: ServeLifecycle(
+                preview: { _, _ in "preview-hash" },
+                start: { _, _, _ in
+                    if box.failNextStart {
+                        box.failNextStart = false
+                        throw WorkflowEvidenceError.invalid("No declared serving backend implements this model architecture.")
+                    }
+                },
+                stop: { _ in box.runningRuntime = nil }
+            ),
+            statusProvider: {
+                guard let running = box.runningRuntime else { return [] }
+                return [ServerInfo(
+                    repo: "mlx-community/Qwen4-35B-A3B-4bit",
+                    path: modelPath,
+                    runtime: running,
+                    port: 8095,
+                    pid: 4242,
+                    state: "running",
+                    logPath: nil,
+                    startedAt: "2026-12-17T08:00:00+00:00",
+                    receipt: root.appendingPathComponent("8095.json").path,
+                    jit: false
+                )]
+            },
+            store: JSONStore<EndpointConfig>(fileURL: root.appendingPathComponent("legacy.json")),
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: root.appendingPathComponent("fleet.json")),
+            now: { Date(timeIntervalSince1970: 2_000_000) }
+        )
+        supervisor.runtimeLifecycle = { runtime, _ in
+            ServeLifecycle(
+                preview: { _, _ in "runtime-hash-\(runtime)" },
+                start: { _, _, _ in
+                    box.startedRuntimes.append(runtime)
+                    box.runningRuntime = runtime
+                },
+                stop: { _ in box.runningRuntime = nil }
+            )
+        }
+
+        // First add a failing auto slot -> records per-slot degraded error
+        box.failNextStart = true
+        await supervisor.addSlot(modelPath: modelPath, port: 8095, role: .coding, allowUnverified: true, loadOnRequest: false)
+        guard let slot = supervisor.fleet.slots.first else {
+            return XCTFail("Expected coding slot")
+        }
+        XCTAssertNotNil(supervisor.lastError(for: slot.id))
+
+        // User-action lastError survives a subsequent healthy reconcile() tick
+        let invalidResult = await supervisor.updateSlotRuntime(id: slot.id, runtime: "invalid_runtime")
+        XCTAssertFalse(invalidResult)
+        let savedActionError = supervisor.lastError
+        XCTAssertNotNil(savedActionError)
+        await supervisor.reconcile()
+        XCTAssertEqual(supervisor.lastError, savedActionError)
+
+        // Switching to explicit Splash runtime starts with Splash and persists slot.runtime
+        let switched = await supervisor.updateSlotRuntime(id: slot.id, runtime: "splash", enableIfDisabled: true)
+        XCTAssertTrue(switched)
+        XCTAssertEqual(supervisor.fleet.slots.first?.runtime, "splash")
+        XCTAssertEqual(box.startedRuntimes, ["splash"])
+        XCTAssertNil(supervisor.lastError)
+    }
+
+    func testTaskDestinationOriginLabelOmitsTimestamps() throws {
+        let server = ServerInfo(
+            repo: "Qwen-Image-2.1-Uncensored-MLX-8bit",
+            path: "/Models/Qwen-Image",
+            runtime: "tasks",
+            port: 8097,
+            pid: 9012,
+            state: "running",
+            logPath: nil,
+            startedAt: "2026-12-17T03:11:12+00:00",
+            receipt: "/tmp/receipts/.mlx-agent-receipts/serve/8097.json",
+            jit: true,
+            receiptsDirectory: "/tmp/receipts",
+            processStartedAt: "2026-12-17T03:11:10+00:00",
+            taskKinds: ["image-generation"]
+        )
+        let origin = try ServedTaskOrigin(server: server)
+        XCTAssertEqual(TaskDestinationPanel.originLabel(origin, isRunning: true), "Server :8097 · Running")
+        XCTAssertEqual(TaskDestinationPanel.originLabel(origin, isRunning: false), "Server :8097 · Recorded session")
+    }
+
+    func testUserNoticeParsesBridgeErrorAndExtractsCleanPath() {
+        let bridgeError = BridgeError.remote(
+            code: "source_already_cached",
+            message: "This revision already has a Hugging Face cache snapshot at /Users/dev/.cache/huggingface/hub/models--org--model/snapshots/abc123.",
+            remediation: "Scan or register that cache and use its existing source."
+        )
+        let notice = UserNotice.from(bridgeError)
+        XCTAssertEqual(notice.kind, .error)
+        XCTAssertEqual(notice.code, "source_already_cached")
+        XCTAssertEqual(notice.remediation, "Scan or register that cache and use its existing source.")
+        XCTAssertEqual(notice.path, "/Users/dev/.cache/huggingface/hub/models--org--model/snapshots/abc123")
+    }
+
+    func testHFCacheFindingInspectorPrefersFindingPathAndResolvesSymlinks() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hf-finding-symlink-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+
+        let customCache = root.appendingPathComponent("custom-hf-cache", isDirectory: true)
+        let repoCache = customCache.appendingPathComponent("models--org--demo", isDirectory: true)
+        let incompleteBlob = repoCache.appendingPathComponent("blobs/part.incomplete")
+        let snapshotDir = repoCache.appendingPathComponent("snapshots/rev1", isDirectory: true)
+        try FileManager.default.createDirectory(at: incompleteBlob.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: snapshotDir, withIntermediateDirectories: true)
+        try Data("partial".utf8).write(to: incompleteBlob)
+
+        // Separate clean ready model outside customCache, referenced through a symlink
+        let cleanReal = root.appendingPathComponent("ready-real/demo", isDirectory: true)
+        try FileManager.default.createDirectory(at: cleanReal, withIntermediateDirectories: true)
+        let symlinkParent = root.appendingPathComponent("ready-links", isDirectory: true)
+        try FileManager.default.createDirectory(at: symlinkParent, withIntermediateDirectories: true)
+        let symlinkReady = symlinkParent.appendingPathComponent("demo")
+        try FileManager.default.createSymbolicLink(at: symlinkReady, withDestinationURL: cleanReal)
+
+        var readyItem = ModelItem(
+            path: symlinkReady.path,
+            name: "demo",
+            bytes: 100,
+            modifiedAt: nil,
+            shard: nil,
+            modelKey: "org/demo",
+            architecture: nil,
+            quantization: "4bit",
+            parameters: nil,
+            structure: nil,
+            signature: "sig-demo",
+            companion: nil,
+            readable: true,
+            status: "ready",
+            outputs: [],
+            tensorCount: nil,
+            error: nil,
+            task: ModelTask(type: .textLLM, useCases: [], source: "scan", confidence: "reported")
+        )
+        readyItem.repo = "org/demo"
+        let readyModel = LibraryModel(item: readyItem, readiness: .ready)
+
+        let finding = DoctorFinding(
+            path: snapshotDir.path,
+            kind: DoctorFinding.incompleteDownloadCode,
+            message: "incomplete",
+            size: 7,
+            model: "org/demo"
+        )
+        // nil hfCacheRoot forces HFCacheFindingInspector to honor finding.path ancestor walk
+        let diagnoses = HFCacheFindingInspector.inspect(
+            findings: [finding],
+            hfCacheRoot: nil,
+            models: [readyModel],
+            protectedPaths: []
+        )
+        let diagnosis = try XCTUnwrap(diagnoses["org/demo"])
+        XCTAssertEqual(diagnosis.cachePath, repoCache.standardizedFileURL.path)
+        guard case .staleWithCompleteCopy(let libraryPaths, let incompleteCount) = diagnosis.status else {
+            return XCTFail("Expected staleWithCompleteCopy when external symlinked ready model exists, got \(diagnosis.status)")
+        }
+        XCTAssertEqual(libraryPaths, [symlinkReady.path])
+        XCTAssertEqual(incompleteCount, 1)
+    }
+
+    func testIntakeTrashIncompleteDestinationRefusesOutsideManagedRoot() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("intake-trash-scope-\(UUID().uuidString)")
+        let outputDir = root.appendingPathComponent("models-output", isDirectory: true)
+        let managedDir = outputDir.appendingPathComponent("managed", isDirectory: true)
+        let outsideDir = root.appendingPathComponent("outside/model-dir", isDirectory: true)
+        try FileManager.default.createDirectory(at: managedDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+
+        let coordinator = IntakeCoordinator(api: .stub())
+        do {
+            try await coordinator.trashIncompleteDestination(outsideDir.path, outputDir: outputDir.path)
+            XCTFail("Expected trashIncompleteDestination to reject path outside <outputDir>/managed/")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("managed models directory"))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outsideDir.path))
+    }
 }
 
 private struct CanaryPassingProber: EndpointProbing {

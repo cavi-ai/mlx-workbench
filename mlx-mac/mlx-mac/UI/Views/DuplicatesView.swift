@@ -432,7 +432,10 @@ struct DuplicatesView: View {
 
     private func inspectCacheFindings() async {
         let findings = reclaim.cacheFindings
-        guard !findings.isEmpty else { return }
+        guard !findings.isEmpty else {
+            reclaim.setCacheFindings([], diagnoses: [:])
+            return
+        }
         let cacheRoot = appHost.selectedHFCache
         let models = appHost.librarySnapshot?.models ?? []
         let installs = (try? await appHost.managedModels.records()) ?? []
@@ -558,6 +561,7 @@ struct DuplicatesView: View {
                 Button("Move to Trash", role: .destructive) {
                     Task {
                         guard let cacheRoot = appHost.selectedHFCache else {
+                            reclaim.reportError("No Hugging Face cache folder is selected.")
                             pendingCacheTrashTargets = nil
                             return
                         }

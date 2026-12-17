@@ -349,13 +349,13 @@ struct ServingInventoryReviewSheet: View {
                     ServingServiceDetails(service: review.service, inventory: inventory)
                     Text(ServingInventoryPresentation.actionNote(review.action))
                         .font(WorkbenchTypography.secondary).fixedSize(horizontal: false, vertical: true)
-                    ErrorBanner(text: inventory.actionError)
+                    ErrorBanner(text: inventory.actionError(for: .window))
                     HStack {
-                        Button("Cancel") { inventory.cancelReview(); dismiss() }.keyboardShortcut(.cancelAction)
+                        Button("Cancel") { inventory.cancelReview(surface: .window); dismiss() }.keyboardShortcut(.cancelAction)
                             .disabled(inventory.isChanging)
                         Spacer()
                         if inventory.isChanging { ProgressView().controlSize(.small) }
-                        Button(review.action.title, role: .destructive) { Task { await inventory.confirm() } }
+                        Button(review.action.title, role: .destructive) { Task { await inventory.confirm(surface: .window) } }
                             .disabled(inventory.isChanging || !inventory.mayChange(review.service))
                             .accessibilityIdentifier("serving-action-confirm")
                     }

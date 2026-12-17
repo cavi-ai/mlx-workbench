@@ -16,6 +16,19 @@ extension AppHost {
             let selected = settings.ggufFile ?? previous.file.flatMap { old in resolution.files.gguf.contains(where: { $0.name == old }) ? old : nil }
             resolution = try Self.updateResolution(resolution, selecting: selected?.isEmpty == true ? nil : selected)
         }
+        let sameBits = settings.qBits == nil || settings.qBits == previous.convertedOrigin?.recipe.qBits
+        let sameFile = settings.ggufFile == nil || settings.ggufFile == previous.file
+        let sameCompanions = settings.additionalFiles == nil || settings.additionalFiles == previous.additionalFiles
+        let folderName = URL(fileURLWithPath: previous.path).lastPathComponent
+        let folderRevision = ModelUpdateReview.isCommit(folderName) ? folderName : nil
+        let previousRevision = previous.revision
+            ?? ManagedModelInstallStore.cacheSelection(path: previous.path, repo: repo)?.revision
+            ?? folderRevision
+        if let previousRevision,
+           previousRevision.caseInsensitiveCompare(resolution.source.fetchRevision) == .orderedSame,
+           sameBits, sameFile, sameCompanions {
+            throw ModelUpdateError.alreadyUpToDate(revision: resolution.source.fetchRevision)
+        }
         let conversion: ModelUpdateConversionRecipe?
         if [.convertible, .convertibleAfterInstall].contains(resolution.verdict) {
             let bits = settings.qBits ?? previous.convertedOrigin?.recipe.qBits ?? config.qBits
@@ -262,7 +275,7 @@ extension AppHost {
             } else {
                 guard saved.endpointsSwitched != true,
                       expected.allSatisfy({ endpoint.fleet.slots.contains($0) }),
-                      endpoint.fleet.slots.filter({ $0.modelPath == review.previous.path }) == expected else {
+                      endpoint.fleet.slots.filter({ $0.modelPath == review.previous.path && !$0.isTrainedAdapter }) == expected else {
                     throw ModelUpdateError.invalid("Endpoint settings changed after interruption. The previous files were kept.")
                 }
                 recovered.endpointsSwitched = false
@@ -362,7 +375,7 @@ extension AppHost {
               try await managedModels.records().first(where: { $0.path == review.previous.path }) == review.previousInstall,
               let endpoints = review.reviewedEndpoints,
               endpoints.allSatisfy({ endpoint.fleet.slots.contains($0) }),
-              endpoint.fleet.slots.filter({ $0.modelPath == review.previous.path }) == endpoints else {
+              endpoint.fleet.slots.filter({ $0.modelPath == review.previous.path && !$0.isTrainedAdapter }) == endpoints else {
             throw ModelUpdateError.invalid("The previous model or endpoints changed. Refresh their status before reviewing recovery.")
         }
         let fetches = try await api.intakeStatus()

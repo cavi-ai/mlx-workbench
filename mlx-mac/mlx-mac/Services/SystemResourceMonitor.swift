@@ -15,7 +15,7 @@ final class SystemResourceMonitor: ObservableObject {
     @Published private(set) var refreshingProcesses = false
     @Published var contextTokens = FitAdvisor.defaultContextTokens
     /// The context sizes every fit control offers.
-    nonisolated static let contextOptions = [2048, 4096, 8192, 16384, 32768, 65536]
+    nonisolated static let contextOptions = [2048, 4096, 8192, 16384, 32768, 65536, 131_072, 262_144, 524_288, 1_048_576]
     /// True once the first memory probe has finished, whether or not it succeeded.
     @Published private(set) var hasProbed = false
 

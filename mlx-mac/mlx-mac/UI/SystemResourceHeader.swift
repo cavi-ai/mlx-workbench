@@ -17,6 +17,8 @@ struct SystemResourceHeader: View {
     @State private var expanded = false
     @State private var inspectingProcesses = false
     @State private var unloadError: String?
+    @State private var editingCustomContext = false
+    @State private var customContextText = ""
 
     private func gb(_ bytes: Int64) -> String { ResourceHeaderPresentation.gigabytes(bytes) }
 
@@ -155,12 +157,50 @@ struct SystemResourceHeader: View {
                 expanded = false
                 inspectingProcesses = true
             }
-            Picker("Context for model fit", selection: $resources.contextTokens) {
-                ForEach(SystemResourceMonitor.contextOptions, id: \.self) { tokens in
-                    Text(RunContext.title(tokens)).tag(tokens)
+            let contextChoices = Array(Set(SystemResourceMonitor.contextOptions + [resources.contextTokens])).sorted()
+            HStack(spacing: WorkbenchSpacing.xs) {
+                Picker("Context for model fit", selection: $resources.contextTokens) {
+                    ForEach(contextChoices, id: \.self) { tokens in
+                        Text(RunContext.title(tokens)).tag(tokens)
+                    }
+                }
+                .font(WorkbenchTypography.metadata)
+                Button(editingCustomContext ? "Done" : "Custom…") {
+                    if editingCustomContext {
+                        if let parsed = Int(customContextText.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespacesAndNewlines)),
+                           parsed >= 256 {
+                            resources.contextTokens = parsed
+                        }
+                        editingCustomContext = false
+                    } else {
+                        customContextText = String(resources.contextTokens)
+                        editingCustomContext = true
+                    }
+                }
+                .buttonStyle(.borderless)
+                .font(WorkbenchTypography.metadata)
+            }
+            if editingCustomContext {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    TextField("Tokens (256+)", text: $customContextText)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit {
+                            if let parsed = Int(customContextText.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespacesAndNewlines)),
+                               parsed >= 256 {
+                                resources.contextTokens = parsed
+                            }
+                            editingCustomContext = false
+                        }
+                    Button("Apply") {
+                        if let parsed = Int(customContextText.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespacesAndNewlines)),
+                           parsed >= 256 {
+                            resources.contextTokens = parsed
+                        }
+                        editingCustomContext = false
+                    }
+                    .controlSize(.small)
                 }
             }
-            .font(WorkbenchTypography.metadata)
             Text("Used for model-fit reviews; does not change a running server’s context limit.")
                 .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
             if servingInventory != nil, hosts != nil {

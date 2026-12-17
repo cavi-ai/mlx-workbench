@@ -933,13 +933,13 @@ struct LibrarySourceCell: View {
 
 struct LibraryUpdateCell: View {
     let row: LibraryRow
-    let onReviewUpdate: (String, UUID?) -> Void
+    let onReviewUpdate: (String, UUID?, String?) -> Void
     @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
         if row.updateSortKey == 0, let repo = row.updateRepo {
             Button("Update…") {
-                onReviewUpdate(repo, row.updateAlertID)
+                onReviewUpdate(repo, row.updateAlertID, row.modelPath)
             }
             .buttonStyle(.bordered)
             .controlSize(.mini)

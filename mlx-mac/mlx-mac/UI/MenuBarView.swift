@@ -436,7 +436,7 @@ struct MenuBarView: View {
                         Button("Cancel") { inventory.cancelReview(surface: .menuBar) }
                             .disabled(inventory.isChanging)
                         Spacer()
-                        Button("Unload") { Task { await inventory.confirm(surface: .menuBar) } }
+                        Button(review.action == .stop ? "Stop" : "Unload") { Task { await inventory.confirm(surface: .menuBar) } }
                             .buttonStyle(.workbenchPrimary)
                             .disabled(inventory.isChanging || !inventory.mayChange(review.service))
                     }
@@ -446,10 +446,7 @@ struct MenuBarView: View {
             ErrorBanner(text: error)
         }
         if let error = endpoint.lastError {
-            Text(error)
-                .font(WorkbenchTypography.metadata)
-                .foregroundStyle(WorkbenchColor.warning)
-                .fixedSize(horizontal: false, vertical: true)
+            InlineMessage(kind: .warning, text: error)
         }
     }
 

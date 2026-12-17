@@ -264,19 +264,44 @@ struct ServingInferenceRows<Accessory: View>: View {
     /// Per-field accessory (source marker) shown under each field's caption.
     @ViewBuilder var accessory: (ServingInspectorPresentation.Field) -> Accessory
     typealias Field = ServingInspectorPresentation.Field
+    @State private var editingCustomMaxTokens = false
+    @State private var customMaxTokensText = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             if context.hasGenerationDefaults {
                 LabeledContent("Max response tokens") {
-                    Picker("Max response tokens", selection: $options.maximumTokens) {
-                        Text("Engine default").tag(Int?.none)
-                        ForEach(LocalInferenceBounds.choices(LocalInferenceBounds.maximumTokens, including: options.maximumTokens), id: \.self) { value in
-                            Text(value.formatted()).tag(Optional(value))
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        Picker("Max response tokens", selection: $options.maximumTokens) {
+                            Text("Engine default").tag(Int?.none)
+                            ForEach(LocalInferenceBounds.choices(LocalInferenceBounds.maximumTokens, including: options.maximumTokens), id: \.self) { value in
+                                Text(value.formatted()).tag(Optional(value))
+                            }
+                        }.labelsHidden().fixedSize().accessibilityIdentifier("serve-output-length")
+                        Button(editingCustomMaxTokens ? "Done" : "Custom…") {
+                            if editingCustomMaxTokens {
+                                applyCustomMaxTokens()
+                            } else {
+                                customMaxTokensText = options.maximumTokens.map(String.init) ?? ""
+                                editingCustomMaxTokens = true
+                            }
                         }
-                    }.labelsHidden().fixedSize().accessibilityIdentifier("serve-output-length")
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                    }
                 }
                 .help(ServingInspectorPresentation.caption(Field.maximumTokens))
+                if editingCustomMaxTokens {
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        TextField("Tokens (256–1,048,576)", text: $customMaxTokensText)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(maxWidth: WorkbenchSize.Run.idlePickerMaximum)
+                            .onSubmit { applyCustomMaxTokens() }
+                        Button("Apply") { applyCustomMaxTokens() }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                }
                 accessory(.maximumTokens)
             }
             if context.supportsReasoningOverride {
@@ -323,6 +348,16 @@ struct ServingInferenceRows<Accessory: View>: View {
                 ServingCaption("System prompt, temperature and top-p apply to load-on-request endpoints. Turn on Load on request to set them.")
             }
         }
+    }
+
+    private func applyCustomMaxTokens() {
+        let trimmed = customMaxTokensText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            options.maximumTokens = nil
+        } else if let parsed = Int(trimmed.replacingOccurrences(of: ",", with: "")) {
+            options.maximumTokens = parsed
+        }
+        editingCustomMaxTokens = false
     }
 }
 
