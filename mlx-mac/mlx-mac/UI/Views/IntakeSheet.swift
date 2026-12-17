@@ -83,8 +83,8 @@ struct IntakeSheet: View {
             HStack(spacing: WorkbenchSpacing.sm) {
                 TextField("https://huggingface.co/org/name", text: $intake.sourceText)
                     .textFieldStyle(.roundedBorder)
-                    .onSubmit { Task { await intake.resolve() } }
-                Button("Check") { Task { await intake.resolve() } }
+                    .onSubmit { intake.runTask { await intake.resolve() } }
+                Button("Check") { intake.runTask { await intake.resolve() } }
                     .disabled(intake.isBusy || intake.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             ScrollView {
@@ -113,6 +113,10 @@ struct IntakeSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack {
+                if intake.isBusy {
+                    Button("Cancel", role: .destructive) { intake.cancel() }
+                        .accessibilityIdentifier("intake-cancel")
+                }
                 Spacer()
                 Button("Close") { dismiss() }
                     .keyboardShortcut(.cancelAction)
@@ -132,7 +136,15 @@ struct IntakeSheet: View {
     }
 
     private func isInLibrary(_ resolution: IntakeResolution) -> Bool {
-        IntakeLibraryMatch.path(for: resolution, readyPaths: readyPaths, selectedFile: intake.selectedGGUF) != nil
+        if IntakeLibraryMatch.path(for: resolution, readyPaths: readyPaths, selectedFile: intake.selectedGGUF) != nil {
+            return true
+        }
+        return IntakeCoordinator.existingConversion(
+            resolution,
+            qBits: appHost.config.qBits,
+            history: appHost.modelWorkflow.history,
+            readyPaths: readyPaths
+        ) != nil
     }
 
     private var logBinding: Binding<Bool> {
@@ -144,6 +156,8 @@ struct IntakeSheet: View {
         )
     }
 
+    @State private var cleanupError: String?
+
     @ViewBuilder
     private var activityLine: some View {
         if let sentence = IntakeActivityPresentation.sentence(intake.activity) {
@@ -152,7 +166,27 @@ struct IntakeSheet: View {
                 Text(sentence)
             }
         } else if case .failed(let message) = intake.activity {
-            InlineMessage(kind: .error, text: message)
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                InlineMessage(kind: .error, text: message)
+                if let incomplete = intake.incompleteDestinationPath, let resolution = intake.resolution {
+                    Button("Move incomplete folder to Trash & retry") {
+                        intake.runTask {
+                            do {
+                                cleanupError = nil
+                                try await intake.trashIncompleteDestination(incomplete)
+                                await finish(resolution)
+                            } catch {
+                                cleanupError = AppHost.render(error)
+                            }
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+                if let cleanupError {
+                    InlineMessage(kind: .error, text: cleanupError)
+                }
+            }
         }
     }
 
@@ -230,20 +264,20 @@ struct IntakeSheet: View {
         ReclaimFlowLayout(spacing: WorkbenchSpacing.sm, lineSpacing: WorkbenchSpacing.xs) {
             switch resolution.verdict {
             case .convertibleAfterInstall:
-                Button("Install \(resolution.backend ?? "backend")") { Task { await intake.installBackend() } }
+                Button("Install \(resolution.backend ?? "backend")") { intake.runTask { await intake.installBackend() } }
                     .buttonStyle(.workbenchPrimary)
                     .disabled(intake.isBusy)
             case .convertible:
-                Button("Download and prepare") { Task { await finish(resolution) } }
+                Button(isInLibrary(resolution) ? "Open in Prepare" : "Download and prepare") { intake.runTask { await finish(resolution) } }
                     .buttonStyle(.workbenchPrimary)
                     .disabled(intake.isBusy)
             case .alreadyMLX:
                 if let backend = resolution.backend, !resolution.backendInstalled {
-                    Button("Install \(backend)") { Task { await intake.installBackend() } }
+                    Button("Install \(backend)") { intake.runTask { await intake.installBackend() } }
                         .buttonStyle(.workbenchPrimary)
                         .disabled(intake.isBusy)
                 } else {
-                    Button(isInLibrary(resolution) ? "Show in Library" : "Download") { Task { await finish(resolution) } }
+                    Button(isInLibrary(resolution) ? "Show in Library" : "Download") { intake.runTask { await finish(resolution) } }
                         .buttonStyle(.workbenchPrimary)
                         .disabled(intake.isBusy)
                 }
@@ -254,11 +288,11 @@ struct IntakeSheet: View {
                     }
                 }
                 .frame(maxWidth: 420)
-                Button("Download and prepare") { Task { await finish(resolution) } }
+                Button(isInLibrary(resolution) ? "Open in Prepare" : "Download and prepare") { intake.runTask { await finish(resolution) } }
                     .buttonStyle(.workbenchPrimary)
                     .disabled(intake.isBusy || intake.selectedGGUF == nil)
             case .unknown:
-                Button("Retry") { Task { await intake.resolve() } }
+                Button("Retry") { intake.runTask { await intake.resolve() } }
                     .disabled(intake.isBusy)
             case .blocked, .unsupported:
                 EmptyView()

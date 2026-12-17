@@ -323,12 +323,6 @@ struct HomeView: View {
         }
         .task(id: appHost.recommendationsKey) { await refreshRecommendations() }
         .onAppear { appHost.analyzeReclaim() }
-        .sheet(isPresented: $modelUpdates.isPresented) {
-            ModelUpdateReviewSheet(coordinator: modelUpdates) { repo in
-                appHost.intake.open(with: repo)
-                openWindow(id: IntakeWindow.id)
-            }
-        }
     }
 
     private var regions: some View {
@@ -429,12 +423,20 @@ struct HomeView: View {
         if layoutMode.usesTwoColumnLowerRow && !alerts.isEmpty && !rows.isEmpty {
             HStack(alignment: .top, spacing: WorkbenchSpacing.lg) {
                 alertsPanel(alerts)
-                RecommendationsPanel(rows: rows)
+                RecommendationsPanel(rows: rows) { path in
+                    appHost.handoffs.send(LibraryRevealRequest(modelPath: path), as: .revealModel)
+                    onRouteSelection(.library)
+                }
             }
         } else if !alerts.isEmpty || !rows.isEmpty {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
                 if !alerts.isEmpty { alertsPanel(alerts) }
-                if !rows.isEmpty { RecommendationsPanel(rows: rows) }
+                if !rows.isEmpty {
+                    RecommendationsPanel(rows: rows) { path in
+                        appHost.handoffs.send(LibraryRevealRequest(modelPath: path), as: .revealModel)
+                        onRouteSelection(.library)
+                    }
+                }
             }
         }
     }
@@ -458,7 +460,8 @@ struct HomeView: View {
                 useCase: useCase.title,
                 modelName: model.displayName,
                 confidence: recommendation.confidence.title,
-                reason: recommendation.reasons.first?.message ?? "Ranked from the current local snapshot."
+                reason: recommendation.reasons.first?.message ?? "Ranked from the current local snapshot.",
+                modelPath: model.item.path
             ))
         }
         if !Task.isCancelled { recommendationRows = rows }

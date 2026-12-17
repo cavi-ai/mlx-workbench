@@ -306,7 +306,19 @@ final class ModelWorkflowCoordinator: ObservableObject {
         switch decision {
         case .available(let url): update(state: .inspectingSource, outputPath: url.path, message: "Ready to preview conversion.", errorMessage: .some(nil), clearPreviewHash: true)
         case .blocked(let url, let reason): failDestination(destination: url.path, reason: reason)
-        case .reuseExisting: break
+        case .reuseExisting(let existing):
+            let exactPath = preferredModelPath(
+                existing,
+                preferred: ModelWorkflowResolver.sameDirectoryOutputURL(for: source, qBits: qBits).path
+            )
+            update(
+                state: .existingModelFound,
+                outputPath: exactPath,
+                completedModelPath: exactPath,
+                message: "An equivalent MLX model is already available.",
+                errorMessage: .some(nil),
+                clearPreviewHash: true
+            )
         }
     }
 
@@ -1150,12 +1162,12 @@ final class ModelWorkflowCoordinator: ObservableObject {
     private func failDestination(destination: String, reason: String) {
         update(
             state: .failed,
+            outputPath: destination,
             previewHash: nil,
             message: .some(reason),
             errorMessage: .some(reason),
             clearPreviewHash: true
         )
-        _ = destination
     }
 
     private func canonicalPath(_ path: String) -> String {

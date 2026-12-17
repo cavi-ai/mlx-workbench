@@ -24,7 +24,7 @@ A successful search replaces them, including when it finds no candidates.
 **Clear** removes the displayed results when no search is running. Results are
 kept while switching modes or routes, but are not saved across app launches.
 
-Each candidate shows its license, a fit bar for this Mac and an **In Library** mark when it is already on disk. Actions: **Add from Hugging Face…**, **Open on Hugging Face**, **Copy repo id**.
+Each candidate shows its license, a fit bar for this Mac and an **In Library** mark when it is already on disk across Hugging Face cache snapshots, Workbench managed downloads, LM Studio folders or scanned repository paths (matched case-insensitively, excluding incomplete or quarantined entries). **Hide models in Library** hides already-owned candidates by default and shows how many were hidden, with **Show all** to reveal them. Owned rows offer **Show in Library** instead of **Add from Hugging Face…**; unowned rows offer **Add from Hugging Face…**, **Open on Hugging Face** and **Copy repo id**.
 
 Memory fit is an estimate, not a runtime check. **Add from Hugging Face…** opens
 a separate review before downloading; use **Recommend for a task** to check

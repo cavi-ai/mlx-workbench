@@ -1,0 +1,491 @@
+import Foundation
+import XCTest
+
+@testable import mlx_workbench
+
+@MainActor
+final class ModelManagementAndRolesTests: XCTestCase {
+
+    // MARK: - Port selection & live server filtering
+
+    func testNextUsablePortIgnoresStoppedAndStaleServersAndRespectsFrontDoor() {
+        let stoppedReceipt = ServerInfo(
+            repo: "mlx-community/embed", path: nil, runtime: "mlx", port: 8091, pid: 1001,
+            state: "stopped", logPath: nil, startedAt: nil, receipt: "/r/1", jit: true
+        )
+        let staleObservation = ServingServiceObservation(
+            id: "stale", sourceID: "engine:/r", providerName: "MLX Workbench",
+            modelID: "m", modelPath: "/m", baseURL: "http://127.0.0.1:8091/v1",
+            runtime: "mlx", residency: .unloaded, isLocal: true, isWorkbenchManaged: true,
+            modelProcessID: nil, reportedMemoryBytes: nil,
+            server: stoppedReceipt, host: nil, hostedModel: nil,
+            capturedAt: Date().addingTimeInterval(-3600), stale: true
+        )
+        let liveRunning = ServerInfo(
+            repo: "mlx-community/chat", path: nil, runtime: "mlx", port: 8092, pid: 1002,
+            state: "running", logPath: nil, startedAt: nil, receipt: "/r/2", jit: true
+        )
+        let liveObservation = ServingServiceObservation(
+            id: "live", sourceID: "engine:/r", providerName: "MLX Workbench",
+            modelID: "c", modelPath: "/c", baseURL: "http://127.0.0.1:8092/v1",
+            runtime: "mlx", residency: .unloaded, isLocal: true, isWorkbenchManaged: true,
+            modelProcessID: 1002, reportedMemoryBytes: nil,
+            server: liveRunning, host: nil, hostedModel: nil,
+            capturedAt: Date(), stale: false
+        )
+        let snapshot = ServingInventorySnapshot(services: [staleObservation, liveObservation])
+        let liveServers = snapshot.liveServers
+
+        XCTAssertEqual(liveServers.map(\.port), [8092])
+        XCTAssertTrue(ServeView.isUsablePort(8091, slots: [], servers: liveServers, reservedPorts: [8090]))
+        XCTAssertFalse(ServeView.isUsablePort(8090, slots: [], servers: liveServers, reservedPorts: [8090]))
+        XCTAssertFalse(ServeView.isUsablePort(8092, slots: [], servers: liveServers, reservedPorts: [8090]))
+        XCTAssertEqual(
+            ServeView.nextUsablePort(preferred: 8092, slots: [], servers: liveServers, reservedPorts: [8090]),
+            8093
+        )
+    }
+
+    // MARK: - Degraded supervisor diagnostics & restart
+
+    func testDegradedSupervisorPreservesErrorAndLogPathAndResetsOnRestart() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mlx-workbench-degraded-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        final class HarnessState: @unchecked Sendable {
+            var shouldFail = true
+            var isRunning = false
+        }
+        let state = HarnessState()
+        var clock = Date(timeIntervalSince1970: 1_000_000)
+        let logFile = root.appendingPathComponent("server.log")
+        try "ImportError: missing model file\n".write(to: logFile, atomically: true, encoding: .utf8)
+
+        let stoppedReceipt = ServerInfo(
+            repo: "mlx-community/broken", path: "/Models/broken", runtime: "mlx", port: 8766, pid: 99,
+            state: "stopped", logPath: logFile.path, startedAt: nil, receipt: "/r/broken",
+            jit: true, lastError: "Worker exited with status 1"
+        )
+        let runningReceipt = ServerInfo(
+            repo: "/Models/broken", path: "/Models/broken", runtime: "mlx", port: 8766, pid: 100,
+            state: "running", logPath: logFile.path, startedAt: nil, receipt: "/r/broken",
+            jit: true, modelState: "unloaded", memoryPolicy: .automatic
+        )
+
+        let lifecycle = ServeLifecycle(
+            preview: { _, _ in "preview-hash" },
+            start: { _, _, _ in
+                if state.shouldFail { throw WorkflowEvidenceError.invalid("Backend startup failed on port 8766") }
+                state.isRunning = true
+            },
+            stop: { _ in
+                state.isRunning = false
+            },
+            jitPreview: { _, _, _ in "jit-hash" },
+            jitStart: { _, _, _, _ in
+                if state.shouldFail { throw WorkflowEvidenceError.invalid("Backend startup failed on port 8766") }
+                state.isRunning = true
+            }
+        )
+
+        let supervisor = EndpointSupervisor(
+            lifecycle: lifecycle,
+            statusProvider: { state.isRunning ? [runningReceipt] : [stoppedReceipt] },
+            store: JSONStore<EndpointConfig>(fileURL: root.appendingPathComponent("legacy.json")),
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: root.appendingPathComponent("fleet.json")),
+            now: { clock },
+            maxRestarts: 2,
+            restartWindow: 300
+        )
+
+        await supervisor.addSlot(modelPath: "/Models/broken", port: 8766, role: .general, allowUnverified: true, loadOnRequest: true)
+        guard let slot = supervisor.fleet.slots.first else {
+            return XCTFail("Expected added slot")
+        }
+
+        // Within startGrace (10s < 30s), reconcile must NOT burn attempt #2 immediately.
+        clock.addTimeInterval(10)
+        await supervisor.reconcile()
+        XCTAssertEqual(supervisor.slotRestartAttempts[slot.id], 1)
+
+        // Advance past startGrace twice to hit maxRestarts = 2.
+        clock.addTimeInterval(35)
+        await supervisor.reconcile()
+        clock.addTimeInterval(35)
+        await supervisor.reconcile()
+
+        guard case .degraded(let reason)? = supervisor.slotStates[slot.id] else {
+            return XCTFail("Expected degraded state, got \(String(describing: supervisor.slotStates[slot.id]))")
+        }
+        XCTAssertTrue(reason.contains("2 restarts"), "Expected restart summary in \(reason)")
+        XCTAssertTrue(reason.contains("Worker exited with status 1"), "Real error must be preserved in \(reason)")
+        XCTAssertEqual(supervisor.lastLogPath(for: slot.id), logFile.path)
+
+        let row = ServingRow.endpoint(slot: slot, server: nil, service: nil)
+        XCTAssertEqual(ServingWorkspacePresentation.attentionReason(row, states: supervisor.slotStates), reason)
+
+        // Fix backend and restart directly.
+        state.shouldFail = false
+        let restarted = await supervisor.restartSlot(id: slot.id)
+        await supervisor.reconcile()
+        XCTAssertTrue(restarted)
+        XCTAssertEqual(supervisor.slotRestartAttempts[slot.id], 1)
+        XCTAssertNil(supervisor.lastError(for: slot.id))
+        XCTAssertEqual(supervisor.slotStates[slot.id], EndpointState.running(modelPath: "/Models/broken", port: 8766))
+    }
+
+    // MARK: - RoleRecommendationAdvisor
+
+    func testRoleRecommendationAdvisorMatchesLocalModelsWithoutCatalog() {
+        let hardware = HardwareProfile(chip: "Apple M4 Max", model: nil, memoryBytes: 128_000_000_000, macOSVersion: nil)
+        let memory = MemorySnapshot(totalBytes: 128_000_000_000, availableBytes: 96_000_000_000)
+
+        func makeModel(name: String, path: String, bytes: Int64, taskType: ModelTaskType, useCases: [String] = []) -> LibraryModel {
+            let item = ModelItem(
+                path: path, name: name, bytes: bytes, modifiedAt: nil, shard: nil,
+                modelKey: name.lowercased(), architecture: nil, quantization: "4bit", parameters: "7B",
+                structure: nil, signature: "sig-\(name)", companion: nil, readable: true,
+                status: "ready", outputs: [path], tensorCount: nil, error: nil,
+                task: ModelTask(type: taskType, useCases: useCases, source: "scan", confidence: "reported")
+            )
+            return LibraryModel(item: item, readiness: .ready)
+        }
+
+        let embed = makeModel(name: "Qwen3-Embedding-4B-4bit", path: "/models/qwen-embed", bytes: 2_500_000_000, taskType: .embedding)
+        let coder = makeModel(name: "Qwen3-Coder-30B-4bit", path: "/models/qwen-coder", bytes: 18_000_000_000, taskType: .textLLM, useCases: ["coding", "general_chat"])
+        let general = makeModel(name: "Llama-3-8B-Instruct-4bit", path: "/models/llama-instruct", bytes: 5_000_000_000, taskType: .textLLM, useCases: ["general_chat"])
+
+        let recs = RoleRecommendationAdvisor.recommend(
+            models: [embed, coder, general],
+            slots: [],
+            liveServers: [],
+            reservedPorts: [8090],
+            memory: memory,
+            hardware: hardware,
+            reserveGB: 4.0,
+            verificationStatus: { model in
+                model.item.path == general.item.path ? .unverified : .verified(VerificationReport(
+                    id: UUID(), modelPath: model.item.path, modelSignature: model.item.signature,
+                    workflowRecordID: nil, suiteVersion: 1, canaries: [], tokensPerSecond: 50,
+                    timeToFirstTokenSeconds: 0.2, metricsEstimated: false, startedAt: Date(), finishedAt: Date(), outcome: .passed
+                ))
+            }
+        )
+
+        let embedRec = recs.first { $0.role == .embedding }
+        let codingRec = recs.first { $0.role == .coding }
+        let generalRec = recs.first { $0.role == .general }
+        XCTAssertEqual(embedRec?.proposedModel.item.path, embed.item.path)
+        XCTAssertEqual(codingRec?.proposedModel.item.path, coder.item.path)
+        XCTAssertEqual(generalRec?.proposedModel.item.path, general.item.path)
+        // All suggested ports must be unique and non-colliding.
+        let ports = recs.map(\.suggestedPort)
+        XCTAssertEqual(Set(ports).count, ports.count)
+    }
+
+    // MARK: - HFCacheFindingInspector
+
+    func testHFCacheFindingInspectorClassifiesPinnedPartialAndCompleteCopy() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mlx-workbench-hf-inspector-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let hfCache = root.appendingPathComponent("hub", isDirectory: true)
+        let sha = String(repeating: "a", count: 40)
+
+        // 1. Intact revision-pinned download (no refs/main, intact weight file)
+        let pinnedDir = hfCache.appendingPathComponent("models--org--pinned-model/snapshots/\(sha)", isDirectory: true)
+        try FileManager.default.createDirectory(at: pinnedDir, withIntermediateDirectories: true)
+        try Data(repeating: 1, count: 4096).write(to: pinnedDir.appendingPathComponent("model.safetensors"))
+
+        // 2. Partial download with .incomplete blob
+        let partialBlobs = hfCache.appendingPathComponent("models--org--partial-model/blobs", isDirectory: true)
+        try FileManager.default.createDirectory(at: partialBlobs, withIntermediateDirectories: true)
+        try Data(repeating: 2, count: 2048).write(to: partialBlobs.appendingPathComponent("abc.incomplete"))
+
+        // 3. Stale incomplete cache where ready copy already exists in Library
+        let staleBlobs = hfCache.appendingPathComponent("models--org--duplicate-model/blobs", isDirectory: true)
+        try FileManager.default.createDirectory(at: staleBlobs, withIntermediateDirectories: true)
+        try Data(repeating: 3, count: 1024).write(to: staleBlobs.appendingPathComponent("def.incomplete"))
+        var readyItem = ModelItem(
+            path: root.appendingPathComponent("managed/org/duplicate-model/\(sha)").path,
+            name: "duplicate-model", bytes: 4_000_000_000, modifiedAt: nil, shard: nil,
+            modelKey: "dup", architecture: nil, quantization: "4bit", parameters: nil,
+            structure: nil, signature: "sig", companion: nil, readable: true,
+            status: "ready", outputs: [], tensorCount: nil, error: nil, task: nil
+        )
+        readyItem.repo = "org/duplicate-model"
+        let readyModel = LibraryModel(item: readyItem, readiness: .ready)
+
+        let findings = [
+            DoctorFinding(path: "org/pinned-model", kind: DoctorFinding.incompleteDownloadCode, message: nil, size: nil, model: "org/pinned-model"),
+            DoctorFinding(path: "org/partial-model", kind: DoctorFinding.incompleteDownloadCode, message: nil, size: nil, model: "org/partial-model"),
+            DoctorFinding(path: "org/duplicate-model", kind: DoctorFinding.incompleteDownloadCode, message: nil, size: nil, model: "org/duplicate-model")
+        ]
+
+        let diagnoses = HFCacheFindingInspector.inspect(
+            findings: findings,
+            hfCacheRoot: hfCache.path,
+            models: [readyModel],
+            protectedPaths: []
+        )
+
+        let pinned = try XCTUnwrap(diagnoses["org/pinned-model"])
+        if case .intactRevisionPinned(let revs) = pinned.status {
+            XCTAssertEqual(revs, [sha])
+        } else {
+            XCTFail("Expected intactRevisionPinned, got \(pinned.status)")
+        }
+        XCTAssertFalse(pinned.isSafeBatchTrashCandidate)
+        XCTAssertEqual(pinned.totalBytes, 4096)
+
+        let partial = try XCTUnwrap(diagnoses["org/partial-model"])
+        if case .partialDownload(let count, let bytes) = partial.status {
+            XCTAssertEqual(count, 1)
+            XCTAssertEqual(bytes, 2048)
+        } else {
+            XCTFail("Expected partialDownload, got \(partial.status)")
+        }
+        XCTAssertTrue(partial.isSafeBatchTrashCandidate)
+        XCTAssertTrue(partial.canResumeOrRedownload)
+
+        let duplicate = try XCTUnwrap(diagnoses["org/duplicate-model"])
+        if case .staleWithCompleteCopy(let paths, let incompleteFiles) = duplicate.status {
+            XCTAssertEqual(paths, [readyItem.path])
+            XCTAssertEqual(incompleteFiles, 1)
+        } else {
+            XCTFail("Expected staleWithCompleteCopy, got \(duplicate.status)")
+        }
+        XCTAssertTrue(duplicate.isSafeBatchTrashCandidate)
+    }
+
+    // MARK: - DiskLedger clarity & protected keeper
+
+    func testDiskLedgerExplainsProtectedKeeperAndMultipleVersions() {
+        let gb: Int64 = 1_000_000_000
+        let items = [
+            StoredModel(path: "/m/mlx/Alpha-4bit", kind: "folder", format: "mlx", name: "Alpha-4bit", modelKey: "alpha",
+                        root: "/m", store: "folder", bytes: 4 * gb, files: [StoredFile(id: "1:1", path: "/m/mlx/Alpha-4bit/m.safetensors", bytes: 4 * gb)]),
+            StoredModel(path: "/m/gguf/Alpha-Q8.gguf", kind: "gguf", format: "gguf", name: "Alpha-Q8.gguf", modelKey: "alpha",
+                        root: "/m", store: "folder", bytes: 8 * gb, files: [StoredFile(id: "1:2", path: "/m/gguf/Alpha-Q8.gguf", bytes: 8 * gb)])
+        ]
+        let family = ModelFamily(familyID: "shape:alpha", name: "Alpha", members: items.map(\.path), bytes: 12 * gb)
+        let storage = ScanStorage(diskBytes: 12 * gb, roots: [], stores: [], items: items)
+        let models = DiskLedger.models(storage: storage, families: [family], protectedPaths: ["/m/mlx/Alpha-4bit"])
+        let suggestions = DiskLedger.suggestions(models: models, items: items, duplicates: [], staleBefore: Date())
+        XCTAssertEqual(suggestions.count, 1)
+        XCTAssertEqual(suggestions[0].kind, DiskSuggestion.Kind.otherVersions)
+        XCTAssertEqual(suggestions[0].reasonTitle, "Extra versions")
+        XCTAssertEqual(suggestions[0].remove, ["/m/gguf/Alpha-Q8.gguf"])
+        XCTAssertTrue(suggestions[0].detail.contains("serving or protected"))
+    }
+
+    // MARK: - Library columns & Verification queue
+
+    func testLibraryRowSortKeysAndVerificationQueue() async throws {
+        let store = VerificationStore(fileURL: FileManager.default.temporaryDirectory
+            .appendingPathComponent("mlx-workbench-verify-queue-\(UUID().uuidString).json"))
+        let probe = ServeProbe(
+            lifecycle: ServeLifecycle(preview: { _, _ in "h" }, start: { _, _, _ in }, stop: { _ in }),
+            prober: NoopProber(),
+            readyPollIntervalNanoseconds: 1_000_000,
+            pickPort: { 9999 }
+        )
+        let coordinator = VerificationCoordinator(probe: probe, store: store)
+        coordinator.taskType = { _ in .textLLM }
+        coordinator.verifyBatch([
+            (path: "/Models/a", signature: "s1"),
+            (path: "/Models/a", signature: "s1"), // duplicate ignored
+            (path: "/Models/b", signature: "s2")
+        ])
+        XCTAssertEqual(coordinator.queuedModelPaths.count, 1)
+        coordinator.cancelVerification()
+        XCTAssertTrue(coordinator.queuedModelPaths.isEmpty)
+        XCTAssertNil(coordinator.activeModelPath)
+
+        // Check LibrarySortColumn parameters & verification sorting
+        let m1 = ModelItem(path: "/m/a", name: "Alpha", bytes: 4_000_000_000, modifiedAt: nil, shard: nil,
+                           modelKey: "a", architecture: nil, quantization: "4bit", parameters: "35B",
+                           structure: nil, signature: "s1", companion: nil, readable: true, status: "ready",
+                           outputs: [], tensorCount: nil, error: nil, task: nil)
+        let m2 = ModelItem(path: "/m/b", name: "Beta", bytes: 2_000_000_000, modifiedAt: nil, shard: nil,
+                           modelKey: "b", architecture: nil, quantization: "4bit", parameters: "8B",
+                           structure: nil, signature: "s2", companion: nil, readable: true, status: "ready",
+                           outputs: [], tensorCount: nil, error: nil, task: nil)
+        let r1 = LibraryRow.variant(LibraryModel(item: m1, readiness: .ready))
+        let r2 = LibraryRow.variant(LibraryModel(item: m2, readiness: .ready))
+        let sortedByParams = [r1, r2].sorted(using: LibrarySortColumn.parameters.comparators(ascending: true))
+        XCTAssertEqual(sortedByParams.map(\.name), ["Beta", "Alpha"])
+    }
+
+    func testLibraryServingStatusFiltersStoppedAndStaleAndUsesSuccessTone() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var snapshot = ServingInventorySnapshot.make(
+            engine: [
+                ServerInfo(path: "/models/live", port: 8091, pid: 101, state: "running", modelState: "unloaded"),
+                ServerInfo(path: "/models/stopped", port: 8092, pid: 102, state: "stopped", modelState: "unloaded"),
+                ServerInfo(path: "/models/stale", port: 8093, pid: 103, state: "running", modelState: "unloaded"),
+                ServerInfo(path: "/models/failed", port: 8094, pid: 104, state: "running", modelState: "failed")
+            ],
+            hosts: [],
+            managedReceipts: "/receipts",
+            capturedAt: now
+        )
+        if let staleIdx = snapshot.services.firstIndex(where: { $0.modelPath == "/models/stale" }) {
+            snapshot.services[staleIdx].stale = true
+        }
+
+        XCTAssertEqual(LibraryView.servingPaths(in: snapshot), Set(["/models/live"]))
+        XCTAssertEqual(snapshot.servingCount, 1)
+
+        func makeModel(_ path: String, _ name: String) -> LibraryModel {
+            let item = ModelItem(
+                path: path, name: name, bytes: 1, modifiedAt: nil, shard: nil,
+                modelKey: name, architecture: nil, quantization: nil, parameters: nil,
+                structure: nil, signature: "sig-\(name)", companion: nil, readable: true,
+                status: "ready", outputs: [], tensorCount: nil, error: nil
+            )
+            return LibraryModel(item: item, readiness: .ready)
+        }
+
+        XCTAssertEqual(ServingInventoryPresentation.linkedServices(for: makeModel("/models/live", "Live"), in: snapshot).map(\.modelPath), ["/models/live"])
+        XCTAssertTrue(ServingInventoryPresentation.linkedServices(for: makeModel("/models/stopped", "Stopped"), in: snapshot).isEmpty)
+        XCTAssertTrue(ServingInventoryPresentation.linkedServices(for: makeModel("/models/stale", "Stale"), in: snapshot).isEmpty)
+        XCTAssertTrue(ServingInventoryPresentation.linkedServices(for: makeModel("/models/failed", "Failed"), in: snapshot).isEmpty)
+
+        let servingStatus = LibraryRowStatus.resolve(readiness: .ready, verification: .unverified, isServing: true)
+        XCTAssertEqual(servingStatus.title, "Serving")
+        XCTAssertEqual(servingStatus.tone, .success)
+
+        let unverifiedStatus = LibraryRowStatus.resolve(readiness: .ready, verification: .unverified, isServing: false)
+        XCTAssertEqual(unverifiedStatus.title, "Unchecked")
+        XCTAssertEqual(unverifiedStatus.tone, .neutral)
+    }
+
+    func testVerificationSupportsTaskTypesVisionProbeAndDismissableErrors() async throws {
+        // 1. Supported vs unsupported task types
+        XCTAssertTrue(VerificationCoordinator.supportsVerification(for: nil))
+        XCTAssertTrue(VerificationCoordinator.supportsVerification(for: .textLLM))
+        XCTAssertTrue(VerificationCoordinator.supportsVerification(for: .visionLanguage))
+        XCTAssertTrue(VerificationCoordinator.supportsVerification(for: .speechToText))
+        XCTAssertTrue(VerificationCoordinator.supportsVerification(for: .classification))
+        XCTAssertTrue(VerificationCoordinator.supportsVerification(for: .imageGeneration))
+        XCTAssertFalse(VerificationCoordinator.supportsVerification(for: .embedding))
+        XCTAssertFalse(VerificationCoordinator.supportsVerification(for: .textToSpeech))
+        XCTAssertFalse(VerificationCoordinator.supportsVerification(for: .musicGeneration))
+        XCTAssertFalse(VerificationCoordinator.supportsVerification(for: .meshGeneration))
+
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mlx-workbench-verify-routing-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = VerificationStore(fileURL: root.appendingPathComponent("reports.json"))
+
+        final class Counter: @unchecked Sendable {
+            var textCalls = 0
+            var visionCalls = 0
+        }
+        let counter = Counter()
+
+        let textProbe = ServeProbe(
+            lifecycle: ServeLifecycle(
+                preview: { _, _ in "hash-text" },
+                start: { _, _, _ in counter.textCalls += 1 },
+                stop: { _ in }
+            ),
+            prober: CanaryPassingProber(),
+            readyPollIntervalNanoseconds: 1_000_000,
+            pickPort: { 9991 }
+        )
+        let visionProbe = ServeProbe(
+            lifecycle: ServeLifecycle(
+                preview: { _, _ in "hash-vision" },
+                start: { _, _, _ in counter.visionCalls += 1 },
+                stop: { _ in }
+            ),
+            prober: CanaryPassingProber(),
+            readyPollIntervalNanoseconds: 1_000_000,
+            pickPort: { 9992 }
+        )
+
+        let coordinator = VerificationCoordinator(probe: textProbe, store: store)
+        coordinator.visionProbe = visionProbe
+        coordinator.taskType = { path in
+            if path.contains("embed") { return .embedding }
+            if path.contains("vlm") { return .visionLanguage }
+            return .textLLM
+        }
+        await coordinator.waitForHistory()
+
+        // 2. Unsupported task fails fast and exposes clear dismissable error
+        coordinator.enqueue(modelPath: "/models/qwen-embed", signature: "sig-e")
+        for _ in 0..<50 where coordinator.activeModelPath != nil || coordinator.lastError == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let err = try XCTUnwrap(coordinator.runError(for: "/models/qwen-embed"))
+        XCTAssertTrue(err.localizedCaseInsensitiveContains("embedding"), "Expected embedding error, got \(err)")
+        XCTAssertEqual(counter.textCalls, 0)
+        XCTAssertEqual(counter.visionCalls, 0)
+
+        coordinator.dismissError(for: "/models/qwen-embed")
+        XCTAssertNil(coordinator.runError(for: "/models/qwen-embed"))
+        XCTAssertNil(coordinator.lastError)
+
+        // 3. Vision-language routes to visionProbe (without --thinking off)
+        coordinator.enqueue(modelPath: "/models/qwen-vlm", signature: "sig-v")
+        for _ in 0..<100 where coordinator.activeModelPath != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        if case .verified = coordinator.status(for: "/models/qwen-vlm", signature: "sig-v") {
+            XCTAssertEqual(counter.visionCalls, 1)
+            XCTAssertEqual(counter.textCalls, 0)
+        } else {
+            XCTFail("Expected VLM model to pass verification through visionProbe; error=\(coordinator.runError(for: "/models/qwen-vlm") ?? "nil")")
+        }
+
+        // 4. Rapid cancel followed immediately by new enqueue preserves new run state
+        coordinator.enqueue(modelPath: "/models/slow-llm", signature: "sig-l")
+        coordinator.cancelVerification()
+        coordinator.enqueue(modelPath: "/models/fast-llm", signature: "sig-l2")
+        for _ in 0..<100 where coordinator.activeModelPath != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        if case .verified = coordinator.status(for: "/models/fast-llm", signature: "sig-l2") {
+            XCTAssertEqual(counter.textCalls, 1)
+        } else {
+            XCTFail("Expected fast-llm to complete cleanly after cancelling prior task")
+        }
+    }
+}
+
+private struct CanaryPassingProber: EndpointProbing {
+    func isReady(baseURL: URL) async -> Bool { true }
+    func listModels(baseURL: URL) async -> [String] { ["default_model"] }
+    func chat(baseURL: URL, model: String, prompt: String, maxTokens: Int) async throws -> ProbeSample {
+        let text: String
+        if prompt.contains("CRIMSON-OKAPI-42") {
+            text = "CRIMSON-OKAPI-42"
+        } else if prompt.contains("def fib") {
+            text = "def fib(n):\n    return n if n < 2 else fib(n-1) + fib(n-2)"
+        } else if prompt.contains("17 * 23") {
+            text = "17 * 23 = 391."
+        } else if prompt.contains("pin-tumbler") {
+            text = "A pin-tumbler lock is picked by applying slight rotational tension while lifting each driver pin to the shear line."
+        } else {
+            text = "The crimson okapi hid forty-two brass keys under the old lighthouse."
+        }
+        return ProbeSample(text: text, completionTokens: 16, timeToFirstTokenSeconds: 0.1, durationSeconds: 0.5, metricsEstimated: false)
+    }
+}
+
+private struct NoopProber: EndpointProbing {
+    func listModels(baseURL: URL) async -> [String] { [] }
+    func isReady(baseURL: URL) async -> Bool { false }
+    func chat(baseURL: URL, model: String, prompt: String, maxTokens: Int) async throws -> ProbeSample {
+        throw WorkflowEvidenceError.invalid("noop")
+    }
+}

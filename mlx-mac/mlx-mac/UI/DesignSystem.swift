@@ -372,6 +372,7 @@ extension WorkbenchSize {
         static let sizeBarWidth: CGFloat = 32
         static let sizeBarHeight: CGFloat = 4
         static let rowSymbol: CGFloat = 18
+        static let servingDot: CGFloat = 7
 
         static let inspectorMinimum: CGFloat = 320
         static let inspectorIdeal: CGFloat = 440
@@ -402,9 +403,18 @@ extension WorkbenchSize {
         static let sizeMinimum: CGFloat = 72
         static let sizeIdeal: CGFloat = 104
         static let sizeMaximum: CGFloat = 120
-        static let statusMinimum: CGFloat = 140
-        static let statusIdeal: CGFloat = 154
-        static let statusMaximum: CGFloat = 180
+        static let statusMinimum: CGFloat = 110
+        static let statusIdeal: CGFloat = 132
+        static let statusMaximum: CGFloat = 160
+        static let roleMinimum: CGFloat = 76
+        static let roleIdeal: CGFloat = 96
+        static let roleMaximum: CGFloat = 128
+        static let updateMinimum: CGFloat = 82
+        static let updateIdeal: CGFloat = 96
+        static let updateMaximum: CGFloat = 124
+        static let sourceMinimum: CGFloat = 72
+        static let sourceIdeal: CGFloat = 86
+        static let sourceMaximum: CGFloat = 112
         static let modifiedMinimum: CGFloat = 90
         static let modifiedIdeal: CGFloat = 96
         static let modifiedMaximum: CGFloat = 120

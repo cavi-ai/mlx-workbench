@@ -224,6 +224,7 @@ struct DiscoverRow: Equatable, Identifiable {
     let likesText: String?
     let fit: DiscoverFit
     let isInLibrary: Bool
+    var ownedModelPath: String? = nil
     var isRecommended = false
 
     static let recommendedTitle = "Recommended for this Mac"
@@ -276,27 +277,45 @@ struct DiscoverRow: Equatable, Identifiable {
 struct DiscoverPresentation: Equatable {
     let legend: DiscoverLegend
     let rows: [DiscoverRow]
+    var hiddenOwnedCount: Int = 0
 
-    /// Repo ids of Library models whose path is in the Hugging Face cache layout.
-    /// Positive-only: a model stored elsewhere, a conversion or another quantization never matches.
-    static func libraryRepos(in snapshot: LibrarySnapshot?) -> Set<String> {
-        Set(libraryModels(in: snapshot).keys)
+    /// Normalized lowercased repo ids of owned Library models (ready or convertible; excludes incomplete/quarantined).
+    static func libraryRepos(in snapshot: LibrarySnapshot?, managedInstalls: [ManagedModelInstall] = []) -> Set<String> {
+        Set(libraryModels(in: snapshot, managedInstalls: managedInstalls).keys)
     }
 
-    /// The first Library model for each cached repo id, built once per snapshot.
-    static func libraryModels(in snapshot: LibrarySnapshot?) -> [String: LibraryModel] {
-        var models: [String: LibraryModel] = [:]
+    static func ownedRepo(for model: LibraryModel, managedInstalls: [ManagedModelInstall] = []) -> String? {
+        HFCacheFindingInspector.ownedRepo(for: model, managedInstalls: managedInstalls)
+    }
+
+    /// The best Library model for each owned repo id, preferring `.ready` entries and preserving canonical casing.
+    static func libraryModels(in snapshot: LibrarySnapshot?, managedInstalls: [ManagedModelInstall] = []) -> [String: LibraryModel] {
+        var canonicalByLower: [String: (repo: String, model: LibraryModel)] = [:]
         for model in snapshot?.models ?? [] {
-            if let repo = HFRepoID.forPath(model.item.path), models[repo] == nil {
-                models[repo] = model
+            switch model.readiness {
+            case .quarantined, .incompleteCache, .companion, .unsupported:
+                continue
+            case .ready, .needsConversion, .needsRuntime, .duplicate:
+                break
+            }
+            guard let repo = ownedRepo(for: model, managedInstalls: managedInstalls) else { continue }
+            let lower = repo.lowercased()
+            if let existing = canonicalByLower[lower] {
+                if existing.model.readiness != .ready && model.readiness == .ready {
+                    canonicalByLower[lower] = (repo, model)
+                }
+            } else {
+                canonicalByLower[lower] = (repo, model)
             }
         }
-        return models
+        return Dictionary(uniqueKeysWithValues: canonicalByLower.values.map { ($0.repo, $0.model) })
     }
 
-    /// The Library model cached under `repo`, if any.
+    /// The Library model matching `repo` (case-insensitive), if any.
     static func libraryModel(for repo: String, in models: [String: LibraryModel]) -> LibraryModel? {
-        models[repo]
+        if let exact = models[repo] { return exact }
+        let target = repo.lowercased()
+        return models.first { $0.key.lowercased() == target }?.value
     }
 
     static func make(
@@ -306,11 +325,21 @@ struct DiscoverPresentation: Equatable {
         reserveGB: Double,
         contextTokens: Int,
         hardware: HardwareProfile,
-        library: LibrarySnapshot?
+        library: LibrarySnapshot?,
+        managedInstalls: [ManagedModelInstall] = [],
+        hideOwned: Bool = false
     ) -> DiscoverPresentation {
-        let owned = libraryRepos(in: library)
-        let rows = candidates.map { candidate in
-            DiscoverRow(
+        let owned = libraryModels(in: library, managedInstalls: managedInstalls)
+        var seenRepos = Set<String>()
+        var deduplicated: [DiscoverCandidate] = []
+        for candidate in candidates {
+            let key = candidate.repo.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !key.isEmpty, seenRepos.insert(key).inserted else { continue }
+            deduplicated.append(candidate)
+        }
+        let allRows = deduplicated.map { candidate in
+            let ownedModel = libraryModel(for: candidate.repo, in: owned)
+            return DiscoverRow(
                 id: candidate.repo,
                 repo: candidate.repo,
                 roles: candidate.roles ?? [],
@@ -321,14 +350,18 @@ struct DiscoverPresentation: Equatable {
                     candidate: candidate, memory: memory, hasProbed: hasProbed, reserveGB: reserveGB,
                     contextTokens: contextTokens, hardware: hardware
                 ),
-                isInLibrary: owned.contains(candidate.repo)
+                isInLibrary: ownedModel != nil,
+                ownedModelPath: ownedModel?.item.path
             )
         }
+        let hiddenOwnedCount = hideOwned ? allRows.filter(\.isInLibrary).count : 0
+        let visibleRows = hideOwned ? allRows.filter { !$0.isInLibrary } : allRows
         return DiscoverPresentation(
             legend: DiscoverLegend.make(
                 memory: memory, hasProbed: hasProbed, reserveGB: reserveGB, contextTokens: contextTokens, hardware: hardware
             ),
-            rows: leadingWithRecommendation(rows)
+            rows: leadingWithRecommendation(visibleRows),
+            hiddenOwnedCount: hiddenOwnedCount
         )
     }
 

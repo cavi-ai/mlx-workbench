@@ -80,11 +80,17 @@ struct AdoptView: View {
                             response: workflow?.response,
                             isChecking: operation == .start,
                             isLastKnown: isLastKnownState,
+                            hasErrorOrStopped: checksWereStopped || errorMessage != nil,
                             libraryModels: libraryModels,
                             reserveGB: appHost.config.fitReserveGB,
                             hardware: appHost.hardwareProfile,
                             onRun: run,
-                            onAdd: addFromHuggingFace
+                            onAdd: addFromHuggingFace,
+                            onOpenIntake: { openWindow(id: IntakeWindow.id) },
+                            onShowInLibrary: { path in
+                                appHost.handoffs.send(LibraryRevealRequest(modelPath: path), as: .revealModel)
+                                onRouteSelection(.library)
+                            }
                         )
                     }
                 }
@@ -100,7 +106,7 @@ struct AdoptView: View {
         .padding(WorkbenchSpacing.pageInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onChange(of: appHost.librarySnapshot?.generatedAt, initial: true) {
-            libraryModels = DiscoverPresentation.libraryModels(in: appHost.librarySnapshot)
+            libraryModels = DiscoverPresentation.libraryModels(in: appHost.librarySnapshot, managedInstalls: appHost.managedModelRecords)
         }
     }
 
@@ -290,11 +296,14 @@ struct AdoptRecommendationView: View {
     let response: AdoptResult?
     let isChecking: Bool
     let isLastKnown: Bool
+    var hasErrorOrStopped = false
     let libraryModels: [String: LibraryModel]
     let reserveGB: Double
     let hardware: HardwareProfile
     let onRun: (LibraryModel) -> Void
     let onAdd: (String) -> Void
+    var onOpenIntake: (() -> Void)? = nil
+    var onShowInLibrary: ((String) -> Void)? = nil
 
     private var state: AdoptRecommendationState {
         AdoptRecommendationState.make(response: response, libraryModels: libraryModels, intakeIsBusy: intake.isBusy)
@@ -363,7 +372,7 @@ struct AdoptRecommendationView: View {
             Group {
                 switch state {
                 case .idle:
-                    Text(isChecking ? AdoptRecommendationState.pendingSentence : AdoptRecommendationState.noRecommendationSentence)
+                    Text(isChecking ? AdoptRecommendationState.pendingSentence : (hasErrorOrStopped ? "Recommendation check did not complete." : AdoptRecommendationState.noRecommendationSentence))
                         .font(WorkbenchTypography.secondary)
                         .foregroundStyle(WorkbenchColor.muted)
                 case .noRecommendation:
@@ -400,13 +409,23 @@ struct AdoptRecommendationView: View {
                     Button("Run…") { onRun(model) }
                         .buttonStyle(.bordered)
                         .help("Prepare this model in Serving")
+                } else if let onShowInLibrary {
+                    Button("Show in Library") { onShowInLibrary(model.item.path) }
+                        .buttonStyle(.bordered)
+                        .help("Open this model in your Library")
                 }
             }
         case .addFromHuggingFace(let enabled, let help):
-            Button(DiscoverIntakeAction.title) { onAdd(repo) }
-                .buttonStyle(.bordered)
-                .disabled(!enabled)
-                .help(help)
+            if !enabled, intake.isBusy, let onOpenIntake {
+                Button("View download…", action: onOpenIntake)
+                    .buttonStyle(.bordered)
+                    .help("An intake is already in progress. Open the Intake window to view progress or cancel.")
+            } else {
+                Button(DiscoverIntakeAction.title) { onAdd(repo) }
+                    .buttonStyle(.bordered)
+                    .disabled(!enabled)
+                    .help(help)
+            }
         }
     }
 

@@ -71,6 +71,7 @@ struct ContentView: View {
 #endif
         .modifier(WorkflowOutcomeAcknowledger(modelWorkflow: appHost.modelWorkflow, selectedRoute: selectedRoute))
         .modifier(SetupSheetModifier(appHost: appHost, setup: appHost.setup))
+        .modifier(ModelUpdateSheetModifier(appHost: appHost, modelUpdates: appHost.modelUpdates))
     }
 
     private func updateViewport(to newSize: CGSize) {
@@ -291,6 +292,21 @@ private struct SetupSheetModifier: ViewModifier {
         content.sheet(isPresented: $setup.isPresented) {
             SetupAssistantView(appHost: appHost, coordinator: setup)
                 .interactiveDismissDisabled(false)
+        }
+    }
+}
+
+private struct ModelUpdateSheetModifier: ViewModifier {
+    let appHost: AppHost
+    @ObservedObject var modelUpdates: ModelUpdateCoordinator
+    @Environment(\.openWindow) private var openWindow
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: $modelUpdates.isPresented) {
+            ModelUpdateReviewSheet(coordinator: modelUpdates) { repo in
+                appHost.intake.open(with: repo)
+                openWindow(id: IntakeWindow.id)
+            }
         }
     }
 }

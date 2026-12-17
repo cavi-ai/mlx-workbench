@@ -73,6 +73,7 @@ struct ReclaimDiskPanel: View {
     @State private var compareTask: Task<Void, Never>?
     @State private var comparisonCancelled = false
     @State private var ledgerCache = ReclaimDiskLedgerCache()
+    @State private var scrollToModelsToken = UUID()
 
     private var removalNeedsServingCheck: Bool {
         if case .serving = reclaim.copyError { return true }
@@ -80,20 +81,25 @@ struct ReclaimDiskPanel: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
-                ReclaimSystemSection(resources: appHost.resources, inventory: appHost.servingInventory,
-                                     volumePath: appHost.scanResult?.storage?.roots.first?.root)
-                if let storage = appHost.scanResult?.storage {
-                    content(storage)
-                } else {
-                    ReclaimDesignedState(symbol: "internaldrive", text: appHost.isScanning
-                        ? "Scanning model folders…"
-                        : "This engine does not report disk use per model yet. Update mlx-agent, then rescan.")
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
+                    ReclaimSystemSection(resources: appHost.resources, inventory: appHost.servingInventory,
+                                         volumePath: appHost.scanResult?.storage?.roots.first?.root)
+                    if let storage = appHost.scanResult?.storage {
+                        content(storage)
+                    } else {
+                        ReclaimDesignedState(symbol: "internaldrive", text: appHost.isScanning
+                            ? "Scanning model folders…"
+                            : "This engine does not report disk use per model yet. Update mlx-agent, then rescan.")
+                    }
                 }
+                .padding(WorkbenchSpacing.pageInset)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            .padding(WorkbenchSpacing.pageInset)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .onChange(of: scrollToModelsToken) { _, _ in
+                withAnimation { proxy.scrollTo("reclaim-models-table", anchor: .top) }
+            }
         }
         .accessibilityIdentifier("reclaim-models-scroll")
     }
@@ -159,6 +165,7 @@ struct ReclaimDiskPanel: View {
                 Text(assetStatus).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                 Text(filterNote(staleDays: staleDays)).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                 table(snapshot)
+                    .id("reclaim-models-table")
                     .frame(height: WorkbenchSize.Reclaim.modelTableHeight)
                 actionBar(selection: snapshot.selection, freed: snapshot.freedBytes, items: storage.items)
                 if !reclaim.copyMoves.isEmpty { moveResults }
@@ -209,7 +216,7 @@ struct ReclaimDiskPanel: View {
                     Button(allSuggestions ? "Show fewer" : "Show all \(suggestions.count)") { allSuggestions.toggle() }
                         .buttonStyle(.borderless).font(WorkbenchTypography.secondary)
                 }
-                Text("You can restore removed models from Quarantine.")
+                Text("Local model folders move to Quarantine (restorable). Hugging Face cache repositories move to the macOS Trash.")
                     .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
             }
         }
@@ -220,7 +227,15 @@ struct ReclaimDiskPanel: View {
             Image(systemName: Self.symbol(suggestion.kind)).foregroundStyle(WorkbenchColor.accent)
                 .frame(width: WorkbenchSize.Reclaim.symbolColumn)
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                Text(suggestion.name).font(WorkbenchTypography.emphasis).lineLimit(1).help(suggestion.name)
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    Text(suggestion.name).font(WorkbenchTypography.emphasis).lineLimit(1).help(suggestion.name)
+                    Text(suggestion.reasonTitle)
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.accent)
+                        .padding(.horizontal, WorkbenchSpacing.xs)
+                        .padding(.vertical, WorkbenchSpacing.hairline)
+                        .background(WorkbenchColor.accent.opacity(WorkbenchTint.fill), in: Capsule())
+                }
                 Text(suggestion.detail).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -246,6 +261,7 @@ struct ReclaimDiskPanel: View {
         filter = .all
         expanded.insert(modelID)
         focused = modelID
+        scrollToModelsToken = UUID()
     }
 
     static func symbol(_ kind: DiskSuggestion.Kind) -> String {
@@ -642,7 +658,7 @@ struct CopyRemovalSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             Label("Remove models", systemImage: "square.on.square").font(WorkbenchTypography.title)
-            Text("Frees \(ReclaimFormat.byteCount(plan.freedBytes)) once quarantine is moved to Trash and Trash is emptied. Quarantined models can be put back.")
+            Text("Frees \(ReclaimFormat.byteCount(plan.freedBytes)) once emptied from Trash. Local model folders move to Quarantine (restorable); Hugging Face cache repositories move directly to the macOS Trash.")
                 .font(WorkbenchTypography.secondary).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {

@@ -121,6 +121,7 @@ class AppHost {
     /// Hugging Face intake sheet state (verdict, backend install, downloads).
     let intake: IntakeCoordinator
     let managedModels: ManagedModelInstallStore
+    var managedModelRecords: [ManagedModelInstall] = []
     let modelUpdates = ModelUpdateCoordinator(api: .unavailable)
     let modelUpdateCaptures = ModelUpdateCaptures()
     let trainedAdapters: TrainedAdapterServingCoordinator
@@ -578,22 +579,28 @@ class AppHost {
         }
         self.reclaim.doctorPrunePreview = { [weak self] in try await api.doctorPrunePreview(hfCache: self?.selectedHFCache) }
         self.reclaim.doctorPruneConfirm = { [weak self] hash in try await api.doctorPruneConfirm(previewHash: hash, hfCache: self?.selectedHFCache) }
-        // Watch drift action: re-verify stale models one at a time (the gate
-        // already serializes verification runs).
+        // Watch drift action: re-verify stale models one at a time via the coordinator queue,
+        // preserving each model's file signature.
         self.watch.reverify = { [weak self] paths in
-            Task { [weak self] in
+            Task { @MainActor [weak self] in
                 guard let self else { return }
-                for path in paths {
-                    await MainActor.run { self.verification.verifyNow(modelPath: path, signature: nil) }
-                    while await MainActor.run(body: { self.verification.activeModelPath != nil }) {
-                        try? await Task.sleep(nanoseconds: 500_000_000)
-                    }
+                let targets = paths.map { path in
+                    (path: path, signature: self.libraryIndex.model(at: path)?.item.signature)
                 }
+                self.verification.verifyBatch(targets)
             }
         }
-        // Speech-to-text and classification models take their own canary.
+        // Speech-to-text, vision-language, image, and classification models take their own canary.
         self.verification.taskType = { [weak self] path in
-            self?.librarySnapshot?.models.first { $0.item.path == path || $0.outputPaths.contains(path) }?.item.task?.type
+            self?.librarySnapshot?.models.first {
+                HFRepoID.matches($0.item.path, path) || $0.outputPaths.contains { HFRepoID.matches($0, path) }
+            }?.item.task?.type
+        }
+        if verification == nil {
+            self.verification.visionProbe = ServeProbe(
+                lifecycle: .live(api: api, thinkingOff: false),
+                prober: OpenAIEndpointProber()
+            )
         }
         self.verification.speech = SpeechCanaryRunner(
             synthesize: { try await SpeechClipSynthesizer.make(phrase: $0) },
@@ -634,10 +641,15 @@ class AppHost {
         let records: [ManagedModelInstall]
         do { records = try await managedModels.records() }
         catch { throw ModelUpdateError.invalid("Watch cannot read managed model ownership. \(Self.render(error))") }
+        let libraryRepos = (librarySnapshot?.models ?? [])
+            .filter { $0.readiness == .ready }
+            .compactMap { HFCacheFindingInspector.ownedRepo(for: $0, managedInstalls: records) }
         let repos = await WorkbenchIO.perform {
-            Set(records.filter { install in
+            var all = Set(records.filter { install in
                 ManagedModelInstallStore.matchesManagedSourcePath(install, root: root) && FileManager.default.fileExists(atPath: install.path)
-            }.map(\.repo)).sorted()
+            }.map(\.repo))
+            all.formUnion(libraryRepos)
+            return all.sorted()
         }
         guard selectedRoots == config.ggufRoots + config.mlxRoots, root == config.outputDir, cache == selectedHFCache else {
             throw ModelUpdateError.invalid("Model locations changed during the Watch check. Check again to use the selected locations.")
@@ -732,9 +744,16 @@ class AppHost {
 
     func rescan(limit: Int? = nil) async {
         if isScanning { rescanRequested = true; return }
+        await refreshManagedModelRecords()
         guard await scanLibrary(limit: limit) != nil else { return }
         await modelWorkflow.refreshOperationalStatus()
         await finishCompletionReconciliationIfNeeded()
+    }
+
+    func refreshManagedModelRecords() async {
+        if let records = try? await managedModels.records() {
+            managedModelRecords = records
+        }
     }
 
     func refreshWorkflowStatus(jobs: [Job]? = nil) async {
@@ -829,6 +848,7 @@ class AppHost {
             if let modelPath {
                 do { try await recordManagedInstall(resolution, path: modelPath) }
                 catch { lastError = Self.render(error) }
+                await refreshManagedModelRecords()
                 handoffs.send(LibraryRevealRequest(modelPath: modelPath), as: .revealModel)
             }
             return .library
@@ -1723,6 +1743,7 @@ class AppHost {
         let startup = Task { [weak self] in
             guard let self else { return }
             async let defaults: Void = self.endpoint.refreshDefaultsForDisplay()
+            await self.refreshManagedModelRecords()
             await self.comparison.waitForHistory()
             await self.endpoint.startMonitoring(on: self.liveClock)
             try? await Task.sleep(for: .milliseconds(350))

@@ -49,6 +49,15 @@ struct ServingServiceObservation: Identifiable, Equatable {
     var hostProcessID: Int? = nil
     var stale = false
 
+    /// True when this observation represents a live, non-stale, healthy local server (or loaded local host model).
+    var isActivelyServing: Bool {
+        guard isLocal, !stale, residency != .failed else { return false }
+        if let server {
+            return server.state?.lowercased() == "running"
+        }
+        return residency == .loaded
+    }
+
     var canUnload: Bool {
         guard !stale else { return false }
         if let server {
@@ -120,8 +129,8 @@ struct ServingInventorySnapshot: Equatable {
         services.compactMap { !$0.stale && $0.server?.state == "running" ? $0.server : nil }
     }
     var loadedCount: Int { services.filter { $0.isLocal && !$0.stale && $0.residency == .loaded }.count }
-    /// Local services bound to a model path: the ones a Library row marks Serving, loaded or not.
-    var servingCount: Int { services.filter { $0.isLocal && $0.modelPath != nil }.count }
+    /// Active local services bound to a model path.
+    var servingCount: Int { services.filter { $0.isActivelyServing && $0.modelPath != nil }.count }
     var unknownCount: Int { services.filter { $0.isLocal && $0.modelID != "__inventory__" && ($0.stale || $0.residency == .unknown) }.count }
 
     static func make(engine: [ServerInfo], hosts: [HostInventory], managedReceipts: String, capturedAt: Date,

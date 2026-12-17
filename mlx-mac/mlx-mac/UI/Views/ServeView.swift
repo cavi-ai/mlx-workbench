@@ -131,6 +131,7 @@ struct ServeView: View {
             case splashEditor
             case splashPreset(EndpointSlot)
             case router
+            case recommendRoles
         }
 
         let id = UUID()
@@ -260,7 +261,8 @@ struct ServeView: View {
                         choose: chooseModel, change: changeModel, toggle: toggleEndpoint,
                         removalAvailable: !endpoint.isChanging, remove: reviewServerRemoval,
                         add: openServerSetup, monitor: { onRouteSelection(.monitor) },
-                        refresh: { Task { await refreshServing() } }, showSources: { present(.sources) })
+                        refresh: { Task { await refreshServing() } }, showSources: { present(.sources) },
+                        recommendRoles: { present(.recommendRoles) })
                     Divider()
                     if inventory.filtering, let activeRow, !inventory.rows.contains(where: { $0.id == activeRow.id }) {
                         ContentUnavailableView {
@@ -437,6 +439,8 @@ struct ServeView: View {
             SplashPresetApplySheet(slot: slot, endpoint: endpoint, api: appHost.api)
         case .router:
             FleetRouterSheet(appHost: appHost)
+        case .recommendRoles:
+            RoleRecommendationsSheet(appHost: appHost, endpoint: endpoint) { panel = nil }
         }
     }
 
@@ -474,7 +478,23 @@ struct ServeView: View {
                 }
                 if let row = selectedRow { connectionBar(row, structural: structural) }
                 if let error = visibleActionError(structural: structural) {
-                    InlineMessage(kind: .error, text: error).lineLimit(nil).fixedSize(horizontal: false, vertical: true).padding(WorkbenchSpacing.md)
+                    HStack(alignment: .top, spacing: WorkbenchSpacing.xs) {
+                        InlineMessage(kind: .error, text: error)
+                            .lineLimit(nil)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if actionError != nil {
+                            Button {
+                                actionError = nil
+                            } label: {
+                                Label("Dismiss", systemImage: "xmark.circle.fill")
+                                    .labelStyle(.iconOnly)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Dismiss message")
+                            .accessibilityIdentifier("serving-dismiss-error")
+                        }
+                    }
+                    .padding(WorkbenchSpacing.md)
                 }
                 workspaceScroll(rows: rows, selectedRow: selectedRow, structural: structural, modelIndex: modelIndex)
             }
@@ -687,6 +707,18 @@ struct ServeView: View {
                     onStop: { Task { if let error = await changes.stop(slot) { actionError = error } } },
                     onStart: { prepare(slot: slot, remove: false) }
                 )
+                if case .degraded = endpoint.slotStates[slot.id] {
+                    Button("Restart") {
+                        actionError = nil
+                        Task {
+                            _ = await endpoint.restartSlot(id: slot.id)
+                            actionError = endpoint.lastError
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                    .accessibilityIdentifier("serving-restart-degraded")
+                }
             } else {
                 if let server {
                     Image(systemName: server.apiKeySHA256 == nil ? "lock.open" : "lock.fill")
@@ -748,10 +780,39 @@ struct ServeView: View {
     ) -> some View {
         let server = ServingWorkspacePresentation.server(row)
         let name = ServingWorkspacePresentation.name(row, models: models)
-        var role = ServingWorkspacePresentation.provider(row)
-        if case .endpoint(let slot, _, _) = row { role = slot.role?.title ?? "Unassigned" }
+        let providerRole = ServingWorkspacePresentation.provider(row)
         return VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-            LabeledContent("Role", value: role)
+            if case .endpoint(let slot, _, _) = row {
+                let slotModel = modelIndex.model(at: slot.modelPath)
+                let assignableRoles = ServingRole.allCases.filter { role in
+                    let freeOrSame = !endpoint.fleet.slots.contains { $0.id != slot.id && $0.role == role }
+                    let accepted = slotModel.map { ServingRolesPresentation.accepts(role, $0) } ?? true
+                    return freeOrSame && accepted
+                }
+                LabeledContent("Role") {
+                    Picker("Role", selection: Binding<ServingRole?>(
+                        get: { slot.role },
+                        set: { newRole in
+                            guard newRole != slot.role else { return }
+                            actionError = nil
+                            Task {
+                                await endpoint.updateSlot(id: slot.id, modelPath: slot.modelPath, port: slot.port, role: newRole)
+                                actionError = endpoint.lastError
+                            }
+                        }
+                    )) {
+                        Text("Unassigned").tag(ServingRole?.none)
+                        ForEach(assignableRoles) { candidateRole in
+                            Text(candidateRole.title).tag(Optional(candidateRole))
+                        }
+                    }
+                    .labelsHidden()
+                    .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                    .accessibilityIdentifier("serving-slot-role-picker")
+                }
+            } else {
+                LabeledContent("Role", value: providerRole)
+            }
             if let server, server.jit == true {
                 LabeledContent("Model state", value: (server.modelState ?? "unknown").capitalized)
             }
@@ -759,12 +820,47 @@ struct ServeView: View {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
                         servingObservabilityBadges(row, server: server)
-                        if let reason = ServingWorkspacePresentation.attentionReason(row) {
-                            Label {
-                                Text(reason + " " + ServingWorkspacePresentation.attentionNextStep).textSelection(.enabled)
-                            } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(WorkbenchColor.failure) }
-                            .font(WorkbenchTypography.secondary)
-                            .accessibilityIdentifier("serving-attention-reason")
+                        if let reason = ServingWorkspacePresentation.attentionReason(row, states: endpoint.slotStates) {
+                            let isDegraded: Bool = {
+                                if case .endpoint(let slot, _, _) = row, case .degraded = endpoint.slotStates[slot.id] { return true }
+                                return false
+                            }()
+                            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                                Label {
+                                    Text(reason + " " + (isDegraded ? ServingWorkspacePresentation.degradedNextStep : ServingWorkspacePresentation.attentionNextStep))
+                                        .textSelection(.enabled)
+                                } icon: {
+                                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(WorkbenchColor.failure)
+                                }
+                                .font(WorkbenchTypography.secondary)
+                                .accessibilityIdentifier("serving-attention-reason")
+                                if case .endpoint(let slot, _, _) = row {
+                                    let logPath = server?.logPath ?? endpoint.lastLogPath(for: slot.id)
+                                    HStack(spacing: WorkbenchSpacing.sm) {
+                                        Button("Restart server") {
+                                            actionError = nil
+                                            Task {
+                                                _ = await endpoint.restartSlot(id: slot.id)
+                                                actionError = endpoint.lastError
+                                            }
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                        .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                                        .accessibilityIdentifier("serving-restart-server")
+                                        if let logPath, FileManager.default.fileExists(atPath: logPath) {
+                                            Button("Reveal log") {
+                                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: logPath)])
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.small)
+                                            .accessibilityIdentifier("serving-reveal-log")
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(WorkbenchSpacing.sm)
+                            .background(WorkbenchColor.failure.opacity(WorkbenchTint.wash), in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
                         }
                     }
                     Spacer()
@@ -1002,6 +1098,8 @@ struct ServeView: View {
     private func openServerSetup() {
         showsServerSetup = true; workspaceSelection = nil
         actionError = nil
+        endpointPortText = String(suggestedPort)
+        endpointPortError = nil
     }
 
     private func focusShownModel() {
@@ -1081,12 +1179,32 @@ struct ServeView: View {
     ) -> some View {
         let inventory = appHost.servingInventory
         let endpoints = rows.compactMap { row -> ServingDoctorSheet.Finding? in
-            guard let reason = ServingWorkspacePresentation.attentionReason(row) else { return nil }
-            return .init(id: row.id, title: ServingWorkspacePresentation.name(row, models: models), detail: reason) {
-                workspaceSelection = row.id
-                showsServerSetup = false
-                panel = nil
+            guard let reason = ServingWorkspacePresentation.attentionReason(row, states: endpoint.slotStates) else { return nil }
+            var fixTitle: String? = nil
+            var fixAction: (() -> Void)? = nil
+            if case .endpoint(let slot, _, _) = row {
+                fixTitle = "Restart"
+                fixAction = {
+                    panel = nil
+                    actionError = nil
+                    Task {
+                        _ = await endpoint.restartSlot(id: slot.id)
+                        actionError = endpoint.lastError
+                    }
+                }
             }
+            return .init(
+                id: row.id,
+                title: ServingWorkspacePresentation.name(row, models: models),
+                detail: reason,
+                openEndpoint: {
+                    workspaceSelection = row.id
+                    showsServerSetup = false
+                    panel = nil
+                },
+                fixTitle: fixTitle,
+                fixAction: fixAction
+            )
         }
         func findings(_ details: [String: String]) -> [ServingDoctorSheet.Finding] {
             details.sorted { $0.key < $1.key }.map {
@@ -1784,7 +1902,7 @@ struct ServeView: View {
             }
             Button("Inference settings…") { inspectorScroll = .inference }
                 .disabled(endpoint.pendingStops[slot.id] != nil)
-                .help("Review inference settings. Stop the endpoint before changing them.")
+                .help("Review and edit inference settings (restarts running endpoints).")
             if let connection { Button("Copy model ID") { ServedModelsSelection.copy(connection.modelName) } }
             else if slot.apiKeySHA256 != nil, let server {
                 Button("Copy model ID") { ServedModelsSelection.copy(server.modelIdentity) }
@@ -1809,6 +1927,20 @@ struct ServeView: View {
             if let service, service.canUnload {
                 Button("Unload model…") { Task { await appHost.servingInventory.prepare(.unload, service: service) } }
                     .disabled(structural.isChanging || !appHost.servingInventory.mayChange(service))
+            }
+            Button("Restart server") {
+                actionError = nil
+                Task {
+                    _ = await endpoint.restartSlot(id: slot.id)
+                    actionError = endpoint.lastError
+                }
+            }
+            .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+            if let logPath = server?.logPath ?? endpoint.lastLogPath(for: slot.id),
+               FileManager.default.fileExists(atPath: logPath) {
+                Button("Reveal server log") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: logPath)])
+                }
             }
             if appHost.libraryIndex.model(at: slot.modelPath) != nil {
                 Button("Show in Library") { revealModel(slot.modelPath) }
@@ -2036,6 +2168,7 @@ struct ServeView: View {
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
                 .frame(width: WorkbenchSize.Run.portField)
+                .onChange(of: endpointPortText) { _, _ in endpointPortError = nil }
         }
     }
 
@@ -2046,9 +2179,25 @@ struct ServeView: View {
             .help("Start a reachable endpoint now; load the selected local model on the first inference request.")
     }
 
-    /// A port the user may give a new endpoint: 1024 to 65535, unused by any endpoint or server.
-    static func isUsablePort(_ port: Int, slots: [EndpointSlot], servers: [ServerInfo]) -> Bool {
-        (1024...65535).contains(port) && !slots.contains { $0.port == port } && !servers.contains { $0.port == port }
+    /// A port the user may give a new endpoint: 1024 to 65535, unused by any endpoint, live server, or reserved front door.
+    nonisolated static func isUsablePort(_ port: Int, slots: [EndpointSlot], servers: [ServerInfo], reservedPorts: Set<Int> = []) -> Bool {
+        (1024...65535).contains(port) && !reservedPorts.contains(port) && !slots.contains { $0.port == port } && !servers.contains { $0.port == port }
+    }
+
+    /// Returns `preferred` when available, otherwise the first free port starting near canonical role ports.
+    nonisolated static func nextUsablePort(preferred: Int, slots: [EndpointSlot], servers: [ServerInfo], reservedPorts: Set<Int> = []) -> Int? {
+        if isUsablePort(preferred, slots: slots, servers: servers, reservedPorts: reservedPorts) { return preferred }
+        if preferred < 65535, let above = ((preferred + 1)...65535).first(where: { isUsablePort($0, slots: slots, servers: servers, reservedPorts: reservedPorts) }) {
+            return above
+        }
+        if preferred > 8091, let nearRole = (8091..<preferred).first(where: { isUsablePort($0, slots: slots, servers: servers, reservedPorts: reservedPorts) }) {
+            return nearRole
+        }
+        let lowerBound = min(preferred, 8091)
+        if lowerBound > 1024 {
+            return (1024..<lowerBound).first(where: { isUsablePort($0, slots: slots, servers: servers, reservedPorts: reservedPorts) })
+        }
+        return nil
     }
 
     private var changes: EndpointChanges { EndpointChanges(appHost: appHost) }
@@ -2062,10 +2211,21 @@ struct ServeView: View {
         }
     }
 
-    /// Reviews a new endpoint for a role on that role's canonical port.
+    /// Reviews a new endpoint for a role, automatically selecting a free port or reusing an existing unassigned slot.
     private func chooseModel(for role: ServingRole, _ model: LibraryModel) {
         roleSplashPresetName = ""
-        switch changes.reviewAdd(model: model, portText: "", suggestedPort: endpoint.fleet.port(for: role), role: role,
+        if let existing = endpoint.fleet.slots.first(where: { $0.role == nil && ServedModelsSelection.matches($0, model: model) }) {
+            actionError = nil
+            Task {
+                await endpoint.updateSlot(id: existing.id, modelPath: existing.modelPath, port: existing.port, role: role)
+                actionError = endpoint.lastError
+            }
+            return
+        }
+        let reserved = endpoint.fleet.frontDoor.map { Set([$0.port]) } ?? []
+        let preferred = endpoint.fleet.port(for: role)
+        let port = ServeView.nextUsablePort(preferred: preferred, slots: endpoint.fleet.slots, servers: changes.occupiedServers, reservedPorts: reserved) ?? preferred
+        switch changes.reviewAdd(model: model, portText: "", suggestedPort: port, role: role,
                                  loadOnRequest: true, keepLoaded: false, requireKey: false) {
         case .noModel, .chooseRole: return
         case .portRejected(let message): actionError = message
@@ -2441,9 +2601,13 @@ struct EndpointChanges {
 
     private var models: [LibraryModel] { appHost.librarySnapshot?.models ?? [] }
 
-    /// Workbench's servers plus the local servers other tools run, whose ports a new endpoint must not take.
+    /// Live servers whose ports a new endpoint must not take. Stopped or stale receipts do not hold ports.
     var occupiedServers: [ServerInfo] {
-        appHost.servingInventory.snapshot.services.compactMap(\.server)
+        appHost.servingInventory.snapshot.liveServers
+    }
+
+    private var reservedPorts: Set<Int> {
+        appHost.endpoint.fleet.frontDoor.map { Set([$0.port]) } ?? []
     }
 
     func reviewAdd(model: LibraryModel?, portText: String, suggestedPort: Int, role: ServingRole?, loadOnRequest: Bool,
@@ -2459,7 +2623,7 @@ struct EndpointChanges {
         }
         let text = portText.trimmingCharacters(in: .whitespacesAndNewlines)
         let port = text.isEmpty ? suggestedPort : (Int(text) ?? 0)
-        guard ServeView.isUsablePort(port, slots: appHost.endpoint.fleet.slots, servers: occupiedServers) else {
+        guard ServeView.isUsablePort(port, slots: appHost.endpoint.fleet.slots, servers: occupiedServers, reservedPorts: reservedPorts) else {
             return .portRejected("Choose a port from 1024 to 65535 that no endpoint or server uses.")
         }
         return .review(EndpointChangeReview(model: model, slot: nil, port: port, role: role, loadOnRequest: loadOnRequest,
@@ -2542,14 +2706,20 @@ struct EndpointChanges {
             guard review.memoryWarning == memoryWarning(for: slot.modelPath) else { return .refused("Memory conditions changed; review the endpoint again.") }
             guard review.unverified == !appHost.isModelVerified(slot.modelPath) else { return .refused("Verification changed; review the endpoint again.") }
             if !overrideMemory, let hold = memoryHold(for: slot.modelPath) { return .memoryHold(hold) }
-            guard await endpoint.setSlotEnabled(id: slot.id, true) else {
-                return .refused(endpoint.lastError ?? "The endpoint could not be enabled.")
+            if slot.role != review.role {
+                await endpoint.updateSlot(id: slot.id, modelPath: slot.modelPath, port: slot.port, role: review.role)
+                if let error = endpoint.lastError { return .refused(error) }
+            }
+            if !(endpoint.fleet.slots.first(where: { $0.id == slot.id })?.enabled ?? false) {
+                guard await endpoint.setSlotEnabled(id: slot.id, true) else {
+                    return .refused(endpoint.lastError ?? "The endpoint could not be enabled.")
+                }
             }
             return startResult(slotID: slot.id)
         }
         guard let model = review.model, ServedModelsSelection.canConfirm(model: model, models: models),
               ServedModelsSelection.candidates(models: models, slots: endpoint.fleet.slots, query: "").contains(where: { $0.item.path == model.item.path }),
-              ServeView.isUsablePort(review.port, slots: endpoint.fleet.slots, servers: occupiedServers),
+              ServeView.isUsablePort(review.port, slots: endpoint.fleet.slots, servers: occupiedServers, reservedPorts: reservedPorts),
               review.memoryWarning == memoryWarning(for: model.item.path),
               review.unverified == !appHost.isModelVerified(model.item.path) else {
             return .refused("Model, port or memory conditions changed; review the endpoint again.")
@@ -2917,7 +3087,7 @@ private struct ServingPortControl: View {
             Button("Change…") { onReview(portText) }
                 .disabled(isDisabled || Int(portText) == slot.port)
         }
-        .help(ServingInspectorPresentation.caption(.port))
+        .help(slot.splashPresetName != nil ? "Review the Splash preset before changing this port." : ServingInspectorPresentation.caption(.port))
         .onChange(of: slot.port) { _, port in
             portText = String(port)
         }

@@ -30,6 +30,7 @@ struct DuplicatesView: View {
     @State private var showsDuplicates = false
     @State private var layout = ReclaimLayout()
     @State private var analyzedGeneration: Date?
+    @State private var pendingCacheTrashTargets: [HFCacheFindingDiagnosis]?
 
     private static let recentQuarantineCount = 8
 
@@ -88,6 +89,11 @@ struct DuplicatesView: View {
                 cleanup
             }
         })
+        .sheet(isPresented: Binding(get: { isRouteActive && pendingCacheTrashTargets != nil }, set: { if !$0 && !reclaim.isApplying { pendingCacheTrashTargets = nil } })) {
+            if let targets = pendingCacheTrashTargets {
+                cacheTrashConfirmationSheet(targets)
+            }
+        }
         .sheet(isPresented: Binding(get: { isRouteActive && reclaim.copyPlan != nil }, set: { if !$0 { reclaim.cancelCopies() } })) {
             if let plan = reclaim.copyPlan {
                 CopyRemovalSheet(plan: plan, reclaim: reclaim, onDone: { appHost.requestRescan() })
@@ -161,6 +167,7 @@ struct DuplicatesView: View {
             }
         }
         .onAppear {
+            applyPendingHandoff()
             for trigger in ReclaimTriggers.onMount(hasScan: appHost.scanResult != nil, isScanning: appHost.isScanning) {
                 switch trigger {
                 case .analyze: analyze()
@@ -168,6 +175,12 @@ struct DuplicatesView: View {
                 case .rescan: appHost.requestRescan()
                 }
             }
+        }
+        .onChange(of: appHost.handoffs[.openReclaim]) { _, request in
+            if request != nil { applyPendingHandoff() }
+        }
+        .onChange(of: reclaim.cacheFindings.map { "\($0.kind)|\($0.path)|\($0.model ?? "")" }) { _, _ in
+            Task { await inspectCacheFindings() }
         }
         .onChange(of: libraryGeneration) { reanalyzeIfNeeded() }
         .onChange(of: ReclaimFreshness.hasOpenPreview(reclaim)) { _, isOpen in
@@ -404,52 +417,162 @@ struct DuplicatesView: View {
         )
     }
 
-    // MARK: - HF-cache prune (authoritative doctor flow)
+    // MARK: - HF-cache cleanup (diagnosed & Trash-backed)
+
+    private func applyPendingHandoff() {
+        guard let request = appHost.handoffs.take(.openReclaim) else { return }
+        tab = request.tab
+        if let findings = request.doctorFindings {
+            reclaim.setCacheFindings(findings, diagnoses: request.diagnoses ?? [:])
+            if (request.diagnoses ?? [:]).isEmpty {
+                Task { await inspectCacheFindings() }
+            }
+        }
+    }
+
+    private func inspectCacheFindings() async {
+        let findings = reclaim.cacheFindings
+        guard !findings.isEmpty else { return }
+        let cacheRoot = appHost.selectedHFCache
+        let models = appHost.librarySnapshot?.models ?? []
+        let installs = (try? await appHost.managedModels.records()) ?? []
+        let protected = appHost.reclaimOwnership().paths
+        let diagnoses = await WorkbenchIO.perform {
+            HFCacheFindingInspector.inspect(
+                findings: findings,
+                hfCacheRoot: cacheRoot,
+                models: models,
+                managedInstalls: installs,
+                protectedPaths: protected
+            )
+        }
+        reclaim.setCacheFindings(findings, diagnoses: diagnoses)
+    }
 
     private func cacheFindingsView(_ models: [LibraryModel], primary: ReclaimAction?) -> some View {
         let summary = ReclaimCacheSummary(findings: reclaim.cacheFindings)
+        let diagnoses = reclaim.cacheDiagnoses
+        let safeTrashCandidates = reclaim.cacheFindings.compactMap { finding -> HFCacheFindingDiagnosis? in
+            let key = (finding.model ?? HFRepoID.forPath(finding.path) ?? finding.path).lowercased()
+            guard let diag = diagnoses[key], diag.isSafeBatchTrashCandidate else { return nil }
+            return diag
+        }
         return VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
             Text("Incomplete Hugging Face cache items")
                 .font(WorkbenchTypography.label)
                 .foregroundStyle(WorkbenchColor.muted)
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: WorkbenchSpacing.sm) { cacheSummaryText(summary); Spacer(); pruneButton(primary: primary) }
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) { cacheSummaryText(summary); pruneButton(primary: primary) }
+                HStack(spacing: WorkbenchSpacing.sm) { cacheSummaryText(summary, safeTrashCandidates: safeTrashCandidates); Spacer(); pruneButton(primary: primary, safeTrashCandidates: safeTrashCandidates) }
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) { cacheSummaryText(summary, safeTrashCandidates: safeTrashCandidates); pruneButton(primary: primary, safeTrashCandidates: safeTrashCandidates) }
             }
             DisclosureGroup("Incomplete cache items (\(summary.count))") {
                 ForEach(reclaim.cacheFindings) { finding in
                     let name = ReclaimNames.resolve(paths: [finding.path], models: models)
+                    let key = (finding.model ?? HFRepoID.forPath(finding.path) ?? finding.path).lowercased()
+                    let diag = diagnoses[key]
+                    let displaySize = finding.size ?? (diag.map { $0.totalBytes > 0 ? $0.totalBytes : nil } ?? nil)
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                        HStack {
+                        HStack(spacing: WorkbenchSpacing.xs) {
                             Text(name.title).font(WorkbenchTypography.label).help(name.detail ?? finding.path)
+                            if let diag {
+                                Text(diag.badgeTitle)
+                                    .font(WorkbenchTypography.metadata)
+                                    .foregroundStyle(WorkbenchColor.accent)
+                                    .padding(.horizontal, WorkbenchSpacing.xs)
+                                    .padding(.vertical, WorkbenchSpacing.hairline)
+                                    .background(WorkbenchColor.accent.opacity(WorkbenchTint.fill), in: Capsule())
+                            }
                             Spacer()
-                            Text(finding.size.map { ReclaimFormat.byteCount($0) } ?? "size not recorded")
+                            Text(displaySize.map { ReclaimFormat.byteCount($0) } ?? "size not recorded")
                                 .font(WorkbenchTypography.secondaryTabular).foregroundStyle(WorkbenchColor.muted)
                         }
-                        Text(finding.path).font(WorkbenchTypography.compactValue).foregroundStyle(WorkbenchColor.muted)
-                            .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(finding.path)
+                        if let diag {
+                            Text(diag.explanation)
+                                .font(WorkbenchTypography.secondary)
+                                .foregroundStyle(WorkbenchColor.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Text(diag?.cachePath ?? finding.path).font(WorkbenchTypography.compactValue).foregroundStyle(WorkbenchColor.muted)
+                            .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(diag?.cachePath ?? finding.path)
                     }.padding(.vertical, WorkbenchSpacing.xxxs)
                 }
             }.font(WorkbenchTypography.secondary)
         }
     }
 
-    private func cacheSummaryText(_ summary: ReclaimCacheSummary) -> some View {
-        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-            Text(summary.text).font(WorkbenchTypography.secondaryTabular)
-            Text("Removes permanently").font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+    private func cacheSummaryText(_ summary: ReclaimCacheSummary, safeTrashCandidates: [HFCacheFindingDiagnosis]) -> some View {
+        let totalSafeBytes = safeTrashCandidates.reduce(Int64(0)) { $0 + $1.totalBytes }
+        return VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+            Text(safeTrashCandidates.isEmpty ? summary.text : "\(summary.count) flagged · \(safeTrashCandidates.count) safe to Trash (\(ReclaimFormat.byteCount(totalSafeBytes)))")
+                .font(WorkbenchTypography.secondaryTabular)
+            Text(safeTrashCandidates.isEmpty ? "Moves safe items to macOS Trash after review" : "Intact revision-pinned and protected items are excluded.")
+                .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
         }
     }
 
     @ViewBuilder
-    private func pruneButton(primary: ReclaimAction?) -> some View {
-        if reclaim.cachePruneHash == nil {
+    private func pruneButton(primary: ReclaimAction?, safeTrashCandidates: [HFCacheFindingDiagnosis]) -> some View {
+        if !safeTrashCandidates.isEmpty {
+            Button("Move safe items to Trash…") {
+                pendingCacheTrashTargets = safeTrashCandidates
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(reclaim.isApplying)
+        } else if reclaim.cachePruneHash == nil {
             Button("Preview prune") { Task { await reclaim.previewCachePrune() } }
                 .buttonStyle(.bordered)
         } else {
             Button("Confirm prune") { Task { await reclaim.confirmCachePrune() } }
                 .reclaimButtonStyle(.confirmPrune, primary: primary)
         }
+    }
+
+    private func cacheTrashConfirmationSheet(_ targets: [HFCacheFindingDiagnosis]) -> some View {
+        let totalBytes = targets.reduce(Int64(0)) { $0 + $1.totalBytes }
+        return VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+            Label("Move incomplete caches to Trash?", systemImage: "trash").font(WorkbenchTypography.title)
+            Text("Moves \(ReclaimFormat.count(targets.count, "cache folder")) (\(ReclaimFormat.byteCount(totalBytes))) to the macOS Trash. Intact pinned-revision downloads and protected models are untouched.")
+                .font(WorkbenchTypography.secondary).fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                    ForEach(targets, id: \.repo) { item in
+                        HStack {
+                            VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                                Text(item.repo).font(WorkbenchTypography.emphasis)
+                                if let path = item.cachePath {
+                                    Text(path).font(WorkbenchTypography.compactValue).foregroundStyle(WorkbenchColor.muted).textSelection(.enabled)
+                                }
+                            }
+                            Spacer()
+                            Text(ReclaimFormat.byteCount(item.totalBytes)).font(WorkbenchTypography.tabular)
+                        }
+                        .padding(WorkbenchSpacing.xs)
+                        .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+                    }
+                }
+            }
+            .frame(maxHeight: 240)
+            HStack {
+                Button("Cancel") { pendingCacheTrashTargets = nil }.keyboardShortcut(.cancelAction).disabled(reclaim.isApplying)
+                Spacer()
+                Button("Move to Trash", role: .destructive) {
+                    Task {
+                        guard let cacheRoot = appHost.selectedHFCache else {
+                            pendingCacheTrashTargets = nil
+                            return
+                        }
+                        _ = await reclaim.trashCacheRepositories(targets, hfCacheRoot: cacheRoot)
+                        pendingCacheTrashTargets = nil
+                        appHost.requestRescan()
+                    }
+                }
+                .buttonStyle(.workbenchPrimary)
+                .disabled(reclaim.isApplying)
+            }
+        }
+        .padding(WorkbenchSpacing.lg)
+        .frame(width: 520)
+        .interactiveDismissDisabled(reclaim.isApplying)
     }
 
     // MARK: - Quarantine ledger (review + put back)

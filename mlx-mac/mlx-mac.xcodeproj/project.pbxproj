@@ -239,10 +239,14 @@
 		STGDET01 /* SettingsEngineDetection.swift in Sources */ = {isa = PBXBuildFile; fileRef = STGDET02 /* SettingsEngineDetection.swift */; };
 		STGRMDB1 /* SettingsRemodelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = STGRMDF1 /* SettingsRemodelTests.swift */; };
 		DSCRMDB1 /* DiscoverRemodelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DSCRMDF1 /* DiscoverRemodelTests.swift */; };
+		MMRMTB01 /* ModelManagementAndRolesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = MMRMTF01 /* ModelManagementAndRolesTests.swift */; };
 		LMSRMDB1 /* LMStudioRemodelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LMSRMDF1 /* LMStudioRemodelTests.swift */; };
 		RCLVWSB1 /* ReclaimViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = RCLVWSF1 /* ReclaimViews.swift */; };
 		DSKVWSB1 /* ReclaimDiskViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = DSKVWSF1 /* ReclaimDiskViews.swift */; };
 		DSKLDGB1 /* DiskLedger.swift in Sources */ = {isa = PBXBuildFile; fileRef = DSKLDGF1 /* DiskLedger.swift */; };
+		RRECAB01 /* RoleRecommendationAdvisor.swift in Sources */ = {isa = PBXBuildFile; fileRef = RRECAF01 /* RoleRecommendationAdvisor.swift */; };
+		RRECSB01 /* RoleRecommendationsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = RRECSF01 /* RoleRecommendationsSheet.swift */; };
+		HFCFIB01 /* HFCacheFindingInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = HFCFIF01 /* HFCacheFindingInspector.swift */; };
 		DSKLDTB1 /* DiskLedgerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DSKLDTF1 /* DiskLedgerTests.swift */; };
 		24BBLD0LR /* LibraryRemodelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF0LR /* LibraryRemodelTests.swift */; };
 		24BBLD031 /* CatalogClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF025 /* CatalogClient.swift */; };
@@ -631,6 +635,7 @@
 		STGDET02 /* SettingsEngineDetection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SettingsEngineDetection.swift; path = Services/SettingsEngineDetection.swift; sourceTree = "<group>"; };
 		STGRMDF1 /* SettingsRemodelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SettingsRemodelTests.swift; path = SettingsRemodelTests.swift; sourceTree = "<group>"; };
 		DSCRMDF1 /* DiscoverRemodelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DiscoverRemodelTests.swift; path = DiscoverRemodelTests.swift; sourceTree = "<group>"; };
+		MMRMTF01 /* ModelManagementAndRolesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ModelManagementAndRolesTests.swift; path = ModelManagementAndRolesTests.swift; sourceTree = "<group>"; };
 		LMSRMDF1 /* LMStudioRemodelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LMStudioRemodelTests.swift; path = LMStudioRemodelTests.swift; sourceTree = "<group>"; };
 		LABPRSF1 /* LabPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LabPresentation.swift; path = UI/Views/LabPresentation.swift; sourceTree = "<group>"; };
 		LABRMDF1 /* LabRemodelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LabRemodelTests.swift; path = LabRemodelTests.swift; sourceTree = "<group>"; };
@@ -648,6 +653,9 @@
 		RCLVWSF1 /* ReclaimViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ReclaimViews.swift; path = UI/Views/ReclaimViews.swift; sourceTree = "<group>"; };
 		DSKVWSF1 /* ReclaimDiskViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ReclaimDiskViews.swift; path = UI/Views/ReclaimDiskViews.swift; sourceTree = "<group>"; };
 		DSKLDGF1 /* DiskLedger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DiskLedger.swift; path = Services/DiskLedger.swift; sourceTree = "<group>"; };
+		RRECAF01 /* RoleRecommendationAdvisor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RoleRecommendationAdvisor.swift; path = Services/RoleRecommendationAdvisor.swift; sourceTree = "<group>"; };
+		RRECSF01 /* RoleRecommendationsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RoleRecommendationsSheet.swift; path = UI/Views/RoleRecommendationsSheet.swift; sourceTree = "<group>"; };
+		HFCFIF01 /* HFCacheFindingInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = HFCacheFindingInspector.swift; path = Services/HFCacheFindingInspector.swift; sourceTree = "<group>"; };
 		DSKLDTF1 /* DiskLedgerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DiskLedgerTests.swift; path = DiskLedgerTests.swift; sourceTree = "<group>"; };
 		24FREF0LR /* LibraryRemodelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LibraryRemodelTests.swift; path = LibraryRemodelTests.swift; sourceTree = "<group>"; };
 		24FREF025 /* CatalogClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CatalogClient.swift; path = Services/CatalogClient.swift; sourceTree = "<group>"; };
@@ -1041,6 +1049,9 @@
 				D52F00000000000000000004 /* ModelFamilyReviewView.swift */,
 				24FREF058 /* ReclaimAdvisor.swift */,
 				DSKLDGF1 /* DiskLedger.swift */,
+				RRECAF01 /* RoleRecommendationAdvisor.swift */,
+				RRECSF01 /* RoleRecommendationsSheet.swift */,
+				HFCFIF01 /* HFCacheFindingInspector.swift */,
 				24FREF059 /* ReclaimCoordinator.swift */,
 				24FREF05B /* LineageModels.swift */,
 				24FREF05C /* LineageIndexer.swift */,
@@ -1230,6 +1241,7 @@
 				CLNRMDF1 /* ClientsRemodelTests.swift */,
 				STGRMDF1 /* SettingsRemodelTests.swift */,
 				DSCRMDF1 /* DiscoverRemodelTests.swift */,
+				MMRMTF01 /* ModelManagementAndRolesTests.swift */,
 				LMSRMDF1 /* LMStudioRemodelTests.swift */,
 				TRNRMDF1 /* TrainingRemodelTests.swift */,
 				LABRMDF1 /* LabRemodelTests.swift */,
@@ -1744,6 +1756,9 @@
 				D52C00000000000000000004 /* ModelFamilyReviewView.swift in Sources */,
 				24BBLD05A /* ReclaimAdvisor.swift in Sources */,
 				DSKLDGB1 /* DiskLedger.swift in Sources */,
+				RRECAB01 /* RoleRecommendationAdvisor.swift in Sources */,
+				RRECSB01 /* RoleRecommendationsSheet.swift in Sources */,
+				HFCFIB01 /* HFCacheFindingInspector.swift in Sources */,
 				24BBLD05B /* ReclaimCoordinator.swift in Sources */,
 				24BBLD05D /* LineageModels.swift in Sources */,
 				24BBLD05E /* LineageIndexer.swift in Sources */,
@@ -1827,6 +1842,7 @@
 				CLNRMDB1 /* ClientsRemodelTests.swift in Sources */,
 				STGRMDB1 /* SettingsRemodelTests.swift in Sources */,
 				DSCRMDB1 /* DiscoverRemodelTests.swift in Sources */,
+				MMRMTB01 /* ModelManagementAndRolesTests.swift in Sources */,
 				LMSRMDB1 /* LMStudioRemodelTests.swift in Sources */,
 				TRNRMDB1 /* TrainingRemodelTests.swift in Sources */,
 				LABRMDB1 /* LabRemodelTests.swift in Sources */,

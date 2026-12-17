@@ -370,26 +370,44 @@ struct LibraryBrowseProjection {
         groupMode: LibraryGroupMode,
         sortOrder: [KeyPathComparator<LibraryRow>],
         contextTokens: Int,
+        verificationFilter: LibraryVerificationFilter = .all,
+        updatesOnly: Bool = false,
+        metadata: LibraryRowMetadata = .empty,
         searchIndex: LibraryPresentation.SearchIndex? = nil
     ) {
         let index = searchIndex ?? snapshot.map(LibraryPresentation.SearchIndex.init)
         summary = index?.summary
         let filtered = index?.groupsMatching(search: search, readiness: readiness, quantization: quantization) ?? []
-        if sidebarFilter == .all {
+        if sidebarFilter == .all && verificationFilter == .all && !updatesOnly {
             groups = filtered
         } else {
             groups = filtered.compactMap { group in
-                let variants = group.variants.filter(sidebarFilter.contains)
+                let variants = group.variants.filter { model in
+                    guard sidebarFilter.contains(model) else { return false }
+                    switch verificationFilter {
+                    case .all: break
+                    case .unverified:
+                        guard model.readiness == .ready, metadata.verification(for: model).sortKey == 6 else { return false }
+                    case .verified:
+                        guard metadata.verification(for: model).sortKey == 0 else { return false }
+                    case .failed:
+                        guard metadata.verification(for: model).sortKey == 4 else { return false }
+                    case .stale:
+                        guard metadata.verification(for: model).sortKey == 3 else { return false }
+                    }
+                    if updatesOnly, metadata.update(for: model).sortKey != 0 { return false }
+                    return true
+                }
                 return variants.isEmpty ? nil : LibraryGroupViewModel(sourceGroup: group.sourceGroup, variants: variants)
             }
         }
         switch groupMode {
         case .list:
-            rows = LibraryTablePresentation.listRows(groups: groups, sortOrder: sortOrder, contextTokens: contextTokens)
+            rows = LibraryTablePresentation.listRows(groups: groups, sortOrder: sortOrder, contextTokens: contextTokens, metadata: metadata)
         case .type:
-            rows = LibraryTablePresentation.typeRows(groups: groups, sortOrder: sortOrder, contextTokens: contextTokens)
+            rows = LibraryTablePresentation.typeRows(groups: groups, sortOrder: sortOrder, contextTokens: contextTokens, metadata: metadata)
         case .family:
-            rows = LibraryTablePresentation.rows(groups: groups, sortOrder: sortOrder, contextTokens: contextTokens)
+            rows = LibraryTablePresentation.rows(groups: groups, sortOrder: sortOrder, contextTokens: contextTokens, metadata: metadata)
         }
         var paths: [String] = []
         var positions: [String: (Int, Int)] = [:]
@@ -672,6 +690,9 @@ actor LibraryProjectionWorker {
         let groupMode: LibraryGroupMode
         let sortOrder: [KeyPathComparator<LibraryRow>]
         let contextTokens: Int
+        var verificationFilter: LibraryVerificationFilter = .all
+        var updatesOnly: Bool = false
+        var metadata: LibraryRowMetadata = .empty
     }
 
     private var searchIndex: (version: UInt64, index: LibraryPresentation.SearchIndex)?
@@ -684,7 +705,9 @@ actor LibraryProjectionWorker {
         guard !Task.isCancelled else { return nil }
         return LibraryBrowseProjection(snapshot: snapshot, search: key.search, readiness: key.readiness,
             quantization: key.quantization, sidebarFilter: key.sidebarFilter, groupMode: key.groupMode,
-            sortOrder: key.sortOrder, contextTokens: key.contextTokens, searchIndex: searchIndex?.index)
+            sortOrder: key.sortOrder, contextTokens: key.contextTokens,
+            verificationFilter: key.verificationFilter, updatesOnly: key.updatesOnly,
+            metadata: key.metadata, searchIndex: searchIndex?.index)
     }
 }
 
@@ -777,6 +800,8 @@ private struct LibrarySearchLayout: Layout {
 struct LibraryView: View {
     let appHost: AppHost
     @ObservedObject private var reclaim: ReclaimCoordinator
+    @ObservedObject private var verification: VerificationCoordinator
+    @ObservedObject private var watch: WatchCoordinator
     private let onRouteSelection: (AppRoute) -> Void
     let revealRequest: LibraryRevealRequest?
     private let sourceSelection: Binding<LibrarySource>?
@@ -784,14 +809,19 @@ struct LibraryView: View {
     @State private var search = ""
     @State private var readinessFilter: ModelReadiness?
     @State private var quantizationFilter: String?
+    @State private var verificationFilter: LibraryVerificationFilter = .all
+    @State private var updatesOnlyFilter = false
     @State private var selection: String?
     @State private var sortOrder = LibraryTablePresentation.defaultSortOrder
     @State private var showInspector = false
     @State private var showRecentTasks = false
+    @State private var showBatchVerifySheet = false
+    @State private var batchVerifySelection: Set<String> = []
     @State private var revealError: String?
     @State private var trashError: String?
     @State private var handledRevealID: UUID?
     @State private var columnCustomization = TableColumnCustomization<LibraryRow>()
+    @State private var isSyncingColumns = false
     @State private var tier = LibraryColumnTier.resolve(width: WorkbenchSize.assumedContentWidth)
     /// The fit context the rows sort by. Follows the monitor's context
     /// picker only; memory readings never reach the Library body.
@@ -800,7 +830,10 @@ struct LibraryView: View {
     @State private var viewCache = LibraryViewCache()
     @State private var visibleProjection: (key: LibraryProjectionWorker.ProjectionKey, value: LibraryBrowseProjection)?
     @AppStorage("library.groupMode") private var groupModeRaw = LibraryGroupMode.family.rawValue
-    @AppStorage("library.viewAsTable") private var viewAsTable = false
+    @AppStorage("library.viewAsTable") private var viewAsTable = true
+    @AppStorage("library.visibleColumns") private var visibleColumnsRaw = LibraryColumnID.serialize(LibraryColumnID.defaultVisible)
+    @AppStorage("library.sortColumn") private var sortColumnRaw = LibrarySortColumn.name.rawValue
+    @AppStorage("library.sortAscending") private var sortAscending = true
     @AppStorage("library.showDetails") private var showDetails = true
     @FocusState private var searchFocused: Bool
     @AppStorage(LibrarySidebarFilter.storageKey) private var sidebarFilterRaw = ""
@@ -813,12 +846,14 @@ struct LibraryView: View {
         self.revealRequest = revealRequest
         self.sourceSelection = sourceSelection
         _reclaim = ObservedObject(wrappedValue: appHost.reclaim)
+        _verification = ObservedObject(wrappedValue: appHost.verification)
+        _watch = ObservedObject(wrappedValue: appHost.watch)
         _servingModelPaths = State(initialValue: Self.servingPaths(in: appHost.servingInventory.snapshot))
         self.onRouteSelection = onRouteSelection
     }
 
-    private static func servingPaths(in snapshot: ServingInventorySnapshot) -> Set<String> {
-        Set(ServingInventoryPresentation.localServices(snapshot).compactMap { service in
+    static func servingPaths(in snapshot: ServingInventorySnapshot) -> Set<String> {
+        Set(ServingInventoryPresentation.localServices(snapshot).filter(\.isActivelyServing).compactMap { service in
             service.modelPath.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
         })
     }
@@ -854,6 +889,20 @@ struct LibraryView: View {
                 set: { showInspector = $0 })
     }
 
+    private var visibleColumns: Set<LibraryColumnID> {
+        LibraryColumnID.parse(visibleColumnsRaw)
+    }
+
+    private var currentRowMetadata: LibraryRowMetadata {
+        LibraryRowMetadata.build(
+            models: snapshot?.models ?? [],
+            verification: verification,
+            slots: appHost.endpoint.fleet.slots,
+            alerts: watch.activeAlerts,
+            managedInstalls: appHost.managedModelRecords
+        )
+    }
+
     private var currentProjectionKey: LibraryProjectionWorker.ProjectionKey { projectionKey(for: search) }
 
     private func projectionKey(for query: String) -> LibraryProjectionWorker.ProjectionKey {
@@ -865,7 +914,10 @@ struct LibraryView: View {
             sidebarFilter: LibrarySidebarFilter(rawValue: sidebarFilterRaw),
             groupMode: groupMode,
             sortOrder: sortOrder,
-            contextTokens: contextTokens
+            contextTokens: contextTokens,
+            verificationFilter: verificationFilter,
+            updatesOnly: updatesOnlyFilter,
+            metadata: currentRowMetadata
         )
     }
 
@@ -996,6 +1048,26 @@ struct LibraryView: View {
             .sheet(isPresented: $showRecentTasks) {
                 LibraryRecentTasks(appHost: appHost, model: selectedModel)
             }
+            .sheet(isPresented: $showBatchVerifySheet) {
+                batchVerifySheet
+            }
+            .onChange(of: sortOrder) { _, nextOrder in
+                let resolved = LibrarySortColumn.resolve(from: nextOrder)
+                if sortColumnRaw != resolved.column.rawValue { sortColumnRaw = resolved.column.rawValue }
+                if sortAscending != resolved.ascending { sortAscending = resolved.ascending }
+            }
+            .onChange(of: columnCustomization) { _, updated in
+                guard !isSyncingColumns else { return }
+                var next = Set<LibraryColumnID>([.model, .fits])
+                for column in LibraryColumnID.allCases where !column.isRequired {
+                    let vis = updated[visibility: column.rawValue]
+                    if vis == .visible || (vis == .automatic && LibraryColumnID.defaultVisible.contains(column)) {
+                        next.insert(column)
+                    }
+                }
+                let serialized = LibraryColumnID.serialize(next)
+                if serialized != visibleColumnsRaw { visibleColumnsRaw = serialized }
+            }
             .onChange(of: usesInspectorColumn) { _, isWide in
                 showInspector = isWide && showDetails
             }
@@ -1015,6 +1087,10 @@ struct LibraryView: View {
                 publish(projected, for: projectionKey)
             }
             .onAppear {
+                let col = LibrarySortColumn(rawValue: sortColumnRaw) ?? .name
+                let savedOrder = col.comparators(ascending: sortAscending)
+                if sortOrder != savedOrder { sortOrder = savedOrder }
+                syncColumnCustomizationFromVisibleColumns()
                 showInspector = usesInspectorColumn && showDetails
                 appHost.loadLibraryIfNeeded()
                 if !refreshing, visibleProjection != nil { syncSelection(in: projection.visiblePaths) }
@@ -1045,6 +1121,8 @@ struct LibraryView: View {
                 search = ""
                 readinessFilter = nil
                 quantizationFilter = nil
+                verificationFilter = .all
+                updatesOnlyFilter = false
                 selection = path
                 appHost.selectedModelPath = path
                 showInspector = true
@@ -1054,11 +1132,81 @@ struct LibraryView: View {
 
     @ViewBuilder
     private func content(_ projection: LibraryBrowseProjection, selectedModel: LibraryModel?) -> some View {
+        let updateCount = (snapshot?.models ?? []).filter { currentRowMetadata.update(for: $0).sortKey == 0 }.count
         if let snapshot {
             VStack(spacing: 0) {
                 Divider()
                 ErrorBanner(text: appHost.lastError)
                     .padding([.horizontal, .top], WorkbenchSpacing.sm)
+                if let issue = verification.persistenceError {
+                    InlineMessage(kind: .warning, text: issue)
+                        .padding([.horizontal, .top], WorkbenchSpacing.sm)
+                }
+                if let activePath = verification.activeModelPath {
+                    let activeName = snapshot.models.first { HFRepoID.matches($0.item.path, activePath) }?.displayName
+                        ?? URL(fileURLWithPath: activePath).lastPathComponent
+                    HStack(spacing: WorkbenchSpacing.sm) {
+                        ProgressView().controlSize(.small)
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.hairline) {
+                            Text("Verifying \(activeName)" + (verification.queuedModelPaths.isEmpty ? "" : " (1/\(verification.queuedModelPaths.count + 1))"))
+                                .font(WorkbenchTypography.emphasis)
+                            if let msg = verification.progressMessage {
+                                Text(msg).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+                            }
+                        }
+                        Spacer()
+                        Button("Cancel") { verification.cancelVerification() }
+                            .controlSize(.small)
+                    }
+                    .padding(.horizontal, WorkbenchSpacing.pageInset)
+                    .padding(.vertical, WorkbenchSpacing.xs)
+                    .background(WorkbenchColor.accent.opacity(WorkbenchTint.wash))
+                } else if let verifyError = verification.lastError {
+                    let failedName = verification.lastErrorModelPath.flatMap { errPath in
+                        snapshot.models.first { HFRepoID.matches($0.item.path, errPath) }?.displayName
+                            ?? URL(fileURLWithPath: errPath).lastPathComponent
+                    }
+                    HStack(spacing: WorkbenchSpacing.sm) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(WorkbenchColor.warning)
+                        Text((failedName.map { "\($0): " } ?? "") + verifyError)
+                            .font(WorkbenchTypography.secondary)
+                            .textSelection(.enabled)
+                        Spacer()
+                        if verifyError.localizedCaseInsensitiveContains("serving")
+                            || verifyError.localizedCaseInsensitiveContains("duplicate")
+                            || verifyError.localizedCaseInsensitiveContains("port") {
+                            Button("Open Serving") { onRouteSelection(.run) }
+                                .controlSize(.small)
+                        }
+                        Button("Dismiss") { verification.dismissError() }
+                            .controlSize(.small)
+                    }
+                    .padding(.horizontal, WorkbenchSpacing.pageInset)
+                    .padding(.vertical, WorkbenchSpacing.xs)
+                    .background(WorkbenchColor.warning.opacity(WorkbenchTint.wash))
+                }
+                if let issue = watch.upstreamIssue {
+                    InlineMessage(kind: .warning, text: issue)
+                        .padding([.horizontal, .top], WorkbenchSpacing.sm)
+                }
+                if updateCount > 0 {
+                    HStack(spacing: WorkbenchSpacing.sm) {
+                        Label("\(updateCount) model\(updateCount == 1 ? "" : "s") \(updateCount == 1 ? "has" : "have") a newer release on Hugging Face.", systemImage: "arrow.triangle.2.circlepath.circle.fill")
+                            .font(WorkbenchTypography.secondary)
+                            .foregroundStyle(WorkbenchColor.warning)
+                        Spacer()
+                        Toggle("Show updates only", isOn: $updatesOnlyFilter)
+                            .toggleStyle(.checkbox)
+                            .font(WorkbenchTypography.secondary)
+                        Button("Check again") { Task { await watch.checkNow() } }
+                            .controlSize(.small)
+                            .disabled(watch.isChecking)
+                    }
+                    .padding(.horizontal, WorkbenchSpacing.pageInset)
+                    .padding(.vertical, WorkbenchSpacing.xs)
+                    .background(WorkbenchColor.warning.opacity(WorkbenchTint.wash))
+                }
                 if let note = reclaim.libraryTrashNote {
                     Text(note).font(WorkbenchTypography.secondary).textSelection(.enabled)
                         .padding(.horizontal, WorkbenchSpacing.sm)
@@ -1072,7 +1220,12 @@ struct LibraryView: View {
                         onSettings: { onRouteSelection(.settings) },
                         onRescan: { appHost.requestRescan() },
                         onClearSearch: { search = "" },
-                        onClearFilters: { readinessFilter = nil; quantizationFilter = nil }
+                        onClearFilters: {
+                            readinessFilter = nil
+                            quantizationFilter = nil
+                            verificationFilter = .all
+                            updatesOnlyFilter = false
+                        }
                     )
                 } else {
                     if viewAsTable {
@@ -1233,8 +1386,11 @@ struct LibraryView: View {
 
     private func inlineStatus(_ row: LibraryRow) -> LibraryRowStatus? {
         guard let model = row.model else { return nil }
-        return LibraryRowStatus.resolve(readiness: model.readiness,
-            verification: appHost.verification.status(for: model.item.path, signature: model.item.signature))
+        return LibraryRowStatus.resolve(
+            readiness: model.readiness,
+            verification: appHost.verification.status(for: model.item.path, signature: model.item.signature),
+            isServing: isServing(row)
+        )
     }
 
     private func table(_ projection: LibraryBrowseProjection, selectedModel: LibraryModel?) -> some View {
@@ -1248,7 +1404,7 @@ struct LibraryView: View {
                     .timingSurface("search", target: row.id == projection.rows.first?.id ? row.id : nil)
             }
             .width(min: WorkbenchSize.Library.modelMinimum, ideal: WorkbenchSize.Library.modelIdeal)
-            .customizationID("model")
+            .customizationID(LibraryColumnID.model.rawValue)
             .disabledCustomizationBehavior(.visibility)
 
             TableColumn("Type", value: \.kindTitle) { row in
@@ -1257,13 +1413,13 @@ struct LibraryView: View {
                 } ?? [])
             }
             .width(min: WorkbenchSize.Library.typeMinimum, ideal: WorkbenchSize.Library.typeIdeal, max: WorkbenchSize.Library.typeMaximum)
-            .customizationID("type")
+            .customizationID(LibraryColumnID.type.rawValue)
 
             TableColumn("Size", value: \.bytes) { row in
                 LibrarySizeCell(row: row)
             }
             .width(min: WorkbenchSize.Library.sizeMinimum, ideal: WorkbenchSize.Library.sizeIdeal, max: WorkbenchSize.Library.sizeMaximum)
-            .customizationID("size")
+            .customizationID(LibraryColumnID.size.rawValue)
 
             TableColumn("Fits", value: \.fitSortKey) { row in
                 LibraryFitCell(
@@ -1276,27 +1432,48 @@ struct LibraryView: View {
                 )
             }
             .width(min: WorkbenchSize.Library.fitsMinimum, ideal: WorkbenchSize.Library.fitsIdeal, max: WorkbenchSize.Library.fitsMaximum)
-            .customizationID("fits")
+            .customizationID(LibraryColumnID.fits.rawValue)
             .disabledCustomizationBehavior(.visibility)
 
-            TableColumn("State", value: \.readinessSortKey) { row in
-                LibraryReadinessCell(row: row, verification: appHost.verification, isServing: isServing(row))
+            TableColumn("Verified", value: \.verificationSortKey) { row in
+                LibraryReadinessCell(row: row, verification: verification, isServing: isServing(row))
             }
             .width(min: WorkbenchSize.Library.statusMinimum, ideal: WorkbenchSize.Library.statusIdeal, max: WorkbenchSize.Library.statusMaximum)
-            .customizationID("status")
+            .customizationID(LibraryColumnID.verified.rawValue)
+
+            TableColumn("Role", value: \.assignedRoleSortKey) { row in
+                LibraryRoleCell(row: row)
+            }
+            .width(min: WorkbenchSize.Library.roleMinimum, ideal: WorkbenchSize.Library.roleIdeal, max: WorkbenchSize.Library.roleMaximum)
+            .customizationID(LibraryColumnID.role.rawValue)
+
+            TableColumn("Update", value: \.updateSortKey) { row in
+                LibraryUpdateCell(row: row) { repo, alertID in
+                    Task { await appHost.modelUpdates.begin(repo: repo, alertID: alertID) }
+                }
+            }
+            .width(min: WorkbenchSize.Library.updateMinimum, ideal: WorkbenchSize.Library.updateIdeal, max: WorkbenchSize.Library.updateMaximum)
+            .customizationID(LibraryColumnID.update.rawValue)
 
             TableColumn("Quant", value: \.quantization) { row in
                 LibraryQuantCell(row: row)
             }
             .width(min: WorkbenchSize.Library.quantMinimum, ideal: WorkbenchSize.Library.quantIdeal, max: WorkbenchSize.Library.quantMaximum)
-            .customizationID("quant")
+            .customizationID(LibraryColumnID.quant.rawValue)
+            .defaultVisibility(.hidden)
+
+            TableColumn("Source", value: \.sourceTitle) { row in
+                LibrarySourceCell(row: row)
+            }
+            .width(min: WorkbenchSize.Library.sourceMinimum, ideal: WorkbenchSize.Library.sourceIdeal, max: WorkbenchSize.Library.sourceMaximum)
+            .customizationID(LibraryColumnID.source.rawValue)
             .defaultVisibility(.hidden)
 
             TableColumn("Modified", value: \.modifiedSortKey) { row in
                 LibraryModifiedCell(row: row)
             }
             .width(min: WorkbenchSize.Library.modifiedMinimum, ideal: WorkbenchSize.Library.modifiedIdeal, max: WorkbenchSize.Library.modifiedMaximum)
-            .customizationID("modified")
+            .customizationID(LibraryColumnID.modified.rawValue)
             .defaultVisibility(.hidden)
         } rows: {
             tableRows(projection.rows)
@@ -1330,12 +1507,26 @@ struct LibraryView: View {
         }
     }
 
-    /// Hides the columns the current table width has no room for. Name and
-    /// Fits are never hidden; Quant and Modified start hidden and are shown from the header menu.
+    /// Syncs persisted user column visibility without letting narrow viewport tiers clobber chosen columns.
+    private func syncColumnCustomizationFromVisibleColumns() {
+        isSyncingColumns = true
+        defer { isSyncingColumns = false }
+        let chosen = visibleColumns
+        for column in LibraryColumnID.allCases where !column.isRequired {
+            columnCustomization[visibility: column.rawValue] = chosen.contains(column) ? .visible : .hidden
+        }
+    }
+
     private func applyTier(_ tier: LibraryColumnTier) {
-        func visibility(_ shown: Bool) -> Visibility { shown ? .automatic : .hidden }
-        columnCustomization[visibility: "size"] = visibility(tier.showsSize)
-        columnCustomization[visibility: "status"] = visibility(tier.showsStatus)
+        let chosen = visibleColumns
+        isSyncingColumns = true
+        defer { isSyncingColumns = false }
+        if !chosen.contains(.size) {
+            columnCustomization[visibility: LibraryColumnID.size.rawValue] = tier.showsSize ? .automatic : .hidden
+        }
+        if !chosen.contains(.verified) {
+            columnCustomization[visibility: LibraryColumnID.verified.rawValue] = tier.showsStatus ? .automatic : .hidden
+        }
     }
 
     @TableRowBuilder<LibraryRow>
@@ -1402,6 +1593,33 @@ struct LibraryView: View {
         if actions.canCompare {
             Button("Select for Compare") { actions.compare() }
         }
+        if actions.model.readiness == .ready {
+            if !VerificationCoordinator.supportsVerification(for: actions.model.item.task?.type) {
+                Button("No automated check") {}
+                    .disabled(true)
+            } else {
+                let status = verification.status(for: actions.model.item.path, signature: actions.model.item.signature)
+                if case .inProgress = status {
+                    Button("Cancel verification") { verification.cancelVerification() }
+                } else if verification.isQueued(actions.model.item.path) {
+                    Button("Remove from verify queue") { verification.removeFromQueue(modelPath: actions.model.item.path) }
+                } else {
+                    let title = {
+                        if case .verified = status { return "Re-verify model" }
+                        return verification.activeModelPath == nil ? "Verify model" : "Queue verification"
+                    }()
+                    Button(title) {
+                        verification.enqueue(modelPath: actions.model.item.path, signature: actions.model.item.signature)
+                    }
+                }
+            }
+        }
+        let meta = currentRowMetadata.update(for: actions.model)
+        if let repo = meta.repo ?? HFCacheFindingInspector.ownedRepo(for: actions.model, managedInstalls: appHost.managedModelRecords) {
+            Button(meta.sortKey == 0 ? "Review update…" : "Check for newer release…") {
+                Task { await appHost.modelUpdates.begin(repo: repo, alertID: meta.alertID) }
+            }
+        }
         Divider()
         Button("Copy Path") { actions.copyPath() }
         Button("Reveal in Finder") { actions.revealInFinder() }
@@ -1435,10 +1653,116 @@ struct LibraryView: View {
     // Keep local controls mounted beside the query. Switching between Library
     // and Serving no longer inserts and removes window toolbar items.
     private var libraryActions: some View {
-        HStack(spacing: WorkbenchSpacing.md) {
+        let readyUnverified = (snapshot?.models ?? []).filter {
+            $0.readiness == .ready
+                && VerificationCoordinator.supportsVerification(for: $0.item.task?.type)
+                && verification.status(for: $0.item.path, signature: $0.item.signature) == .unverified
+        }
+        let readyStale = (snapshot?.models ?? []).filter {
+            guard $0.readiness == .ready, VerificationCoordinator.supportsVerification(for: $0.item.task?.type) else { return false }
+            if case .stale = verification.status(for: $0.item.path, signature: $0.item.signature) { return true }
+            return false
+        }
+        let verifyBatchCount = readyUnverified.count + readyStale.count
+        let selectedModel = visibleProjection?.value.contextModel(for: selection)
+
+        return HStack(spacing: WorkbenchSpacing.md) {
             if appHost.isScanning { ProgressView().controlSize(.small) }
+            if verification.activeModelPath != nil {
+                Button {
+                    verification.cancelVerification()
+                } label: {
+                    HStack(spacing: WorkbenchSpacing.xxs) {
+                        ProgressView().controlSize(.mini)
+                        Text(verification.queuedModelPaths.isEmpty ? "Verifying… Cancel" : "Verifying (1/\(verification.queuedModelPaths.count + 1))… Cancel")
+                            .font(WorkbenchTypography.metadata)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Cancel active and queued verifications")
+                .accessibilityIdentifier("library-verify-cancel")
+            } else {
+                Menu {
+                    if let selectedModel, selectedModel.readiness == .ready {
+                        if VerificationCoordinator.supportsVerification(for: selectedModel.item.task?.type) {
+                            Button("Verify selected (\(selectedModel.displayName))") {
+                                verification.enqueue(modelPath: selectedModel.item.path, signature: selectedModel.item.signature)
+                            }
+                        } else {
+                            Button("Verify selected (\(selectedModel.displayName) — not supported)") {}
+                                .disabled(true)
+                        }
+                    }
+                    Button("Verify unverified models… (\(verifyBatchCount))") {
+                        batchVerifySelection = Set((readyUnverified + readyStale).map(\.item.path))
+                        showBatchVerifySheet = true
+                    }
+                    .disabled(verifyBatchCount == 0)
+                } label: {
+                    Label("Verify", systemImage: "checkmark.seal")
+                }
+                .menuStyle(.borderlessButton)
+                .help(verifyBatchCount > 0 ? "Verify selected or \(verifyBatchCount) unchecked model(s)" : "Verify models")
+                .accessibilityIdentifier("library-verify-menu")
+            }
+            Button {
+                Task { await watch.checkNow() }
+            } label: {
+                if watch.isChecking {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Label("Check updates", systemImage: "arrow.triangle.2.circlepath")
+                }
+            }
+            .disabled(watch.isChecking)
+            .help("Check Hugging Face for newer releases of your Library models")
+            .accessibilityIdentifier("library-check-updates")
             Menu {
                 Toggle("View as table", isOn: $viewAsTable)
+                Divider()
+                Menu("Sort by") {
+                    ForEach(LibrarySortColumn.allCases) { col in
+                        let current = LibrarySortColumn(rawValue: sortColumnRaw) ?? .name
+                        Toggle(col.title, isOn: Binding(
+                            get: { current == col },
+                            set: { enabled in
+                                guard enabled else { return }
+                                sortColumnRaw = col.rawValue
+                                sortOrder = col.comparators(ascending: sortAscending)
+                            }
+                        ))
+                    }
+                    Divider()
+                    Toggle("Ascending", isOn: Binding(
+                        get: { sortAscending },
+                        set: { asc in
+                            sortAscending = asc
+                            let col = LibrarySortColumn(rawValue: sortColumnRaw) ?? .name
+                            sortOrder = col.comparators(ascending: asc)
+                        }
+                    ))
+                }
+                if viewAsTable {
+                    Menu("Columns") {
+                        ForEach(LibraryColumnID.allCases.filter { !$0.isRequired }) { col in
+                            Toggle(col.title, isOn: Binding(
+                                get: { visibleColumns.contains(col) },
+                                set: { shown in
+                                    var next = visibleColumns
+                                    if shown { next.insert(col) } else { next.remove(col) }
+                                    visibleColumnsRaw = LibraryColumnID.serialize(next)
+                                    syncColumnCustomizationFromVisibleColumns()
+                                }
+                            ))
+                        }
+                        Divider()
+                        Button("Reset default columns") {
+                            visibleColumnsRaw = LibraryColumnID.serialize(LibraryColumnID.defaultVisible)
+                            syncColumnCustomizationFromVisibleColumns()
+                        }
+                    }
+                }
                 Divider()
                 Picker("Group by", selection: $groupModeRaw) {
                     ForEach(LibraryGroupMode.allCases) { mode in
@@ -1451,6 +1775,12 @@ struct LibraryView: View {
                         Text(readiness.title).tag(Optional(readiness))
                     }
                 }
+                Picker("Verification", selection: $verificationFilter) {
+                    ForEach(LibraryVerificationFilter.allCases) { filter in
+                        Text(filter.title).tag(filter)
+                    }
+                }
+                Toggle("Updates available only", isOn: $updatesOnlyFilter)
                 Picker("Quantization", selection: $quantizationFilter) {
                     Text("All quantization").tag(String?.none)
                     ForEach(quantizationOptions, id: \.self) { option in
@@ -1458,12 +1788,13 @@ struct LibraryView: View {
                     }
                 }
             } label: {
-                Label("View options", systemImage: readinessFilter == nil && quantizationFilter == nil
-                      ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                let hasFilters = readinessFilter != nil || quantizationFilter != nil || verificationFilter != .all || updatesOnlyFilter
+                Label("View options", systemImage: hasFilters
+                      ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
             }
             .menuStyle(.borderlessButton)
             .accessibilityIdentifier("library-view-options")
-            .help("Group the Library and filter by readiness or quantization")
+            .help("Customize columns, sort order, grouping, and filters")
             Button { showRecentTasks = true } label: {
                 Label("Recent tasks", systemImage: "clock.arrow.circlepath")
             }
@@ -1539,6 +1870,76 @@ struct LibraryView: View {
         if selection == nil || LibraryTablePresentation.modelPath(forSelection: selection) != candidate {
             selection = candidate
         }
+    }
+
+    private var batchVerifySheet: some View {
+        let candidates = (snapshot?.models ?? []).filter { model in
+            guard model.readiness == .ready,
+                  VerificationCoordinator.supportsVerification(for: model.item.task?.type) else { return false }
+            switch verification.status(for: model.item.path, signature: model.item.signature) {
+            case .unverified, .stale: return true
+            default: return false
+            }
+        }
+        return VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+            Text("Verify unverified models").font(WorkbenchTypography.cardTitle)
+            Text("Runs each model's quick canary check one at a time. Models that do not fit current memory can be deselected.")
+                .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: WorkbenchSpacing.sm) {
+                Button("Select all") { batchVerifySelection = Set(candidates.map(\.item.path)) }.controlSize(.small)
+                Button("Select none") { batchVerifySelection.removeAll() }.controlSize(.small)
+                Spacer()
+                Text("\(batchVerifySelection.count) selected")
+                    .font(WorkbenchTypography.secondaryTabular).foregroundStyle(WorkbenchColor.muted)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                    ForEach(candidates, id: \.item.path) { model in
+                        let verdict = FitAdvisor.verdict(
+                            modelBytes: model.item.bytes,
+                            contextTokens: FitAdvisor.defaultContextTokens,
+                            parameters: model.item.parameters,
+                            hardware: appHost.hardwareProfile,
+                            memory: appHost.resources.memory,
+                            reserveBytes: Int64(appHost.config.fitReserveGB * 1_000_000_000)
+                        )
+                        HStack {
+                            Toggle(model.displayName, isOn: Binding(
+                                get: { batchVerifySelection.contains(model.item.path) },
+                                set: { on in if on { batchVerifySelection.insert(model.item.path) } else { batchVerifySelection.remove(model.item.path) } }
+                            ))
+                            .toggleStyle(.checkbox)
+                            Spacer()
+                            Text(LibraryTablePresentation.byteCount(model.item.bytes))
+                                .font(WorkbenchTypography.secondaryTabular).foregroundStyle(WorkbenchColor.muted)
+                            Text(verdict.summary)
+                                .font(WorkbenchTypography.metadata)
+                                .foregroundStyle(WorkbenchColor.muted)
+                                .lineLimit(1)
+                        }
+                        .padding(WorkbenchSpacing.xs)
+                        .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+                    }
+                }
+            }
+            .frame(maxHeight: 320)
+            HStack {
+                Button("Cancel") { showBatchVerifySheet = false }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Start verification (\(batchVerifySelection.count))") {
+                    let targets = candidates
+                        .filter { batchVerifySelection.contains($0.item.path) }
+                        .map { (path: $0.item.path, signature: $0.item.signature) }
+                    showBatchVerifySheet = false
+                    verification.verifyBatch(targets)
+                }
+                .buttonStyle(.workbenchPrimary)
+                .disabled(batchVerifySelection.isEmpty)
+            }
+        }
+        .padding(WorkbenchSpacing.lg)
+        .frame(width: 560)
     }
 }
 

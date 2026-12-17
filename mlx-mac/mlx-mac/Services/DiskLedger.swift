@@ -74,6 +74,15 @@ struct DiskSuggestion: Identifiable, Hashable {
     /// Freed by `remove`; for `chooseVersion`, freed by keeping the largest version.
     let bytes: Int64
 
+    var reasonTitle: String {
+        switch kind {
+        case .identical: "Exact duplicate"
+        case .otherVersions: "Extra versions"
+        case .chooseVersion: "Multiple versions"
+        case .notUsed: "Not recently served"
+        }
+    }
+
     var id: String { "\(kind.rawValue):\(modelID):\(remove.sorted().joined(separator: "|"))" }
 }
 
@@ -272,26 +281,30 @@ enum DiskLedger {
             claimed.formUnion(group.sources)
             let bytes = index.freedBytes(removing: Set(remove))
             guard !remove.isEmpty, bytes > 0 else { continue }
+            let count = isAsset ? model.copies.count : remove.count + 1
             found.append(DiskSuggestion(
                 kind: .identical, modelID: model.id, name: model.name,
-                detail: "The same weights are stored \(isAsset ? model.copies.count : remove.count + 1) times. Keeps the copy in \(place(kept.item)).",
+                detail: "Exact duplicate weights stored \(count) times. Removing extras keeps the copy in \(place(kept.item)).",
                 remove: remove, bytes: bytes))
         }
 
         for model in models where model.copies.count > 1 && model.copies.allSatisfy({ $0.item.kind != "asset" }) {
             let open = model.copies.filter { !claimed.contains($0.id) }
-            if model.keepReason == .chosen, let keep = model.keep,
+            if (model.keepReason == .chosen || model.keepReason == .protected), let keep = model.keep,
                let kept = model.copies.first(where: { $0.id == keep }) {
                 let remove = open.filter { $0.id != keep && !$0.isProtected && $0.isEligible }
                 let bytes = index.freedBytes(removing: Set(remove.map(\.id)))
                 guard !remove.isEmpty, bytes > 0 else { continue }
+                let reasonIntro = model.keepReason == .protected
+                    ? "Currently serving or protected: \(versionLabel(kept.item, model: model)) in \(place(kept.item)). These other formats or quantizations can be removed."
+                    : "You marked \(versionLabel(kept.item, model: model)) to keep. Review the other formats or quantizations before removing."
                 found.append(DiskSuggestion(kind: .otherVersions, modelID: model.id, name: model.name,
-                    detail: "You chose to keep \(versionLabel(kept.item, model: model)). Review the other versions before removal.",
+                    detail: reasonIntro,
                     remove: remove.map(\.id).sorted(), bytes: bytes))
             } else if open.count > 1, model.couldFree > 0 {
                 let labels = model.copies.map { "\(versionLabel($0.item, model: model)) \(ReclaimFormat.byteCount($0.item.bytes))" }
                 found.append(DiskSuggestion(kind: .chooseVersion, modelID: model.id, name: model.name,
-                    detail: labels.joined(separator: " · "),
+                    detail: "You have \(model.copies.count) versions in different formats or quantizations (\(labels.joined(separator: " · "))). Keep all if you need different quality or speed trade-offs, or expand below to mark one to keep.",
                     remove: [], bytes: model.couldFree))
             }
         }

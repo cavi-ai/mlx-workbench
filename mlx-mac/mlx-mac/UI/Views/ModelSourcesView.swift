@@ -252,6 +252,7 @@ struct ModelSourcesView: View {
             }
             Divider()
             Spacer().frame(height: WorkbenchSpacing.md)
+            ErrorBanner(text: hosts.storageError)
             if foldersSelected { folders }
             else { serverModels(catalog) }
         }
@@ -368,7 +369,13 @@ struct ModelSourcesView: View {
     private var refresh: some View {
         Button {
             Task { await inventory.refresh(refreshHosts: true, fresh: true) }
-        } label: { Image(systemName: "arrow.clockwise") }
+        } label: {
+            if inventory.isRefreshing {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: "arrow.clockwise")
+            }
+        }
             .help(inventory.isRefreshing ? "Refreshing…" : "Refresh")
             .accessibilityLabel("Refresh").disabled(inventory.isRefreshing).accessibilityIdentifier("sources-refresh")
     }
@@ -380,7 +387,12 @@ struct ModelSourcesView: View {
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
                         Text("Connection issues").font(WorkbenchTypography.emphasis)
                         ForEach(inventory.snapshot.sourceErrors.keys.sorted(), id: \.self) { key in
-                            Text((inventory.snapshot.services.first { $0.sourceID == key }.map { $0.providerName + ($0.host.map { " · " + $0.baseURL } ?? "") } ?? "Local discovery") + ": " + (inventory.snapshot.sourceErrors[key] ?? ""))
+                            let sourceLabel = inventory.snapshot.services.first { $0.sourceID == key }.map {
+                                $0.providerName + ($0.host.map { " · " + $0.baseURL } ?? "")
+                            } ?? hosts.hosts.first { ("host:" + $0.id.uuidString) == key }.map {
+                                $0.name + " · " + $0.baseURL
+                            } ?? "Local discovery"
+                            Text(sourceLabel + ": " + (inventory.snapshot.sourceErrors[key] ?? ""))
                                 .font(WorkbenchTypography.secondary).textSelection(.enabled)
                         }
                     }.padding(WorkbenchSpacing.md).frame(minWidth: 280, maxWidth: 420)
@@ -520,16 +532,23 @@ struct ModelSourcesView: View {
     private func folderSection(_ title: String, folders: [ModelSourceFolder]) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             Text(title).font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-            ForEach(folders) { folder in
-                HStack(alignment: .top, spacing: WorkbenchSpacing.md) {
-                    Image(systemName: "folder").foregroundStyle(WorkbenchColor.muted)
-                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                        Text(folder.uses.joined(separator: " · ")).font(WorkbenchTypography.emphasis)
-                        Text(folder.path).font(WorkbenchTypography.compactValue).textSelection(.enabled)
-                    }
-                    Spacer()
-                }.padding(.vertical, WorkbenchSpacing.sm)
-                Divider()
+            if folders.isEmpty {
+                Text("No custom folders registered yet. Add folders in Settings.")
+                    .font(WorkbenchTypography.secondary)
+                    .foregroundStyle(WorkbenchColor.muted)
+                    .padding(.vertical, WorkbenchSpacing.xs)
+            } else {
+                ForEach(folders) { folder in
+                    HStack(alignment: .top, spacing: WorkbenchSpacing.md) {
+                        Image(systemName: "folder").foregroundStyle(WorkbenchColor.muted)
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                            Text(folder.uses.joined(separator: " · ")).font(WorkbenchTypography.emphasis)
+                            Text(folder.path).font(WorkbenchTypography.compactValue).textSelection(.enabled)
+                        }
+                        Spacer()
+                    }.padding(.vertical, WorkbenchSpacing.sm)
+                    Divider()
+                }
             }
         }
     }
