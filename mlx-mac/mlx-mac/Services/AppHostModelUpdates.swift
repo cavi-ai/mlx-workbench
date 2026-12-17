@@ -49,7 +49,8 @@ extension AppHost {
             }, quarantinePrevious: { [weak self] review, installed in
                 guard let self, let capture = self.modelUpdateCaptures[review.id], let expected = capture.cleanup else { throw ModelUpdateError.unavailable }
                 try installed.validate(for: review)
-                let protected = Array(self.occupancy.excluding(.modelUpdate).protectedPaths), root = self.config.outputDir, destination = self.config.quarantineDir
+                let protected = Array(self.occupancy.excluding(.modelUpdate).protectedPaths) + self.updatePinnedAdapterPaths
+                let root = self.config.outputDir, destination = self.config.quarantineDir
                 _ = try await WorkbenchIO.perform { Result {
                     try Quarantine.moveModelUpdate(expected: expected, roots: [root], protected: protected, quarantineDir: destination,
                         managedBundle: capture.managedBundle, bundleFiles: capture.bundleFiles)
@@ -113,6 +114,10 @@ extension AppHost {
         try await managedModels.record(install)
     }
 
+    private var updatePinnedAdapterPaths: [String] {
+        endpoint.fleet.slots.filter(\.isTrainedAdapter).map { Quarantine.resolve($0.modelPath) }
+    }
+
     func updateCandidates(repo: String) async throws -> [ModelUpdatePreviousModel] {
         await modelPurposes.waitForHistory()
         guard modelPurposes.hasLoadedHistory else { throw ModelUpdateError.invalid("Saved model purposes are unavailable. Resolve them before reviewing replacement.") }
@@ -157,9 +162,11 @@ extension AppHost {
             let file = recorded?.file ?? cache?.file ?? job?.sourceDetails?.origin?.file
             let subfolder = recorded?.subfolder ?? cache?.subfolder ?? job?.sourceDetails?.origin?.subfolder
             let retained = modelPurposes.purpose(for: path)?.note
+            let pinnedByAdapter = updatePinnedAdapterPaths.contains(Quarantine.resolve(path))
             let localOutput = path.hasPrefix(root + "/") && cachedRepo == nil
-            var canQuarantine = signature != nil && retained == nil && localOutput && !config.quarantineDir.isEmpty
+            var canQuarantine = signature != nil && retained == nil && !pinnedByAdapter && localOutput && !config.quarantineDir.isEmpty
             var reason = retained.map { "Kept: " + $0 }
+            if reason == nil && pinnedByAdapter { reason = "A trained adapter endpoint still uses this base." }
             if canQuarantine {
                 let bundle = Self.modelUpdateBundle(recorded, root: root)
                 let outcome = await WorkbenchIO.perform { Result { try Quarantine.modelUpdateSnapshot(target: path, roots: [root], protected: [], managedBundle: bundle?.directory, bundleFiles: bundle?.files ?? []) } }
@@ -251,6 +258,9 @@ extension AppHost {
             }
         }
         if mutation == .quarantinePrevious {
+            guard !updatePinnedAdapterPaths.contains(Quarantine.resolve(oldPath)) else {
+                throw ModelUpdateError.invalid("A trained adapter endpoint still uses this base. The previous files were kept.")
+            }
             guard let installed = modelUpdates.activeRecord?.installation,
                   expected.isEmpty || Self.matchesSwitchedUpdate(expected: expected, current: endpoint.fleet.slots, installed: installed) else {
                 throw ModelUpdateError.invalid("Switched endpoint settings changed. Review Run before continuing cleanup.")

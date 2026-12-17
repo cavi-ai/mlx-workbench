@@ -333,7 +333,7 @@ extension AppHost {
         let ids = Set(expected.map(\.id))
         let slots = current.filter { ids.contains($0.id) }
         guard slots.count == expected.count,
-              !current.contains(where: { $0.modelPath == expected.first?.modelPath }) else { return false }
+              !current.contains(where: { $0.modelPath == expected.first?.modelPath && !$0.isTrainedAdapter }) else { return false }
         return expected.allSatisfy { original in
             guard var actual = slots.first(where: { $0.id == original.id }) else { return false }
             var replacement = original
