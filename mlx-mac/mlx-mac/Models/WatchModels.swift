@@ -108,6 +108,13 @@ struct WatchAlertPresentation: Equatable {
         }
     }
 
+    /// True when this alert represents an upstream change to a repository we can review in ModelUpdateReviewSheet.
+    static func isReviewableUpdate(_ alert: WatchAlert) -> Bool {
+        guard alert.kind == .upstreamChange else { return false }
+        let (code, _) = finding(of: alert)
+        return code == "updated_tracked_repo" || code == "updated_revision" || code == "upstream_revision_changed"
+    }
+
     /// The finding code and detail; alerts saved before codes were kept carry them in the body
     /// as "[code] detail. Re-sync via Prepare when ready."
     static func finding(of alert: WatchAlert) -> (code: String?, detail: String?) {

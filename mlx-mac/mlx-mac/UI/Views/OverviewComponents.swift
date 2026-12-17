@@ -1029,11 +1029,13 @@ struct OverviewRecommendationRow: Identifiable, Equatable {
     let modelName: String
     let confidence: String
     let reason: String
+    var modelPath: String? = nil
     var id: String { useCase }
 }
 
 struct RecommendationsPanel: View {
     let rows: [OverviewRecommendationRow]
+    var onSelectModel: ((String) -> Void)? = nil
 
     var body: some View {
         WorkbenchSurface {
@@ -1045,14 +1047,27 @@ struct RecommendationsPanel: View {
                             Text(row.useCase)
                                 .font(WorkbenchTypography.label)
                                 .foregroundStyle(WorkbenchColor.muted)
-                            Text(row.modelName)
-                                .font(WorkbenchTypography.body)
-                                .foregroundStyle(WorkbenchColor.ink)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .gridColumnAlignment(.leading)
-                            StatusBadge(state: row.confidence)
-                                .gridColumnAlignment(.trailing)
+                            VStack(alignment: .leading, spacing: WorkbenchSpacing.hairline) {
+                                Text(row.modelName)
+                                    .font(WorkbenchTypography.body)
+                                    .foregroundStyle(WorkbenchColor.ink)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Text(row.reason)
+                                    .font(WorkbenchTypography.metadata)
+                                    .foregroundStyle(WorkbenchColor.muted)
+                                    .lineLimit(1)
+                            }
+                            .gridColumnAlignment(.leading)
+                            HStack(spacing: WorkbenchSpacing.xs) {
+                                StatusBadge(state: row.confidence)
+                                if let path = row.modelPath, let onSelectModel {
+                                    Button("Open") { onSelectModel(path) }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                }
+                            }
+                            .gridColumnAlignment(.trailing)
                         }
                         .help(row.reason)
                     }

@@ -57,7 +57,7 @@ struct DiscoveryWorkspace: View {
 
     @ViewBuilder private func modeView(_ mode: DiscoveryMode) -> some View {
         switch mode {
-        case .browse: ScoutView(appHost: appHost)
+        case .browse: ScoutView(appHost: appHost, onRouteSelection: onRouteSelection)
         case .recommend: AdoptView(appHost: appHost, onRouteSelection: onRouteSelection)
         }
     }
@@ -69,21 +69,25 @@ struct DiscoveryWorkspace: View {
 struct ScoutView: View {
     let appHost: AppHost
     private let resources: SystemResourceMonitor
+    private let onRouteSelection: (AppRoute) -> Void
 
     @State private var role = ""
     @State private var limit = DiscoverLimit.initial
     @State private var fast = false
     @State private var sort = DiscoverSort.downloads
     @State private var search = ""
+    @AppStorage("discover.hideOwned") private var hideOwned = true
     @StateObject private var session: DiscoverySession
     @State private var showsCatalogDetails = false
     @State private var layout = DiscoverLayout()
     @Environment(\.isRouteActive) private var isRouteActive
 
     /// `resources` and `initialState` let a render hold the page at a fixed budget and result.
-    init(appHost: AppHost, resources: SystemResourceMonitor? = nil, initialState: DiscoveryState = .notRun) {
+    init(appHost: AppHost, resources: SystemResourceMonitor? = nil, initialState: DiscoveryState = .notRun,
+         onRouteSelection: @escaping (AppRoute) -> Void = { _ in }) {
         self.appHost = appHost
         self.resources = resources ?? appHost.resources
+        self.onRouteSelection = onRouteSelection
         _session = StateObject(wrappedValue: DiscoverySession(initialState: initialState) { request in
             let response = try await appHost.api.discover(
                 role: request.role, limit: request.limit, fast: request.fast, new: false,
@@ -111,12 +115,18 @@ struct ScoutView: View {
                         reserveGB: appHost.config.fitReserveGB,
                         hardware: appHost.hardwareProfile,
                         library: appHost.librarySnapshot,
+                        managedInstalls: appHost.managedModelRecords,
+                        hideOwned: $hideOwned,
                         layout: layout,
                         fast: session.request?.fast ?? false,
                         snapshot: session.result,
                         isStopping: session.isStopping,
                         onStop: { session.stop() },
-                        onClear: { session.clear() }
+                        onClear: { session.clear() },
+                        onShowInLibrary: { path in
+                            appHost.handoffs.send(LibraryRevealRequest(modelPath: path), as: .revealModel)
+                            onRouteSelection(.library)
+                        }
                     )
                     if appHost.catalog.snapshot != nil || appHost.catalogRefreshUnavailableReason == nil {
                         catalogSection
@@ -225,6 +235,7 @@ struct ScoutView: View {
                     roleControl
                     limitControl
                     fastControl
+                    hideOwnedControl
                     Spacer(minLength: WorkbenchSpacing.xs)
                     discoverButton
                 }
@@ -234,6 +245,7 @@ struct ScoutView: View {
                     HStack(alignment: .center, spacing: WorkbenchSpacing.sm) {
                         limitControl
                         fastControl
+                        hideOwnedControl
                         Spacer(minLength: WorkbenchSpacing.xs)
                         discoverButton
                     }
@@ -243,6 +255,7 @@ struct ScoutView: View {
                     roleControl
                     limitControl
                     fastControl
+                    hideOwnedControl
                     discoverButton
                 }
             }
@@ -309,6 +322,12 @@ struct ScoutView: View {
         Toggle("Fast", isOn: $fast)
             .help("Skips repository inspection: quicker, but sizes may be missing.")
             .disabled(isScouting)
+    }
+
+    private var hideOwnedControl: some View {
+        Toggle("Hide models in Library", isOn: $hideOwned)
+            .help("Hide candidates whose Hugging Face repository is already in your Library.")
+            .accessibilityIdentifier("discover-hide-owned")
     }
 
     private var discoverButton: some View {

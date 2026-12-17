@@ -343,6 +343,53 @@ enum Quarantine {
         return destination as URL
     }
 
+    /// Moves a Hugging Face cache repository (`models--org--repo`) inside `hfCacheRoot` to the macOS Trash,
+    /// including partial/aborted cache folders that do not have a `snapshots/` directory yet.
+    static func trashCacheRepository(
+        at cachePath: String,
+        hfCacheRoot: String,
+        protected: [String],
+        fileManager fm: FileManager = .default,
+        trash: ((URL) throws -> URL)? = nil
+    ) throws -> (trashedURL: URL, bytes: Int64) {
+        let expanded = NSString(string: cachePath).expandingTildeInPath
+        try refuseLinks(in: expanded, fileManager: fm)
+        let target = URL(fileURLWithPath: expanded).standardizedFileURL
+        guard target.lastPathComponent.hasPrefix("models--") else {
+            throw QuarantineError.outsideRoots(expanded)
+        }
+        let path = target.path
+        let rootResolved = resolve(hfCacheRoot)
+        let pathResolved = resolve(path)
+        guard pathResolved != rootResolved, isWithin(pathResolved, parent: rootResolved) else {
+            throw QuarantineError.outsideRoots(path)
+        }
+        let cacheRepo = HFRepoID.forPath(pathResolved)
+        guard !protected.contains(where: { item in
+            if item.hasPrefix("/") {
+                let other = resolve(item)
+                return isWithin(pathResolved, parent: other) || isWithin(other, parent: pathResolved)
+            }
+            return cacheRepo != nil && cacheRepo == item
+        }) else {
+            throw QuarantineError.unsafeFolder("the model is serving, preferred, or in use. Stop its endpoint and remove its preference before deleting it.")
+        }
+        let snapshot = try directorySnapshot(pathResolved, fileManager: fm, cacheRepository: true)
+        let source = URL(fileURLWithPath: pathResolved)
+        let trashedURL: URL
+        if let trash {
+            trashedURL = try trash(source)
+        } else {
+            var destination: NSURL?
+            try fm.trashItem(at: source, resultingItemURL: &destination)
+            guard let destination else {
+                throw QuarantineError.trashFailed("Trash returned no recovery location. Inspect Finder before retrying.")
+            }
+            trashedURL = destination as URL
+        }
+        return (trashedURL, snapshot.bytes)
+    }
+
     /// Local, independently owned MLX outputs only. Cache snapshots and shared
     /// files require the cache manager's own reference-aware cleanup.
     static func folderSnapshot(target: String, roots: [String], protected: [String], fileManager: FileManager = .default) throws -> QuarantineFileSnapshot {

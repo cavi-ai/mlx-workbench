@@ -596,8 +596,12 @@ struct TrainingView: View {
     private var operationFeedback: some View {
         ErrorBanner(text: session.errorMessage)
         if let notice = session.notice {
-            Label(notice, systemImage: "checkmark.circle")
-                .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.success)
+            HStack(spacing: WorkbenchSpacing.xs) {
+                Label(notice, systemImage: "checkmark.circle")
+                    .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.success)
+                Button("Open Activity") { onRouteSelection(.activity) }
+                    .controlSize(.small)
+            }
         }
     }
 

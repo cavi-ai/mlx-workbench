@@ -52,6 +52,11 @@ final class EndpointSupervisor: ObservableObject {
     @Published private(set) var slotResidencies: [UUID: String] = [:]
     @Published private(set) var slotMemoryPolicies: [UUID: EndpointMemoryPolicy] = [:]
     @Published private(set) var slotLoadBlockedReasons: [UUID: String] = [:]
+    @Published private(set) var slotLastErrors: [UUID: String] = [:]
+    @Published private(set) var slotLastLogPaths: [UUID: String] = [:]
+
+    func lastError(for slotID: UUID) -> String? { slotLastErrors[slotID] }
+    func lastLogPath(for slotID: UUID) -> String? { slotLastLogPaths[slotID] }
 
     /// Legacy single-slot view: the first slot plus the login-item flag.
     /// Removed when the transition shim is dropped (spec 09 rollout).
@@ -440,6 +445,9 @@ final class EndpointSupervisor: ObservableObject {
         guard validate(candidate, isNew: false), commit(replacing: candidate) else { return }
         if selectionChanged {
             pendingUserServeBySlot.removeValue(forKey: id)
+            slotAttemptTimestamps[id] = []
+            setSlotRestartAttempts(0, for: id)
+            setSlotLastError(nil, for: id)
             guard await stopServing(old) else { syncShim(); return }
         }
         await reconcile(userRequestedSlotID: selectionChanged ? id : nil)
@@ -510,6 +518,8 @@ final class EndpointSupervisor: ObservableObject {
         pendingUserServeBySlot.removeValue(forKey: id)
         if enabled {
             slotAttemptTimestamps[id] = []
+            setSlotRestartAttempts(0, for: id)
+            setSlotLastError(nil, for: id)
             await reconcile(userRequestedSlotID: id)
         } else {
             guard await stopServing(slot) else { syncShim(); return false }
@@ -535,8 +545,43 @@ final class EndpointSupervisor: ObservableObject {
         slot.modelPath = modelPath; slot.servingProfile = nil; slot.splashPresetName = nil; slot.profilePreviewHash = nil
         guard commit(replacing: slot) else { return }
         pendingUserServeBySlot.removeValue(forKey: id)
+        slotAttemptTimestamps[id] = []
+        setSlotRestartAttempts(0, for: id)
+        setSlotLastError(nil, for: id)
         if old.enabled, !(await stopServing(old)) { syncShim(); return }
         await reconcile(userRequestedSlotID: slot.enabled ? id : nil)
+    }
+
+    /// Clears crash-loop counters and saved failure state, stops any lingering process, and starts the endpoint again.
+    @discardableResult
+    func restartSlot(id: UUID) async -> Bool {
+        guard beginUserOperation() else { return false }
+        defer { activeUserOperations -= 1 }
+        guard var slot = fleet.slots.first(where: { $0.id == id }) else { return false }
+        lastError = nil
+        if slot.enabled, mayStopSlot?(effectiveSlot(slot)) == false {
+            lastError = "Finish active work before restarting this endpoint."
+            return false
+        }
+        pendingUserServeBySlot.removeValue(forKey: id)
+        slotAttemptTimestamps[id] = []
+        setSlotRestartAttempts(0, for: id)
+        setSlotLastError(nil, for: id)
+        if !slot.enabled {
+            slot.enabled = true
+            guard commit(replacing: slot) else { return false }
+        } else {
+            guard await stopServing(slot) else { syncShim(); return false }
+        }
+        await reconcile(userRequestedSlotID: id)
+        switch slotStates[id] {
+        case .degraded(let reason), .statusUnavailable(let reason):
+            lastError = reason
+            return false
+        default:
+            break
+        }
+        return lastError == nil
     }
 
     struct RolePromotionReview: Sendable {
@@ -853,6 +898,9 @@ final class EndpointSupervisor: ObservableObject {
             replacementAttempted = true
             for slot in next.slots where expected.contains(where: { $0.id == slot.id }) && slot.enabled {
                 pendingUserServeBySlot[slot.id] = (slot.modelPath, slot.port)
+                slotAttemptTimestamps[slot.id] = []
+                setSlotRestartAttempts(0, for: slot.id)
+                setSlotLastError(nil, for: slot.id)
             }
             await reconcile(userRequestedSlotID: nil)
             for slot in next.slots where expected.contains(where: { $0.id == slot.id }) && slot.enabled {
@@ -895,6 +943,10 @@ final class EndpointSupervisor: ObservableObject {
             var restored = fleet
             for old in expected {
                 if let index = restored.slots.firstIndex(where: { $0.id == old.id }) { restored.slots[index] = old }
+                slotAttemptTimestamps[old.id] = []
+                setSlotRestartAttempts(0, for: old.id)
+                setSlotLastError(nil, for: old.id)
+                setSlotState(.disabled, for: old.id)
             }
             guard commit(restored) else {
                 lastError = problem + " Previous files remain in place; endpoint settings could not be restored."
@@ -2254,6 +2306,14 @@ final class EndpointSupervisor: ObservableObject {
         if slotRestartAttempts[id] != next { slotRestartAttempts[id] = next }
     }
 
+    private func setSlotLastError(_ next: String?, for id: UUID) {
+        if slotLastErrors[id] != next { slotLastErrors[id] = next }
+    }
+
+    private func setSlotLastLogPath(_ next: String?, for id: UUID) {
+        if slotLastLogPaths[id] != next { slotLastLogPaths[id] = next }
+    }
+
     private func performReconcilePass(userRequestedSlotID: UUID?) async {
         let enabledSlots = fleet.slots.filter { $0.enabled && !$0.modelPath.isEmpty }
         guard !enabledSlots.isEmpty else {
@@ -2302,9 +2362,21 @@ final class EndpointSupervisor: ObservableObject {
                 ports[port, default: []].append(server)
             }
         }
+        let activePorts = Set(active.keys)
+        for slot in targetSlots {
+            let matchingReceipts = snapshot.servers.filter { $0.port == slot.port }
+            if let logPath = matchingReceipts.compactMap(\.logPath).first(where: { !$0.isEmpty }) {
+                setSlotLastLogPath(logPath, for: slot.id)
+            }
+            if active[slot.port]?.isEmpty ?? true,
+               let errorText = matchingReceipts.compactMap(\.lastError).first(where: { !$0.isEmpty }) {
+                setSlotLastError(errorText, for: slot.id)
+            }
+        }
         if targetSlots.count <= 1 {
             if let slot = targetSlots.first {
-                await reconcileSlot(slot, observed: active[slot.port] ?? [])
+                let stale = staleManagedJITReceipts(for: slot, in: snapshot.servers, activePorts: activePorts)
+                await reconcileSlot(slot, observed: active[slot.port] ?? [], staleReceipts: stale)
             }
         } else {
             let maxConcurrency = 4
@@ -2312,15 +2384,17 @@ final class EndpointSupervisor: ObservableObject {
                 var iterator = targetSlots.makeIterator()
                 for _ in 0..<min(maxConcurrency, targetSlots.count) {
                     if let slot = iterator.next() {
+                        let stale = staleManagedJITReceipts(for: slot, in: snapshot.servers, activePorts: activePorts)
                         group.addTask {
-                            await self.reconcileSlot(slot, observed: active[slot.port] ?? [])
+                            await self.reconcileSlot(slot, observed: active[slot.port] ?? [], staleReceipts: stale)
                         }
                     }
                 }
                 while await group.next() != nil {
                     if let slot = iterator.next() {
+                        let stale = staleManagedJITReceipts(for: slot, in: snapshot.servers, activePorts: activePorts)
                         group.addTask {
-                            await self.reconcileSlot(slot, observed: active[slot.port] ?? [])
+                            await self.reconcileSlot(slot, observed: active[slot.port] ?? [], staleReceipts: stale)
                         }
                     }
                 }
@@ -2329,7 +2403,43 @@ final class EndpointSupervisor: ObservableObject {
         syncShim()
     }
 
-    private func reconcileSlot(_ stored: EndpointSlot, observed: [ServerInfo]) async {
+    private func isManagedReceipt(_ server: ServerInfo) -> Bool {
+        guard let managedReceiptsDirectory, let dir = server.receiptsDirectory else { return false }
+        return URL(fileURLWithPath: dir).standardizedFileURL.path == managedReceiptsDirectory
+    }
+
+    private func staleManagedJITReceipts(for slot: EndpointSlot, in servers: [ServerInfo], activePorts: Set<Int>) -> [ServerInfo] {
+        var seenPorts = Set<Int>()
+        var result: [ServerInfo] = []
+        for server in servers {
+            guard server.state?.lowercased() == "stopped",
+                  server.jit == true,
+                  let port = server.port,
+                  !activePorts.contains(port),
+                  isManagedReceipt(server),
+                  !fleet.slots.contains(where: { $0.id != slot.id && $0.port == port && $0.enabled }),
+                  port == slot.port || (!slot.isTrainedAdapter && server.matchesUnadaptedModel(slot.modelPath)),
+                  seenPorts.insert(port).inserted else { continue }
+            result.append(server)
+        }
+        return result
+    }
+
+    private func cleanupStaleManagedJITReceipts(_ receipts: [ServerInfo]) async throws {
+        guard !receipts.isEmpty else { return }
+        guard let stop = lifecycle.stopStaleReceipt else {
+            throw WorkflowEvidenceError.invalid("Identity-checked stale receipt cleanup is unavailable.")
+        }
+        for receipt in receipts {
+            do {
+                try await stop(receipt)
+            } catch let error as BridgeError where error.code == "receipt_not_found" {
+                continue
+            }
+        }
+    }
+
+    private func reconcileSlot(_ stored: EndpointSlot, observed: [ServerInfo], staleReceipts: [ServerInfo] = []) async {
         guard pendingStops[stored.id] == nil, fleet.slots.contains(stored) else { return }
         let slot = effectiveSlot(stored)
         if let profile = slot.servingProfile, !profile.isValid || profile.modelPath != slot.modelPath || !ServeLaunch.profileAllows(accelerationRequested: slot.inferenceOptions.accelerationRequested, thinkingOff: slot.inferenceOptions.thinkingOff, sharedPrefixCacheRequested: slot.inferenceOptions.sharedPrefixCacheRequested) {
@@ -2376,6 +2486,7 @@ final class EndpointSupervisor: ObservableObject {
                         return
                     }
                 }
+                setSlotLastError(ours.modelState == "failed" ? ours.lastError : nil, for: slot.id)
                 setSlotState(.running(modelPath: slot.modelPath, port: slot.port), for: slot.id)
                 recordIntentionalServe(slot)
                 return
@@ -2418,6 +2529,7 @@ final class EndpointSupervisor: ObservableObject {
                         return
                     }
                 }
+                setSlotLastError(ours.modelState == "failed" ? ours.lastError : nil, for: slot.id)
                 setSlotState(.running(modelPath: slot.modelPath, port: slot.port), for: slot.id)
                 recordIntentionalServe(slot)
             } else {
@@ -2436,14 +2548,16 @@ final class EndpointSupervisor: ObservableObject {
         var attempts = (slotAttemptTimestamps[slot.id] ?? []).filter { $0 > cutoff }
         if let latest = attempts.last, now().timeIntervalSince(latest) < Self.startGrace {
             switch slotStates[slot.id] {
-            case .waitingForServer, .statusUnavailable: return
+            case .waitingForServer, .statusUnavailable, .degraded: return
             default: break
             }
         }
         guard attempts.count < maxRestarts else {
             pendingUserServeBySlot.removeValue(forKey: slot.id)
             slotAttemptTimestamps[slot.id] = attempts
-            setSlotState(.degraded(reason: "server failed to stay up (\(maxRestarts) restarts in \(Int(restartWindow / 60)) min)"), for: slot.id)
+            let summary = "server failed to stay up (\(maxRestarts) restarts in \(Int(restartWindow / 60)) min)"
+            let reason = slotLastErrors[slot.id].flatMap { $0.isEmpty ? nil : "\(summary) — \($0)" } ?? summary
+            setSlotState(.degraded(reason: reason), for: slot.id)
             return
         }
 
@@ -2464,6 +2578,7 @@ final class EndpointSupervisor: ObservableObject {
                 guard fleet.slots.contains(slot) else {
                     throw WorkflowEvidenceError.invalid("The trained adapter endpoint changed. Review it again.")
                 }
+                if !staleReceipts.isEmpty { try await cleanupStaleManagedJITReceipts(staleReceipts) }
                 if slot.usesJIT || slot.apiKeySHA256 != nil {
                     guard let start = launch.jitStart else {
                         throw WorkflowEvidenceError.invalid("Load-on-request serving for trained adapters is unavailable in this runtime.")
@@ -2511,11 +2626,14 @@ final class EndpointSupervisor: ObservableObject {
                     return
                 }
             }
+            if !staleReceipts.isEmpty { try await cleanupStaleManagedJITReceipts(staleReceipts) }
             try await start(slot.modelPath, slot.port, hash)
             setSlotState(.waitingForServer, for: slot.id)
         } catch {
             pendingUserServeBySlot.removeValue(forKey: slot.id)
-            setSlotState(.degraded(reason: AppHost.render(error)), for: slot.id)
+            let message = AppHost.render(error)
+            setSlotLastError(message, for: slot.id)
+            setSlotState(.degraded(reason: message), for: slot.id)
         }
     }
 
@@ -2688,6 +2806,11 @@ final class EndpointSupervisor: ObservableObject {
                 guard !after.contains(where: { $0.state?.lowercased() == "running" && $0.port == slot.port }) else {
                     throw WorkflowEvidenceError.invalid("The server is still running on port \(slot.port).")
                 }
+            } else if let stale = servers.first(where: {
+                $0.state?.lowercased() == "stopped" && $0.jit == true && $0.port == slot.port
+                    && isManagedReceipt($0) && $0.matchesModel(of: slot)
+            }) {
+                try await cleanupStaleManagedJITReceipts([stale])
             }
             pendingStops.removeValue(forKey: slot.id)
             setSlotState(.disabled, for: slot.id)

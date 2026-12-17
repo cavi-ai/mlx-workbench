@@ -23,7 +23,12 @@ struct ServingMonitorView: View {
     private var rows: [ServingRow] {
         ServingWorkspacePresentation.attentionFirst(
             ServingRows.build(slots: endpoint.fleet.slots, snapshot: inventory.snapshot)
-                .filter { ServingWorkspacePresentation.isRunning($0) })
+                .filter {
+                    ServingWorkspacePresentation.isRunning($0)
+                        || ServingWorkspacePresentation.attentionReason($0, states: endpoint.slotStates) != nil
+                },
+            states: endpoint.slotStates
+        )
     }
     private var models: [LibraryModel] { appHost.librarySnapshot?.models ?? [] }
 
@@ -106,7 +111,12 @@ struct ServingMonitorView: View {
     }
 
     private func memoryOverview(_ current: [ServingRow]) -> some View {
-        MonitorMemoryCard(resources: resources, owners: owners(current), onShowAll: { inspectingProcesses = true }) {
+        MonitorMemoryCard(
+            resources: resources,
+            reserveBytes: Int64(max(0, appHost.config.fitReserveGB) * 1_000_000_000),
+            owners: owners(current),
+            onShowAll: { inspectingProcesses = true }
+        ) {
             statTiles(current)
         }
     }
@@ -126,10 +136,11 @@ struct ServingMonitorView: View {
             }.width(min: 110, ideal: 160)
             TableColumn("Status / memory") { row in
                 let full = ServingWorkspacePresentation.status(row, states: endpoint.slotStates)
+                let compact = ServingWorkspacePresentation.compactStatus(row, states: endpoint.slotStates)
                 let display = memoryDisplay(memoryRow(row))
                 MonitorTableCell { selected in
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-                        ServingStatusLabel(row: row, states: endpoint.slotStates, text: shortStatus(full)).help(full)
+                        ServingStatusLabel(row: row, states: endpoint.slotStates, text: shortStatus(compact)).help(full)
                         Text(display.amount == "—" ? "Memory unknown" : "\(display.amount) · \(display.origin)")
                             .font(WorkbenchTypography.metadata).monospacedDigit()
                             .foregroundStyle(selected ? WorkbenchColor.onSelection : WorkbenchColor.muted)
@@ -180,7 +191,7 @@ struct ServingMonitorView: View {
     }
     @ViewBuilder
     private func statTiles(_ rows: [ServingRow]) -> some View {
-        let tally = ServingWorkspacePresentation.tally(rows)
+        let tally = ServingWorkspacePresentation.tally(rows, states: endpoint.slotStates)
         let summary = ServingMemory.summary(rows.map(memoryRow))
         let metrics = rows.compactMap(telemetry)
         let completed = metrics.reduce(0) { $0 + $1.completedRequests }, failed = metrics.reduce(0) { $0 + $1.failedRequests }
@@ -245,7 +256,7 @@ struct ServingMonitorView: View {
                 Text(ServingWorkspacePresentation.name(row, models: models)).font(WorkbenchTypography.section)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: WorkbenchSpacing.xs) {
-                    ServingStatusLabel(row: row, states: endpoint.slotStates)
+                    ServingStatusLabel(row: row, states: endpoint.slotStates, compact: true)
                     let runtime = ServingWorkspacePresentation.service(row)?.runtime ?? ServingWorkspacePresentation.server(row)?.runtime
                     if let title = ServingWorkspacePresentation.runtimeTitle(runtime) ?? runtime { MonitorChip(text: title) }
                     if let port = ServingWorkspacePresentation.server(row)?.port { MonitorChip(text: ":\(port)") }
@@ -253,11 +264,41 @@ struct ServingMonitorView: View {
                     Button(settingsActionTitle(row)) { openSettings(row) }
                         .accessibilityIdentifier("monitor-open-settings")
                 }
-                if let reason = ServingWorkspacePresentation.attentionReason(row) {
-                    Label {
-                        Text(reason + " " + ServingWorkspacePresentation.attentionNextStep).textSelection(.enabled)
-                    } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(WorkbenchColor.failure) }
-                    .accessibilityIdentifier("monitor-attention-reason")
+                if let reason = ServingWorkspacePresentation.attentionReason(row, states: endpoint.slotStates) {
+                    let isDegraded: Bool = {
+                        if case .endpoint(let slot, _, _) = row, case .degraded = endpoint.slotStates[slot.id] { return true }
+                        return false
+                    }()
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                        Label {
+                            Text(reason + " " + (isDegraded ? ServingWorkspacePresentation.degradedNextStep : ServingWorkspacePresentation.attentionNextStep)).textSelection(.enabled)
+                        } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(WorkbenchColor.failure) }
+                        .accessibilityIdentifier("monitor-attention-reason")
+                        if case .endpoint(let slot, _, _) = row {
+                            HStack(spacing: WorkbenchSpacing.xs) {
+                                Button("Restart endpoint") { Task { await endpoint.restartSlot(id: slot.id) } }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                    .disabled(endpoint.isChanging)
+                                    .accessibilityIdentifier("monitor-restart-endpoint")
+                                if slot.enabled {
+                                    Button("Disable") { Task { await endpoint.setSlotEnabled(id: slot.id, false) } }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                                        .accessibilityIdentifier("monitor-disable-endpoint")
+                                }
+                                if let logPath = endpoint.lastLogPath(for: slot.id), FileManager.default.fileExists(atPath: logPath) {
+                                    Button("Reveal log") {
+                                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: logPath)])
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .accessibilityIdentifier("monitor-reveal-log")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -481,6 +522,7 @@ enum MonitorFormat {
 /// System memory by Activity Monitor category, then the processes holding the most.
 private struct MonitorMemoryCard<Tiles: View>: View {
     @ObservedObject var resources: SystemResourceMonitor
+    let reserveBytes: Int64
     let owners: [Int32: String]
     let onShowAll: () -> Void
     @ViewBuilder let tiles: () -> Tiles
@@ -528,7 +570,7 @@ private struct MonitorMemoryCard<Tiles: View>: View {
             if let memory = resources.memory, memory.totalBytes > 0 {
                 HStack(alignment: .firstTextBaseline, spacing: WorkbenchSpacing.xs) {
                     Text(MonitorFormat.bytes(memory.availableBytes)).font(WorkbenchTypography.hero)
-                        .foregroundStyle(memory.availableBytes < FitAdvisor.reserveBytes ? WorkbenchColor.warning : WorkbenchColor.ink)
+                        .foregroundStyle(memory.availableBytes < reserveBytes ? WorkbenchColor.warning : WorkbenchColor.ink)
                     Text("available").font(WorkbenchTypography.section).foregroundStyle(WorkbenchColor.muted)
                     Spacer(minLength: WorkbenchSpacing.sm)
                     Text(MonitorFormat.bytes(memory.totalBytes) + " total")

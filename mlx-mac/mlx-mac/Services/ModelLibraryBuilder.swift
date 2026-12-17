@@ -112,7 +112,7 @@ enum ModelLibraryBuilder {
             }
             let signature = try? computeSignature(output.path)
             let readiness: ModelReadiness = output.backend?.installed == false ? .needsRuntime : .ready
-            let item = ModelItem(
+            var item = ModelItem(
                 path: output.path,
                 name: output.name,
                 bytes: resolvedFootprint.bytes,
@@ -136,6 +136,7 @@ enum ModelLibraryBuilder {
                 backend: output.backend,
                 splashFamily: output.splashFamily
             )
+            item.repo = output.repo
             return LibraryModel(
                 item: item,
                 normalizedFamilyKey: normalizedFamilyKey(

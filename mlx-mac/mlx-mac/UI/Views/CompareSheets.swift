@@ -54,7 +54,7 @@ struct StrataSettingsSearchSheet: View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             Text("Find best Strata settings").font(WorkbenchTypography.cardTitle)
             Picker("Model", selection: $modelPath) {
-                ForEach(models, id: \.item.path) { model in Text(model.item.name).tag(model.item.path) }
+                ForEach(models, id: \.item.path) { model in Text(model.displayName).tag(model.item.path) }
             }
             Picker("Fixed context", selection: $context) {
                 ForEach([2048, 4096, 8192, 16384, 32768, 65536, 131072], id: \.self) { value in Text("\(value) tokens").tag(value) }
@@ -153,6 +153,12 @@ struct PromoteWinnerSheet: View {
             }
             .accessibilityIdentifier("comparison-promotion-role")
             .disabled(isApplying)
+            if targets.isEmpty && context.run.useCase == nil {
+                Text("No eligible enabled chat endpoint found, and this custom prompt set has no use case preference.")
+                    .font(WorkbenchTypography.secondary)
+                    .foregroundStyle(WorkbenchColor.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if slotID != nil, !winnerVerified {
                 Toggle("Allow this unverified model", isOn: $allowUnverified).disabled(isApplying)
             }
