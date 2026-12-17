@@ -11,7 +11,7 @@ struct ClientSetupWizard: View {
     @State private var operation: Task<Void, Never>?
     @State private var isDiffExpanded = true
 
-    init(appHost: AppHost, client: ServingClient = .opencode, server: ServerInfo? = nil, prefersFrontDoor: Bool = false,
+    init(appHost: AppHost, client: ServingClient = .opencode, server: ServerInfo? = nil, prefersFrontDoor: Bool = true,
          onRouteSelection: @escaping (AppRoute) -> Void = { _ in }) {
         self.appHost = appHost; self.onRouteSelection = onRouteSelection
         _wiring = ObservedObject(wrappedValue: appHost.wiring)
@@ -22,7 +22,14 @@ struct ClientSetupWizard: View {
                 }
                 return try await appHost.api.serveStatus()
             },
-            frontDoor: { await appHost.frontDoor.refresh(); return appHost.frontDoor.endpoint },
+            frontDoor: {
+                if let door = appHost.endpoint.fleet.frontDoor, !appHost.frontDoor.isRunning {
+                    await appHost.frontDoor.start(door)
+                } else {
+                    await appHost.frontDoor.refresh()
+                }
+                return appHost.frontDoor.endpoint
+            },
             fleet: { appHost.endpoint.fleet }))
     }
     var body: some View {

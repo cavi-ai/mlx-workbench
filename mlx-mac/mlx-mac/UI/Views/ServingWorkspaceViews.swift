@@ -217,6 +217,16 @@ enum ServingWorkspacePresentation {
         return isRunning(row) ? WorkbenchColor.success : WorkbenchColor.muted
     }
     static func baseURL(_ row: ServingRow) -> String? {
+        baseURL(row, frontDoor: nil)
+    }
+
+    static func baseURL(_ row: ServingRow, frontDoor: FrontDoorSettings?) -> String? {
+        if case .endpoint(let slot, _, _) = row,
+           let frontDoor,
+           let slotKey = slot.apiKeySHA256,
+           slotKey == frontDoor.apiKeySHA256 {
+            return "http://127.0.0.1:\(frontDoor.port)/v1"
+        }
         if case .endpoint(let slot, _, _) = row { return "http://127.0.0.1:\(slot.port)/v1" }
         if let server = server(row), let port = server.port { return "http://127.0.0.1:\(port)/v1" }
         return service(row)?.baseURL
@@ -383,6 +393,7 @@ private struct ServingModelRow: View {
     let row: ServingRow
     let models: [LibraryModel]
     let states: [UUID: EndpointState]
+    var frontDoor: FrontDoorSettings? = nil
     @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
@@ -391,15 +402,25 @@ private struct ServingModelRow: View {
             if case .endpoint(let slot, _, _) = row { return slot.role?.title }
             return nil
         }()
+        let isUnified: Bool = {
+            if case .endpoint(let slot, _, _) = row,
+               let frontDoor,
+               let slotKey = slot.apiKeySHA256 {
+                return slotKey == frontDoor.apiKeySHA256
+            }
+            return false
+        }()
         let subtitle = [roleTitle, ServingWorkspacePresentation.provider(row)].compactMap { $0 }.joined(separator: " · ")
         let helpText = ServingWorkspacePresentation.attentionReason(row, states: states)
-            ?? ServingWorkspacePresentation.baseURL(row)
+            ?? ServingWorkspacePresentation.baseURL(row, frontDoor: frontDoor)
             ?? ""
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
             HStack {
                 Text(ServingWorkspacePresentation.name(row, models: models)).font(WorkbenchTypography.emphasis).lineLimit(2)
                 Spacer(minLength: WorkbenchSpacing.xs)
-                if let port = ServingWorkspacePresentation.server(row)?.port {
+                if isUnified, let frontDoor {
+                    Text(verbatim: ":\(frontDoor.port)").font(WorkbenchTypography.compactValue).foregroundStyle(secondaryColor)
+                } else if let port = ServingWorkspacePresentation.server(row)?.port {
                     Text(verbatim: ":\(port)").font(WorkbenchTypography.compactValue).foregroundStyle(secondaryColor)
                 } else if case .endpoint(let slot, _, _) = row {
                     Text(verbatim: ":\(slot.port)").font(WorkbenchTypography.compactValue).foregroundStyle(secondaryColor)
@@ -780,7 +801,8 @@ struct ServingModelList: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     ForEach(inventory.endpoints) { row in
-                        ServingModelRow(row: row, models: models, states: states)
+                        let frontDoor = appHost.endpoint.fleet.frontDoor
+                        ServingModelRow(row: row, models: models, states: states, frontDoor: frontDoor)
                             .padding(.vertical, WorkbenchSpacing.xs).tag(row.id)
                             .accessibilityIdentifier("serving-model-\(row.id)")
                             .contextMenu {
