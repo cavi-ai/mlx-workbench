@@ -22,6 +22,12 @@ struct SystemResourceHeader: View {
 
     private func gb(_ bytes: Int64) -> String { ResourceHeaderPresentation.gigabytes(bytes) }
 
+    private func applyCustomContext() {
+        guard let tokens = SystemResourceMonitor.parseCustomContext(customContextText) else { return }
+        resources.contextTokens = tokens
+        editingCustomContext = false
+    }
+
     var body: some View {
         // Process-memory samples do not change which services are running.
         let snapshot = servingInventory?.structural.snapshot
@@ -167,11 +173,7 @@ struct SystemResourceHeader: View {
                 .font(WorkbenchTypography.metadata)
                 Button(editingCustomContext ? "Done" : "Custom…") {
                     if editingCustomContext {
-                        if let parsed = Int(customContextText.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespacesAndNewlines)),
-                           parsed >= 256 {
-                            resources.contextTokens = parsed
-                        }
-                        editingCustomContext = false
+                        applyCustomContext()
                     } else {
                         customContextText = String(resources.contextTokens)
                         editingCustomContext = true
@@ -179,26 +181,16 @@ struct SystemResourceHeader: View {
                 }
                 .buttonStyle(.borderless)
                 .font(WorkbenchTypography.metadata)
+                .disabled(editingCustomContext && SystemResourceMonitor.parseCustomContext(customContextText) == nil)
             }
             if editingCustomContext {
                 HStack(spacing: WorkbenchSpacing.xs) {
-                    TextField("Tokens (256+)", text: $customContextText)
+                    TextField("Tokens (\(LocalInferenceBounds.text(SystemResourceMonitor.customContextBounds)))", text: $customContextText)
                         .textFieldStyle(.roundedBorder)
-                        .onSubmit {
-                            if let parsed = Int(customContextText.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespacesAndNewlines)),
-                               parsed >= 256 {
-                                resources.contextTokens = parsed
-                            }
-                            editingCustomContext = false
-                        }
-                    Button("Apply") {
-                        if let parsed = Int(customContextText.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespacesAndNewlines)),
-                           parsed >= 256 {
-                            resources.contextTokens = parsed
-                        }
-                        editingCustomContext = false
-                    }
+                        .onSubmit { applyCustomContext() }
+                    Button("Apply") { applyCustomContext() }
                     .controlSize(.small)
+                    .disabled(SystemResourceMonitor.parseCustomContext(customContextText) == nil)
                 }
             }
             Text("Used for model-fit reviews; does not change a running server’s context limit.")
