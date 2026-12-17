@@ -12,6 +12,30 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-17
+### Added
+
+- Saved endpoints now support explicit **Runtime** selection (`Automatic`, `Splash`, `MLX-LM`, `MLX-VLM`, `Strata`), unblocking **Splash presets…** for Splash endpoints while keeping **Text · Strata** available in **Start now**.
+- Degraded Serving and Monitor banners add a one-click **Switch to Splash & restart** recovery action when the automatic backend lacks support for a model architecture.
+- Custom numeric token entry and presets up to `1,048,576` tokens for Serving max response tokens, Monitor headroom context, and Compare pickers.
+- Model verification now records cold-load time, median latency/duration, and verified runtime on `VerificationReport`, displaying them in Library Inspector’s **Measured** section.
+- Library and Monitor Inspector show a separate copyable/Finder-revealable **Model files** row beneath the portable **Model ID** (`org/model`).
+- **Fleet router…** highlights the currently selected endpoint's status, separates `fleet-router.yaml` routes from direct loopback audio/media routes and skipped endpoints, and shows Copy/Reveal controls for the target file.
+
+### Changed
+
+- **Use** workspace uses resizable `HSplitView` panes, a collapsible sidebar toggle, a compact mode badge, clean destination status labels without raw ISO-8601 timestamps, and a responsive wide two-column task layout.
+- Serving Inspector balances body sections across two columns at ≥ 960 pt (`Load` + `Server` opposite `Inference`), keeping inference controls and save actions reachable without scrolling.
+- Review model update auto-populates the selected installation from Library/Inspector rows and shows an **Already up to date** confirmation card with **Done** when local files match the latest revision.
+- Inline error and status banners parse `BridgeError` headlines, remediation steps, optional dismiss/action controls, and copy/Finder-reveal file path chips.
+
+### Fixed
+
+- Endpoint supervisor preserves explicit user action errors across periodic healthy reconcile ticks and filters out trained-adapter endpoints during base-model update checks.
+- Verification `keepAnyway` routes persistence errors per model and drains queued verifications, while update verification cancels cleanly via canonical path matching.
+- Hugging Face doctor cache inspection resolves symlinks and honors explicit finding paths; intake incomplete cleanup checks that targets live inside `managed/`.
+- Column customization sync in Library uses an async generation guard so narrow layout transitions no longer overwrite user-selected columns, and revealing a model clears hidden sidebar filters.
+
 ## [0.17.0] - 2026-12-15
 ### Added
 
@@ -724,7 +748,8 @@ the same agent boundary.
 - Quarantine operations are constrained to configured model roots and
   `.gguf` files; nothing is deleted.
 
-[Unreleased]: https://github.com/cavi-ai/mlx-workbench/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/cavi-ai/mlx-workbench/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.18.0
 [0.17.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.17.0
 [0.16.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.16.0
 [0.15.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.15.0

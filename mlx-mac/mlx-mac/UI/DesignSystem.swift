@@ -560,6 +560,7 @@ extension WorkbenchSize {
         static let reservePickerMaximum: CGFloat = 270
         static let loginSheetWidth: CGFloat = 640
         static let loginSheetHeight: CGFloat = 420
+        static let inspectorTwoColumnWidth: CGFloat = 960
     }
 }
 
@@ -930,5 +931,13 @@ extension WorkbenchSize {
         static let statusDot: CGFloat = 7
         static let maxRolesHeight: CGFloat = 340
         static let otherServersHeight: CGFloat = 178
+    }
+
+    /// Fleet router sheet dimensions.
+    enum Router {
+        static let sheetWidth: CGFloat = 660
+        static let sheetMinHeight: CGFloat = 420
+        static let sheetMaxHeight: CGFloat = 640
+        static let previewMaxHeight: CGFloat = 240
     }
 }
