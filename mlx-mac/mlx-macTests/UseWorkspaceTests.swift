@@ -1445,4 +1445,57 @@ extension UseWorkspaceTests {
             )
         }
     }
+
+    func testRequestSettingsDraftParsesAllFieldsAndValidatesBounds() throws {
+        var draft = UseRequestSettingsDraft()
+        draft.limit = "1,048,576"
+        draft.temperature = "1.15"
+        draft.topP = "0.92"
+        draft.topK = "40"
+        draft.minP = "0.05"
+        draft.repetitionPenalty = "1.1"
+        draft.presencePenalty = "0.25"
+        draft.frequencyPenalty = "-0.25"
+        draft.seed = "42"
+        draft.instructions = "Respond concisely."
+        draft.structured = true
+        draft.definition = "answer: string\ncount: integer"
+
+        XCTAssertTrue(draft.hasAdvancedSampling)
+        let built = try draft.build()
+        XCTAssertEqual(built.maximumTokens, 1_048_576)
+        XCTAssertEqual(built.temperature, 1.15)
+        XCTAssertEqual(built.topP, 0.92)
+        XCTAssertEqual(built.topK, 40)
+        XCTAssertEqual(built.minP, 0.05)
+        XCTAssertEqual(built.repetitionPenalty, 1.1)
+        XCTAssertEqual(built.presencePenalty, 0.25)
+        XCTAssertEqual(built.frequencyPenalty, -0.25)
+        XCTAssertEqual(built.seed, 42)
+        XCTAssertEqual(built.systemPrompt, "Respond concisely.")
+        XCTAssertEqual(built.schema?.fields.count, 2)
+        XCTAssertTrue(draft.matches(built))
+
+        draft.limit = "2048"
+        XCTAssertFalse(draft.matches(built))
+
+        draft.clearAdvancedSampling()
+        XCTAssertFalse(draft.hasAdvancedSampling)
+        let cleared = try draft.build()
+        XCTAssertNil(cleared.topP)
+        XCTAssertNil(cleared.topK)
+        XCTAssertNil(cleared.minP)
+        XCTAssertNil(cleared.repetitionPenalty)
+        XCTAssertNil(cleared.presencePenalty)
+        XCTAssertNil(cleared.frequencyPenalty)
+        XCTAssertNil(cleared.seed)
+
+        var invalidLimit = UseRequestSettingsDraft()
+        invalidLimit.limit = "1,048,577"
+        XCTAssertThrowsError(try invalidLimit.build())
+
+        var invalidSampling = UseRequestSettingsDraft()
+        invalidSampling.topP = "abc"
+        XCTAssertThrowsError(try invalidSampling.build())
+    }
 }

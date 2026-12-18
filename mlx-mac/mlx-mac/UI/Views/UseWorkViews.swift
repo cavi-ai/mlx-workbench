@@ -70,190 +70,409 @@ struct UseTurnView: View {
     }
 }
 
-struct UseInlineRequestSettings: View {
-    let session: UseSession
-    @ObservedObject var coordinator: UseWorkspaceCoordinator
+struct UseRequestSettingsDraft: Equatable, Sendable {
+    var limit: String
+    var temperature: String
+    var topP: String
+    var topK: String
+    var minP: String
+    var repetitionPenalty: String
+    var presencePenalty: String
+    var frequencyPenalty: String
+    var seed: String
+    var instructions: String
+    var structured: Bool
+    var definition: String
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-            LabeledContent {
-                Picker("Response limit", selection: Binding(
-                    get: { session.settings.maximumTokens },
-                    set: { value in apply { $0.maximumTokens = value } }
-                )) {
-                    let presets = [512, 1024, 2048, 4096, 8192, 16384, 32768, 65_536, 131_072, 262_144, 524_288, 1_048_576, session.settings.maximumTokens]
-                    let choices = Array(Set(presets)).sorted()
-                    ForEach(choices, id: \.self) { count in
-                        Text("\(count.formatted()) tokens").tag(count)
-                    }
-                }
-                .labelsHidden()
-                .fixedSize()
-            } label: {
-                HStack(spacing: WorkbenchSpacing.xxs) {
-                    Text("Response limit")
-                    SettingInfoButton(title: "Response limit", detail: ServingInspectorPresentation.caption(.maximumTokens))
-                }
-            }
-            LabeledContent {
-                Picker("Temperature", selection: Binding(
-                    get: { (session.settings.temperature * 10).rounded() / 10 },
-                    set: { value in apply { $0.temperature = value } }
-                )) {
-                    let choices = Array(Set([0.0, 0.2, 0.5, 0.7, 0.8, 1.0, 1.2, 1.5, (session.settings.temperature * 10).rounded() / 10])).sorted()
-                    ForEach(choices, id: \.self) { temp in
-                        Text(String(format: "%.1f", temp)).tag(temp)
-                    }
-                }
-                .labelsHidden()
-                .fixedSize()
-            } label: {
-                HStack(spacing: WorkbenchSpacing.xxs) {
-                    Text("Temperature")
-                    SettingInfoButton(title: "Temperature", detail: ServingInspectorPresentation.caption(.temperature))
-                }
-            }
-            if !session.settings.systemPrompt.isEmpty {
-                Text("System instructions: \(session.settings.systemPrompt)")
-                    .font(WorkbenchTypography.metadata)
-                    .foregroundStyle(WorkbenchColor.muted)
-                    .lineLimit(2)
-            }
-            if let schema = session.settings.schema {
-                Text("JSON schema: \(schema.fields.count) required fields")
-                    .font(WorkbenchTypography.metadata)
-                    .foregroundStyle(WorkbenchColor.muted)
-            }
-        }
-        .font(WorkbenchTypography.secondary)
+    init(_ settings: UseRequestDefaults = UseRequestDefaults()) {
+        limit = String(settings.maximumTokens)
+        temperature = String(settings.temperature)
+        topP = settings.topP.map { String($0) } ?? ""
+        topK = settings.topK.map(String.init) ?? ""
+        minP = settings.minP.map { String($0) } ?? ""
+        repetitionPenalty = settings.repetitionPenalty.map { String($0) } ?? ""
+        presencePenalty = settings.presencePenalty.map { String($0) } ?? ""
+        frequencyPenalty = settings.frequencyPenalty.map { String($0) } ?? ""
+        seed = settings.seed.map(String.init) ?? ""
+        instructions = settings.systemPrompt
+        structured = settings.schema != nil
+        definition = settings.schema?.definition ?? ""
     }
 
-    private func apply(_ mutate: (inout UseRequestDefaults) -> Void) {
-        var next = session.settings
-        mutate(&next)
-        Task {
-            do { try await coordinator.setSettings(next, saveDefaults: false) }
-            catch { coordinator.showError(error) }
+    var hasAdvancedSampling: Bool {
+        ![topP, topK, minP, repetitionPenalty, presencePenalty, frequencyPenalty, seed]
+            .allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    mutating func clearAdvancedSampling() {
+        topP = ""
+        topK = ""
+        minP = ""
+        repetitionPenalty = ""
+        presencePenalty = ""
+        frequencyPenalty = ""
+        seed = ""
+    }
+
+    func matches(_ saved: UseRequestDefaults) -> Bool {
+        guard let parsed = try? build() else { return false }
+        return parsed == saved
+    }
+
+    func build() throws -> UseRequestDefaults {
+        let trimmedLimit = limit.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTemp = temperature.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let tokens = Int(trimmedLimit), let tempValue = Double(trimmedTemp) else {
+            throw UseSessionError.settings
         }
+        let parsedTopP = try Self.optionalDouble(topP)
+        let parsedTopK = try Self.optionalInt(topK)
+        let parsedMinP = try Self.optionalDouble(minP)
+        let parsedRep = try Self.optionalDouble(repetitionPenalty)
+        let parsedPres = try Self.optionalDouble(presencePenalty)
+        let parsedFreq = try Self.optionalDouble(frequencyPenalty)
+        let parsedSeed = try Self.optionalInt(seed)
+        let schema = structured ? try ReplySchema(definition) : nil
+        let settings = UseRequestDefaults(
+            maximumTokens: tokens,
+            temperature: tempValue,
+            topP: parsedTopP,
+            topK: parsedTopK,
+            minP: parsedMinP,
+            repetitionPenalty: parsedRep,
+            presencePenalty: parsedPres,
+            frequencyPenalty: parsedFreq,
+            seed: parsedSeed,
+            systemPrompt: instructions,
+            schema: schema
+        )
+        try settings.validate()
+        return settings
+    }
+
+    private static func optionalDouble(_ text: String) throws -> Double? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard let value = Double(trimmed) else { throw UseSessionError.settings }
+        return value
+    }
+
+    private static func optionalInt(_ text: String) throws -> Int? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard let value = Int(trimmed) else { throw UseSessionError.settings }
+        return value
     }
 }
 
-struct UseSettingsSheet: View {
+struct UseRequestSettingsEditor: View {
+    let sessionID: UUID
+    let savedSettings: UseRequestDefaults
     @ObservedObject var coordinator: UseWorkspaceCoordinator
     var onOpenServing: (() -> Void)? = nil
-    @Environment(\.dismiss) private var dismiss
-    @State private var limit: String
-    @State private var temperature: String
-    @State private var topPText: String
-    @State private var topKText: String
-    @State private var minPText: String
-    @State private var repetitionPenaltyText: String
-    @State private var presencePenaltyText: String
-    @State private var frequencyPenaltyText: String
-    @State private var seedText: String
-    @State private var instructions: String
-    @State private var structured: Bool
-    @State private var definition: String
+    var onCancel: (() -> Void)? = nil
+    var onApplied: (() -> Void)? = nil
+
+    @State private var draft: UseRequestSettingsDraft
+    @State private var showAdvancedSampling: Bool
     @State private var makeDefault = false
     @State private var saving = false
     @State private var error: String?
-    init(settings: UseRequestDefaults, coordinator: UseWorkspaceCoordinator, onOpenServing: (() -> Void)? = nil) {
+
+    private static let tokenPresets = [512, 1024, 2048, 4096, 8192, 16384, 32768, 65_536, 131_072, 262_144, 524_288, 1_048_576]
+
+    init(
+        sessionID: UUID,
+        savedSettings: UseRequestDefaults,
+        coordinator: UseWorkspaceCoordinator,
+        onOpenServing: (() -> Void)? = nil,
+        onCancel: (() -> Void)? = nil,
+        onApplied: (() -> Void)? = nil
+    ) {
+        self.sessionID = sessionID
+        self.savedSettings = savedSettings
         self.coordinator = coordinator
         self.onOpenServing = onOpenServing
-        _limit = State(initialValue: String(settings.maximumTokens))
-        _temperature = State(initialValue: String(settings.temperature))
-        _topPText = State(initialValue: settings.topP.map { String($0) } ?? "")
-        _topKText = State(initialValue: settings.topK.map(String.init) ?? "")
-        _minPText = State(initialValue: settings.minP.map { String($0) } ?? "")
-        _repetitionPenaltyText = State(initialValue: settings.repetitionPenalty.map { String($0) } ?? "")
-        _presencePenaltyText = State(initialValue: settings.presencePenalty.map { String($0) } ?? "")
-        _frequencyPenaltyText = State(initialValue: settings.frequencyPenalty.map { String($0) } ?? "")
-        _seedText = State(initialValue: settings.seed.map(String.init) ?? "")
-        _instructions = State(initialValue: settings.systemPrompt)
-        _structured = State(initialValue: settings.schema != nil)
-        _definition = State(initialValue: settings.schema?.definition ?? "")
+        self.onCancel = onCancel
+        self.onApplied = onApplied
+        let initialDraft = UseRequestSettingsDraft(savedSettings)
+        _draft = State(initialValue: initialDraft)
+        _showAdvancedSampling = State(initialValue: initialDraft.hasAdvancedSampling)
     }
+
+    private var isDirty: Bool {
+        !draft.matches(savedSettings)
+    }
+
+    private var parsedLimit: Int? {
+        Int(draft.limit.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private var limitPresetBinding: Binding<Int> {
+        Binding(
+            get: {
+                if let value = parsedLimit, Self.tokenPresets.contains(value) { return value }
+                return -1
+            },
+            set: { value in
+                guard value > 0 else { return }
+                draft.limit = String(value)
+                error = nil
+            }
+        )
+    }
+
+    private var temperatureSliderBinding: Binding<Double> {
+        Binding(
+            get: {
+                let raw = Double(draft.temperature.trimmingCharacters(in: .whitespacesAndNewlines)) ?? savedSettings.temperature
+                return min(max(raw, 0), 2)
+            },
+            set: { value in
+                let rounded = (value * 100).rounded() / 100
+                draft.temperature = String(format: "%.2f", rounded)
+                error = nil
+            }
+        )
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-            Text("Request settings").font(WorkbenchTypography.title)
-            Form {
-                TextField("Response limit (1–1,048,576)", text: $limit).accessibilityIdentifier("use-token-limit")
-                TextField("Temperature (0–2)", text: $temperature).accessibilityIdentifier("use-temperature")
-                DisclosureGroup("Advanced sampling") {
-                    TextField("Top-p (0–1, blank = default)", text: $topPText)
-                    TextField("Top-k (0–200, blank = default)", text: $topKText)
-                    TextField("Min-p (0–1, blank = default)", text: $minPText)
-                    TextField("Repetition penalty (1–2, blank = default)", text: $repetitionPenaltyText)
-                    TextField("Presence penalty (-2–2, blank = default)", text: $presencePenaltyText)
-                    TextField("Frequency penalty (-2–2, blank = default)", text: $frequencyPenaltyText)
-                    TextField("Seed (integer, blank = random)", text: $seedText)
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                HStack(spacing: WorkbenchSpacing.xxs) {
+                    Text("Response limit").font(WorkbenchTypography.label)
+                    SettingInfoButton(title: "Response limit", detail: ServingInspectorPresentation.caption(.maximumTokens))
+                    Spacer()
+                    Picker("Response limit preset", selection: limitPresetBinding) {
+                        ForEach(Self.tokenPresets, id: \.self) { count in
+                            Text(count.formatted()).tag(count)
+                        }
+                        if parsedLimit == nil || !Self.tokenPresets.contains(parsedLimit ?? 0) {
+                            Text("Custom").tag(-1)
+                        }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
                 }
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                TextField("1–1,048,576 tokens", text: $draft.limit)
+                    .textFieldStyle(.roundedBorder)
+                    .monospacedDigit()
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("use-token-limit")
+            }
+
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                HStack(spacing: WorkbenchSpacing.xxs) {
+                    Text("Temperature").font(WorkbenchTypography.label)
+                    SettingInfoButton(title: "Temperature", detail: ServingInspectorPresentation.caption(.temperature))
+                    Spacer()
+                    TextField("0–2", text: $draft.temperature)
+                        .textFieldStyle(.roundedBorder)
+                        .monospacedDigit()
+                        .frame(width: 72)
+                        .accessibilityIdentifier("use-temperature")
+                }
+                Slider(value: temperatureSliderBinding, in: 0...2, step: 0.05)
+            }
+
+            DisclosureGroup("Advanced sampling", isExpanded: $showAdvancedSampling) {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+                    Text("Leave blank to use the model default.")
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Grid(alignment: .leading, horizontalSpacing: WorkbenchSpacing.sm, verticalSpacing: WorkbenchSpacing.xs) {
+                        GridRow {
+                            samplingField("Top-p", prompt: "0–1", text: $draft.topP)
+                            samplingField("Top-k", prompt: "0–200", text: $draft.topK)
+                        }
+                        GridRow {
+                            samplingField("Min-p", prompt: "0–1", text: $draft.minP)
+                            samplingField("Repetition", prompt: "1–2", text: $draft.repetitionPenalty)
+                        }
+                        GridRow {
+                            samplingField("Presence", prompt: "-2–2", text: $draft.presencePenalty)
+                            samplingField("Frequency", prompt: "-2–2", text: $draft.frequencyPenalty)
+                        }
+                        GridRow {
+                            samplingField("Seed", prompt: "Random", text: $draft.seed)
+                            Color.clear.frame(height: 1)
+                        }
+                    }
+                    if draft.hasAdvancedSampling {
+                        Button("Clear sampling") {
+                            draft.clearAdvancedSampling()
+                            error = nil
+                        }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(.top, WorkbenchSpacing.xs)
+            }
+            .font(WorkbenchTypography.label)
+
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                HStack {
                     Text("System instructions").font(WorkbenchTypography.label)
-                    TextEditor(text: $instructions).font(WorkbenchTypography.body)
-                        .frame(minHeight: WorkbenchSize.Use.composerMinimum)
+                    Spacer()
+                    Text("\(draft.instructions.utf8.count) / 8,192 B")
+                        .font(WorkbenchTypography.metadata)
+                        .monospacedDigit()
+                        .foregroundStyle(draft.instructions.utf8.count > 8192 ? WorkbenchColor.failure : WorkbenchColor.muted)
+                }
+                ZStack(alignment: .topLeading) {
+                    if draft.instructions.isEmpty {
+                        Text("Optional instructions for this conversation…")
+                            .font(WorkbenchTypography.body)
+                            .foregroundStyle(WorkbenchColor.muted)
+                            .padding(.horizontal, WorkbenchSpacing.sm)
+                            .padding(.vertical, WorkbenchSpacing.sm)
+                            .allowsHitTesting(false)
+                    }
+                    TextEditor(text: $draft.instructions)
+                        .font(WorkbenchTypography.body)
+                        .scrollContentBackground(.hidden)
+                        .padding(WorkbenchSpacing.xs)
+                        .frame(minHeight: 76, maxHeight: 140)
                         .accessibilityIdentifier("use-system-prompt")
                 }
-                ReplySchemaEditor(enabled: $structured, definition: $definition)
-                Toggle("Use these defaults for new conversations", isOn: $makeDefault)
+                .background(WorkbenchColor.canvas, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+                .overlay {
+                    RoundedRectangle(cornerRadius: WorkbenchRadius.control)
+                        .strokeBorder(
+                            draft.instructions.utf8.count > 8192 ? WorkbenchColor.failure : WorkbenchColor.muted.opacity(WorkbenchTint.stroke),
+                            lineWidth: 1
+                        )
+                }
             }
+
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                ReplySchemaEditor(enabled: $draft.structured, definition: $draft.definition)
+            }
+
+            Toggle("Use as defaults for new conversations", isOn: $makeDefault)
+                .font(WorkbenchTypography.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let error {
+                Text(error)
+                    .font(WorkbenchTypography.secondary)
+                    .foregroundStyle(WorkbenchColor.failure)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             HStack(spacing: WorkbenchSpacing.sm) {
+                if let onCancel {
+                    Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction)
+                }
+                if isDirty {
+                    Button("Reset") {
+                        draft = UseRequestSettingsDraft(savedSettings)
+                        error = nil
+                    }
+                    .controlSize(.small)
+                }
+                Spacer(minLength: WorkbenchSpacing.xs)
+                Button("Apply") { apply() }
+                    .buttonStyle(.workbenchPrimary)
+                    .disabled(saving || (!isDirty && !makeDefault))
+                    .accessibilityIdentifier("use-apply-settings")
+            }
+
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
                 Text("Server inference settings and memory policy belong to Serving.")
-                    .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+                    .font(WorkbenchTypography.metadata)
+                    .foregroundStyle(WorkbenchColor.muted)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let onOpenServing {
-                    Spacer(minLength: WorkbenchSpacing.xs)
                     Button("Open Serving…", action: onOpenServing)
                         .buttonStyle(.borderless)
                         .controlSize(.small)
                 }
             }
-            if let error { Text(error).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.failure) }
-            HStack {
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Spacer()
-                Button("Apply") {
-                    guard let tokens = Int(limit.replacingOccurrences(of: ",", with: "")),
-                          let value = Double(temperature) else { error = UseSessionError.settings.localizedDescription; return }
-                    func optionalDouble(_ text: String) -> (ok: Bool, value: Double?) {
-                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty else { return (true, nil) }
-                        guard let parsed = Double(trimmed) else { return (false, nil) }
-                        return (true, parsed)
-                    }
-                    func optionalInt(_ text: String) -> (ok: Bool, value: Int?) {
-                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty else { return (true, nil) }
-                        guard let parsed = Int(trimmed) else { return (false, nil) }
-                        return (true, parsed)
-                    }
-                    let topP = optionalDouble(topPText), topK = optionalInt(topKText), minP = optionalDouble(minPText)
-                    let rep = optionalDouble(repetitionPenaltyText), pres = optionalDouble(presencePenaltyText), freq = optionalDouble(frequencyPenaltyText)
-                    let seed = optionalInt(seedText)
-                    guard topP.ok && topK.ok && minP.ok && rep.ok && pres.ok && freq.ok && seed.ok else {
-                        error = UseSessionError.settings.localizedDescription
-                        return
-                    }
-                    let schema: ReplySchema?
-                    do { schema = structured ? try ReplySchema(definition) : nil }
-                    catch { self.error = error.localizedDescription; return }
-                    let settings = UseRequestDefaults(
-                        maximumTokens: tokens, temperature: value,
-                        topP: topP.value, topK: topK.value, minP: minP.value,
-                        repetitionPenalty: rep.value, presencePenalty: pres.value,
-                        frequencyPenalty: freq.value, seed: seed.value,
-                        systemPrompt: instructions, schema: schema
-                    )
-                    saving = true
-                    Task {
-                        defer { saving = false }
-                        do { try await coordinator.setSettings(settings, saveDefaults: makeDefault); dismiss() }
-                        catch { self.error = error.localizedDescription }
-                    }
-                }.buttonStyle(.workbenchPrimary).keyboardShortcut(.defaultAction).disabled(saving)
-                    .accessibilityIdentifier("use-apply-settings")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: sessionID) { _, _ in
+            let nextDraft = UseRequestSettingsDraft(savedSettings)
+            draft = nextDraft
+            if nextDraft.hasAdvancedSampling { showAdvancedSampling = true }
+            makeDefault = false
+            error = nil
+        }
+        .onChange(of: savedSettings) { _, updated in
+            draft = UseRequestSettingsDraft(updated)
+            error = nil
+        }
+    }
+
+    private func samplingField(_ title: String, prompt: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+            Text(title)
+                .font(WorkbenchTypography.metadata)
+                .foregroundStyle(WorkbenchColor.muted)
+            TextField(prompt, text: text)
+                .textFieldStyle(.roundedBorder)
+                .monospacedDigit()
+                .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func apply() {
+        let settings: UseRequestDefaults
+        do {
+            settings = try draft.build()
+        } catch let buildError {
+            self.error = buildError.localizedDescription
+            return
+        }
+        error = nil
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                try await coordinator.setSettings(settings, saveDefaults: makeDefault)
+                makeDefault = false
+                onApplied?()
+            } catch {
+                self.error = error.localizedDescription
             }
-        }.padding(WorkbenchSpacing.lg)
-            .frame(width: WorkbenchSize.Use.settingsWidth).frame(minHeight: WorkbenchSize.Use.settingsHeight)
+        }
+    }
+}
+
+struct UseSettingsSheet: View {
+    let settings: UseRequestDefaults
+    @ObservedObject var coordinator: UseWorkspaceCoordinator
+    var onOpenServing: (() -> Void)? = nil
+    @Environment(\.dismiss) private var dismiss
+
+    init(settings: UseRequestDefaults, coordinator: UseWorkspaceCoordinator, onOpenServing: (() -> Void)? = nil) {
+        self.settings = settings
+        self.coordinator = coordinator
+        self.onOpenServing = onOpenServing
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+            HStack {
+                Text("Request settings").font(WorkbenchTypography.title)
+                Spacer()
+            }
+            ScrollView {
+                UseRequestSettingsEditor(
+                    sessionID: coordinator.selected?.id ?? UUID(),
+                    savedSettings: settings,
+                    coordinator: coordinator,
+                    onOpenServing: onOpenServing,
+                    onCancel: { dismiss() },
+                    onApplied: { dismiss() }
+                )
+                .padding(.trailing, WorkbenchSpacing.xs)
+            }
+        }
+        .padding(WorkbenchSpacing.lg)
+        .frame(minWidth: 460, idealWidth: WorkbenchSize.Use.settingsWidth, minHeight: 500, idealHeight: 620)
     }
 }
 

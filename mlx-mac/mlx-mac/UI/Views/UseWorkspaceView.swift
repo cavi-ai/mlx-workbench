@@ -383,22 +383,14 @@ struct UseWorkspaceView: View {
                     if session.endpoint != nil { manageServer(session, index: index) }
                 }
                 Divider()
-                HStack {
-                    Text("Request settings").font(WorkbenchTypography.emphasis)
-                    Spacer()
-                    Button("More…") { showSettings = true }
-                        .buttonStyle(.borderless)
-                        .controlSize(.small)
-                        .accessibilityLabel("Request settings").accessibilityIdentifier("use-settings")
-                        .disabled(!coordinator.canChange)
-                }
-                UseInlineRequestSettings(session: session, coordinator: coordinator)
-                    .disabled(!coordinator.canChange)
-                if session.endpoint != nil {
-                    Button("Server inference in Serving…") { openServingReview(session, index: index) }
-                        .buttonStyle(.borderless)
-                        .controlSize(.small)
-                }
+                Text("Request settings").font(WorkbenchTypography.emphasis)
+                UseRequestSettingsEditor(
+                    sessionID: session.id,
+                    savedSettings: session.settings,
+                    coordinator: coordinator,
+                    onOpenServing: session.endpoint != nil ? { openServingReview(session, index: index) } : nil
+                )
+                .disabled(!coordinator.canChange)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(WorkbenchSpacing.md)
