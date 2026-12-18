@@ -39,21 +39,19 @@ export default Plugin.define({
   id: "mlx-workbench",
   setup: async (ctx) => {
     let door = await frontDoor().catch(() => undefined)
-    let previous = new Set<string>()
 
     await ctx.provider.transform((providers) => {
-      if (!door) return
+      const current = door
+      if (!current?.routes.length) return
       providers.update(PROVIDER_ID, (provider) => {
         provider.activation = "enabled"
         provider.name = "MLX Workbench"
         provider.package = "aisdk:@ai-sdk/openai-compatible"
-        provider.settings = { ...provider.settings, baseURL: door!.baseURL, apiKey: door!.apiKey, timeout: false }
       })
-      const live = new Set(door.routes.map((route) => route.id))
-      for (const id of previous) if (!live.has(id)) providers.models.remove(PROVIDER_ID, id)
-      for (const route of door.routes) {
+      for (const route of current.routes) {
         providers.models.update(PROVIDER_ID, route.id, (model) => {
           model.name = route.id
+          model.settings = { ...model.settings, baseURL: current.baseURL, apiKey: current.apiKey, timeout: false }
           model.capabilities = {
             ...model.capabilities,
             tools: true,
@@ -63,7 +61,6 @@ export default Plugin.define({
           if (route.context) model.limit = { ...model.limit, context: route.context }
         })
       }
-      previous = live
     })
 
     const reload = (ctx.provider as { reload?: () => Promise<void> }).reload
