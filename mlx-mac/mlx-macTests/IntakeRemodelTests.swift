@@ -432,4 +432,30 @@ final class IntakeRemodelTests: XCTestCase {
         XCTAssertEqual(IntakeLogPresentation.title(.installing(backend: "mlx-lm")), "Install log")
         XCTAssertEqual(IntakeLogPresentation.title(.idle), "Log")
     }
+
+    func testIntakeDecodesMLXConversionsAndFindsHigherPrecisionGGUFsExcludingCompanions() throws {
+        let json = """
+        {"schema":"intake/1","source":{"input":"unsloth/Qwen3-8B-GGUF","repo":"unsloth/Qwen3-8B-GGUF","revision":"main","file":null,
+         "subfolder":null,"url":"https://huggingface.co/unsloth/Qwen3-8B-GGUF"},
+         "verdict":"gguf","reasons":[],"backend":null,"backend_installed":false,"model_type":null,"components":[],
+         "task":null,"custom_code":false,"gated":false,"library_name":null,"pipeline_tag":null,"transformers_version":null,
+         "bytes":100,"download_bytes":100,"estimated_output_bytes":null,"q_bits":[2,3,4,5,6,8,16,32],"recipe":null,
+         "files":{"safetensors":0,"gguf":[
+           {"name":"Qwen3-8B-Q4_K_M.gguf","bytes":4800000000},
+           {"name":"Qwen3-8B-Q8_0.gguf","bytes":8500000000},
+           {"name":"Qwen3-8B-BF16.gguf","bytes":16400000000},
+           {"name":"mmproj-BF16.gguf","bytes":900000000}
+         ],"python":[]},
+         "mlx_conversions":[{"repo":"mlx-community/Qwen3-8B-4bit","downloads":1234,"library_name":"mlx"}],
+         "warnings":[]}
+        """
+        let resolution = try JSONDecoder().decode(IntakeResolution.self, from: Data(json.utf8))
+        XCTAssertEqual(resolution.mlxConversions?.first?.repo, "mlx-community/Qwen3-8B-4bit")
+        XCTAssertEqual(resolution.mlxConversions?.first?.downloads, 1234)
+        let better = ConversionQuantizationAdvisor.higherPrecisionGGUFFiles(
+            selected: "Qwen3-8B-Q4_K_M.gguf",
+            files: resolution.files.gguf
+        )
+        XCTAssertEqual(better.map(\.name), ["Qwen3-8B-BF16.gguf", "Qwen3-8B-Q8_0.gguf"])
+    }
 }
