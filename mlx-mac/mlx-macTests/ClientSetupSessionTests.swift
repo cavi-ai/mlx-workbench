@@ -386,6 +386,30 @@ final class ClientSetupSessionTests: XCTestCase {
         task.cancel()
     }
 
+    func testFrontDoorSupportedClientsDefaultToUnifiedWorkbenchAPIWhenAvailable() async throws {
+        let home = try temporaryHome(), wiring = coordinator(home)
+        let direct = server(protected: true)
+        let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        let door = WireEndpoint(
+            baseURL: "http://127.0.0.1:8090/v1",
+            modelName: "org/model",
+            apiKeySHA256: digest,
+            models: ["org/model", "org/vision"]
+        )
+        for client in ServingClient.allCases {
+            let session = ClientSetupSession(
+                wiring: wiring,
+                client: client,
+                servers: { [direct] },
+                frontDoor: { door },
+                detect: { _ in true }
+            )
+            await session.load()
+            XCTAssertEqual(session.selectedID, ClientSetupSession.frontDoorID, "Expected unified Workbench API for \(client.rawValue)")
+            XCTAssertEqual(session.selectedFrontDoor?.baseURL, "http://127.0.0.1:8090/v1")
+        }
+    }
+
     private func server(protected: Bool = false) -> ServerInfo {
         ServerInfo(repo: "org/model", runtime: "mlx_lm", port: 8766, pid: 123, state: "running", jit: true,
                    apiKeySHA256: protected ? SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() : nil)

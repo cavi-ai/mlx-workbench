@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Security
 import CryptoKit
@@ -104,6 +105,93 @@ enum EndpointCredentialStore {
 
     static func ensurePrivateKeyFile(for hash: String) throws -> String {
         try materializePrivateKeyFile(token(for: hash)).path
+    }
+
+    static var activeAgentKeyFileURL: URL {
+        WorkbenchStatePaths.applicationSupport()
+            .appendingPathComponent("keys", isDirectory: true)
+            .appendingPathComponent("active.key")
+    }
+
+    static var activeAgentKeyShellExportCommand: String {
+        "export MLX_AGENT_API_KEY=\"$(cat \"$HOME/Library/Application Support/mlx-workbench/keys/active.key\")\""
+    }
+
+    @discardableResult
+    static func syncActiveAgentKeyFile(token: String, directory: URL? = nil) throws -> URL {
+        guard (32...512).contains(token.utf8.count), token.utf8.allSatisfy({ (33...126).contains($0) }) else {
+            throw WorkflowEvidenceError.invalid("The API key must contain 32–512 printable characters without spaces.")
+        }
+        let target = directory.map { $0.appendingPathComponent("active.key") } ?? activeAgentKeyFileURL
+        let base = target.deletingLastPathComponent()
+        let manager = FileManager.default
+        try manager.createDirectory(at: base, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        var directoryInfo = stat()
+        guard lstat(base.path, &directoryInfo) == 0,
+              directoryInfo.st_mode & S_IFMT == S_IFDIR,
+              directoryInfo.st_uid == getuid(),
+              directoryInfo.st_mode & 0o077 == 0 else {
+            throw WorkflowEvidenceError.invalid("The agent key directory must be owned by you and not group or world accessible.")
+        }
+        var existingInfo = stat()
+        if lstat(target.path, &existingInfo) == 0 {
+            guard existingInfo.st_mode & S_IFMT != S_IFLNK else {
+                throw WorkflowEvidenceError.invalid("Refusing a symbolic-link agent key file.")
+            }
+        } else if errno != ENOENT {
+            throw WorkflowEvidenceError.invalid("The agent key file location could not be verified.")
+        }
+
+        let temp = base.appendingPathComponent(".active.key.\(UUID().uuidString).tmp")
+        let fd = Darwin.open(temp.path, O_CREAT | O_EXCL | O_NOFOLLOW | O_WRONLY, 0o600)
+        guard fd >= 0 else {
+            throw WorkflowEvidenceError.invalid("Could not create a private temporary agent key file.")
+        }
+        var moved = false
+        defer {
+            if !moved { unlink(temp.path) }
+        }
+        do {
+            let bytes = Array((token + "\n").utf8)
+            var written = 0
+            while written < bytes.count {
+                let n = bytes.withUnsafeBytes { ptr in
+                    Darwin.write(fd, ptr.baseAddress!.advanced(by: written), bytes.count - written)
+                }
+                if n <= 0 {
+                    throw WorkflowEvidenceError.invalid("Failed to write the active agent key file.")
+                }
+                written += n
+            }
+            if Darwin.fchmod(fd, 0o600) != 0 || Darwin.fsync(fd) != 0 {
+                throw WorkflowEvidenceError.invalid("Failed to flush permissions on the active agent key file.")
+            }
+            Darwin.close(fd)
+        } catch {
+            Darwin.close(fd)
+            throw error
+        }
+
+        guard Darwin.rename(temp.path, target.path) == 0 else {
+            throw WorkflowEvidenceError.invalid("Could not atomically replace active.key.")
+        }
+        moved = true
+        let dirFD = Darwin.open(base.path, O_RDONLY | O_DIRECTORY)
+        if dirFD >= 0 {
+            _ = Darwin.fsync(dirFD)
+            Darwin.close(dirFD)
+        }
+        return target
+    }
+
+    @discardableResult
+    static func syncActiveAgentKeyFile(
+        for hash: String,
+        directory: URL? = nil,
+        allowInteraction: Bool = !WorkbenchStatePaths.isHostedUnitTest()
+    ) throws -> URL {
+        let secret = try token(for: hash, allowInteraction: allowInteraction)
+        return try syncActiveAgentKeyFile(token: secret, directory: directory)
     }
 
     private static func keyFileURL(for hash: String, directory: URL? = nil) -> URL {

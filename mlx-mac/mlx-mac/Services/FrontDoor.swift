@@ -2,13 +2,25 @@ import Foundation
 
 extension WorkbenchAPI {
     /// Runs the front door until it stops; it exits with the app through `--watch-parent`.
-    func frontDoorRun(port: Int, keySHA256: String) async throws {
-        var args = ["serve", "front-door", "--port", String(port), "--api-key-sha256", keySHA256]
+    func frontDoorRun(port: Int, keySHA256: String?, fleetFilePath: String? = nil) async throws {
+        var args = ["serve", "front-door", "--port", String(port)]
+        if let keySHA256, !keySHA256.isEmpty {
+            args.append(contentsOf: ["--api-key-sha256", keySHA256])
+        } else {
+            args.append("--open-loopback")
+        }
+        if let fleetFilePath, !fleetFilePath.isEmpty {
+            args.append(contentsOf: ["--fleet-file", fleetFilePath])
+        }
         if !receiptDirectory.isEmpty {
             args.append(contentsOf: ["--receipts-dir", receiptDirectory])
         }
         args.append(contentsOf: ["--json", "--watch-parent"])
         _ = try await raw(args, timeout: .infinity, cancellable: true)
+    }
+
+    func frontDoorRun(port: Int, keySHA256: String) async throws {
+        try await frontDoorRun(port: port, keySHA256: Optional(keySHA256), fleetFilePath: nil)
     }
 }
 
@@ -39,19 +51,19 @@ struct FrontDoorCollision: Equatable, Sendable, Identifiable {
     }
 }
 
-/// The app-owned front door while it answers authenticated model listings.
+/// The app-owned front door while it answers model listings (authenticated or open loopback).
 struct FrontDoorListener: Equatable, Sendable {
     let port: Int
-    let apiKeySHA256: String
+    let apiKeySHA256: String?
     let routes: [FrontDoorRoute]
 
-    init(port: Int, apiKeySHA256: String, routes: [FrontDoorRoute]) {
+    init(port: Int, apiKeySHA256: String? = nil, routes: [FrontDoorRoute]) {
         self.port = port
         self.apiKeySHA256 = apiKeySHA256
         self.routes = routes
     }
 
-    init(port: Int, apiKeySHA256: String, models: [String]) {
+    init(port: Int, apiKeySHA256: String? = nil, models: [String]) {
         self.init(port: port, apiKeySHA256: apiKeySHA256, routes: models.map { FrontDoorRoute(id: $0) })
     }
 
@@ -67,17 +79,20 @@ struct FrontDoorListener: Equatable, Sendable {
 @MainActor
 final class FrontDoorCoordinator: ObservableObject {
     typealias Run = @Sendable (_ port: Int, _ keySHA256: String) async throws -> Void
+    typealias RunUnified = @Sendable (_ port: Int, _ keySHA256: String?, _ fleetFilePath: String?) async throws -> Void
     typealias Routes = @Sendable (_ port: Int, _ token: String) async throws -> [FrontDoorRoute]
+    typealias RoutesUnified = @Sendable (_ port: Int, _ token: String?) async throws -> [FrontDoorRoute]
     typealias Models = @Sendable (_ port: Int, _ token: String) async throws -> [String]
 
     @Published private(set) var listening: FrontDoorListener?
     @Published private(set) var collisions: [FrontDoorCollision] = []
     @Published private(set) var error: String?
     @Published private(set) var busy = false
+    var fleetFileURL: URL?
     private let token: @Sendable (String) async throws -> String
     private let keyFile: @Sendable (String) throws -> Void
-    private let run: Run
-    private let fetchRoutes: Routes
+    private let run: RunUnified
+    private let fetchRoutes: RoutesUnified
     private let portInUse: @Sendable (Int) async -> Bool
     private var session: Task<Void, Never>?
     private var endpointRefresh: Task<Void, Never>?
@@ -90,12 +105,26 @@ final class FrontDoorCoordinator: ObservableObject {
          },
          keyFile: @escaping @Sendable (String) throws -> Void = { _ = try EndpointCredentialStore.materializePrivateKeyFile($0) },
          run: Run? = nil,
-         routes: @escaping Routes = FrontDoorCoordinator.liveRoutes,
+         routes: Routes? = nil,
          portInUse: @escaping @Sendable (Int) async -> Bool = FrontDoorCoordinator.livePortInUse) {
         self.token = token
         self.keyFile = keyFile
-        self.run = run ?? { port, key in try await api.frontDoorRun(port: port, keySHA256: key) }
-        self.fetchRoutes = routes
+        if let run {
+            self.run = { port, key, _ in
+                try await run(port, key ?? "")
+            }
+        } else {
+            self.run = { port, key, fleetFilePath in
+                try await api.frontDoorRun(port: port, keySHA256: key, fleetFilePath: fleetFilePath)
+            }
+        }
+        if let routes {
+            self.fetchRoutes = { port, key in
+                try await routes(port, key ?? "")
+            }
+        } else {
+            self.fetchRoutes = FrontDoorCoordinator.liveRoutesUnified
+        }
         self.portInUse = portInUse
     }
 
@@ -125,23 +154,47 @@ final class FrontDoorCoordinator: ObservableObject {
         if collisions != updated { collisions = updated }
     }
 
+    func startProtected(using endpoint: EndpointSupervisor) async {
+        guard !busy, session == nil else { return }
+        if endpoint.fleet.frontDoor == nil {
+            do {
+                try await endpoint.ensureWorkbenchKey()
+            } catch {
+                self.error = AppHost.render(error)
+                return
+            }
+        }
+        guard let settings = endpoint.fleet.frontDoor else {
+            error = "The Workbench API key is unavailable."
+            return
+        }
+        await start(settings)
+    }
+
     func start(_ settings: FrontDoorSettings) async {
+        await start(port: settings.port, apiKeySHA256: settings.apiKeySHA256, fleetFileURL: fleetFileURL)
+    }
+
+    func start(port: Int, apiKeySHA256: String? = nil, fleetFileURL: URL? = nil) async {
         guard !busy, session == nil else { return }
         busy = true; error = nil
         defer { busy = false }
-        let port = settings.port, digest = settings.apiKeySHA256
+        let effectiveFleetPath = (fleetFileURL ?? self.fleetFileURL)?.path
         guard !(await portInUse(port)) else {
             error = "Port \(port) is in use on 127.0.0.1. Choose another Workbench API port."; return
         }
-        let key: String
-        do { key = try await token(digest) }
-        catch { self.error = "The Workbench API key is unavailable in Keychain."; return }
-        // Local clients such as OpenCode read the key from `keys/<digest>.key`; serving does not depend on it.
-        try? keyFile(key)
+        let key: String?
+        if let apiKeySHA256, !apiKeySHA256.isEmpty {
+            do { key = try await token(apiKeySHA256) }
+            catch { self.error = "The Workbench API key is unavailable in Keychain."; return }
+        } else {
+            key = nil
+        }
+        if let key { try? keyFile(key) }
         let id = UUID(); generation = id
         session = Task { [weak self, run] in
             do {
-                try await run(port, digest)
+                try await run(port, apiKeySHA256, effectiveFleetPath)
                 guard let self, self.generation == id else { return }
                 self.ended(nil)
             } catch {
@@ -152,7 +205,7 @@ final class FrontDoorCoordinator: ObservableObject {
         let deadline = ProcessInfo.processInfo.systemUptime + 15
         while session != nil, generation == id, ProcessInfo.processInfo.systemUptime < deadline {
             if let discovered = try? await fetchRoutes(port, key), session != nil, generation == id {
-                listening = FrontDoorListener(port: port, apiKeySHA256: digest, routes: discovered); return
+                listening = FrontDoorListener(port: port, apiKeySHA256: apiKeySHA256, routes: discovered); return
             }
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
@@ -167,7 +220,13 @@ final class FrontDoorCoordinator: ObservableObject {
         guard !busy, session != nil, let current = listening else { return }
         busy = true; defer { busy = false }
         do {
-            let discovered = try await fetchRoutes(current.port, try await token(current.apiKeySHA256))
+            let resolvedToken: String?
+            if let digest = current.apiKeySHA256, !digest.isEmpty {
+                resolvedToken = try await token(digest)
+            } else {
+                resolvedToken = nil
+            }
+            let discovered = try await fetchRoutes(current.port, resolvedToken)
             if session != nil, listening == current { listening = FrontDoorListener(port: current.port, apiKeySHA256: current.apiKeySHA256, routes: discovered) }
             error = nil
         } catch { self.error = "The Workbench API model list is unavailable: \(AppHost.render(error))" }
@@ -273,10 +332,14 @@ final class FrontDoorCoordinator: ObservableObject {
         }
     }
 
-    nonisolated static let liveRoutes: Routes = { port, token in
+    nonisolated static let liveRoutesUnified: RoutesUnified = { port, token in
         let host = ModelHost(name: "Workbench API", provider: .openAICompatible, baseURL: "http://127.0.0.1:\(port)")
         let data = try await HostHTTPClient().request(host: host, path: "v1/models", token: token, maximumBytes: 1_048_576, timeout: 5)
         return try parseRoutes(from: data)
+    }
+
+    nonisolated static let liveRoutes: Routes = { port, token in
+        try await liveRoutesUnified(port, token.isEmpty ? nil : token)
     }
 
     nonisolated static let liveModels: Models = { port, token in
