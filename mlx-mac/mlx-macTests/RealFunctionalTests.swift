@@ -405,8 +405,8 @@ final class RealFunctionalTests: XCTestCase {
             XCTAssertEqual(content, "CONNECTED real")
         }
 
-        // 3. Verify TerminalSession injects Workbench env vars while respecting caller-set OPENAI_BASE_URL.
-        let injectedEnv = TerminalSession.environment(
+        // 3. Verify TerminalSession injects Workbench env vars while keeping external OPENAI_BASE_URL unpaired with local keys.
+        let preservedEnv = TerminalSession.environment(
             base: ["PATH": "/usr/bin", "OPENAI_BASE_URL": "https://custom.example/v1"],
             shell: "/bin/zsh",
             folder: temp,
@@ -418,11 +418,26 @@ final class RealFunctionalTests: XCTestCase {
                 "OPENAI_API_KEY": readBackKey,
             ]
         )
-        XCTAssertTrue(injectedEnv.contains("MLX_WORKBENCH_API_BASE=http://127.0.0.1:\(fdPort)/v1"))
-        XCTAssertTrue(injectedEnv.contains("MLX_AGENT_API_KEY=\(readBackKey)"))
-        XCTAssertTrue(injectedEnv.contains("MLX_AGENT_LOCAL_API_KEY=\(readBackKey)"))
-        XCTAssertTrue(injectedEnv.contains("OPENAI_BASE_URL=https://custom.example/v1"))
-        XCTAssertTrue(injectedEnv.contains("OPENAI_API_KEY=\(readBackKey)"))
+        XCTAssertTrue(preservedEnv.contains("MLX_WORKBENCH_API_BASE=http://127.0.0.1:\(fdPort)/v1"))
+        XCTAssertTrue(preservedEnv.contains("MLX_AGENT_API_KEY=\(readBackKey)"))
+        XCTAssertTrue(preservedEnv.contains("MLX_AGENT_LOCAL_API_KEY=\(readBackKey)"))
+        XCTAssertTrue(preservedEnv.contains("OPENAI_BASE_URL=https://custom.example/v1"))
+        XCTAssertFalse(preservedEnv.contains("OPENAI_API_KEY=\(readBackKey)"))
+
+        let defaultedEnv = TerminalSession.environment(
+            base: ["PATH": "/usr/bin"],
+            shell: "/bin/zsh",
+            folder: temp,
+            workbenchEnvironment: [
+                "MLX_WORKBENCH_API_BASE": "http://127.0.0.1:\(fdPort)/v1",
+                "MLX_AGENT_API_KEY": readBackKey,
+                "MLX_AGENT_LOCAL_API_KEY": readBackKey,
+                "OPENAI_BASE_URL": "http://127.0.0.1:\(fdPort)/v1",
+                "OPENAI_API_KEY": readBackKey,
+            ]
+        )
+        XCTAssertTrue(defaultedEnv.contains("OPENAI_BASE_URL=http://127.0.0.1:\(fdPort)/v1"))
+        XCTAssertTrue(defaultedEnv.contains("OPENAI_API_KEY=\(readBackKey)"))
 
         // 4. Verify ClientSetupSession wires all 5 clients against the key-protected Front Door.
         let clientHome = temp.appendingPathComponent("client-home", isDirectory: true)
@@ -452,5 +467,150 @@ final class RealFunctionalTests: XCTestCase {
         }
 
         await coordinator.stop()
+    }
+
+    func testRealStopIdleRunningStopsNonSplashJITViaRealMLXAgentCLI() async throws {
+        let testFile = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+        let repoRoot = testFile.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let vendorAgent = repoRoot.appendingPathComponent("vendor/mlx-agent", isDirectory: true)
+        guard let python = WorkbenchPython.preferredExecutable(repoRoot: repoRoot) else {
+            return XCTFail("No executable Python interpreter found")
+        }
+
+        let rawTemp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("real-nonsplash-migrate-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rawTemp, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: rawTemp) }
+        guard let resolvedCString = Darwin.realpath(rawTemp.path, nil) else {
+            return XCTFail("Could not resolve temporary directory")
+        }
+        let temp = URL(fileURLWithPath: String(cString: resolvedCString), isDirectory: true)
+        Darwin.free(resolvedCString)
+
+        let modelDir = temp.appendingPathComponent("NonSplash-Qwen", isDirectory: true)
+        try FileManager.default.createDirectory(at: modelDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try "{\"model_type\":\"qwen2\"}".write(to: modelDir.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
+        try Data("weights".utf8).write(to: modelDir.appendingPathComponent("model.safetensors"))
+
+        let receiptsRoot = temp.appendingPathComponent("receipts", isDirectory: true)
+        let serveDir = receiptsRoot.appendingPathComponent(".mlx-agent-receipts/serve", isDirectory: true)
+        try FileManager.default.createDirectory(at: serveDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: receiptsRoot.appendingPathComponent(".mlx-agent-receipts").path)
+
+        let backendScript = temp.appendingPathComponent("worker.py")
+        try Self.backendScript.write(to: backendScript, atomically: true, encoding: .utf8)
+        let realJitServe = vendorAgent.appendingPathComponent("src/mlx_agent/jit_serve.py")
+
+        let backendPort = try Self.freeLoopbackPort()
+        let cfgURL = serveDir.appendingPathComponent("\(backendPort).jit-config.json")
+        let stateURL = serveDir.appendingPathComponent("\(backendPort).jit-state.json")
+        try JSONSerialization.data(withJSONObject: [
+            "model": modelDir.path,
+            "local_path": modelDir.path,
+            "port": backendPort,
+            "runtime": "mlx_lm",
+            "control_token": "real-functional-control-token",
+            "max_tokens": 8192,
+            "state_path": stateURL.path,
+            "worker_argv": [
+                python.path, backendScript.path,
+                "--model", modelDir.path, "--port", "{worker_port}", "--config", cfgURL.path,
+            ],
+            "jit": true,
+        ]).write(to: cfgURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cfgURL.path)
+
+        let backendArgv = [
+            python.path, realJitServe.path,
+            "--model", modelDir.path,
+            "--port", String(backendPort),
+            "--config", cfgURL.path,
+        ]
+        let backend = Process()
+        backend.executableURL = python
+        backend.arguments = Array(backendArgv.dropFirst())
+        backend.environment = ProcessInfo.processInfo.environment.merging([
+            "PYTHONPATH": vendorAgent.appendingPathComponent("src").path,
+            "PYTHONUNBUFFERED": "1",
+        ]) { _, new in new }
+        backend.standardOutput = FileHandle.nullDevice
+        backend.standardError = FileHandle.nullDevice
+        try backend.run()
+        defer { if backend.isRunning { backend.terminate(); backend.waitUntilExit() } }
+
+        let healthURL = URL(string: "http://127.0.0.1:\(backendPort)/health")!
+        let deadline = Date().addingTimeInterval(10)
+        var healthy = false
+        while Date() < deadline {
+            if let (_, resp) = try? await URLSession.shared.data(from: healthURL),
+               (resp as? HTTPURLResponse)?.statusCode == 200 {
+                healthy = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(healthy)
+
+        let startedAt = try Self.runCaptured(URL(fileURLWithPath: "/bin/ps"), arguments: ["-p", String(backend.processIdentifier), "-o", "lstart="])
+        let receiptURL = serveDir.appendingPathComponent("\(backendPort).json")
+        try JSONSerialization.data(withJSONObject: [
+            "schema_version": 1,
+            "kind": "serve",
+            "repo": NSNull(),
+            "path": modelDir.path,
+            "runtime": "mlx_lm",
+            "port": backendPort,
+            "pid": Int(backend.processIdentifier),
+            "process_started_at": startedAt,
+            "argv": backendArgv,
+            "jit": true,
+        ]).write(to: receiptURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: receiptURL.path)
+
+        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: vendorAgent.path, receiptDirectory: receiptsRoot.path)
+        let servers = try await api.serveStatus(receiptsDirectory: receiptsRoot.path)
+        let runningServer = try XCTUnwrap(servers.first { $0.port == backendPort && $0.state == "running" })
+
+        // Confirm the engine refuses `--if-idle` for non-Splash JIT runtimes.
+        do {
+            _ = try await api.changeDiscoveredService(runningServer, action: "stop", onlyWhenIdle: true)
+            XCTFail("Expected real mlx-agent CLI to reject --if-idle on non-Splash JIT server")
+        } catch {
+            XCTAssertTrue(AppHost.render(error).contains("Splash"), "Unexpected error: \(error)")
+        }
+
+        // EndpointSupervisor using real ServeLifecycle.live migrates the running non-Splash server onto the Workbench key without --if-idle error.
+        let rawKey = "mlxw_" + String(repeating: "c", count: 64)
+        let digest = EndpointCredentialStore.digest(rawKey)
+        let fdPort = try Self.freeLoopbackPort()
+        let fleetURL = temp.appendingPathComponent("endpoint-fleet.json")
+        let slot = EndpointSlot(enabled: true, port: backendPort, modelPath: modelDir.path, role: .coding, loadOnRequest: true)
+        let fleetStore = JSONStore<EndpointFleetConfig>(fileURL: fleetURL)
+        try fleetStore.replaceAll([
+            EndpointFleetConfig(
+                slots: [slot],
+                installedAtLogin: false,
+                frontDoor: FrontDoorSettings(port: fdPort, apiKeySHA256: digest)
+            ),
+        ])
+        defer { Task { @MainActor in _ = try? await api.serveStop(port: backendPort) } }
+
+        let supervisor = EndpointSupervisor(
+            lifecycle: .live(api: api),
+            statusProvider: { try await api.serveStatus(receiptsDirectory: receiptsRoot.path) },
+            store: JSONStore<EndpointConfig>(fileURL: temp.appendingPathComponent("legacy-endpoint.json")),
+            fleetStore: fleetStore
+        )
+        supervisor.saveAPIKey = { _ in }
+        supervisor.removeAPIKey = { _ in }
+        supervisor.readAPIKey = { _ in rawKey }
+
+        let review = try await supervisor.previewProtectEndpoints([slot])
+        XCTAssertTrue(review.endpoints.first?.restarts == true)
+        let ok = await supervisor.confirmProtectEndpoints(review)
+        XCTAssertTrue(ok, supervisor.lastError ?? "confirmProtectEndpoints failed")
+        XCTAssertNil(supervisor.lastError)
+        XCTAssertEqual(supervisor.fleet.slots.first?.apiKeySHA256, digest)
+        _ = try? await api.serveStop(port: backendPort)
     }
 }
