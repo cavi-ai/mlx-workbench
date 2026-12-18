@@ -72,6 +72,10 @@ jobs:
 
       - name: Check out source
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: url.${{ github.server_url }}/cavi-ai/.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/cavi-ai/
         with:
           ref: ${{ steps.target.outputs.ref }}
           fetch-depth: 0
