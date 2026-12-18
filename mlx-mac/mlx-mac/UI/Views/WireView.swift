@@ -121,6 +121,8 @@ final class ManualWiringSession: ObservableObject {
 struct WireView: View {
     let appHost: AppHost
     let fixedServer: ServerInfo?
+    @ObservedObject private var endpoint: EndpointSupervisor
+    @ObservedObject private var frontDoor: FrontDoorCoordinator
     @ObservedObject private var wiring: WiringCoordinator
     @ObservedObject private var endpointTest: EndpointTestCoordinator
     @ObservedObject private var modelWorkflow: ModelWorkflowCoordinator
@@ -139,6 +141,7 @@ struct WireView: View {
     @State private var importAfterCapture = false
     @State private var isPreparingCapture = false
     @State private var captureError: String?
+    @State private var routingError: String?
     @State private var layout = ClientsLayout()
     @State private var showsSetupDoctor = false
     @State private var showsConnectWizard = false
@@ -153,6 +156,8 @@ struct WireView: View {
         if fixedServer != nil {
             _layout = State(initialValue: ClientsLayout(viewportWidth: 0))
         }
+        _endpoint = ObservedObject(wrappedValue: appHost.endpoint)
+        _frontDoor = ObservedObject(wrappedValue: appHost.frontDoor)
         _wiring = ObservedObject(wrappedValue: appHost.wiring)
         _endpointTest = ObservedObject(wrappedValue: appHost.endpointTest)
         _modelWorkflow = ObservedObject(wrappedValue: appHost.modelWorkflow)
@@ -401,6 +406,36 @@ struct WireView: View {
                 }.accessibilityIdentifier("open-client-setup-doctor")
             }
             .disabled(isRefreshingServer || wiring.isCheckingServer || wiring.isApplying)
+            if let unroutedCount = Optional(endpoint.fleet.slots.filter { $0.enabled && $0.apiKeySHA256 != endpoint.fleet.frontDoor?.apiKeySHA256 }.count),
+               unroutedCount > 0 {
+                HStack(spacing: WorkbenchSpacing.sm) {
+                    InlineMessage(
+                        kind: .warning,
+                        text: frontDoor.listening?.chatModels.isEmpty == false
+                            ? "\(unroutedCount) enabled model\(unroutedCount == 1 ? "" : "s") use separate ports instead of the unified Workbench API."
+                            : "Route enabled models through the Workbench API so every app shares one port and loads models on demand."
+                    )
+                    Button("Route models on Workbench API") {
+                        Task {
+                            routingError = nil
+                            guard await endpoint.routeAllEndpointsThroughWorkbenchAPI() else {
+                                routingError = endpoint.lastError
+                                return
+                            }
+                            await frontDoor.startProtected(using: endpoint)
+                            routingError = frontDoor.error
+                            await refreshServers()
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(endpoint.isChanging || frontDoor.busy)
+                    .accessibilityIdentifier("clients-route-workbench-api")
+                }
+            }
+            if let error = routingError {
+                InlineMessage(kind: .error, text: error)
+            }
             noticeViews(.header)
         }
     }

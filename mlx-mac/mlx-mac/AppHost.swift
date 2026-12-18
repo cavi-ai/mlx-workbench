@@ -351,6 +351,7 @@ class AppHost {
             )
         }
         self.endpoint = supervised
+        self.frontDoor.fleetFileURL = supervised.fleetFileURL
         self.usage = usage ?? UsageTracker(
             store: JSONStore<UsageStamp>(fileURL: JSONStore<UsageStamp>.defaultFileURL("usage-stamps.json"))
         )
@@ -518,7 +519,18 @@ class AppHost {
         self.frontDoor.updateCollisions(slots: self.endpoint.fleet.slots, frontDoorKeySHA256: self.endpoint.fleet.frontDoor?.apiKeySHA256)
         self.frontDoorFleetMonitoring = self.endpoint.$fleet
             .sink { [weak self] fleet in
-                self?.frontDoor.updateCollisions(slots: fleet.slots, frontDoorKeySHA256: fleet.frontDoor?.apiKeySHA256)
+                guard let self else { return }
+                self.frontDoor.updateCollisions(slots: fleet.slots, frontDoorKeySHA256: fleet.frontDoor?.apiKeySHA256)
+                if self.liveServicesStarted, let digest = fleet.frontDoor?.apiKeySHA256 {
+                    try? EndpointCredentialStore.syncActiveAgentKeyFile(for: digest)
+                }
+                if self.liveServicesStarted, let door = fleet.frontDoor,
+                   !self.frontDoor.isRunning, !self.frontDoor.busy, self.frontDoor.error == nil {
+                    Task { @MainActor [weak self] in
+                        guard let self, self.liveServicesStarted, !self.frontDoor.isRunning, !self.frontDoor.busy else { return }
+                        await self.frontDoor.start(door)
+                    }
+                }
             }
         self.frontDoorSyncMonitoring = self.endpoint.$slotStates
             .dropFirst()
@@ -1763,6 +1775,10 @@ class AppHost {
             await self.refreshManagedModelRecords()
             await self.comparison.waitForHistory()
             await self.endpoint.startMonitoring(on: self.liveClock)
+            await self.frontDoor.startProtected(using: self.endpoint)
+            if let digest = self.endpoint.fleet.frontDoor?.apiKeySHA256 {
+                try? EndpointCredentialStore.syncActiveAgentKeyFile(for: digest)
+            }
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled else { return }
             if self.config.watchEnabled {
