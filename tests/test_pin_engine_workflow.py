@@ -46,10 +46,11 @@ class EnginePinTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return commits, output.read_text(), self.git("rev-parse", "HEAD", cwd=consumer / "vendor/mlx-agent")
 
-    def test_sync_moves_the_engine_to_main_and_marks_the_change(self):
+    def test_sync_moves_the_engine_to_main_and_names_the_pin(self):
         commits, output, head = self.run_sync(pinned=0)
         self.assertEqual(head, commits[1])
-        self.assertEqual(output, "changed=true\n")
+        self.assertEqual(output, f"branch=bot/pin-engine-{commits[1][:7]}\n"
+                                 f"body=- mlx-agent {commits[0][:7]} -> {commits[1][:7]}\n")
 
     def test_sync_proposes_nothing_when_the_engine_is_on_main(self):
         commits, output, head = self.run_sync(pinned=1)
