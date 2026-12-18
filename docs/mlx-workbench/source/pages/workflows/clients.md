@@ -30,6 +30,10 @@ Write targets are these files, in their standard folder or a folder chosen with 
 
 For OpenCode, the endpoint list also offers **Workbench API** while it runs (the **Workbench API** row in Serving, see [Run](run.md)). Setup writes the Workbench API's base URL and key and lists its chat-capable routes, with the first as OpenCode's default. Each setup keeps the settings of model names that remain. Workbench reads the Workbench API's model list again before writing and refuses the write when it changed.
 
+### OpenCode model discovery
+
+While the Workbench API runs, its key is also kept in `~/Library/Application Support/mlx-workbench/keys/<key digest>.key`, readable only by your macOS user. The OpenCode plugin `integrations/opencode/mlx-workbench.ts` reads that file and the Workbench API port from `endpoint-fleet.json`, then lists every chat route as `mlx-agent/<model>` in `/models`. Copy it to `~/.config/opencode/plugins/`. OpenCode's config needs no key or model list.
+
 **Test connection** sends a short prompt through the bundled CAVI API client using Chat Completions, Responses or Messages, according to the selected app. It checks the exact written configuration and server identity before and after testing. Testing may load the selected model. Success means the server responded using that protocol; open a new client session to use the configuration. App detection is separate from connection testing. Missing apps have an official installation link and can be configured before installation. OpenClaw gateways need a restart to reload configuration. Project settings and launch options can override user settings.
 
 For OpenCode, OpenClaw and Hermes, the test also checks whether the model returns a tool call, reports an unverified call separately, and does not execute the tool.

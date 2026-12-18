@@ -75,6 +75,7 @@ final class FrontDoorCoordinator: ObservableObject {
     @Published private(set) var error: String?
     @Published private(set) var busy = false
     private let token: @Sendable (String) async throws -> String
+    private let keyFile: @Sendable (String) throws -> Void
     private let run: Run
     private let fetchRoutes: Routes
     private let portInUse: @Sendable (Int) async -> Bool
@@ -87,10 +88,12 @@ final class FrontDoorCoordinator: ObservableObject {
          token: @escaping @Sendable (String) async throws -> String = { hash in
              try await Task.detached(priority: .utility) { try EndpointCredentialStore.token(for: hash) }.value
          },
+         keyFile: @escaping @Sendable (String) throws -> Void = { _ = try EndpointCredentialStore.materializePrivateKeyFile($0) },
          run: Run? = nil,
          routes: @escaping Routes = FrontDoorCoordinator.liveRoutes,
          portInUse: @escaping @Sendable (Int) async -> Bool = FrontDoorCoordinator.livePortInUse) {
         self.token = token
+        self.keyFile = keyFile
         self.run = run ?? { port, key in try await api.frontDoorRun(port: port, keySHA256: key) }
         self.fetchRoutes = routes
         self.portInUse = portInUse
@@ -100,10 +103,11 @@ final class FrontDoorCoordinator: ObservableObject {
                      token: @escaping @Sendable (String) async throws -> String = { hash in
                          try await Task.detached(priority: .utility) { try EndpointCredentialStore.token(for: hash) }.value
                      },
+                     keyFile: @escaping @Sendable (String) throws -> Void = { _ = try EndpointCredentialStore.materializePrivateKeyFile($0) },
                      run: Run? = nil,
                      models: @escaping Models,
                      portInUse: @escaping @Sendable (Int) async -> Bool = FrontDoorCoordinator.livePortInUse) {
-        self.init(api: api, token: token, run: run,
+        self.init(api: api, token: token, keyFile: keyFile, run: run,
                   routes: { port, key in try await models(port, key).map { FrontDoorRoute(id: $0) } },
                   portInUse: portInUse)
     }
@@ -132,6 +136,8 @@ final class FrontDoorCoordinator: ObservableObject {
         let key: String
         do { key = try await token(digest) }
         catch { self.error = "The Workbench API key is unavailable in Keychain."; return }
+        // Local clients such as OpenCode read the key from `keys/<digest>.key`; serving does not depend on it.
+        try? keyFile(key)
         let id = UUID(); generation = id
         session = Task { [weak self, run] in
             do {
