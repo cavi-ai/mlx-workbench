@@ -418,17 +418,25 @@ struct ModelSourcesView: View {
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
                         Text("Connection issues").font(WorkbenchTypography.emphasis)
                         ForEach(inventory.snapshot.sourceErrors.keys.sorted(), id: \.self) { key in
-                            let sourceLabel = inventory.snapshot.services.first { $0.sourceID == key }.map {
-                                $0.providerName + ($0.host.map { " · " + $0.baseURL } ?? "")
-                            } ?? hosts.hosts.first { ("host:" + $0.id.uuidString) == key }.map {
-                                $0.name + " · " + $0.baseURL
-                            } ?? "Local discovery"
-                            Text(sourceLabel + ": " + (inventory.snapshot.sourceErrors[key] ?? ""))
+                            let message = inventory.snapshot.sourceErrors[key] ?? ""
+                            Text("\(issueSourceLabel(for: key)): \(message)")
                                 .font(WorkbenchTypography.secondary).textSelection(.enabled)
                         }
                     }.padding(WorkbenchSpacing.md).frame(minWidth: 280, maxWidth: 420)
                 }
         }
+    }
+    private func issueSourceLabel(for key: String) -> String {
+        if let service = inventory.snapshot.services.first(where: { $0.sourceID == key }) {
+            if let host = service.host {
+                return "\(service.providerName) · \(host.baseURL)"
+            }
+            return service.providerName
+        }
+        if let host = hosts.hosts.first(where: { "host:" + $0.id.uuidString == key }) {
+            return "\(host.name) · \(host.baseURL)"
+        }
+        return "Local discovery"
     }
     private func catalogList(_ catalog: [ModelSourceRow], narrow: Bool) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {

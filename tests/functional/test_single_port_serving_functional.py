@@ -21,6 +21,7 @@ BACKEND_SERVER_SOURCE = """import argparse
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import socket
 import threading
 import uuid
 
@@ -115,11 +116,18 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
     parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--listen-fd", type=int)
     parser.add_argument("--config", required=True)
     parser.add_argument("--name", required=True)
     parser.add_argument("--mode", default="chat")
     args = parser.parse_args()
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), RealLoopbackHandler)
+    address = ("127.0.0.1", args.port)
+    server = ThreadingHTTPServer(address, RealLoopbackHandler, bind_and_activate=args.listen_fd is None)
+    if args.listen_fd is not None:
+        server.socket.close()
+        server.socket = socket.socket(fileno=args.listen_fd)
+        server.server_name, server.server_port = address
+        server.server_activate()
     server.daemon_threads = True
     server.state = BackendState(args.name, args.mode)
     server.serve_forever()
@@ -198,10 +206,13 @@ class SinglePortServingFunctionalTests(unittest.TestCase):
                     except OSError:
                         pass
 
-    def _wait_health(self, port, deadline_seconds=10):
+    def _wait_health(self, port, proc, deadline_seconds=10):
         import time
         deadline = time.monotonic() + deadline_seconds
         while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                _, stderr = proc.communicate()
+                self.fail(f"Process on port {port} exited with status {proc.returncode}: {stderr}")
             try:
                 status, payload = _http_json(port, "GET", "/health", timeout=1)
                 if status == 200 and payload == {"status": "ok"}:
@@ -212,32 +223,35 @@ class SinglePortServingFunctionalTests(unittest.TestCase):
 
     def _spawn_backend(self, *, name, model_path, runtime, task_kinds=None, api_key_sha256=None, write_receipt=True):
         Path(model_path).mkdir(exist_ok=True)
-        port = _free_port()
-        cfg_path = self.serve_dir / f"{port}.jit-config.json"
-        cfg_path.write_text(json.dumps({
-            "local_path": model_path,
-            "port": port,
-            "runtime": runtime,
-            "jit": True,
-            **({"task_kinds": task_kinds} if task_kinds else {}),
-            **({"api_key_sha256": api_key_sha256} if api_key_sha256 else {}),
-        }), encoding="utf-8")
-        cfg_path.chmod(0o600)
-        argv = [
-            sys.executable,
-            str(self.script_path),
-            "--model",
-            model_path,
-            "--port",
-            str(port),
-            "--config",
-            str(cfg_path),
-            "--name",
-            name,
-        ]
-        proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # Keep the port bound until the child takes ownership of the socket.
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            fd = listener.fileno()
+            cfg_path = self.serve_dir / f"{port}.jit-config.json"
+            cfg_path.write_text(json.dumps({
+                "local_path": model_path,
+                "port": port,
+                "runtime": runtime,
+                "jit": True,
+                **({"task_kinds": task_kinds} if task_kinds else {}),
+                **({"api_key_sha256": api_key_sha256} if api_key_sha256 else {}),
+            }), encoding="utf-8")
+            cfg_path.chmod(0o600)
+            argv = [
+                sys.executable,
+                str(self.script_path),
+                "--model", model_path,
+                "--port", str(port),
+                "--listen-fd", str(fd),
+                "--config", str(cfg_path),
+                "--name", name,
+            ]
+            proc = subprocess.Popen(
+                argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, pass_fds=(fd,),
+            )
         self.procs.append(proc)
-        self._wait_health(port)
+        self._wait_health(port, proc)
 
         state_path = self.serve_dir / f"{port}.jit-state.json"
         state_path.write_text(json.dumps({"gateway_pid": proc.pid, "model_state": "unloaded"}), encoding="utf-8")
@@ -297,7 +311,7 @@ class SinglePortServingFunctionalTests(unittest.TestCase):
         ready = json.loads(line)
         self.assertEqual(ready.get("status"), "ok", ready)
         self.assertEqual(ready["data"]["port"], port)
-        self._wait_health(port)
+        self._wait_health(port, proc)
         return port, proc
 
     def test_single_open_loopback_port_routes_concurrent_agents_roles_and_tasks(self):
@@ -430,7 +444,7 @@ class SinglePortServingFunctionalTests(unittest.TestCase):
             text=True,
         )
         self.procs.append(proc)
-        self._wait_health(orphan_port)
+        self._wait_health(orphan_port, proc)
         self.assertFalse((self.serve_dir / f"{orphan_port}.json").exists())
 
         out = subprocess.check_output(
