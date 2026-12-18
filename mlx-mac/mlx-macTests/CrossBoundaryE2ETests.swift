@@ -459,17 +459,50 @@ final class CrossBoundaryE2ETests: XCTestCase {
         try? Data(script.utf8).write(to: scriptURL)
         let state = SpawnedHTTPServerState()
 
+        let terminateProbeServer: @Sendable (Process?, pid_t?, Pipe?) -> Void = { proc, pid, pipe in
+            pipe?.fileHandleForReading.readabilityHandler = nil
+            let targetPID = pid ?? proc?.processIdentifier
+            if let proc, proc.isRunning {
+                proc.terminate()
+                let termDeadline = Date().addingTimeInterval(1.0)
+                while proc.isRunning && Date() < termDeadline {
+                    Thread.sleep(forTimeInterval: 0.02)
+                }
+                if proc.isRunning, let targetPID {
+                    kill(targetPID, SIGKILL)
+                    let killDeadline = Date().addingTimeInterval(1.0)
+                    while proc.isRunning && Date() < killDeadline {
+                        Thread.sleep(forTimeInterval: 0.02)
+                    }
+                }
+                if !proc.isRunning {
+                    proc.waitUntilExit()
+                }
+            } else if let targetPID, kill(targetPID, 0) == 0 {
+                kill(targetPID, SIGTERM)
+                let termDeadline = Date().addingTimeInterval(0.5)
+                while kill(targetPID, 0) == 0 && Date() < termDeadline {
+                    Thread.sleep(forTimeInterval: 0.02)
+                }
+                if kill(targetPID, 0) == 0 {
+                    kill(targetPID, SIGKILL)
+                }
+            }
+            try? pipe?.fileHandleForReading.close()
+        }
+
+        final class PipeHolder: @unchecked Sendable {
+            var pipe: Pipe?
+        }
+        let pipeHolder = PipeHolder()
+
         addTeardownBlock {
             state.lock.lock()
             let pid = state.pid
             let proc = state.process
+            let pipe = pipeHolder.pipe
             state.lock.unlock()
-            if let proc, proc.isRunning {
-                proc.terminate()
-                proc.waitUntilExit()
-            } else if let pid, kill(pid, 0) == 0 {
-                kill(pid, SIGTERM)
-            }
+            terminateProbeServer(proc, pid, pipe)
         }
 
         let lifecycle = ServeLifecycle(
@@ -490,23 +523,34 @@ final class CrossBoundaryE2ETests: XCTestCase {
                         break
                     }
                     let chunk = pipe.fileHandleForReading.availableData
-                    if !chunk.isEmpty { readyData.append(chunk) }
-                    else { Thread.sleep(forTimeInterval: 0.02) }
+                    if !chunk.isEmpty {
+                        readyData.append(chunk)
+                    } else if !proc.isRunning {
+                        break
+                    } else {
+                        Thread.sleep(forTimeInterval: 0.02)
+                    }
+                }
+                pipe.fileHandleForReading.readabilityHandler = { handle in
+                    let data = handle.availableData
+                    if data.isEmpty {
+                        handle.readabilityHandler = nil
+                    }
                 }
                 state.lock.lock()
                 state.process = proc
                 state.port = port
                 state.pid = proc.processIdentifier
+                pipeHolder.pipe = pipe
                 state.lock.unlock()
             },
             stop: { _ in
                 state.lock.lock()
                 let proc = state.process
+                let pid = state.pid
+                let pipe = pipeHolder.pipe
                 state.lock.unlock()
-                if let proc, proc.isRunning {
-                    proc.terminate()
-                    proc.waitUntilExit()
-                }
+                terminateProbeServer(proc, pid, pipe)
             }
         )
         return (lifecycle, state)
@@ -587,6 +631,8 @@ final class CrossBoundaryE2ETests: XCTestCase {
                 self.wfile.flush()
 
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        srv.daemon_threads = True
+        srv.allow_reuse_address = True
         print("READY", flush=True)
         srv.serve_forever()
         """
@@ -631,6 +677,8 @@ final class CrossBoundaryE2ETests: XCTestCase {
                 self.wfile.write(payload)
 
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        srv.daemon_threads = True
+        srv.allow_reuse_address = True
         print("READY", flush=True)
         srv.serve_forever()
         """
@@ -684,6 +732,8 @@ final class CrossBoundaryE2ETests: XCTestCase {
                 self.end_headers()
 
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        srv.daemon_threads = True
+        srv.allow_reuse_address = True
         print("READY", flush=True)
         srv.serve_forever()
         """

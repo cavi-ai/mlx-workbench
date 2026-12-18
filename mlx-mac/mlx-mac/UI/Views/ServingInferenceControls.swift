@@ -416,12 +416,7 @@ struct ServingInferenceRows<Accessory: View>: View {
     @State private var editingCustomMaxTokens = false
     @State private var customMaxTokensText = ""
     @State private var modelDefaults: ModelGenerationDefaults?
-    @State private var showAdvancedSampling = false
-
-    private var hasAdvancedSampling: Bool {
-        options.topK != nil || options.minP != nil || options.repetitionPenalty != nil
-            || options.presencePenalty != nil || options.frequencyPenalty != nil || options.seed != nil
-    }
+    @State private var showAdvancedSampling = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
@@ -554,11 +549,15 @@ struct ServingInferenceRows<Accessory: View>: View {
                                                identifier: "serve-default-frequency-penalty",
                                                help: ServingInspectorPresentation.caption(Field.frequencyPenalty))
                             accessory(.frequencyPenalty)
-                            HStack(spacing: WorkbenchSpacing.sm) {
-                                Toggle("Seed", isOn: Binding(get: { options.seed != nil }, set: { options.seed = $0 ? (options.seed ?? 42) : nil }))
-                                    .toggleStyle(.checkbox)
-                                    .font(WorkbenchTypography.label)
-                                    .accessibilityIdentifier("serve-default-seed-override")
+                            HStack(spacing: WorkbenchSpacing.xs) {
+                                Toggle(isOn: Binding(get: { options.seed != nil }, set: { options.seed = $0 ? (options.seed ?? 42) : nil })) {
+                                    EmptyView()
+                                }
+                                .labelsHidden()
+                                .toggleStyle(.checkbox)
+                                .accessibilityLabel("Override Seed")
+                                .accessibilityIdentifier("serve-default-seed-override")
+                                Text("Seed").font(WorkbenchTypography.label)
                                 SettingInfoButton(title: "Seed", detail: ServingInspectorPresentation.caption(Field.seed))
                                 Spacer(minLength: WorkbenchSpacing.xs)
                                 if options.seed != nil {
@@ -573,8 +572,22 @@ struct ServingInferenceRows<Accessory: View>: View {
                                     }
                                     .buttonStyle(.borderless)
                                     .help("Pick a random seed")
+                                    Button {
+                                        options.seed = nil
+                                    } label: {
+                                        Image(systemName: "arrow.counterclockwise")
+                                            .foregroundStyle(WorkbenchColor.muted)
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .controlSize(.small)
+                                    .help("Reset to random seed")
                                 } else {
-                                    Text("Random").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                                    Text("Random")
+                                        .font(WorkbenchTypography.metadata)
+                                        .foregroundStyle(WorkbenchColor.muted)
+                                        .padding(.horizontal, WorkbenchSpacing.xs)
+                                        .padding(.vertical, WorkbenchSpacing.xxxs)
+                                        .background(WorkbenchColor.surface, in: Capsule())
                                 }
                             }
                             accessory(.seed)
@@ -591,22 +604,37 @@ struct ServingInferenceRows<Accessory: View>: View {
                                 .font(WorkbenchTypography.metadata).monospacedDigit()
                                 .foregroundStyle(options.systemPrompt.utf8.count > LocalInferenceBounds.systemPromptBytes ? WorkbenchColor.failure : WorkbenchColor.muted)
                         }
-                        TextEditor(text: $options.systemPrompt)
-                            .font(WorkbenchTypography.secondary)
-                            .scrollContentBackground(.hidden)
-                            .padding(WorkbenchSpacing.xs)
-                            .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
-                            .frame(minHeight: WorkbenchSize.Serving.promptMinimum, maxHeight: WorkbenchSize.Serving.promptMaximum)
-                            .accessibilityLabel("Default system prompt").accessibilityIdentifier("serve-system-prompt")
+                        ZStack(alignment: .topLeading) {
+                            if options.systemPrompt.isEmpty {
+                                Text("Optional standing instructions used when a client sends no system prompt…")
+                                    .font(WorkbenchTypography.secondary)
+                                    .foregroundStyle(WorkbenchColor.muted)
+                                    .padding(WorkbenchSpacing.sm)
+                                    .allowsHitTesting(false)
+                            }
+                            TextEditor(text: $options.systemPrompt)
+                                .font(WorkbenchTypography.secondary)
+                                .scrollContentBackground(.hidden)
+                                .padding(WorkbenchSpacing.xs)
+                                .frame(minHeight: WorkbenchSize.Serving.promptMinimum, maxHeight: WorkbenchSize.Serving.promptMaximum)
+                                .accessibilityLabel("Default system prompt").accessibilityIdentifier("serve-system-prompt")
+                        }
+                        .background(WorkbenchColor.canvas, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: WorkbenchRadius.control)
+                                .strokeBorder(
+                                    options.systemPrompt.utf8.count > LocalInferenceBounds.systemPromptBytes
+                                        ? WorkbenchColor.failure
+                                        : WorkbenchColor.muted.opacity(.stroke),
+                                    lineWidth: 1
+                                )
+                        )
                     }
                     accessory(.systemPrompt)
                 }
             } else if context.supportsRequestDefaults {
                 ServingCaption("System prompt and sampling defaults apply to load-on-request endpoints. Turn on Load on request to set them.")
             }
-        }
-        .onAppear {
-            if hasAdvancedSampling { showAdvancedSampling = true }
         }
         .task(id: modelPath) {
             guard let modelPath, !modelPath.isEmpty else {
@@ -669,9 +697,14 @@ struct ServingSamplingRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
             HStack(spacing: WorkbenchSpacing.xs) {
-                Toggle(title, isOn: Binding(get: { value != nil }, set: { value = $0 ? (value ?? start) : nil }))
-                    .toggleStyle(.checkbox).font(WorkbenchTypography.label)
-                    .accessibilityIdentifier("\(identifier)-override")
+                Toggle(isOn: Binding(get: { value != nil }, set: { value = $0 ? (value ?? start) : nil })) {
+                    EmptyView()
+                }
+                .labelsHidden()
+                .toggleStyle(.checkbox)
+                .accessibilityLabel("Override \(title)")
+                .accessibilityIdentifier("\(identifier)-override")
+                Text(title).font(WorkbenchTypography.label)
                 if let help {
                     SettingInfoButton(title: title, detail: help)
                 }
@@ -679,11 +712,26 @@ struct ServingSamplingRow: View {
                 if value != nil {
                     TextField(title, value: $value, format: .number.precision(.fractionLength(0...2)))
                         .labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit()
-                        .multilineTextAlignment(.trailing).frame(width: 60)
+                        .multilineTextAlignment(.trailing).frame(width: 64)
                         .accessibilityIdentifier(identifier)
+                    Button {
+                        value = nil
+                    } label: {
+                        Image(systemName: "arrow.counterclockwise")
+                            .foregroundStyle(WorkbenchColor.muted)
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .help("Reset to model default")
                 } else {
-                    let suffix = deducedDefault.map { " (\(ModelGenerationDefaults.decimal($0)))" } ?? ""
-                    Text("Model default\(suffix)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                    let label = deducedDefault.map { "\(ModelGenerationDefaults.decimal($0)) · Model default" } ?? "Model default"
+                    Text(label)
+                        .font(WorkbenchTypography.metadata)
+                        .monospacedDigit()
+                        .foregroundStyle(deducedDefault == nil ? WorkbenchColor.muted : WorkbenchColor.ink)
+                        .padding(.horizontal, WorkbenchSpacing.xs)
+                        .padding(.vertical, WorkbenchSpacing.xxxs)
+                        .background(WorkbenchColor.surface, in: Capsule())
                 }
             }
             Slider(value: Binding(get: { min(max(value ?? start, range.lowerBound), range.upperBound) },
@@ -696,7 +744,6 @@ struct ServingSamplingRow: View {
                 Text(Self.text(range.upperBound)).font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
             }
             .labelsHidden().controlSize(.small)
-            .disabled(value == nil)
         }
     }
 
@@ -716,9 +763,14 @@ struct ServingIntSamplingRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
             HStack(spacing: WorkbenchSpacing.xs) {
-                Toggle(title, isOn: Binding(get: { value != nil }, set: { value = $0 ? (value ?? start) : nil }))
-                    .toggleStyle(.checkbox).font(WorkbenchTypography.label)
-                    .accessibilityIdentifier("\(identifier)-override")
+                Toggle(isOn: Binding(get: { value != nil }, set: { value = $0 ? (value ?? start) : nil })) {
+                    EmptyView()
+                }
+                .labelsHidden()
+                .toggleStyle(.checkbox)
+                .accessibilityLabel("Override \(title)")
+                .accessibilityIdentifier("\(identifier)-override")
+                Text(title).font(WorkbenchTypography.label)
                 if let help {
                     SettingInfoButton(title: title, detail: help)
                 }
@@ -726,11 +778,26 @@ struct ServingIntSamplingRow: View {
                 if value != nil {
                     TextField(title, value: $value, format: .number)
                         .labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit()
-                        .multilineTextAlignment(.trailing).frame(width: 60)
+                        .multilineTextAlignment(.trailing).frame(width: 64)
                         .accessibilityIdentifier(identifier)
+                    Button {
+                        value = nil
+                    } label: {
+                        Image(systemName: "arrow.counterclockwise")
+                            .foregroundStyle(WorkbenchColor.muted)
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .help("Reset to model default")
                 } else {
-                    let suffix = deducedDefault.map { " (\($0))" } ?? ""
-                    Text("Model default\(suffix)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                    let label = deducedDefault.map { "\($0) · Model default" } ?? "Model default"
+                    Text(label)
+                        .font(WorkbenchTypography.metadata)
+                        .monospacedDigit()
+                        .foregroundStyle(deducedDefault == nil ? WorkbenchColor.muted : WorkbenchColor.ink)
+                        .padding(.horizontal, WorkbenchSpacing.xs)
+                        .padding(.vertical, WorkbenchSpacing.xxxs)
+                        .background(WorkbenchColor.surface, in: Capsule())
                 }
             }
             Slider(value: Binding(get: { Double(min(max(value ?? start, range.lowerBound), range.upperBound)) },
@@ -743,7 +810,6 @@ struct ServingIntSamplingRow: View {
                 Text("\(range.upperBound)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
             }
             .labelsHidden().controlSize(.small)
-            .disabled(value == nil)
         }
     }
 }

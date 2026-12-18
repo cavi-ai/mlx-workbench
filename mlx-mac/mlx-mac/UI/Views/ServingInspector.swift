@@ -311,6 +311,8 @@ struct ServingInspector<Content: View>: View {
     @State private var busy = false
     @State private var error: String?
     @State private var showsPresets = false
+    @State private var editingProfile: ServingSettingsProfile? = nil
+    @State private var profileError: String? = nil
 
     init(sections: [Section], endpoint: EndpointSupervisor, slot: EndpointSlot?, context: ServingInferenceContext,
          onManageProfile: ((ServingProfile) -> Void)? = nil,
@@ -362,21 +364,60 @@ struct ServingInspector<Content: View>: View {
                 inferenceReview(slot, effective: effectiveSlot, edited: edited)
             }
             if let slot {
+                let savedCount = endpoint.settingsProfiles(for: slot.modelPath).count
                 DisclosureGroup(isExpanded: $showsPresets) {
                     if showsPresets {
-                        ServingConfigurationPanel(endpoint: endpoint, slot: slot)
-                            .padding(.top, WorkbenchSpacing.sm)
+                        let manageProfiles = onManageStrataProfiles ?? slot.servingProfile.flatMap { profile in
+                            onManageProfile.map { callback in { callback(profile) } }
+                        }
+                        ServingConfigurationPanel(
+                            endpoint: endpoint,
+                            slot: slot,
+                            currentOptions: options,
+                            editingProfile: editingProfile,
+                            onEditProfile: { profile in
+                                profileError = nil
+                                editingProfile = profile
+                                options = profile.settings.inference
+                            },
+                            onFinishEditingProfile: { editingProfile = nil },
+                            onEditSplashPreset: onEditSplashPreset,
+                            onManageStrataProfiles: manageProfiles
+                        )
+                        .padding(.top, WorkbenchSpacing.sm)
                     }
                 } label: {
-                    Text("Presets & JSON").font(WorkbenchTypography.emphasis)
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        Text("Saved profiles & JSON").font(WorkbenchTypography.emphasis)
+                        if savedCount > 0 {
+                            Text("\(savedCount)")
+                                .font(WorkbenchTypography.metadata)
+                                .monospacedDigit()
+                                .foregroundStyle(WorkbenchColor.ink)
+                                .padding(.horizontal, WorkbenchSpacing.xs)
+                                .padding(.vertical, WorkbenchSpacing.xxxs)
+                                .background(WorkbenchColor.surface, in: Capsule())
+                        }
+                        if let editingProfile {
+                            Text("Editing \(editingProfile.name)")
+                                .font(WorkbenchTypography.metadata)
+                                .foregroundStyle(WorkbenchColor.accent)
+                        }
+                    }
                 }
                 .accessibilityIdentifier("serving-advanced-settings")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onChange(of: options) { _, _ in preview = nil; error = nil }
+        .onChange(of: options) { _, _ in preview = nil; error = nil; profileError = nil }
         .task(id: slot?.modelPath) { await endpoint.refreshDefaultsForDisplay() }
-        .onChange(of: slot) { _, value in options = value.map { endpoint.displayedSlot($0).inferenceOptions } ?? .init(); preview = nil; defaultsPreview = nil }
+        .onChange(of: slot) { _, value in
+            options = value.map { endpoint.displayedSlot($0).inferenceOptions } ?? .init()
+            preview = nil
+            defaultsPreview = nil
+            editingProfile = nil
+            profileError = nil
+        }
         .onChange(of: effectiveSlot?.inferenceOptions) { old, new in
             if options == old ?? .init() { options = new ?? .init() }
         }
@@ -466,6 +507,30 @@ struct ServingInspector<Content: View>: View {
 
     private func inferenceRows(_ slot: EndpointSlot) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+            if let editingProfile {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    Label("Editing profile “\(editingProfile.name)”", systemImage: "pencil")
+                        .font(WorkbenchTypography.secondary)
+                        .foregroundStyle(WorkbenchColor.accent)
+                    Spacer(minLength: WorkbenchSpacing.xs)
+                    Button("Update profile") {
+                        profileError = nil
+                        do {
+                            _ = try endpoint.updateSettingsProfile(editingProfile, inference: options, modelPath: slot.modelPath)
+                            self.editingProfile = nil
+                        } catch {
+                            profileError = AppHost.render(error)
+                        }
+                    }
+                    .buttonStyle(.workbenchPrimary)
+                    .controlSize(.small)
+                    Button("Cancel") { self.editingProfile = nil; profileError = nil }
+                        .controlSize(.small)
+                }
+                .padding(WorkbenchSpacing.xs)
+                .background(WorkbenchColor.accent.opacity(.fill), in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+            }
+            if let profileError { InlineMessage(kind: .error, text: profileError) }
             if slot.enabled { InlineMessage(kind: .info, text: "Changes require restarting this endpoint.") }
             ServingInferenceRows(options: $options, context: context, allowRequestDefaults: slot.usesJIT,
                                  modelPath: slot.modelPath,
