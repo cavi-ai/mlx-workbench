@@ -1468,4 +1468,80 @@ final class SplashLaunchArgumentTests: XCTestCase {
         XCTAssertEqual(value(after: "--profile"), "agent")
         XCTAssertEqual(argv.suffix(3), ["--confirm", "--preview-hash", "reviewed"])
     }
+
+    func testExtendedSplashAndMLXEngineServingArgumentsAndCodableRoundTrip() throws {
+        var tuning = SplashTuning(
+            verifyRows: "all",
+            cachedStates: "exact",
+            kvFormat: "bf16",
+            reasoningEffort: "low",
+            thinkingBudget: 2048,
+            persistentCache: true,
+            maxCacheDiskGB: 32,
+            expertMemory: .off,
+            pleMemory: .gigabytes(4.5),
+            sparseKVMemoryGB: 8,
+            weightsMode: "auto"
+        )
+        XCTAssertNil(tuning.problem)
+        let decodedTuning = try JSONDecoder().decode(SplashTuning.self, from: JSONEncoder().encode(tuning))
+        XCTAssertEqual(decodedTuning, tuning)
+
+        let splashOptions = LocalInferenceOptions(
+            splashDraftModel: "/models/drafts/qwen",
+            splashMaxMemoryGB: 48,
+            splashMaxContextTokens: 65536,
+            splashTuning: tuning
+        )
+        XCTAssertNil(splashOptions.validationError)
+        let splashArgv = WorkbenchAPI.serveArguments(
+            model: "/models/qwen4", runtime: "splash", port: 8095, receipts: "/state",
+            jit: true, previewHash: "reviewed", requestDefaults: splashOptions
+        )
+        XCTAssertTrue(splashArgv.contains("--splash-max-memory-gb"))
+        XCTAssertTrue(splashArgv.contains("48.0"))
+        XCTAssertTrue(splashArgv.contains("--splash-max-context"))
+        XCTAssertTrue(splashArgv.contains("65536"))
+        XCTAssertTrue(splashArgv.contains("--splash-expert-memory-gb"))
+        XCTAssertTrue(splashArgv.contains("off"))
+        XCTAssertTrue(splashArgv.contains("--splash-ple-memory-gb"))
+        XCTAssertTrue(splashArgv.contains("4.5"))
+        XCTAssertTrue(splashArgv.contains("--splash-sparse-kv-memory-gb"))
+        XCTAssertTrue(splashArgv.contains("--splash-weights"))
+        XCTAssertTrue(splashArgv.contains("auto"))
+
+        let textOptions = LocalInferenceOptions(ssdMoEExpertMemoryGB: 12.5)
+        XCTAssertNil(textOptions.validationError)
+        let textArgv = WorkbenchAPI.serveArguments(
+            model: "/models/moe", runtime: "mlx_lm", port: 8092, receipts: "/state",
+            jit: true, previewHash: "reviewed", requestDefaults: textOptions
+        )
+        XCTAssertTrue(textArgv.contains("--ssd-moe-expert-memory-gb"))
+        XCTAssertTrue(textArgv.contains("12.5"))
+        XCTAssertNotNil(LocalInferenceOptions(m5Prefill: true, ssdMoEExpertMemoryGB: 12.5).validationError)
+
+        let prefixOptions = LocalInferenceOptions(sharedPrefixCacheMiB: 256, sharedPrefixScheduling: "adaptive")
+        XCTAssertNil(prefixOptions.validationError)
+        let prefixArgv = WorkbenchAPI.serveArguments(
+            model: "/models/text", runtime: "mlx_lm", port: 8092, receipts: "/state",
+            jit: true, requestDefaults: prefixOptions, apiKeyFile: "/state/key"
+        )
+        XCTAssertTrue(prefixArgv.contains("--adaptive-prefix-scheduling"))
+        XCTAssertNotNil(LocalInferenceOptions(sharedPrefixScheduling: "adaptive").validationError)
+
+        let vlmOptions = LocalInferenceOptions(visionPrefixCacheGiB: 16)
+        XCTAssertNil(vlmOptions.validationError)
+        let vlmArgv = WorkbenchAPI.serveArguments(
+            model: "/models/vl", runtime: "mlx-vlm", port: 8093, receipts: "/state",
+            jit: true, previewHash: "reviewed", requestDefaults: vlmOptions
+        )
+        XCTAssertTrue(vlmArgv.contains("--prefix-cache-gib"))
+        XCTAssertTrue(vlmArgv.contains("16"))
+
+        let roundTripped = try JSONDecoder().decode(LocalInferenceOptions.self, from: JSONEncoder().encode(splashOptions))
+        XCTAssertEqual(roundTripped, splashOptions)
+
+        tuning.sparseKVMemoryGB = 0
+        XCTAssertNotNil(tuning.problem)
+    }
 }

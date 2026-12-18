@@ -556,8 +556,10 @@ final class CrossBoundaryE2ETests: XCTestCase {
                     self.send_response(503)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(payload)))
+                    self.send_header("Connection", "close")
                     self.end_headers()
                     self.wfile.write(payload)
+                    self.wfile.flush()
                     return
                 prompt = ""
                 msgs = body.get("messages") or []

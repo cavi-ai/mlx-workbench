@@ -19,9 +19,9 @@ enum ServingInspectorPresentation {
         }
     }
 
-    /// One case per `LocalInferenceOptions` field.
+    /// One case per `LocalInferenceOptions` field surfaced in Serving controls.
     enum Field: String, CaseIterable {
-        case m5Prefill, promptLookup, visionCache, thinkingOff, maximumTokens, systemPrompt, temperature, topP, topK, minP, repetitionPenalty, presencePenalty, frequencyPenalty, seed, sharedPrefixCacheMiB
+        case m5Prefill, promptLookup, visionCache, thinkingOff, maximumTokens, systemPrompt, temperature, topP, topK, minP, repetitionPenalty, presencePenalty, frequencyPenalty, seed, sharedPrefixCacheMiB, sharedPrefixScheduling, ssdMoEExpertMemoryGB, visionPrefixCacheGiB, splashMaxMemoryGB, splashMaxContextTokens, splashTuning
     }
 
     enum Control: String, CaseIterable {
@@ -53,6 +53,12 @@ enum ServingInspectorPresentation {
         case .frequencyPenalty: return "Frequency penalty: penalizes tokens proportionally to how often they have already appeared, curbing verbatim repetition. Range \(Bounds.text(Bounds.frequencyPenalty))."
         case .seed: return "Seed: fixes pseudo-random sampling when supported by the runtime for repeatable outputs. Range \(Bounds.text(Bounds.seed))."
         case .sharedPrefixCacheMiB: return "Shared prefix cache: remembers the start of prompts that repeat, such as one long system prompt, so keyed MLX-LM endpoints answer sooner. Budget \(Bounds.text(Bounds.sharedPrefixCacheMiB)) MiB."
+        case .sharedPrefixScheduling: return ServingRuntimeHelp.prefixScheduling
+        case .ssdMoEExpertMemoryGB: return ServingRuntimeHelp.ssdMoEExpertMemory
+        case .visionPrefixCacheGiB: return ServingRuntimeHelp.visionPrefixCache
+        case .splashMaxMemoryGB: return ServingRuntimeHelp.memoryCeiling
+        case .splashMaxContextTokens: return ServingRuntimeHelp.contextLimit
+        case .splashTuning: return ServingRuntimeHelp.splash
         }
     }
 
@@ -331,7 +337,7 @@ struct ServingInspector<Content: View>: View {
             return false
         } ?? false
         let columnPlan = ServingInspectorPresentation.balancedColumns(for: sections, isRunning: isRunning)
-        let showInferenceReview = slot != nil && effectiveSlot != nil && sections.contains(.inference)
+        let showInferenceReview = slot != nil && effectiveSlot != nil && (sections.contains(.inference) || sections.contains(.acceleration))
             && (!(slot?.enabled ?? true) || error != nil || preview != nil || edited || options.validationError != nil)
         VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
             sectionStack([.status])
@@ -339,27 +345,21 @@ struct ServingInspector<Content: View>: View {
                 HStack(alignment: .top, spacing: WorkbenchSpacing.lg) {
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
                         sectionStack(columnPlan.leading)
-                        if columnPlan.leading.contains(.inference), showInferenceReview, let slot, let effectiveSlot {
-                            inferenceReview(slot, effective: effectiveSlot, edited: edited)
-                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .topLeading)
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
                         sectionStack(columnPlan.trailing)
-                        if columnPlan.trailing.contains(.inference), showInferenceReview, let slot, let effectiveSlot {
-                            inferenceReview(slot, effective: effectiveSlot, edited: edited)
-                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
             } else {
                 sectionStack([.load, .inference, .access, .tasks])
-                if showInferenceReview, let slot, let effectiveSlot {
-                    inferenceReview(slot, effective: effectiveSlot, edited: edited)
-                }
             }
             if sections.contains(.acceleration) {
                 sectionStack([.acceleration])
+            }
+            if showInferenceReview, let slot, let effectiveSlot {
+                inferenceReview(slot, effective: effectiveSlot, edited: edited)
             }
             if let slot {
                 DisclosureGroup(isExpanded: $showsPresets) {
@@ -498,15 +498,26 @@ struct ServingInspector<Content: View>: View {
                 ServingAccelerationRows(
                     options: $options,
                     context: context,
+                    jitEnabled: slot.usesJIT,
                     activeSplashPresetName: slot.splashPresetName,
                     activeStrataProfileName: slot.servingProfile?.name,
                     onEditSplashPreset: onEditSplashPreset,
                     onManageStrataProfiles: manageProfiles,
                     accessory: { marker($0.settingKey) }
                 )
-                if slot.usesJIT && slot.apiKeySHA256 != nil && slot.splashPresetName == nil && slot.servingProfile == nil && !slot.isTrainedAdapter {
+                if context.isSplash {
+                    marker(.splashDraftModel)
+                    marker(.splashChatTemplate)
+                    marker(.splashMaxMemoryGB)
+                    marker(.splashMaxContextTokens)
+                    marker(.splashTuning)
+                }
+                if context.isText && slot.usesJIT && slot.apiKeySHA256 != nil && slot.splashPresetName == nil && slot.servingProfile == nil && !slot.isTrainedAdapter {
                     sharedPrefixCache
                     marker(.sharedPrefixCacheMiB)
+                    if options.sharedPrefixCacheMiB != nil {
+                        marker(.sharedPrefixScheduling)
+                    }
                 }
             }
         }.disabled(busy)
@@ -533,11 +544,17 @@ struct ServingInspector<Content: View>: View {
 
     private var sharedPrefixCache: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-            Toggle("Shared prefix cache", isOn: Binding(
-                get: { options.sharedPrefixCacheMiB != nil },
-                set: { enabled in options.sharedPrefixCacheMiB = enabled ? LocalInferenceBounds.choices(LocalInferenceBounds.sharedPrefixCacheMiB)[4] : nil }))
-                .toggleStyle(.checkbox)
-                .disabled(options.accelerationRequested || !options.systemPrompt.isEmpty)
+            HStack(spacing: WorkbenchSpacing.xxs) {
+                Toggle("Shared prefix cache", isOn: Binding(
+                    get: { options.sharedPrefixCacheMiB != nil },
+                    set: { enabled in
+                        options.sharedPrefixCacheMiB = enabled ? LocalInferenceBounds.choices(LocalInferenceBounds.sharedPrefixCacheMiB)[4] : nil
+                        if !enabled { options.sharedPrefixScheduling = nil }
+                    }))
+                    .toggleStyle(.checkbox)
+                    .disabled(options.accelerationRequested || !options.systemPrompt.isEmpty || options.ssdMoEExpertMemoryGB != nil)
+                SettingInfoButton(title: "Shared prefix cache", detail: ServingInspectorPresentation.caption(Field.sharedPrefixCacheMiB))
+            }
             if let mib = options.sharedPrefixCacheMiB {
                 LabeledContent("Budget") {
                     Picker("Budget", selection: Binding(get: { mib }, set: { options.sharedPrefixCacheMiB = $0 })) {
@@ -545,6 +562,19 @@ struct ServingInspector<Content: View>: View {
                             Text("\($0) MiB").tag($0)
                         }
                     }.labelsHidden().fixedSize()
+                }
+                LabeledContent {
+                    Picker("Scheduling", selection: $options.sharedPrefixScheduling) {
+                        Text("Default").tag(String?.none)
+                        ForEach(LocalInferenceBounds.prefixSchedulingModes, id: \.value) { mode in
+                            Text(mode.title).tag(String?.some(mode.value))
+                        }
+                    }.labelsHidden().fixedSize().accessibilityIdentifier("serve-prefix-scheduling")
+                } label: {
+                    HStack(spacing: WorkbenchSpacing.xxs) {
+                        Text("Scheduling")
+                        SettingInfoButton(title: "Prefix cache scheduling", detail: ServingInspectorPresentation.caption(Field.sharedPrefixScheduling))
+                    }
                 }
             }
         }
@@ -627,8 +657,14 @@ extension ServingInspectorPresentation {
         case .frequencyPenalty: return "Frequency penalty"
         case .seed: return "Seed"
         case .sharedPrefixCacheMiB: return "Shared prefix cache"
+        case .sharedPrefixScheduling: return "Prefix cache scheduling"
+        case .ssdMoEExpertMemoryGB: return "SSD-MoE expert RAM"
+        case .visionPrefixCacheGiB: return "Vision prefix cache"
         case .splashDraftModel: return "Splash draft model"
         case .splashChatTemplate: return "Splash chat template"
+        case .splashMaxMemoryGB: return "Splash memory ceiling"
+        case .splashMaxContextTokens: return "Splash context limit"
+        case .splashTuning: return "Splash runtime tuning"
         }
     }
 
@@ -663,8 +699,18 @@ extension ServingInspectorPresentation {
         case .frequencyPenalty: return sampling(options.frequencyPenalty)
         case .seed: return options.seed.map(String.init) ?? "Random"
         case .sharedPrefixCacheMiB: return options.sharedPrefixCacheMiB.map { "\($0) MiB" } ?? "Off"
+        case .sharedPrefixScheduling:
+            guard options.sharedPrefixCacheMiB != nil else { return "Off" }
+            return options.sharedPrefixScheduling?.capitalized ?? "Default"
+        case .ssdMoEExpertMemoryGB: return options.ssdMoEExpertMemoryGB.map { "\($0.formatted()) GB" } ?? "Off"
+        case .visionPrefixCacheGiB: return options.visionPrefixCacheGiB.map { "\($0) GiB" } ?? "Off"
         case .splashDraftModel: return options.splashDraftModel ?? "Family's cached draft"
         case .splashChatTemplate: return options.splashChatTemplate ?? "Model's own template"
+        case .splashMaxMemoryGB: return options.splashMaxMemoryGB.map { "\($0.formatted()) GB" } ?? "Splash default"
+        case .splashMaxContextTokens: return options.splashMaxContextTokens.map { "\($0.formatted()) tokens" } ?? "Splash default"
+        case .splashTuning:
+            let parts = options.splashTuning?.summaryParts ?? []
+            return parts.isEmpty ? "Splash defaults" : parts.joined(separator: " · ")
         }
     }
 

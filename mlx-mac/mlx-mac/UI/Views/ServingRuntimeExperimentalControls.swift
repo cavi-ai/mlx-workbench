@@ -21,6 +21,13 @@ enum ServingRuntimeHelp {
     static let strataDecoding = "How Strata writes each answer. Standard writes one token at a time. Lookup copies matching text from the prompt and checks it, which helps edits and summaries. MTP lets the model's own draft head guess ahead, then checks the guesses."
     static let expertMemory = "How much memory Strata keeps for the model's experts, from 0.5 to 64 GB. Experts that do not fit stay on disk and load when needed, which is slower."
     static let strataContext = "The longest conversation Strata accepts, from 512 to 131,072 tokens. Larger values reserve more memory."
+    static let splashExpertMemory = "RAM store for routed MoE experts (0.1 to 4,096 GB), or All in RAM ('off') to keep every routed expert resident instead of streaming from SSD."
+    static let splashPLEMemory = "RAM row cache for PLE n-gram tables (0.1 to 4,096 GB), or All in RAM ('off') to load the whole table in memory."
+    static let splashSparseKV = "RAM cache for SSD-backed block-sparse KV blocks (0.1 to 4,096 GB)."
+    static let splashWeights = "How Splash loads model weights: Original keeps the checkpoint's file precision; Auto quantizes BF16/F16 weights to Q8_0 on load."
+    static let ssdMoEExpertMemory = "Streams routed MoE experts from SSD within this unified-RAM budget (0.1 to 4,096 GB) for MLX-LM load-on-request endpoints. Cannot combine with M5 prefill, prompt lookup, or shared prefix cache."
+    static let visionPrefixCache = "Caches visual+text prompt prefixes in RAM across requests on load-on-request MLX-VLM endpoints (1 to 64 GiB)."
+    static let prefixScheduling = "How queued prompts sharing a cached system prefix are ordered across concurrent requests."
 }
 
 enum ServingRuntimeText {
@@ -37,24 +44,59 @@ enum ServingRuntimeText {
     }
 }
 
-/// The Splash runtime's experimental launch settings: the draft model and chat template files.
+/// The Splash runtime's experimental launch settings: launch files, preset link, and inline decoding/cache/memory overrides.
 struct ServingSplashExperimentalControls: View {
     @Binding var options: LocalInferenceOptions
     var activePresetName: String? = nil
     var onEditPreset: (() -> Void)? = nil
+    @State private var showsInlineTuning = false
+
+    private var hasInlineOverrides: Bool {
+        options.splashMaxMemoryGB != nil || options.splashMaxContextTokens != nil
+            || (options.splashTuning.map { !$0.isEmpty } ?? false)
+    }
+
+    private var tuningBinding: Binding<SplashTuning> {
+        Binding(
+            get: { options.splashTuning ?? SplashTuning() },
+            set: { updated in options.splashTuning = updated.isEmpty ? nil : updated }
+        )
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             ServingFeatureCard(title: "Splash DFlash2", detail: "Speculative decoding with the family's cached draft; serves MLX, GGUF and Strata weights in place. The preview checks Splash and the draft.",
-                               availability: "Splash 1.4+, Apple M3 or newer, macOS 26.4") { EmptyView() }
+                               availability: "Splash 1.7+, Apple M3 or newer, macOS 26.4") { EmptyView() }
                 .help(ServingRuntimeHelp.splash)
             ServingPathChoiceRow(title: "Draft model", help: ServingRuntimeHelp.draftModel, unsetText: "Family's cached draft",
                                  choosesFolder: true, path: $options.splashDraftModel, identifier: "serve-splash-draft-model")
             ServingPathChoiceRow(title: "Chat template", help: ServingRuntimeHelp.chatTemplate, unsetText: "Model's own template",
                                  choosesFolder: false, path: $options.splashChatTemplate, identifier: "serve-splash-chat-template")
+            DisclosureGroup(isExpanded: $showsInlineTuning) {
+                SplashPresetTuningControls(
+                    tuning: tuningBinding,
+                    memoryGB: $options.splashMaxMemoryGB,
+                    contextTokens: $options.splashMaxContextTokens
+                )
+                .padding(.top, WorkbenchSpacing.xs)
+            } label: {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    Text("Decoding, cache & memory").font(WorkbenchTypography.label)
+                    SettingInfoButton(title: "Splash runtime tuning", detail: ServingRuntimeHelp.splash)
+                    if hasInlineOverrides {
+                        Text("Custom")
+                            .font(WorkbenchTypography.metadata)
+                            .foregroundStyle(WorkbenchColor.accent)
+                            .padding(.horizontal, WorkbenchSpacing.xs)
+                            .padding(.vertical, WorkbenchSpacing.xxxs)
+                            .background(WorkbenchColor.accent.opacity(.fill), in: Capsule())
+                    }
+                }
+            }
+            .accessibilityIdentifier("serve-splash-inline-tuning")
             HStack(spacing: WorkbenchSpacing.sm) {
-                ServingCaption(activePresetName.map { "Decoding, cache, and memory limits use preset “\($0)”." }
-                               ?? "Decoding, reasoning, SSD cache, and memory limits live in Splash presets.")
+                ServingCaption(activePresetName.map { "Base preset: “\($0)” (inline options above override preset values)." }
+                               ?? "Save reusable configurations as named presets, or customize inline above.")
                 if let onEditPreset {
                     Spacer(minLength: WorkbenchSpacing.xs)
                     Button(activePresetName != nil ? "Edit preset…" : "Manage presets…", action: onEditPreset)
@@ -62,6 +104,9 @@ struct ServingSplashExperimentalControls: View {
                         .accessibilityIdentifier("serve-splash-edit-preset")
                 }
             }
+        }
+        .onAppear {
+            if hasInlineOverrides { showsInlineTuning = true }
         }
     }
 }
@@ -154,8 +199,94 @@ struct SplashPresetTuningControls: View {
                                         range: Double(Bounds.splashContextTokens.lowerBound)...Double(Bounds.splashContextTokens.upperBound),
                                         step: 4096, start: 32768, unit: "tokens", identifier: "splash-max-context")
             }
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+                Text("Memory & Offloading").font(WorkbenchTypography.label)
+                LabeledContent {
+                    Picker("Weight loading", selection: $tuning.weightsMode) {
+                        Text("Default").tag(String?.none)
+                        Text("Original").tag(String?.some("original"))
+                        Text("Auto (Q8_0)").tag(String?.some("auto"))
+                    }.labelsHidden().pickerStyle(.segmented).fixedSize().accessibilityIdentifier("splash-weights")
+                } label: {
+                    HStack(spacing: WorkbenchSpacing.xxs) {
+                        Text("Weight loading")
+                        SettingInfoButton(title: "Weight loading", detail: ServingRuntimeHelp.splashWeights)
+                    }
+                }
+                .help(ServingRuntimeHelp.splashWeights)
+                SplashOffloadBudgetRow(title: "MoE expert RAM", help: ServingRuntimeHelp.splashExpertMemory,
+                                       budget: $tuning.expertMemory, defaultGB: 16, identifier: "splash-expert-memory")
+                SplashOffloadBudgetRow(title: "PLE row cache", help: ServingRuntimeHelp.splashPLEMemory,
+                                       budget: $tuning.pleMemory, defaultGB: 4, identifier: "splash-ple-memory")
+                ServingOptionalValueRow(title: "Sparse KV RAM", help: ServingRuntimeHelp.splashSparseKV,
+                                        value: $tuning.sparseKVMemoryGB,
+                                        range: Bounds.splashOffloadMemoryGB, step: 1, start: 8, unit: "GB", fractionDigits: 1,
+                                        identifier: "splash-sparse-kv-memory")
+            }
             if let problem = tuning.problem { InlineMessage(kind: .warning, text: problem) }
         }
+    }
+}
+
+/// Budget selector for Splash MoE/PLE memory: Splash default, custom GB cap, or `"off"` (keep all in RAM).
+struct SplashOffloadBudgetRow: View {
+    let title: String
+    let help: String
+    @Binding var budget: SplashOffloadBudget?
+    let defaultGB: Double
+    let identifier: String
+
+    private enum Mode: Hashable { case runtimeDefault, custom, allInRAM }
+
+    private var mode: Mode {
+        switch budget {
+        case nil: return .runtimeDefault
+        case .off: return .allInRAM
+        case .gigabytes: return .custom
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+            LabeledContent {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    Picker(title, selection: Binding(get: { mode }, set: { next in
+                        switch next {
+                        case .runtimeDefault: budget = nil
+                        case .allInRAM: budget = .off
+                        case .custom:
+                            if case .gigabytes = budget { return }
+                            budget = .gigabytes(defaultGB)
+                        }
+                    })) {
+                        Text("Default").tag(Mode.runtimeDefault)
+                        Text("Limit GB").tag(Mode.custom)
+                        Text("All in RAM").tag(Mode.allInRAM)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                    .accessibilityIdentifier(identifier)
+
+                    if case .gigabytes(let gb) = budget {
+                        TextField(title, value: Binding(get: { gb }, set: { budget = .gigabytes($0) }),
+                                  format: .number.precision(.fractionLength(0...2)))
+                            .labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit()
+                            .multilineTextAlignment(.trailing).frame(width: 72)
+                            .accessibilityIdentifier("\(identifier)-gb")
+                        Text("GB").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                    }
+                }
+            } label: {
+                HStack(spacing: WorkbenchSpacing.xxs) {
+                    Text(title)
+                    SettingInfoButton(title: title, detail: help)
+                }
+            }
+            Text("Splash default, 0.1 to 4,096 GB, or All in RAM ('off').")
+                .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+        }
+        .help(help)
     }
 }
 

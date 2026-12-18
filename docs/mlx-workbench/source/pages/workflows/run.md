@@ -118,13 +118,13 @@ length ranges from 256 to 1,048,576 tokens; the engine default is 8,192. When a 
 model includes `generation_config.json` or `config.json`, Inference surfaces those deduced
 defaults inline alongside each override control and lets you apply them with one click. Each
 setting carries an info button with hover and popover explanations, and compatible models surface deduced values read from `generation_config.json` and `config.json`. On
-load-on-request chat endpoints it also sets a default system prompt (up to 8,192
+load-on-request chat endpoints (including MLX-LM, MLX-VLM, Splash, and Strata) it also sets a default system prompt (up to 8,192
 UTF-8 bytes), temperature (0 to 2), top-p (0 to 1), and expandable **Advanced sampling** defaults
 (top-k from 0 to 200, min-p from 0 to 1, repetition penalty from 1 to 2, presence and frequency
 penalties from -2 to 2, and seed), used only when a client omits
 them. Client requests can supply their own limits. Thinking off can trade
-deliberation for shorter responses. **Experimental** holds M5 prefill, prompt
-lookup, the vision cache and the shared prefix cache (16 to 2048 MiB). The same
+deliberation for shorter responses. **Runtime options** holds M5 prefill, prompt
+lookup, SSD-tiered MoE expert cache (0.1 to 4,096 GB on keyed or load-on-request MLX-LM endpoints), the shared prefix cache (16 to 2048 MiB) with **Prefix cache scheduling** (`Serial`, `Adaptive`, `Auto`, or `Capacity`), the MLX-VLM image feature cache and **Vision prompt prefix cache** (1 to 64 GiB), and inline **Splash** decoding, cache, weight-loading (`Original` or `Auto`), MoE expert RAM, PLE row cache, and sparse KV RAM overrides alongside named Splash presets. The same
 bounds validate the settings, so each control states the range the preview accepts.
 
 Under **Hardware acceleration**, **M5 prompt processing** requests the engine's

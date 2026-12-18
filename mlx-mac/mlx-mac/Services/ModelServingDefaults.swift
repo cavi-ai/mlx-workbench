@@ -9,8 +9,8 @@ import Foundation
 /// One serving setting a slot can override. Inference cases mirror `LocalInferenceOptions`.
 enum ServingSettingKey: String, Codable, CaseIterable, Hashable, Sendable {
     case loadOnRequest, memoryPolicy, splashPreset, servingProfile
-    case m5Prefill, promptLookup, visionCache, thinkingOff, maximumTokens, systemPrompt, temperature, topP, topK, minP, repetitionPenalty, presencePenalty, frequencyPenalty, seed, sharedPrefixCacheMiB
-    case splashDraftModel, splashChatTemplate
+    case m5Prefill, promptLookup, visionCache, thinkingOff, maximumTokens, systemPrompt, temperature, topP, topK, minP, repetitionPenalty, presencePenalty, frequencyPenalty, seed, sharedPrefixCacheMiB, sharedPrefixScheduling, ssdMoEExpertMemoryGB, visionPrefixCacheGiB
+    case splashDraftModel, splashChatTemplate, splashMaxMemoryGB, splashMaxContextTokens, splashTuning
 }
 
 struct ModelServingDefaults: Codable, Equatable, Sendable {
@@ -141,8 +141,14 @@ enum ServingSettings {
         if old.frequencyPenalty != new.frequencyPenalty { keys.insert(.frequencyPenalty) }
         if old.seed != new.seed { keys.insert(.seed) }
         if old.sharedPrefixCacheMiB != new.sharedPrefixCacheMiB { keys.insert(.sharedPrefixCacheMiB) }
+        if old.sharedPrefixScheduling != new.sharedPrefixScheduling { keys.insert(.sharedPrefixScheduling) }
+        if old.ssdMoEExpertMemoryGB != new.ssdMoEExpertMemoryGB { keys.insert(.ssdMoEExpertMemoryGB) }
+        if old.visionPrefixCacheGiB != new.visionPrefixCacheGiB { keys.insert(.visionPrefixCacheGiB) }
         if old.splashDraftModel != new.splashDraftModel { keys.insert(.splashDraftModel) }
         if old.splashChatTemplate != new.splashChatTemplate { keys.insert(.splashChatTemplate) }
+        if old.splashMaxMemoryGB != new.splashMaxMemoryGB { keys.insert(.splashMaxMemoryGB) }
+        if old.splashMaxContextTokens != new.splashMaxContextTokens { keys.insert(.splashMaxContextTokens) }
+        if old.splashTuning != new.splashTuning { keys.insert(.splashTuning) }
         return keys
     }
 
@@ -169,8 +175,14 @@ enum ServingSettings {
         if follows(.frequencyPenalty) { options.frequencyPenalty = base.frequencyPenalty }
         if follows(.seed) { options.seed = base.seed }
         if follows(.sharedPrefixCacheMiB) { options.sharedPrefixCacheMiB = base.sharedPrefixCacheMiB }
+        if follows(.sharedPrefixScheduling) { options.sharedPrefixScheduling = base.sharedPrefixScheduling }
+        if follows(.ssdMoEExpertMemoryGB) { options.ssdMoEExpertMemoryGB = base.ssdMoEExpertMemoryGB }
+        if follows(.visionPrefixCacheGiB) { options.visionPrefixCacheGiB = base.visionPrefixCacheGiB }
         if follows(.splashDraftModel) { options.splashDraftModel = base.splashDraftModel }
         if follows(.splashChatTemplate) { options.splashChatTemplate = base.splashChatTemplate }
+        if follows(.splashMaxMemoryGB) { options.splashMaxMemoryGB = base.splashMaxMemoryGB }
+        if follows(.splashMaxContextTokens) { options.splashMaxContextTokens = base.splashMaxContextTokens }
+        if follows(.splashTuning) { options.splashTuning = base.splashTuning }
         result.acceleration = options.requested ? options : nil
         if follows(.loadOnRequest), let mode = defaults.loadOnRequest { result.loadOnRequest = mode }
         if follows(.memoryPolicy), let policy = defaults.memoryPolicy { result.memoryPolicy = policy }

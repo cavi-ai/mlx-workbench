@@ -969,11 +969,20 @@ struct ModelDetailsView: View {
                         .foregroundStyle(WorkbenchColor.muted)
                 }
             } else if let error = verification.runError(for: model.item.path) {
-                InlineMessage(
-                    kind: .error,
-                    text: "Verification could not finish: \(error)",
-                    onDismiss: { verification.dismissError(for: model.item.path) }
-                )
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                    InlineMessage(
+                        kind: .error,
+                        text: "Verification could not finish: \(error)",
+                        onDismiss: { verification.dismissError(for: model.item.path) }
+                    )
+                    if supportsSplashRetry(for: error) {
+                        Button("Verify with Splash") {
+                            verification.enqueue(modelPath: model.item.path, signature: model.item.signature, runtime: "splash")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
             }
             let compatibleRoles = LibraryView.compatibleRoles(for: model)
             if !compatibleRoles.isEmpty, onAssignRole != nil {
@@ -1249,6 +1258,12 @@ struct ModelDetailsView: View {
                                 verification.enqueue(modelPath: model.item.path, signature: model.item.signature)
                             }
                             .controlSize(.small)
+                            if allowsExplicitSplashVerification {
+                                Button("Verify with Splash") {
+                                    verification.enqueue(modelPath: model.item.path, signature: model.item.signature, runtime: "splash")
+                                }
+                                .controlSize(.small)
+                            }
                         }
                         if case .failed = verificationStatus {
                             Button("Keep anyway") {
@@ -1261,13 +1276,36 @@ struct ModelDetailsView: View {
                 }
             }
             if let error = verification.runError(for: model.item.path) {
-                InlineMessage(
-                    kind: .error,
-                    text: "Verification could not finish: \(error)",
-                    onDismiss: { verification.dismissError(for: model.item.path) }
-                )
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                    InlineMessage(
+                        kind: .error,
+                        text: "Verification could not finish: \(error)",
+                        onDismiss: { verification.dismissError(for: model.item.path) }
+                    )
+                    if supportsSplashRetry(for: error) {
+                        Button("Verify with Splash") {
+                            verification.enqueue(modelPath: model.item.path, signature: model.item.signature, runtime: "splash")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
             }
         }
+    }
+
+    private var allowsExplicitSplashVerification: Bool {
+        guard model.readiness == .ready else { return false }
+        switch model.item.task?.type {
+        case nil, .textLLM, .visionLanguage: return true
+        default: return false
+        }
+    }
+
+    private func supportsSplashRetry(for error: String) -> Bool {
+        guard allowsExplicitSplashVerification else { return false }
+        let lower = error.lowercased()
+        return lower.contains("no declared serving backend") || lower.contains("unsupported_runtime")
     }
 
     private func verifyNow() {
