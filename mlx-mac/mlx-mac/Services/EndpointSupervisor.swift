@@ -2069,7 +2069,10 @@ final class EndpointSupervisor: ObservableObject {
                 let review = try await previewProtectEndpoints(unrouted)
                 guard await confirmProtectEndpoints(review) else { return false }
             }
-            _ = await restartWorkbenchAPI?(door)
+            if let restartWorkbenchAPI, !(await restartWorkbenchAPI(door)) {
+                lastError = "The Workbench API did not restart on port \(door.port)."
+                return false
+            }
             await reconcile()
             lastError = nil
             return true

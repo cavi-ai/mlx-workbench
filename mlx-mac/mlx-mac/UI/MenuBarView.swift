@@ -191,7 +191,7 @@ struct MenuBarView: View {
         let row = ServingRolesPresentation.workbenchAPIRow(settings: settings, isRunning: frontDoor.isRunning, slots: endpoint.fleet.slots)
         if row.isRunning || row.isConfigured || !endpoint.fleet.slots.isEmpty {
             let tone: MenuBarStatusTone = row.isRunning ? .healthy : (frontDoor.busy ? .active : .idle)
-            let stateLabel = row.isRunning ? "Running" : (settings == nil ? "Open loopback" : "Stopped")
+            let stateLabel = row.isRunning ? "Running" : "Stopped"
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
                 HStack(spacing: WorkbenchSpacing.xs) {
                     Image(systemName: "point.3.connected.trianglepath.dotted")
@@ -222,10 +222,7 @@ struct MenuBarView: View {
                     } else {
                         MenuBarChipButton(title: "Start", systemImage: "play.fill", tint: WorkbenchColor.success) {
                             Task {
-                                await frontDoor.start(
-                                    port: settings?.port ?? FrontDoorEditor.defaultPort,
-                                    apiKeySHA256: settings?.apiKeySHA256
-                                )
+                                await frontDoor.startProtected(using: endpoint)
                             }
                         }
                         .disabled(frontDoor.busy || endpoint.isChanging)

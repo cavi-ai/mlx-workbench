@@ -24,9 +24,7 @@ struct ClientSetupWizard: View {
             },
             frontDoor: {
                 if !appHost.frontDoor.isRunning {
-                    let port = appHost.endpoint.fleet.frontDoor?.port ?? ServingRole.workbenchAPIDefaultPort
-                    let digest = appHost.endpoint.fleet.frontDoor?.apiKeySHA256
-                    await appHost.frontDoor.start(port: port, apiKeySHA256: digest, fleetFileURL: appHost.endpoint.fleetFileURL)
+                    await appHost.frontDoor.startProtected(using: appHost.endpoint)
                 } else {
                     await appHost.frontDoor.refresh()
                 }

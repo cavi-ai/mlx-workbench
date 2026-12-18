@@ -115,6 +115,7 @@ struct ServeView: View {
     let appHost: AppHost
     @ObservedObject private var modelWorkflow: ModelWorkflowCoordinator
     @ObservedObject private var endpoint: EndpointSupervisor
+    @ObservedObject private var frontDoor: FrontDoorCoordinator
     @ObservedObject private var trainedAdapters: TrainedAdapterServingCoordinator
     @Environment(\.isRouteActive) private var isRouteActive
     @Environment(\.workbenchViewport) private var viewport
@@ -208,6 +209,7 @@ struct ServeView: View {
         _fleetHold = StateObject(wrappedValue: fleetHold ?? FleetOverrideHold())
         _modelWorkflow = ObservedObject(wrappedValue: appHost.modelWorkflow)
         _endpoint = ObservedObject(wrappedValue: appHost.endpoint)
+        _frontDoor = ObservedObject(wrappedValue: appHost.frontDoor)
         _trainedAdapters = ObservedObject(wrappedValue: appHost.trainedAdapters)
         self.onRouteSelection = onRouteSelection
         self.onEndpointSelection = onEndpointSelection
@@ -256,7 +258,7 @@ struct ServeView: View {
         Group {
             if isWideSplit {
                 HStack(spacing: 0) {
-                    ServingModelList(appHost: appHost, roleRows: ServingRolesPresentation.roleRows(slots: endpoint.fleet.slots, rows: rows),
+                    ServingModelList(appHost: appHost, listener: frontDoor.listening, roleRows: ServingRolesPresentation.roleRows(slots: endpoint.fleet.slots, rows: rows),
                         inventory: inventory, query: $inventoryFilter,
                         slots: endpoint.fleet.slots, models: allModels, states: endpoint.slotStates,
                         sourceIssueCount: structural.snapshot.sourceErrors.count,
@@ -503,11 +505,12 @@ struct ServeView: View {
                         Button("Route all on Workbench API") {
                             actionError = nil
                             Task {
-                                _ = await endpoint.routeAllEndpointsThroughWorkbenchAPI()
-                                if let door = endpoint.fleet.frontDoor, !appHost.frontDoor.isRunning {
-                                    await appHost.frontDoor.start(door)
+                                guard await endpoint.routeAllEndpointsThroughWorkbenchAPI() else {
+                                    actionError = endpoint.lastError
+                                    return
                                 }
-                                actionError = endpoint.lastError
+                                await frontDoor.startProtected(using: endpoint)
+                                actionError = frontDoor.error ?? endpoint.lastError
                             }
                         }
                         .buttonStyle(.borderedProminent)
@@ -698,9 +701,7 @@ struct ServeView: View {
 
     @ViewBuilder
     private func connectionAddress(_ row: ServingRow) -> some View {
-        let fdPort = appHost.frontDoor.listening?.port ?? endpoint.fleet.frontDoor?.port ?? ServingRole.workbenchAPIDefaultPort
-        let fdKey = endpoint.fleet.frontDoor?.apiKeySHA256
-        if let url = ServingWorkspacePresentation.baseURL(row, frontDoorPort: fdPort, frontDoorKeySHA256: fdKey) {
+        if let url = ServingWorkspacePresentation.baseURL(row, listener: frontDoor.listening) {
             HStack(spacing: WorkbenchSpacing.xs) {
                 Text(url).font(WorkbenchTypography.value).textSelection(.enabled)
                     .lineLimit(1).truncationMode(.middle)
@@ -725,7 +726,7 @@ struct ServeView: View {
                         changeModel(of: slot, to: model)
                     }
                 }
-                let isUnified = slot.apiKeySHA256 == endpoint.fleet.frontDoor?.apiKeySHA256
+                let isUnified = ServingWorkspacePresentation.routedPort(row, listener: frontDoor.listening) != nil
                 if !isUnified {
                     ServingPortControl(
                         slot: slot,

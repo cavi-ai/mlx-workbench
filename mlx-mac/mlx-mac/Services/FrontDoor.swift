@@ -150,6 +150,23 @@ final class FrontDoorCoordinator: ObservableObject {
         if collisions != updated { collisions = updated }
     }
 
+    func startProtected(using endpoint: EndpointSupervisor) async {
+        guard !busy, session == nil else { return }
+        if endpoint.fleet.frontDoor == nil {
+            do {
+                try await endpoint.ensureWorkbenchKey()
+            } catch {
+                self.error = AppHost.render(error)
+                return
+            }
+        }
+        guard let settings = endpoint.fleet.frontDoor else {
+            error = "The Workbench API key is unavailable."
+            return
+        }
+        await start(settings)
+    }
+
     func start(_ settings: FrontDoorSettings) async {
         await start(port: settings.port, apiKeySHA256: settings.apiKeySHA256, fleetFileURL: fleetFileURL)
     }
