@@ -23,11 +23,7 @@ struct ClientSetupWizard: View {
                 return try await appHost.api.serveStatus()
             },
             frontDoor: {
-                if !appHost.frontDoor.isRunning {
-                    await appHost.frontDoor.startProtected(using: appHost.endpoint)
-                } else {
-                    await appHost.frontDoor.refresh()
-                }
+                await appHost.frontDoor.refresh()
                 return appHost.frontDoor.endpoint
             },
             fleet: { appHost.endpoint.fleet }))

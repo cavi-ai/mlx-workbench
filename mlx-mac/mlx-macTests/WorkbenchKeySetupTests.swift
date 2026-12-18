@@ -89,13 +89,13 @@ final class WorkbenchKeySetupTests: XCTestCase {
         XCTAssertNil(mirror.lastCopyLAContextInteractionNotAllowed, "Interactive Keychain reads must not set LAContext.interactionNotAllowed = true")
     }
 
-    func testNonInteractiveKeychainOperationsEnforceInteractionFenceAndLAContext() throws {
+    func testDefaultKeychainReadEnforcesInteractionFenceAndLAContext() throws {
         let mirror = KeychainMirror()
         let token = "mlxw_" + String(repeating: "c", count: 64)
         let hash = EndpointCredentialStore.digest(token)
 
         try EndpointCredentialStore.save(token, allowInteraction: false, backend: mirror.backend)
-        XCTAssertEqual(try EndpointCredentialStore.token(for: hash, allowInteraction: false, backend: mirror.backend), token)
+        XCTAssertEqual(try EndpointCredentialStore.token(for: hash, backend: mirror.backend), token)
         try EndpointCredentialStore.remove(hash, allowInteraction: false, backend: mirror.backend)
 
         XCTAssertEqual(mirror.setUserInteractionHistory, [false, true, false, true, false, true])

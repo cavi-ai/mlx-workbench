@@ -76,14 +76,14 @@ enum EndpointCredentialStore {
     }
 
     static func token(for hash: String) throws -> String {
-        try token(for: hash, allowInteraction: !WorkbenchStatePaths.isHostedUnitTest())
+        try token(for: hash, backend: .live)
     }
 
     static func token(for hash: String, allowInteraction: Bool) throws -> String {
         try token(for: hash, allowInteraction: allowInteraction, backend: .live)
     }
 
-    static func token(for hash: String, allowInteraction: Bool, backend: KeychainBackend) throws -> String {
+    static func token(for hash: String, allowInteraction: Bool = false, backend: KeychainBackend) throws -> String {
         return try runKeychainOperation(allowInteraction: allowInteraction, backend: backend) {
             var query = try identity(hash, backend: backend)
             query[kSecReturnData as String] = true
@@ -188,7 +188,7 @@ enum EndpointCredentialStore {
     static func syncActiveAgentKeyFile(
         for hash: String,
         directory: URL? = nil,
-        allowInteraction: Bool = !WorkbenchStatePaths.isHostedUnitTest()
+        allowInteraction: Bool = false
     ) throws -> URL {
         let secret = try token(for: hash, allowInteraction: allowInteraction)
         return try syncActiveAgentKeyFile(token: secret, directory: directory)
