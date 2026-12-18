@@ -53,6 +53,13 @@ final class ServeProbeTests: XCTestCase {
         XCTAssertEqual(ServingInferenceContext(runtime: "tasks").normalized(defaults), .init())
     }
 
+    func testGatewayDefaultsRejectFractionalAndOutOfRangeIntegers() {
+        let options = LocalInferenceOptions(topK: 40, seed: 42)
+        XCTAssertTrue(ServingRequestDefaults.matches(.object(["top_k": .integer(40), "seed": .integer(42)]), options: options))
+        XCTAssertFalse(ServingRequestDefaults.matches(.object(["top_k": .number(40.5), "seed": .integer(42)]), options: options))
+        XCTAssertFalse(ServingRequestDefaults.matches(.object(["top_k": .integer(40), "seed": .number(1e30)]), options: options))
+    }
+
     func testServingListHidesIdleCatalogAndStoppedReceiptsButKeepsReachableGateways() {
         func service(_ id: String, residency: ServingResidency, server: ServerInfo? = nil, stale: Bool = false) -> ServingRow {
             .service(ServingServiceObservation(id: id, sourceID: "fixture", providerName: "Local host", modelID: id, modelPath: nil, baseURL: "http://127.0.0.1:8766/v1", runtime: nil, residency: residency, isLocal: true, isWorkbenchManaged: false, modelProcessID: nil, reportedMemoryBytes: nil, server: server, host: nil, hostedModel: nil, capturedAt: Date(), stale: stale))

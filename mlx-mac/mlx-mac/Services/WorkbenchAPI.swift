@@ -1277,12 +1277,12 @@ actor WorkbenchAPI {
                   configured["system_prompt"] as? String == (defaults.systemPrompt.isEmpty ? nil : defaults.systemPrompt),
                   (configured["temperature"] as? NSNumber)?.doubleValue == defaults.temperature,
                   (configured["top_p"] as? NSNumber)?.doubleValue == defaults.topP,
-                  (configured["top_k"] as? NSNumber)?.intValue == defaults.topK,
+                  (configured["top_k"] as? NSNumber)?.doubleValue == defaults.topK.map(Double.init),
                   (configured["min_p"] as? NSNumber)?.doubleValue == defaults.minP,
                   (configured["repetition_penalty"] as? NSNumber)?.doubleValue == defaults.repetitionPenalty,
                   (configured["presence_penalty"] as? NSNumber)?.doubleValue == defaults.presencePenalty,
                   (configured["frequency_penalty"] as? NSNumber)?.doubleValue == defaults.frequencyPenalty,
-                  (configured["seed"] as? NSNumber)?.intValue == defaults.seed else {
+                  (configured["seed"] as? NSNumber)?.doubleValue == defaults.seed.map(Double.init) else {
                 throw WorkflowEvidenceError.invalid("The engine did not confirm these request defaults. Review the endpoint settings.")
             }
         }
