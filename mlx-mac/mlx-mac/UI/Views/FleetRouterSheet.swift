@@ -105,8 +105,9 @@ struct FleetRouterSheet: View {
             slots: endpoint.fleet.slots,
             states: endpoint.slotStates,
             servers: modelWorkflow.servers,
-            frontDoor: listener.map { FrontDoorSettings(port: $0.port, apiKeySHA256: $0.apiKeySHA256) },
-            frontDoorRoutes: Set(listener?.allModelIDs ?? []).subtracting(frontDoor.collisions.map(\.modelName))
+            frontDoor: listener.flatMap { item in item.apiKeySHA256.map { FrontDoorSettings(port: item.port, apiKeySHA256: $0) } },
+            frontDoorRoutes: Set(listener?.allModelIDs ?? []).subtracting(frontDoor.collisions.map(\.modelName)),
+            openFrontDoorPort: listener?.apiKeySHA256 == nil ? listener?.port : nil
         )
     }
 

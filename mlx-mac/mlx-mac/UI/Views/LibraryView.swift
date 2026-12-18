@@ -1795,7 +1795,7 @@ struct LibraryView: View {
             roleReviewMemoryHold = nil
             switch EndpointChanges(appHost: appHost).reviewAdd(
                 model: model, portText: "", suggestedPort: port, role: role,
-                loadOnRequest: true, keepLoaded: false, requireKey: false
+                loadOnRequest: true, keepLoaded: false, requireKey: true
             ) {
             case .noModel, .chooseRole:
                 return

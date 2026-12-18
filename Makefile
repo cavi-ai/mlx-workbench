@@ -29,7 +29,7 @@ DOCS_EPOCH   ?= $(shell git show -s --format=%ct $(DOCS_COMMIT))
 DOCS_RELEASE_DIR ?= .release
 
 .PHONY: help mac-only install setup agent-bootstrap venv _pkgs install-convert pip-audit _audit_pkgs deps \
-	start run test e2e-contract-test test-live-scan test-swift test-native-ui test-swift-live-scan accept-native-gguf accept-native-mlx accept-native-training accept-release-contract accept-release-e2e open check check-convert doctor clean clean-venv \
+	start run test e2e-contract-test test-functional test-ui test-live-scan test-swift test-native-ui test-swift-live-scan accept-native-gguf accept-native-mlx accept-native-training accept-release-contract accept-release-e2e open check check-convert doctor clean clean-venv \
 	docs-test docs-build docs-verify docs-release version-bump dmg build-swift-dist build-swift-devid
 
 help:
@@ -50,6 +50,8 @@ help:
 	hdr "Test"; \
 	row "make test" "Python compatibility and contract tests"; \
 	row "make e2e-contract-test" "fast Swift <-> mlx-agent CLI, schema, and loopback front-door contract tests"; \
+	row "make test-functional" "Python and Swift single-port contract and functional tests"; \
+	row "make test-ui" "Swift UI/UX layout, remodel, and DesignLint tests (separated from functional tests)"; \
 	row "make test-swift" "unit tests for Swift app"; \
 	row "make test-native-ui" "isolated macOS VM UI tests; NATIVE_UI_BASE_VM names a prepared Tart VM"; \
 	row "make test-live-scan" "validate live model bytes against configured filesystem paths"; \
@@ -189,6 +191,38 @@ test:
 
 e2e-contract-test:
 	$(PYTHON) -m unittest tests.test_swift_mlx_agent_contract -v
+
+test-functional: mac-only
+	$(PYTHON) -m unittest discover -s tests/functional -t . -v
+	@xcodebuild -skipPackagePluginValidation -project mlx-mac/mlx-mac.xcodeproj -scheme mlx-workbench \
+		-configuration Debug -destination 'platform=macOS' \
+		-derivedDataPath $(MLX_SWIFT_DD) \
+		-only-testing:mlx-workbenchTests/RealFunctionalTests \
+		-only-testing:mlx-workbenchTests/CrossBoundaryE2ETests \
+		test
+
+test-ui: mac-only
+	@xcodebuild -skipPackagePluginValidation -project mlx-mac/mlx-mac.xcodeproj -scheme mlx-workbench \
+		-configuration Debug -destination 'platform=macOS' \
+		-derivedDataPath $(MLX_SWIFT_DD) \
+		-only-testing:mlx-workbenchTests/DesignLintTests \
+		-only-testing:mlx-workbenchTests/LibraryViewTests \
+		-only-testing:mlx-workbenchTests/HomeNextActionTests \
+		-only-testing:mlx-workbenchTests/OverviewPresentationTests \
+		-only-testing:mlx-workbenchTests/SettingsPresentationTests \
+		-only-testing:mlx-workbenchTests/ActivityRemodelTests \
+		-only-testing:mlx-workbenchTests/AdoptRemodelTests \
+		-only-testing:mlx-workbenchTests/ClientsRemodelTests \
+		-only-testing:mlx-workbenchTests/CompareRemodelTests \
+		-only-testing:mlx-workbenchTests/DiscoverRemodelTests \
+		-only-testing:mlx-workbenchTests/HealthRemodelTests \
+		-only-testing:mlx-workbenchTests/IntakeRemodelTests \
+		-only-testing:mlx-workbenchTests/LMStudioRemodelTests \
+		-only-testing:mlx-workbenchTests/LabRemodelTests \
+		-only-testing:mlx-workbenchTests/LibraryRemodelTests \
+		-only-testing:mlx-workbenchTests/RunRemodelTests \
+		-only-testing:mlx-workbenchTests/TrainingRemodelTests \
+		test
 
 accept-release-contract: mac-only
 	@$(PYTHON) -m scripts.release_e2e --contract-only --derived-data "$(MLX_SWIFT_DD)"
