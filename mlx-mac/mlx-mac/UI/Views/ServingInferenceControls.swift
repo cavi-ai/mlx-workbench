@@ -32,16 +32,34 @@ struct ServingInferenceContext: Equatable {
     var isSplash: Bool { runtime == "splash" }
     var hasGenerationDefaults: Bool { isText || isStrata }
     var supportsReasoningOverride: Bool { isText || isSplash }
-    var supportsRequestDefaults: Bool { isText || isStrata || isVision }
+    var supportsRequestDefaults: Bool { isText || isStrata || isVision || isSplash }
     var supportsM5: Bool { chip?.range(of: #"\bM5\b"#, options: [.regularExpression, .caseInsensitive]) != nil }
 
     func normalized(_ options: LocalInferenceOptions) -> LocalInferenceOptions {
         var result = options
-        if !isText { result.m5Prefill = false; result.promptLookup = false }
+        if !isText {
+            result.m5Prefill = false
+            result.promptLookup = false
+        }
+        if !isText && runtime != "auto" {
+            result.sharedPrefixCacheMiB = nil
+            result.sharedPrefixScheduling = nil
+            result.ssdMoEExpertMemoryGB = nil
+        }
         if !supportsReasoningOverride { result.thinkingOff = false }
-        if !isVision { result.visionCache = false }
+        if !isVision {
+            result.visionCache = false
+            result.visionPrefixCacheGiB = nil
+        }
         if !hasGenerationDefaults { result.maximumTokens = nil }
         if !supportsRequestDefaults { result.clearRequestDefaults() }
+        if !isSplash && runtime != "auto" {
+            result.splashDraftModel = nil
+            result.splashChatTemplate = nil
+            result.splashMaxMemoryGB = nil
+            result.splashMaxContextTokens = nil
+            result.splashTuning = nil
+        }
         return result
     }
 }
@@ -151,6 +169,9 @@ extension LocalInferenceOptions {
         if promptLookup { parts.append("Prompt text reuse") }
         if m5Prefill { parts.append("M5 prompt processing") }
         if visionCache { parts.append("Image feature reuse") }
+        if let ssdGB = ssdMoEExpertMemoryGB { parts.append("SSD-MoE \(ssdGB.formatted()) GB") }
+        if let vlmGiB = visionPrefixCacheGiB { parts.append("Vision prefix cache \(vlmGiB) GiB") }
+        if let scheduling = sharedPrefixScheduling { parts.append("Prefix scheduling \(scheduling)") }
         if thinkingOff { parts.append("Skip reasoning") }
         if let maximumTokens { parts.append("\(maximumTokens.formatted()) output tokens") }
         if !systemPrompt.isEmpty { parts.append("System prompt") }
@@ -162,6 +183,9 @@ extension LocalInferenceOptions {
         if let presencePenalty { parts.append("Presence \(presencePenalty.formatted())") }
         if let frequencyPenalty { parts.append("Frequency \(frequencyPenalty.formatted())") }
         if let seed { parts.append("Seed \(seed)") }
+        if let splashMem = splashMaxMemoryGB { parts.append("Splash mem \(splashMem.formatted()) GB") }
+        if let splashCtx = splashMaxContextTokens { parts.append("Splash ctx \(splashCtx.formatted())") }
+        if let tuning = splashTuning { parts.append(contentsOf: tuning.summaryParts) }
         return parts.isEmpty ? "Runtime defaults" : parts.joined(separator: " · ")
     }
 }
@@ -258,6 +282,7 @@ struct ServingExperimentalCard: View {
 struct ServingAccelerationRows<Accessory: View>: View {
     @Binding var options: LocalInferenceOptions
     let context: ServingInferenceContext
+    var jitEnabled = true
     var activeSplashPresetName: String? = nil
     var activeStrataProfileName: String? = nil
     var onEditSplashPreset: (() -> Void)? = nil
@@ -270,23 +295,83 @@ struct ServingAccelerationRows<Accessory: View>: View {
             if context.isText {
                 ServingFeatureCard(title: "Prompt lookup decoding", detail: ServingInspectorPresentation.caption(Field.promptLookup),
                                    availability: "MLX-LM text models") {
-                    Toggle("Prompt lookup decoding", isOn: $options.promptLookup).accessibilityIdentifier("serve-text-decoding")
+                    Toggle("Prompt lookup decoding", isOn: $options.promptLookup)
+                        .disabled(options.ssdMoEExpertMemoryGB != nil)
+                        .accessibilityIdentifier("serve-text-decoding")
                 }
                 accessory(.promptLookup)
                 ServingFeatureCard(title: "M5 prompt processing", detail: ServingInspectorPresentation.caption(Field.m5Prefill),
                                    availability: context.supportsM5 ? "Q4 models on this M5" : "Needs an Apple M5 chip",
                                    unavailable: !context.supportsM5) {
                     Toggle("M5 prompt processing", isOn: $options.m5Prefill)
-                        .disabled(!context.supportsM5 && !options.m5Prefill)
+                        .disabled((!context.supportsM5 && !options.m5Prefill) || options.ssdMoEExpertMemoryGB != nil)
                         .accessibilityIdentifier("serve-m5-prefill")
                 }
                 accessory(.m5Prefill)
+                ServingFeatureCard(
+                    title: "SSD-tiered MoE expert cache",
+                    detail: ServingRuntimeHelp.ssdMoEExpertMemory,
+                    availability: jitEnabled ? "MoE checkpoints · 0.1–4,096 GB RAM budget" : "Requires Load on request",
+                    unavailable: !jitEnabled
+                ) {
+                    Toggle("SSD-tiered MoE expert cache", isOn: Binding(
+                        get: { options.ssdMoEExpertMemoryGB != nil },
+                        set: { enabled in options.ssdMoEExpertMemoryGB = enabled ? 8 : nil }
+                    ))
+                    .disabled((!jitEnabled && options.ssdMoEExpertMemoryGB == nil) || options.accelerationRequested || options.sharedPrefixCacheMiB != nil)
+                    .accessibilityIdentifier("serve-ssd-moe-toggle")
+                }
+                if options.ssdMoEExpertMemoryGB != nil {
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        Text("Expert RAM budget").font(WorkbenchTypography.label)
+                        SettingInfoButton(title: "SSD-tiered MoE expert cache", detail: ServingRuntimeHelp.ssdMoEExpertMemory)
+                        Spacer(minLength: WorkbenchSpacing.xs)
+                        TextField("GB", value: $options.ssdMoEExpertMemoryGB, format: .number.precision(.fractionLength(0...2)))
+                            .labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit()
+                            .multilineTextAlignment(.trailing).frame(width: 80)
+                            .accessibilityIdentifier("serve-ssd-moe-gb")
+                        Text("GB").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                    }
+                    .padding(.leading, WorkbenchSpacing.xs)
+                }
+                accessory(.ssdMoEExpertMemoryGB)
             } else if context.isVision {
                 ServingFeatureCard(title: "Image feature reuse", detail: ServingInspectorPresentation.caption(Field.visionCache),
                                    availability: "Qwen3-VL") {
                     Toggle("Image feature reuse", isOn: $options.visionCache).accessibilityIdentifier("serve-vision-cache")
                 }
                 accessory(.visionCache)
+                ServingFeatureCard(
+                    title: "Vision prompt prefix cache",
+                    detail: ServingRuntimeHelp.visionPrefixCache,
+                    availability: jitEnabled ? "MLX-VLM Load on request · 1–64 GiB" : "Requires Load on request",
+                    unavailable: !jitEnabled
+                ) {
+                    Toggle("Vision prompt prefix cache", isOn: Binding(
+                        get: { options.visionPrefixCacheGiB != nil },
+                        set: { enabled in options.visionPrefixCacheGiB = enabled ? 8 : nil }
+                    ))
+                    .disabled(!jitEnabled && options.visionPrefixCacheGiB == nil)
+                    .accessibilityIdentifier("serve-vision-prefix-toggle")
+                }
+                if let gib = options.visionPrefixCacheGiB {
+                    LabeledContent {
+                        Picker("Prefix budget", selection: Binding(get: { gib }, set: { options.visionPrefixCacheGiB = $0 })) {
+                            ForEach([1, 2, 4, 8, 16, 32, 64] + ([1, 2, 4, 8, 16, 32, 64].contains(gib) ? [] : [gib]), id: \.self) { value in
+                                Text("\(value) GiB").tag(value)
+                            }
+                        }
+                        .labelsHidden().fixedSize()
+                        .accessibilityIdentifier("serve-vision-prefix-gib")
+                    } label: {
+                        HStack(spacing: WorkbenchSpacing.xxs) {
+                            Text("Prefix budget")
+                            SettingInfoButton(title: "Vision prompt prefix cache", detail: ServingRuntimeHelp.visionPrefixCache)
+                        }
+                    }
+                    .padding(.leading, WorkbenchSpacing.xs)
+                }
+                accessory(.visionPrefixCacheGiB)
             } else if context.isStrata {
                 ServingStrataExperimentalControls(activeProfileName: activeStrataProfileName,
                                                 onManageProfiles: onManageStrataProfiles)
@@ -306,9 +391,11 @@ struct ServingAccelerationRows<Accessory: View>: View {
 
 extension ServingAccelerationRows where Accessory == EmptyView {
     init(options: Binding<LocalInferenceOptions>, context: ServingInferenceContext,
+         jitEnabled: Bool = true,
          activeSplashPresetName: String? = nil, activeStrataProfileName: String? = nil,
          onEditSplashPreset: (() -> Void)? = nil, onManageStrataProfiles: (() -> Void)? = nil) {
         self.init(options: options, context: context,
+                  jitEnabled: jitEnabled,
                   activeSplashPresetName: activeSplashPresetName,
                   activeStrataProfileName: activeStrataProfileName,
                   onEditSplashPreset: onEditSplashPreset,

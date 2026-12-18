@@ -245,6 +245,9 @@ enum RoleRecommendationAdvisor {
     static func isNonChatAudioCodec(_ model: LibraryModel) -> Bool {
         let haystack = (model.displayName + " " + model.item.name + " " + model.item.path + " " + (model.item.architecture ?? "")).lowercased()
         let tokens = Set(haystack.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty })
-        return !tokens.isDisjoint(with: ["codec", "encodec", "dac", "snac", "mimi", "vocoder"])
+        if !tokens.isDisjoint(with: ["codec", "encodec", "dac", "snac", "mimi", "vocoder", "s3tokenizer", "s3tokenizerv2"]) {
+            return true
+        }
+        return haystack.contains("audio-tokenizer") || haystack.contains("speech-tokenizer") || haystack.contains("s3tokenizer")
     }
 }

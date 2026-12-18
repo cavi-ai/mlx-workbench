@@ -724,11 +724,13 @@ final class ModelManagementAndRolesTests: XCTestCase {
         // Even if a stale scan mislabeled it as textLLM or left task nil, coding/chat roles must reject it.
         let mislabeledCodec = makeModel(name: "descript-audio-codec-44khz", path: "/models/mlx-community/descript-audio-codec-44khz", bytes: 300_000_000, architecture: "dac", taskType: .textLLM, useCases: ["coding", "general_chat"])
         let untypedCodec = makeModel(name: "encodec-24khz", path: "/models/mlx-community/encodec-24khz", bytes: 200_000_000, architecture: "dac", taskType: nil)
+        let tokenizerModel = makeModel(name: "S3TokenizerV2", path: "/models/mlx-community/S3TokenizerV2", bytes: 80_000_000, architecture: "s3", taskType: .textLLM, useCases: ["general_chat"])
         let realCoder = makeModel(name: "Qwen3-Coder-30B-4bit", path: "/models/mlx-community/Qwen3-Coder-30B-4bit", bytes: 18_000_000_000, architecture: "qwen3", taskType: .textLLM, useCases: ["coding", "general_chat"])
 
         for role in [ServingRole.coding, .general, .reasoning, .vision] {
             XCTAssertFalse(ServingRolesPresentation.accepts(role, mislabeledCodec), "Codec must not be eligible for \(role)")
             XCTAssertFalse(ServingRolesPresentation.accepts(role, untypedCodec), "Codec must not be eligible for \(role)")
+            XCTAssertFalse(ServingRolesPresentation.accepts(role, tokenizerModel), "Audio tokenizer must not be eligible for \(role)")
         }
         XCTAssertTrue(ServingRolesPresentation.accepts(.coding, realCoder))
 
@@ -1004,6 +1006,68 @@ final class ModelManagementAndRolesTests: XCTestCase {
             XCTAssertTrue(error.localizedDescription.contains("managed models directory"))
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: outsideDir.path))
+    }
+
+    @MainActor
+    func testVerificationCoordinatorRoutesThroughPreferredAndExplicitRuntimeProbe() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("verify-runtime-routing-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        let modelDir = dir.appendingPathComponent("Qwen4-35B-A3B-4bit", isDirectory: true)
+        try FileManager.default.createDirectory(at: modelDir, withIntermediateDirectories: true)
+
+        final class Trace: @unchecked Sendable {
+            let lock = NSLock()
+            var routes: [String] = []
+            func append(_ route: String) {
+                lock.lock(); defer { lock.unlock() }
+                routes.append(route)
+            }
+        }
+        let trace = Trace()
+
+        func probe(label: String) -> ServeProbe {
+            ServeProbe(
+                lifecycle: ServeLifecycle(
+                    preview: { _, _ in trace.append(label); return "hash-\(label)" },
+                    start: { _, _, _ in },
+                    stop: { _ in }
+                ),
+                prober: CanaryPassingProber(),
+                readyPollIntervalNanoseconds: 1_000_000
+            )
+        }
+
+        let coordinator = VerificationCoordinator(
+            probe: probe(label: "auto"),
+            store: VerificationStore(fileURL: dir.appendingPathComponent("reports.json"))
+        )
+        coordinator.preferredRuntime = { path in
+            path.contains("Qwen4") ? "splash" : nil
+        }
+        coordinator.runtimeProbe = { runtime in
+            probe(label: runtime)
+        }
+
+        coordinator.verifyNow(modelPath: modelDir.path, signature: "sig-qwen4")
+        let deadline = Date().addingTimeInterval(5)
+        while coordinator.activeModelPath != nil && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(trace.routes, ["splash"])
+        if case .verified = coordinator.status(for: modelDir.path, signature: "sig-qwen4") {
+        } else {
+            XCTFail("Expected model to verify via preferred Splash runtime")
+        }
+
+        coordinator.verifyNow(modelPath: modelDir.path, signature: "sig-qwen4", runtime: "strata")
+        let deadline2 = Date().addingTimeInterval(5)
+        while coordinator.activeModelPath != nil && Date() < deadline2 {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(trace.routes, ["splash", "strata"])
     }
 }
 

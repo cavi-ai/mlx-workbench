@@ -13,6 +13,14 @@ enum LocalInferenceBounds {
     static let seed: ClosedRange<Int> = 0...2_147_483_647
     static let maximumTokens: ClosedRange<Int> = 256...1_048_576
     static let sharedPrefixCacheMiB: ClosedRange<Int> = 16...2048
+    static let ssdMoEExpertMemoryGB: ClosedRange<Double> = 0.1...4096
+    static let visionPrefixCacheGiB: ClosedRange<Int> = 1...64
+    static let prefixSchedulingModes: [(value: String, title: String)] = [
+        ("serial", "Serial"),
+        ("adaptive", "Adaptive"),
+        ("auto", "Auto"),
+        ("capacity", "Capacity"),
+    ]
 
     static var systemPromptBytesText: String { systemPromptBytes.formatted(.number.locale(Locale(identifier: "en_US"))) }
     static func text(_ range: ClosedRange<Int>) -> String { "\(range.lowerBound.formatted()) to \(range.upperBound.formatted())" }
@@ -37,6 +45,8 @@ enum ServingRuntimeBounds {
     static let splashCacheDiskGB: ClosedRange<Double> = 0...4096
     static let strataExpertMemoryGB: ClosedRange<Double> = 0.5...64
     static let strataContextTokens: ClosedRange<Int> = 512...131_072
+    static let splashOffloadMemoryGB: ClosedRange<Double> = 0.1...4096
+    static let splashWeightsModes = ["original", "auto"]
     static let launchPathBytes = 4096
 
     /// A project cache name is a lowercase letter, then up to 63 lowercase letters, digits, `-` or `_`.
@@ -68,9 +78,15 @@ struct LocalInferenceOptions: Codable, Equatable, Sendable {
     var frequencyPenalty: Double? = nil
     var seed: Int? = nil
     var sharedPrefixCacheMiB: Int? = nil
-    /// Splash launch files; nil uses the family's cached draft and the model's own chat template.
+    var sharedPrefixScheduling: String? = nil
+    var ssdMoEExpertMemoryGB: Double? = nil
+    var visionPrefixCacheGiB: Int? = nil
+    /// Splash launch files and inline launch/tuning overrides.
     var splashDraftModel: String? = nil
     var splashChatTemplate: String? = nil
+    var splashMaxMemoryGB: Double? = nil
+    var splashMaxContextTokens: Int? = nil
+    var splashTuning: SplashTuning? = nil
     var hasRequestDefaults: Bool {
         !systemPrompt.isEmpty || temperature != nil || topP != nil || topK != nil || minP != nil
             || repetitionPenalty != nil || presencePenalty != nil || frequencyPenalty != nil || seed != nil
@@ -79,7 +95,17 @@ struct LocalInferenceOptions: Codable, Equatable, Sendable {
     var accelerationRequested: Bool { m5Prefill || promptLookup || visionCache }
     var sharedPrefixCacheRequested: Bool { sharedPrefixCacheMiB != nil }
     var splashLaunchRequested: Bool { splashDraftModel != nil || splashChatTemplate != nil }
-    var requested: Bool { textRequested || visionCache || maximumTokens != nil || hasRequestDefaults || sharedPrefixCacheRequested || splashLaunchRequested }
+    var splashOverridesRequested: Bool {
+        splashDraftModel != nil || splashChatTemplate != nil
+            || splashMaxMemoryGB != nil || splashMaxContextTokens != nil
+            || (splashTuning.map { !$0.isEmpty } ?? false)
+    }
+    var requested: Bool {
+        textRequested || visionCache || maximumTokens != nil || hasRequestDefaults
+            || sharedPrefixCacheRequested || sharedPrefixScheduling != nil
+            || ssdMoEExpertMemoryGB != nil || visionPrefixCacheGiB != nil
+            || splashOverridesRequested
+    }
     var validationError: String? {
         typealias Bounds = LocalInferenceBounds
         if systemPrompt.utf8.count > Bounds.systemPromptBytes || systemPrompt.contains("\0") { return "System prompt must fit in \(Bounds.systemPromptBytesText) UTF-8 bytes without null characters." }
@@ -97,6 +123,32 @@ struct LocalInferenceOptions: Codable, Equatable, Sendable {
             if !Bounds.sharedPrefixCacheMiB.contains(mib) { return "Shared prefix cache must be from \(Bounds.text(Bounds.sharedPrefixCacheMiB)) MiB." }
             if accelerationRequested { return "Shared prefix cache cannot be combined with M5 prefill, prompt lookup, or vision cache." }
             if !systemPrompt.isEmpty { return "Shared prefix cache cannot be combined with a default system prompt." }
+        }
+        if let scheduling = sharedPrefixScheduling {
+            guard sharedPrefixCacheMiB != nil else { return "Prefix cache scheduling requires Shared prefix cache to be enabled." }
+            if !Bounds.prefixSchedulingModes.contains(where: { $0.value == scheduling }) {
+                return "Prefix cache scheduling must be Serial, Adaptive, Auto, or Capacity."
+            }
+        }
+        if let ssdGB = ssdMoEExpertMemoryGB {
+            if !ssdGB.isFinite || !Bounds.ssdMoEExpertMemoryGB.contains(ssdGB) {
+                return "SSD-MoE expert memory budget must be from \(Bounds.text(Bounds.ssdMoEExpertMemoryGB)) GB."
+            }
+            if accelerationRequested || sharedPrefixCacheMiB != nil {
+                return "SSD-MoE expert tiering cannot be combined with M5 prefill, prompt lookup, vision cache, or shared prefix cache."
+            }
+        }
+        if let vlmGiB = visionPrefixCacheGiB, !Bounds.visionPrefixCacheGiB.contains(vlmGiB) {
+            return "Vision prefix cache budget must be from \(Bounds.text(Bounds.visionPrefixCacheGiB)) GiB."
+        }
+        if let splashMem = splashMaxMemoryGB, (!splashMem.isFinite || !ServingRuntimeBounds.splashMemoryGB.contains(splashMem)) {
+            return "Splash memory ceiling must be from \(ServingRuntimeBounds.splashMemoryGB.lowerBound.formatted()) to \(ServingRuntimeBounds.splashMemoryGB.upperBound.formatted()) GB."
+        }
+        if let splashContext = splashMaxContextTokens, !ServingRuntimeBounds.splashContextTokens.contains(splashContext) {
+            return "Splash context limit must be from \(ServingRuntimeBounds.splashContextTokens.lowerBound.formatted()) to \(ServingRuntimeBounds.splashContextTokens.upperBound.formatted()) tokens."
+        }
+        if let problem = splashTuning?.problem {
+            return problem
         }
         if let path = splashDraftModel, !ServingRuntimeBounds.isLaunchPath(path) { return "Choose the Splash draft model folder by its full local path." }
         if let path = splashChatTemplate, !ServingRuntimeBounds.isLaunchPath(path) { return "Choose the Splash chat template file by its full local path." }
@@ -116,17 +168,28 @@ struct LocalInferenceOptions: Codable, Equatable, Sendable {
     }
 
     init(m5Prefill: Bool = false, promptLookup: Bool = false, visionCache: Bool = false, thinkingOff: Bool = false, maximumTokens: Int? = nil, systemPrompt: String = "", temperature: Double? = nil, topP: Double? = nil, topK: Int? = nil, minP: Double? = nil, repetitionPenalty: Double? = nil, presencePenalty: Double? = nil, frequencyPenalty: Double? = nil, seed: Int? = nil, sharedPrefixCacheMiB: Int? = nil,
-         splashDraftModel: String? = nil, splashChatTemplate: String? = nil) {
+         sharedPrefixScheduling: String? = nil, ssdMoEExpertMemoryGB: Double? = nil, visionPrefixCacheGiB: Int? = nil,
+         splashDraftModel: String? = nil, splashChatTemplate: String? = nil,
+         splashMaxMemoryGB: Double? = nil, splashMaxContextTokens: Int? = nil, splashTuning: SplashTuning? = nil) {
         self.m5Prefill = m5Prefill; self.promptLookup = promptLookup; self.visionCache = visionCache
         self.thinkingOff = thinkingOff; self.maximumTokens = maximumTokens
         self.systemPrompt = systemPrompt; self.temperature = temperature; self.topP = topP
         self.topK = topK; self.minP = minP; self.repetitionPenalty = repetitionPenalty
         self.presencePenalty = presencePenalty; self.frequencyPenalty = frequencyPenalty; self.seed = seed
         self.sharedPrefixCacheMiB = sharedPrefixCacheMiB
+        self.sharedPrefixScheduling = sharedPrefixScheduling
+        self.ssdMoEExpertMemoryGB = ssdMoEExpertMemoryGB
+        self.visionPrefixCacheGiB = visionPrefixCacheGiB
         self.splashDraftModel = splashDraftModel; self.splashChatTemplate = splashChatTemplate
+        self.splashMaxMemoryGB = splashMaxMemoryGB; self.splashMaxContextTokens = splashMaxContextTokens
+        self.splashTuning = splashTuning
     }
 
-    enum CodingKeys: String, CodingKey { case m5Prefill, promptLookup, visionCache, thinkingOff, maximumTokens, systemPrompt, temperature, topP, topK, minP, repetitionPenalty, presencePenalty, frequencyPenalty, seed, sharedPrefixCacheMiB, splashDraftModel, splashChatTemplate }
+    enum CodingKeys: String, CodingKey {
+        case m5Prefill, promptLookup, visionCache, thinkingOff, maximumTokens, systemPrompt, temperature, topP, topK, minP, repetitionPenalty, presencePenalty, frequencyPenalty, seed
+        case sharedPrefixCacheMiB, sharedPrefixScheduling, ssdMoEExpertMemoryGB, visionPrefixCacheGiB
+        case splashDraftModel, splashChatTemplate, splashMaxMemoryGB, splashMaxContextTokens, splashTuning
+    }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         m5Prefill = try values.decodeIfPresent(Bool.self, forKey: .m5Prefill) ?? false
@@ -144,8 +207,14 @@ struct LocalInferenceOptions: Codable, Equatable, Sendable {
         frequencyPenalty = try values.decodeIfPresent(Double.self, forKey: .frequencyPenalty)
         seed = try values.decodeIfPresent(Int.self, forKey: .seed)
         sharedPrefixCacheMiB = try values.decodeIfPresent(Int.self, forKey: .sharedPrefixCacheMiB)
+        sharedPrefixScheduling = try values.decodeIfPresent(String.self, forKey: .sharedPrefixScheduling)
+        ssdMoEExpertMemoryGB = try values.decodeIfPresent(Double.self, forKey: .ssdMoEExpertMemoryGB)
+        visionPrefixCacheGiB = try values.decodeIfPresent(Int.self, forKey: .visionPrefixCacheGiB)
         splashDraftModel = try values.decodeIfPresent(String.self, forKey: .splashDraftModel)
         splashChatTemplate = try values.decodeIfPresent(String.self, forKey: .splashChatTemplate)
+        splashMaxMemoryGB = try values.decodeIfPresent(Double.self, forKey: .splashMaxMemoryGB)
+        splashMaxContextTokens = try values.decodeIfPresent(Int.self, forKey: .splashMaxContextTokens)
+        splashTuning = try values.decodeIfPresent(SplashTuning.self, forKey: .splashTuning)
     }
 }
 
@@ -320,9 +389,53 @@ struct EndpointMemoryPolicy: Codable, Equatable, Sendable {
     }
 }
 
+/// Budget for Splash MoE expert or PLE n-gram table RAM stores (`"off"` keeps all in RAM).
+enum SplashOffloadBudget: Codable, Equatable, Sendable {
+    case gigabytes(Double)
+    case off
+
+    init?(any raw: Any?) {
+        if let str = raw as? String, str == "off" {
+            self = .off
+        } else if let num = raw as? NSNumber, !(raw is Bool) {
+            self = .gigabytes(num.doubleValue)
+        } else {
+            return nil
+        }
+    }
+
+    var cliValue: String {
+        switch self {
+        case .off: return "off"
+        case .gigabytes(let gb): return String(gb)
+        }
+    }
+
+    var jsonValue: Any {
+        switch self {
+        case .off: return "off"
+        case .gigabytes(let gb): return gb
+        }
+    }
+
+    var isValid: Bool {
+        switch self {
+        case .off: return true
+        case .gigabytes(let gb): return gb.isFinite && gb > 0 && gb <= ServingRuntimeBounds.splashOffloadMemoryGB.upperBound
+        }
+    }
+
+    var displayValue: String {
+        switch self {
+        case .off: return "All in RAM (off)"
+        case .gigabytes(let gb): return "\(gb.formatted()) GB"
+        }
+    }
+}
+
 /// A saved engine profile, scoped to the active receipt directory.
-/// Splash tuning a saved preset carries; nil leaves Splash's own default.
-struct SplashTuning: Equatable {
+/// Splash tuning a saved preset or endpoint carries; nil leaves Splash's own default.
+struct SplashTuning: Codable, Equatable, Sendable {
     var verifyRows: String?
     var cachedStates: String?
     var kvFormat: String?
@@ -333,16 +446,26 @@ struct SplashTuning: Equatable {
     /// Named project SSD prompt cache; needs a keyed load-on-request endpoint, a cache quota and a write cap.
     var projectCache: String?
     var maxCacheDiskWritesGB: Double?
+    var expertMemory: SplashOffloadBudget?
+    var pleMemory: SplashOffloadBudget?
+    var sparseKVMemoryGB: Double?
+    var weightsMode: String?
 
     static let efforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
+    var isEmpty: Bool { self == SplashTuning() }
+
     init(verifyRows: String? = nil, cachedStates: String? = nil, kvFormat: String? = nil, reasoningEffort: String? = nil,
          thinkingBudget: Int? = nil, persistentCache: Bool? = nil, maxCacheDiskGB: Double? = nil,
-         projectCache: String? = nil, maxCacheDiskWritesGB: Double? = nil) {
+         projectCache: String? = nil, maxCacheDiskWritesGB: Double? = nil,
+         expertMemory: SplashOffloadBudget? = nil, pleMemory: SplashOffloadBudget? = nil,
+         sparseKVMemoryGB: Double? = nil, weightsMode: String? = nil) {
         self.verifyRows = verifyRows; self.cachedStates = cachedStates; self.kvFormat = kvFormat
         self.reasoningEffort = reasoningEffort; self.thinkingBudget = thinkingBudget
         self.persistentCache = persistentCache; self.maxCacheDiskGB = maxCacheDiskGB
         self.projectCache = projectCache; self.maxCacheDiskWritesGB = maxCacheDiskWritesGB
+        self.expertMemory = expertMemory; self.pleMemory = pleMemory
+        self.sparseKVMemoryGB = sparseKVMemoryGB; self.weightsMode = weightsMode
     }
 
     init(settings: [String: Any]) {
@@ -354,7 +477,11 @@ struct SplashTuning: Equatable {
                   persistentCache: settings["splash_persistent_cache"] as? Bool,
                   maxCacheDiskGB: (settings["splash_max_cache_disk_gb"] as? NSNumber)?.doubleValue,
                   projectCache: settings["splash_project_cache"] as? String,
-                  maxCacheDiskWritesGB: (settings["splash_max_cache_disk_writes_gb"] as? NSNumber)?.doubleValue)
+                  maxCacheDiskWritesGB: (settings["splash_max_cache_disk_writes_gb"] as? NSNumber)?.doubleValue,
+                  expertMemory: SplashOffloadBudget(any: settings["splash_expert_memory_gb"]),
+                  pleMemory: SplashOffloadBudget(any: settings["splash_ple_memory_gb"]),
+                  sparseKVMemoryGB: (settings["splash_sparse_kv_memory_gb"] as? NSNumber)?.doubleValue,
+                  weightsMode: settings["splash_weights"] as? String)
     }
 
     /// Engine profile settings for the values set.
@@ -364,11 +491,15 @@ struct SplashTuning: Equatable {
             "splash_reasoning_effort": reasoningEffort, "splash_thinking_token_budget": thinkingBudget,
             "splash_persistent_cache": persistentCache, "splash_max_cache_disk_gb": maxCacheDiskGB,
             "splash_project_cache": projectCache, "splash_max_cache_disk_writes_gb": maxCacheDiskWritesGB,
+            "splash_expert_memory_gb": expertMemory?.jsonValue,
+            "splash_ple_memory_gb": pleMemory?.jsonValue,
+            "splash_sparse_kv_memory_gb": sparseKVMemoryGB,
+            "splash_weights": weightsMode,
         ]
         return values.compactMapValues { $0 }
     }
 
-    /// `serve profile save` options for the values set.
+    /// `serve profile save` and `serve start` options for the values set.
     var arguments: [String] {
         var argv: [String] = []
         if let verifyRows { argv += ["--splash-verify-rows", verifyRows] }
@@ -380,6 +511,10 @@ struct SplashTuning: Equatable {
         if let maxCacheDiskGB { argv += ["--splash-max-cache-disk-gb", String(maxCacheDiskGB)] }
         if let projectCache { argv += ["--splash-project-cache", projectCache] }
         if let maxCacheDiskWritesGB { argv += ["--splash-max-cache-disk-writes-gb", String(maxCacheDiskWritesGB)] }
+        if let expertMemory { argv += ["--splash-expert-memory-gb", expertMemory.cliValue] }
+        if let pleMemory { argv += ["--splash-ple-memory-gb", pleMemory.cliValue] }
+        if let sparseKVMemoryGB { argv += ["--splash-sparse-kv-memory-gb", String(sparseKVMemoryGB)] }
+        if let weightsMode { argv += ["--splash-weights", weightsMode] }
         return argv
     }
 
@@ -397,6 +532,18 @@ struct SplashTuning: Equatable {
         } else if maxCacheDiskWritesGB != nil {
             return "The write cap applies to a named project cache."
         }
+        if let expertMemory, !expertMemory.isValid {
+            return "Splash expert memory must be 'off' or above 0 and up to 4,096 GB."
+        }
+        if let pleMemory, !pleMemory.isValid {
+            return "Splash PLE memory must be 'off' or above 0 and up to 4,096 GB."
+        }
+        if let sparseKVMemoryGB, !sparseKVMemoryGB.isFinite || sparseKVMemoryGB <= 0 || sparseKVMemoryGB > Bounds.splashOffloadMemoryGB.upperBound {
+            return "Splash sparse KV memory must be above 0 and up to 4,096 GB."
+        }
+        if let weightsMode, !Bounds.splashWeightsModes.contains(weightsMode) {
+            return "Splash weight loading must be original or auto."
+        }
         return nil
     }
 
@@ -411,6 +558,10 @@ struct SplashTuning: Equatable {
         if let maxCacheDiskGB { parts.append(maxCacheDiskGB == 0 ? "SSD cache off" : "SSD cache \(maxCacheDiskGB.formatted()) GB") }
         if let projectCache { parts.append("Project cache \(projectCache)") }
         if let maxCacheDiskWritesGB { parts.append("Writes ≤ \(maxCacheDiskWritesGB.formatted()) GB") }
+        if let expertMemory { parts.append("Experts \(expertMemory.displayValue)") }
+        if let pleMemory { parts.append("PLE \(pleMemory.displayValue)") }
+        if let sparseKVMemoryGB { parts.append("Sparse KV \(sparseKVMemoryGB.formatted()) GB") }
+        if let weightsMode { parts.append("Weights \(weightsMode)") }
         return parts
     }
 

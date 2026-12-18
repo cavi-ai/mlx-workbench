@@ -1151,6 +1151,19 @@ actor WorkbenchAPI {
         if visionCache { args += ["--vision-cache"] }
         if let mib = sharedPrefixCacheMiB ?? requestDefaults?.sharedPrefixCacheMiB {
             args += ["--shared-prefix-cache-mib", String(mib)]
+            switch requestDefaults?.sharedPrefixScheduling {
+            case "serial": args.append("--serial-prefix-scheduling")
+            case "adaptive": args.append("--adaptive-prefix-scheduling")
+            case "auto": args.append("--auto-prefix-scheduling")
+            case "capacity": args.append("--capacity-prefix-scheduling")
+            default: break
+            }
+        }
+        if let ssdGB = requestDefaults?.ssdMoEExpertMemoryGB {
+            args += ["--ssd-moe-expert-memory-gb", String(ssdGB)]
+        }
+        if let visionPrefixGiB = requestDefaults?.visionPrefixCacheGiB {
+            args += ["--prefix-cache-gib", String(visionPrefixGiB)]
         }
         if let maximumTokens { args += ["--max-tokens", String(maximumTokens)] }
         if let defaults = requestDefaults {
@@ -1163,8 +1176,16 @@ actor WorkbenchAPI {
             if let value = defaults.presencePenalty { args += ["--default-presence-penalty", String(value)] }
             if let value = defaults.frequencyPenalty { args += ["--default-frequency-penalty", String(value)] }
             if let value = defaults.seed { args += ["--default-seed", String(value)] }
-            if let path = defaults.splashDraftModel { args += ["--splash-draft-model", path] }
-            if let path = defaults.splashChatTemplate { args += ["--splash-chat-template", path] }
+            if runtime == "splash" {
+                if let memoryGB = defaults.splashMaxMemoryGB { args += ["--splash-max-memory-gb", String(memoryGB)] }
+                if let contextTokens = defaults.splashMaxContextTokens { args += ["--splash-max-context", String(contextTokens)] }
+                if let tuning = defaults.splashTuning { args += tuning.arguments }
+                if let path = defaults.splashDraftModel { args += ["--splash-draft-model", path] }
+                if let path = defaults.splashChatTemplate { args += ["--splash-chat-template", path] }
+            } else {
+                if let path = defaults.splashDraftModel { args += ["--splash-draft-model", path] }
+                if let path = defaults.splashChatTemplate { args += ["--splash-chat-template", path] }
+            }
         }
         if let apiKeyFile { args += ["--api-key-file", apiKeyFile] }
         else if let apiKeySHA256 { args += ["--api-key-sha256", apiKeySHA256] }
