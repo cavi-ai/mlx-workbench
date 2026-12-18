@@ -554,6 +554,7 @@ final class ModelWorkflowCoordinator: ObservableObject {
     }
 
     private func previewRepo(_ repo: String, backend: String, qBits: Int, out: String?) async {
+        let requested = workflow
         let directory = URL(fileURLWithPath: workflow.outputPath).deletingLastPathComponent().path
         let output = safeOutputOverride(out) ?? Self.repoOutputPath(directory: directory, repo: repo, subfolder: workflow.subfolder, qBits: qBits)
         var detectedPrecision = currentSourcePrecision()
@@ -562,6 +563,7 @@ final class ModelWorkflowCoordinator: ObservableObject {
             detectedPrecision = try? await WorkbenchIO.perform {
                 Result { SourcePrecision.inspectLocalCheckpoint(at: localPath, fileManager: manager) }
             }.get()
+            guard workflow == requested else { return }
         }
         if let precision = detectedPrecision, !precision.isAllowed(targetBits: qBits),
            let reason = precision.disabledReason(for: qBits) {
@@ -582,8 +584,10 @@ final class ModelWorkflowCoordinator: ObservableObject {
             sourceQuantization: detectedPrecision?.label,
             clearPreviewHash: true
         )
+        let previewing = workflow
         do {
             let response = WorkbenchAPI.unwrapPlan(try await api.convertRepoPreview(repoRequest(repo, backend: backend, qBits: qBits, output: output)))
+            guard workflow == previewing else { return }
             guard let hash = response.string("preview_hash"), !hash.isEmpty else {
                 await fail("Conversion preview did not include a preview hash.")
                 return
@@ -598,6 +602,7 @@ final class ModelWorkflowCoordinator: ObservableObject {
                 quantizationAdvisory: .some(advisory)
             )
         } catch {
+            guard workflow == previewing else { return }
             await fail("Conversion preview failed: \(AppHost.render(error))")
         }
     }
