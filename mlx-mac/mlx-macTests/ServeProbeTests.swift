@@ -23,7 +23,9 @@ final class ServeProbeTests: XCTestCase {
     }
 
     func testGatewayDefaultsPersistAndBindPreviewAndStatus() async throws {
-        let defaults = LocalInferenceOptions(systemPrompt: "Explain 'why'\n$HOME stays literal", temperature: 0, topP: 0.8)
+        let defaults = LocalInferenceOptions(systemPrompt: "Explain 'why'\n$HOME stays literal", temperature: 0, topP: 0.8,
+                                             topK: 40, minP: 0.05, repetitionPenalty: 1.1,
+                                             presencePenalty: 0.2, frequencyPenalty: -0.1, seed: 42)
         let saved = try JSONDecoder().decode(LocalInferenceOptions.self, from: JSONEncoder().encode(defaults))
         XCTAssertEqual(saved, defaults)
         XCTAssertEqual(try JSONDecoder().decode(LocalInferenceOptions.self, from: Data("{}".utf8)), .init())
@@ -31,7 +33,14 @@ final class ServeProbeTests: XCTestCase {
             XCTAssertEqual(args[try XCTUnwrap(args.firstIndex(of: "--system-prompt")) + 1], defaults.systemPrompt)
             XCTAssertEqual(args[try XCTUnwrap(args.firstIndex(of: "--default-temperature")) + 1], "0.0")
             XCTAssertEqual(args[try XCTUnwrap(args.firstIndex(of: "--default-top-p")) + 1], "0.8")
-            return ["plan": ["runtime": "mlx_lm", "preview_hash": "reviewed", "request_defaults": ["system_prompt": defaults.systemPrompt, "temperature": 0.0, "top_p": 0.8]]]
+            for (flag, expected) in [("top-k", "40"), ("min-p", "0.05"), ("repetition-penalty", "1.1"),
+                                     ("presence-penalty", "0.2"), ("frequency-penalty", "-0.1"), ("seed", "42")] {
+                XCTAssertEqual(args[try XCTUnwrap(args.firstIndex(of: "--default-\(flag)")) + 1], expected)
+            }
+            return ["plan": ["runtime": "mlx_lm", "preview_hash": "reviewed", "request_defaults": [
+                "system_prompt": defaults.systemPrompt, "temperature": 0.0, "top_p": 0.8, "top_k": 40,
+                "min_p": 0.05, "repetition_penalty": 1.1, "presence_penalty": 0.2, "frequency_penalty": -0.1, "seed": 42
+            ]]]
         })
         _ = try await api.servePreview(repo: "/Models/text", runtime: "auto", port: 8766, jit: true, requestDefaults: defaults)
         let lifecycle = ServeLifecycle.live(api: api, acceleration: defaults)
