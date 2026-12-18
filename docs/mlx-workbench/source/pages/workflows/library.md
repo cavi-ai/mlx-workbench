@@ -77,7 +77,7 @@ conversation. Ready task models offer **Use** for their typed task workspace.
 
 **Memory** shows the model against this Mac's budget and the space left at the
 selected context. **Measured** lists the recorded speed, whether the canary suite
-verified the current files (with **Verify now**, **Re-verify**, **Queue**, **Cancel** and **Keep anyway** controls), **Upstream** update status (**Check updates…** / **Review update…**), and the port of a server running the model.
+verified the current files (offering **Verify now**, **Queue**, **Cancel** and **Keep anyway** controls for unverified or failed models, and moving **Re-verify** inside the expanded **Verification** disclosure once verified), **Upstream** update status (**Check updates…** / **Review update…**, automatically clearing stale update badges when a check confirms the model is current), and the port of a server running the model. **Verification** retries transient server preload responses, surfaces server HTTP error messages directly, and stops temporary verification servers on completion, error, or cancellation.
 
 **Inference** lists the runtimes and options the model can use beyond its default,
 each with where to choose it. Experimental ones carry a flask:

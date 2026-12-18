@@ -245,6 +245,7 @@
 		DSKVWSB1 /* ReclaimDiskViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = DSKVWSF1 /* ReclaimDiskViews.swift */; };
 		DSKLDGB1 /* DiskLedger.swift in Sources */ = {isa = PBXBuildFile; fileRef = DSKLDGF1 /* DiskLedger.swift */; };
 		RRECAB01 /* RoleRecommendationAdvisor.swift in Sources */ = {isa = PBXBuildFile; fileRef = RRECAF01 /* RoleRecommendationAdvisor.swift */; };
+		MGDFAB01 /* ModelGenerationDefaults.swift in Sources */ = {isa = PBXBuildFile; fileRef = MGDFAF01 /* ModelGenerationDefaults.swift */; };
 		RRECSB01 /* RoleRecommendationsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = RRECSF01 /* RoleRecommendationsSheet.swift */; };
 		HFCFIB01 /* HFCacheFindingInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = HFCFIF01 /* HFCacheFindingInspector.swift */; };
 		DSKLDTB1 /* DiskLedgerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DSKLDTF1 /* DiskLedgerTests.swift */; };
@@ -656,6 +657,7 @@
 		DSKVWSF1 /* ReclaimDiskViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ReclaimDiskViews.swift; path = UI/Views/ReclaimDiskViews.swift; sourceTree = "<group>"; };
 		DSKLDGF1 /* DiskLedger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DiskLedger.swift; path = Services/DiskLedger.swift; sourceTree = "<group>"; };
 		RRECAF01 /* RoleRecommendationAdvisor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RoleRecommendationAdvisor.swift; path = Services/RoleRecommendationAdvisor.swift; sourceTree = "<group>"; };
+		MGDFAF01 /* ModelGenerationDefaults.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ModelGenerationDefaults.swift; path = Services/ModelGenerationDefaults.swift; sourceTree = "<group>"; };
 		RRECSF01 /* RoleRecommendationsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RoleRecommendationsSheet.swift; path = UI/Views/RoleRecommendationsSheet.swift; sourceTree = "<group>"; };
 		HFCFIF01 /* HFCacheFindingInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = HFCacheFindingInspector.swift; path = Services/HFCacheFindingInspector.swift; sourceTree = "<group>"; };
 		DSKLDTF1 /* DiskLedgerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DiskLedgerTests.swift; path = DiskLedgerTests.swift; sourceTree = "<group>"; };
@@ -1052,6 +1054,7 @@
 				24FREF058 /* ReclaimAdvisor.swift */,
 				DSKLDGF1 /* DiskLedger.swift */,
 				RRECAF01 /* RoleRecommendationAdvisor.swift */,
+				MGDFAF01 /* ModelGenerationDefaults.swift */,
 				RRECSF01 /* RoleRecommendationsSheet.swift */,
 				HFCFIF01 /* HFCacheFindingInspector.swift */,
 				24FREF059 /* ReclaimCoordinator.swift */,
@@ -1760,6 +1763,7 @@
 				24BBLD05A /* ReclaimAdvisor.swift in Sources */,
 				DSKLDGB1 /* DiskLedger.swift in Sources */,
 				RRECAB01 /* RoleRecommendationAdvisor.swift in Sources */,
+				MGDFAB01 /* ModelGenerationDefaults.swift in Sources */,
 				RRECSB01 /* RoleRecommendationsSheet.swift in Sources */,
 				HFCFIB01 /* HFCacheFindingInspector.swift in Sources */,
 				24BBLD05B /* ReclaimCoordinator.swift in Sources */,

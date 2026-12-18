@@ -75,6 +75,8 @@ final class VerificationCoordinator: ObservableObject {
     var visionProbe: ServeProbe?
     /// Sends the agent canary's requests; without it text models get no agent-readiness evidence.
     var agent: (any AgentEndpointProbing)?
+    /// Notified whenever a server-backed verification finishes, fails, or cancels so server lists reconcile immediately.
+    var onServerLifecycleChanged: (@MainActor () async -> Void)?
 
     init(probe: ServeProbe, store: VerificationStore, now: @escaping () -> Date = Date.init) {
         self.probe = probe
@@ -347,8 +349,14 @@ extension VerificationCoordinator: ConversionCompletionVerifying {
             lastErrorModelPath = nil
         }
 
+        let usesProbeServer = (kind == nil || kind == .textLLM || kind == .visionLanguage)
         activeTask = Task { [now] in
             defer {
+                if usesProbeServer {
+                    Task { @MainActor [weak self] in
+                        await self?.onServerLifecycleChanged?()
+                    }
+                }
                 if self.activeRunID == runID {
                     activeTask = nil
                     activeModelPath = nil

@@ -23,6 +23,7 @@ extension AppHost {
         let folderRevision = ModelUpdateReview.isCommit(folderName) ? folderName : nil
         let previousRevision = previous.revision
             ?? ManagedModelInstallStore.cacheSelection(path: previous.path, repo: repo)?.revision
+            ?? ManagedModelInstallStore.managedDirectorySelection(path: previous.path, repo: repo, root: config.outputDir)?.revision
             ?? folderRevision
         if let previousRevision,
            previousRevision.caseInsensitiveCompare(resolution.source.fetchRevision) == .orderedSame,

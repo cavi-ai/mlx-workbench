@@ -72,7 +72,7 @@ Behavior detail for each area is in the operator guide; this lists owners.
   through `ModelWorkflowStore`, `VerificationStore` and
   `ComparisonRecordArchive`, on their coordinators' serial I/O queues.
   `ModelDefaultsStore` (`model-defaults.json`) holds per-model serving defaults on a serial queue;
-  `ServingSettings.effective` resolves a slot's `overrides` against them.
+  `ServingSettings.effective` resolves a slot's `overrides` against them; `ModelGenerationDefaults` reads on-disk `generation_config.json` and `config.json` defaults off the main thread.
   Usage and Watch histories also use serial I/O queues. Watch batches new alerts
   in one locked JSON mutation and publishes them after the write succeeds.
 - Default state paths: `Services/WorkbenchStatePaths.swift`.

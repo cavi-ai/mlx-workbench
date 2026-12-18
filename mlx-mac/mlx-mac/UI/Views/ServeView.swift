@@ -392,9 +392,7 @@ struct ServeView: View {
             },
             onLoadOnRequestChanged: { enabled in
                 if !enabled {
-                    inferenceOptions.systemPrompt = ""
-                    inferenceOptions.temperature = nil
-                    inferenceOptions.topP = nil
+                    inferenceOptions.clearRequestDefaults()
                     inferenceOptions.sharedPrefixCacheMiB = nil
                 }
             },
@@ -408,9 +406,7 @@ struct ServeView: View {
             },
             onModeChanged: { value in
                 if value == .startNow {
-                    inferenceOptions.systemPrompt = ""
-                    inferenceOptions.temperature = nil
-                    inferenceOptions.topP = nil
+                    inferenceOptions.clearRequestDefaults()
                     inferenceOptions.sharedPrefixCacheMiB = nil
                 }
                 inferenceOptions = inferenceContext.normalized(inferenceOptions)
@@ -1771,7 +1767,7 @@ struct ServeView: View {
     @ViewBuilder
     private var inferenceSettings: some View {
         ServingInferenceControls(options: $inferenceOptions, context: inferenceContext, allowRequestDefaults: mode == .saveEndpoint && newSlotLoadOnRequest,
-                                 showsAcceleration: mode != .saveEndpoint)
+                                 showsAcceleration: mode != .saveEndpoint, modelPath: selectedModel?.item.path)
             .modifier(ServeProfileActivityGate(profiles: appHost.servingProfiles, serveInFlight: modelWorkflow.isServeSubmissionInFlight))
         if mode == .saveEndpoint && newSlotLoadOnRequest && requireAPIKey && selectedSplashPreset == nil && modelWorkflow.servingProfile == nil && !inferenceContext.isStrata && !inferenceContext.isSplash {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {

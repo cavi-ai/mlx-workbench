@@ -622,6 +622,10 @@ class AppHost {
         self.verification.decide = { path, request in try await api.decide(path: path, request: request.path) }
         self.verification.render = { path, out, request in try await api.generate(path: path, out: out.path, request: request) }
         self.verification.agent = AgentHTTPProber()
+        self.verification.onServerLifecycleChanged = { [weak self] in
+            await self?.modelWorkflow.refreshServers()
+            await self?.servingInventory.refresh(fresh: true)
+        }
         // Record the environment fingerprint on every verification report.
         self.verification.environmentFingerprint = { [weak self] in
             self?.watch.currentFingerprintDescription

@@ -1359,4 +1359,34 @@ extension UseWorkspaceTests {
             XCTFail("A PDF with no text must not create an excerpt")
         } catch LocalTextError.pdf {}
     }
+
+    @MainActor
+    func testSwitchModelPreservesDraftOnEmptySessionAndAllowsHighTokenLimit() async throws {
+        let fixture = Fixture(); defer { fixture.remove() }
+        let recorder = Recorder(store: fixture.store)
+        let coordinator = fixture.coordinator(recorder)
+        let first = LibraryModel(item: ModelItem(path: "/Models/first", name: "First", bytes: 1, modifiedAt: nil, shard: nil,
+            modelKey: "first", architecture: "llama", quantization: "4bit", parameters: "7B", structure: nil, signature: "s1",
+            companion: nil, readable: true, status: "ready", outputs: [], tensorCount: nil, error: nil,
+            task: ModelTask(type: .textLLM, useCases: ["general_chat"], source: "scan", confidence: "reported")), readiness: .ready)
+        let second = LibraryModel(item: ModelItem(path: "/Models/second", name: "Second", bytes: 1, modifiedAt: nil, shard: nil,
+            modelKey: "second", architecture: "llama", quantization: "4bit", parameters: "8B", structure: nil, signature: "s2",
+            companion: nil, readable: true, status: "ready", outputs: [], tensorCount: nil, error: nil,
+            task: ModelTask(type: .textLLM, useCases: ["general_chat"], source: "scan", confidence: "reported")), readiness: .ready)
+
+        let secondEndpoint = ServerInfo(
+            path: second.item.path, runtime: "mlx_lm", port: 8086, pid: 52, state: "running",
+            startedAt: "2026-11-10T12:00:00Z", receipt: "/state/.mlx-agent-receipts/serve/8086.json",
+            receiptsDirectory: "/state", processStartedAt: "Tue Nov 10 07:00:00 2026"
+        )
+        try await coordinator.create(modelPath: first.item.path, modelName: first.displayName, mode: .chat, endpoint: nil)
+        coordinator.updateDraft("Keep my unsent prompt")
+        try await coordinator.switchModel(to: second, mode: .chat, endpoint: secondEndpoint)
+
+        XCTAssertEqual(coordinator.selected?.modelPath, second.item.path)
+        XCTAssertEqual(coordinator.selected?.draft, "Keep my unsent prompt")
+        XCTAssertEqual(coordinator.composer.text, "Keep my unsent prompt")
+        XCTAssertNoThrow(try UseRequestDefaults(maximumTokens: 1_048_576).validate())
+        XCTAssertThrowsError(try UseRequestDefaults(maximumTokens: 1_048_577).validate())
+    }
 }

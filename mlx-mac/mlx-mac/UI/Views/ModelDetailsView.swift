@@ -209,7 +209,7 @@ enum ModelDetailsPresentation {
             if !task.useCases.isEmpty {
                 rows.append(DetailRow("Use cases", task.useCases.map(ModelTaskPresentation.useCaseTitle).joined(separator: ", ")))
             }
-            rows.append(DetailRow("Classified by", "\(task.source) (\(task.confidence))"))
+            rows.append(DetailRow("Classified by", humanClassificationSource(task.source, confidence: task.confidence)))
         }
         if let draft = model.item.draft {
             rows.append(DetailRow(
@@ -291,6 +291,25 @@ enum ModelDetailsPresentation {
         case .quarantined:
             return "This model is quarantined and should not be used for Convert or Serving."
         }
+    }
+
+    static func humanClassificationSource(_ source: String, confidence: String) -> String {
+        let origin: String = switch source {
+        case "registry": "Catalog match"
+        case "pipeline_tag": "Hugging Face pipeline tag"
+        case "gguf_metadata": "GGUF metadata"
+        case "gguf_architecture": "GGUF architecture"
+        case "config": "Model config"
+        case "name": "Repository name"
+        case "default": "Default fallback"
+        default: source.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+        let certainty: String = switch confidence {
+        case "confirmed": "verified"
+        case "likely": "estimated"
+        default: confidence
+        }
+        return "\(origin) · \(certainty)"
     }
 
     static func known(_ value: String?) -> String {
@@ -557,7 +576,7 @@ struct ModelDetailsView: View {
                 Divider()
                 DisclosureGroup("Model details", isExpanded: $showModelDetails) {
                     if showModelDetails {
-                        DetailGrid(rows: ModelDetailsPresentation.displayRows(for: model, prepareDestination: prepareDestination))
+                        modelDetailsSection
                             .padding(.top, WorkbenchSpacing.sm)
                     }
                 }
@@ -890,42 +909,58 @@ struct ModelDetailsView: View {
             }
             HStack(spacing: WorkbenchSpacing.xs) {
                 Text("Verified")
+                    .foregroundStyle(WorkbenchColor.muted)
                 Spacer(minLength: WorkbenchSpacing.xs)
                 if model.readiness == .ready {
                     if !VerificationCoordinator.supportsVerification(for: model.item.task?.type) {
                         Text("No automated check")
+                            .foregroundStyle(WorkbenchColor.muted)
                             .help(VerificationCoordinator.unsupportedReason(for: model.item.task?.type) ?? "")
                     } else {
                         if case .inProgress = verificationStatus {
                             Button("Cancel") { verification.cancelVerification() }
+                                .buttonStyle(.bordered)
                                 .controlSize(.small)
                         } else if isQueued {
                             Button("Remove from queue") { verification.removeFromQueue(modelPath: model.item.path) }
+                                .buttonStyle(.bordered)
                                 .controlSize(.small)
+                        } else if case .verified = verificationStatus {
+                            EmptyView()
                         } else {
-                            let title: String = {
-                                if case .verified = verificationStatus { return "Re-verify" }
-                                return verification.activeModelPath == nil ? "Verify now" : "Queue"
-                            }()
-                            Button(title) {
+                            let title = verification.activeModelPath == nil ? "Verify now" : "Queue"
+                            Button {
                                 verification.enqueue(modelPath: model.item.path, signature: model.item.signature)
+                            } label: {
+                                Label(title, systemImage: "checkmark.shield")
                             }
+                            .buttonStyle(.bordered)
+                            .tint(WorkbenchColor.accent)
                             .controlSize(.small)
                             if case .failed = verificationStatus {
                                 Button("Keep anyway") {
                                     Task { await verification.keepAnyway(modelPath: model.item.path, signature: model.item.signature) }
                                 }
+                                .buttonStyle(.bordered)
                                 .controlSize(.small)
                             }
                         }
-                        Text(isQueued ? "Queued" : verifiedText).foregroundStyle(isQueued ? WorkbenchStatus.ready.color : verifiedTone)
+                        if case .verified = verificationStatus {
+                            Label("Verified", systemImage: "checkmark.seal.fill")
+                                .foregroundStyle(WorkbenchColor.success)
+                                .padding(.horizontal, WorkbenchSpacing.xs)
+                                .padding(.vertical, WorkbenchSpacing.xxxs)
+                                .background(WorkbenchColor.success.opacity(.fill), in: Capsule())
+                        } else {
+                            Text(isQueued ? "Queued" : verifiedText)
+                                .foregroundStyle(isQueued ? WorkbenchStatus.ready.color : verifiedTone)
+                        }
                     }
                 } else {
                     Text(verifiedText).foregroundStyle(verifiedTone)
                 }
             }
             .font(WorkbenchTypography.secondary)
-            .foregroundStyle(WorkbenchColor.muted)
             if case .inProgress = verificationStatus {
                 HStack(spacing: WorkbenchSpacing.xs) {
                     ProgressView().controlSize(.mini)
@@ -945,6 +980,7 @@ struct ModelDetailsView: View {
                 let currentSlot = endpoint.fleet.slots.first { ServedModelsSelection.matches($0, model: model) }
                 HStack(spacing: WorkbenchSpacing.xs) {
                     Text("Role")
+                        .foregroundStyle(WorkbenchColor.muted)
                     Spacer(minLength: WorkbenchSpacing.xs)
                     Menu(currentSlot?.role?.title ?? "Assign…") {
                         ForEach(compatibleRoles) { role in
@@ -961,28 +997,32 @@ struct ModelDetailsView: View {
                     .disabled(endpoint.isChanging)
                 }
                 .font(WorkbenchTypography.secondary)
-                .foregroundStyle(WorkbenchColor.muted)
             }
             if let ownedRepo {
                 HStack(spacing: WorkbenchSpacing.xs) {
                     Text("Upstream")
+                        .foregroundStyle(WorkbenchColor.muted)
                     Spacer(minLength: WorkbenchSpacing.xs)
                     Button(updateAlert != nil ? "Review update…" : "Check updates…") {
                         Task { await appHost.modelUpdates.begin(repo: ownedRepo, alertID: updateAlert?.id, preferredPath: model.item.path) }
                     }
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
                     if updateAlert != nil {
                         Text("Update available").foregroundStyle(WorkbenchColor.warning)
                     } else {
-                        Text(ownedRepo).lineLimit(1).truncationMode(.middle)
+                        Text(ownedRepo)
+                            .foregroundStyle(WorkbenchColor.ink)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     }
                 }
                 .font(WorkbenchTypography.secondary)
-                .foregroundStyle(WorkbenchColor.muted)
             }
             if let servingText {
                 HStack(spacing: WorkbenchSpacing.xs) {
                     Text("Serving")
+                        .foregroundStyle(WorkbenchColor.muted)
                     Spacer(minLength: WorkbenchSpacing.xs)
                     HStack(spacing: WorkbenchSpacing.xxs) {
                         Circle()
@@ -996,7 +1036,6 @@ struct ModelDetailsView: View {
                     .lineLimit(1)
                 }
                 .font(WorkbenchTypography.secondary)
-                .foregroundStyle(WorkbenchColor.muted)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1076,6 +1115,110 @@ struct ModelDetailsView: View {
             return destination.path
         case .blocked(let destination, let reason):
             return "\(destination.path)\nBlocked: \(reason)"
+        }
+    }
+
+    // MARK: - Details
+
+    private var modelDetailsSection: some View {
+        let rows = ModelDetailsPresentation.displayRows(for: model, prepareDestination: prepareDestination)
+            .filter { !["Path", "Readiness", "Use cases", "Architecture"].contains($0.label) }
+        return VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+            // Colored readiness, architecture, and capability chips
+            ReclaimFlowLayout(spacing: WorkbenchSpacing.xs, lineSpacing: WorkbenchSpacing.xs) {
+                let rowStatus = LibraryRowStatus.resolve(readiness: model.readiness, verification: verificationStatus)
+                Label(model.readiness.title, systemImage: rowStatus.symbol)
+                    .font(WorkbenchTypography.metadata)
+                    .foregroundStyle(rowStatus.color)
+                    .padding(.horizontal, WorkbenchSpacing.xs)
+                    .padding(.vertical, WorkbenchSpacing.xxxs)
+                    .background(rowStatus.color.opacity(.fill), in: Capsule())
+
+                if let arch = model.item.architecture?.trimmingCharacters(in: .whitespacesAndNewlines), !arch.isEmpty {
+                    Label(arch, systemImage: "cpu")
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.ink)
+                        .padding(.horizontal, WorkbenchSpacing.xs)
+                        .padding(.vertical, WorkbenchSpacing.xxxs)
+                        .background(WorkbenchColor.well, in: Capsule())
+                }
+
+                ForEach(model.item.task?.useCases ?? [], id: \.self) { useCase in
+                    Label(ModelTaskPresentation.useCaseTitle(useCase), systemImage: "sparkles")
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.accent)
+                        .padding(.horizontal, WorkbenchSpacing.xs)
+                        .padding(.vertical, WorkbenchSpacing.xxxs)
+                        .background(WorkbenchColor.accent.opacity(.fill), in: Capsule())
+                }
+            }
+
+            // Styled storage location card with Copy & Reveal affordances
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    Image(systemName: "folder.fill")
+                        .foregroundStyle(WorkbenchColor.accent)
+                    Text("Storage location")
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.muted)
+                    Spacer(minLength: 0)
+                    Button { actions.copyPath() } label: {
+                        Label("Copy", systemImage: "doc.on.doc")
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .help("Copy full model path")
+                    Button { actions.revealInFinder() } label: {
+                        Label("Finder", systemImage: "arrow.up.forward.square")
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .help("Reveal in Finder")
+                }
+                Text((model.item.path as NSString).abbreviatingWithTildeInPath)
+                    .font(WorkbenchTypography.compactValue)
+                    .foregroundStyle(WorkbenchColor.ink)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+            }
+            .padding(WorkbenchSpacing.sm)
+            .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+
+            // Icon-labeled attributes
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                ForEach(rows, id: \.label) { row in
+                    HStack(alignment: .firstTextBaseline, spacing: WorkbenchSpacing.xs) {
+                        Image(systemName: detailSymbol(for: row.label))
+                            .foregroundStyle(WorkbenchColor.accent)
+                            .frame(width: 14)
+                        Text(row.label)
+                            .font(WorkbenchTypography.secondary)
+                            .foregroundStyle(WorkbenchColor.muted)
+                        Spacer(minLength: WorkbenchSpacing.xs)
+                        Text(row.value)
+                            .font(row.prose ? WorkbenchTypography.secondary : WorkbenchTypography.compactValue)
+                            .foregroundStyle(WorkbenchColor.ink)
+                            .multilineTextAlignment(.trailing)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+        }
+    }
+
+    private func detailSymbol(for label: String) -> String {
+        switch label {
+        case "Classified by": return "tag"
+        case "Parameters": return "slider.horizontal.3"
+        case "Tensors": return "square.grid.3x3"
+        case "Modified": return "clock"
+        case "Runtime": return "bolt"
+        case "Base model", "Base model repository": return "cube"
+        case "Declared size", "Declared base size": return "internaldrive"
+        case "Projector", "Projector width": return "viewfinder"
+        case "Source", "Outputs", "Convert destination": return "folder"
+        default: return "info.circle"
         }
     }
 
@@ -1269,8 +1412,29 @@ struct ModelDetailsView: View {
                                     .font(WorkbenchTypography.secondary)
                                     .foregroundStyle(WorkbenchColor.muted)
                                 if !event.detail.isEmpty {
-                                    DetailGrid(rows: ModelDetailsPresentation.lineageRows(event.detail))
+                                    let rows = ModelDetailsPresentation.lineageRows(event.detail)
+                                        .filter { $0.label.lowercased() != "path" || $0.value != (model.item.path as NSString).abbreviatingWithTildeInPath }
+                                    if !rows.isEmpty {
+                                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                                            ForEach(rows, id: \.label) { row in
+                                                HStack(alignment: .firstTextBaseline, spacing: WorkbenchSpacing.xs) {
+                                                    Text(row.label)
+                                                        .font(WorkbenchTypography.metadata)
+                                                        .foregroundStyle(WorkbenchColor.muted)
+                                                    Spacer(minLength: WorkbenchSpacing.xs)
+                                                    Text(row.value)
+                                                        .font(row.prose ? WorkbenchTypography.metadata : WorkbenchTypography.compactValue)
+                                                        .foregroundStyle(WorkbenchColor.ink)
+                                                        .lineLimit(1)
+                                                        .truncationMode(.middle)
+                                                        .textSelection(.enabled)
+                                                }
+                                            }
+                                        }
+                                        .padding(WorkbenchSpacing.xs)
+                                        .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
                                         .padding(.top, WorkbenchSpacing.xxs)
+                                    }
                                 }
                             }
                         }

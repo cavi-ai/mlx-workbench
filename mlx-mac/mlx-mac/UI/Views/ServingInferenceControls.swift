@@ -41,7 +41,7 @@ struct ServingInferenceContext: Equatable {
         if !supportsReasoningOverride { result.thinkingOff = false }
         if !isVision { result.visionCache = false }
         if !hasGenerationDefaults { result.maximumTokens = nil }
-        if !supportsRequestDefaults { result.systemPrompt = ""; result.temperature = nil; result.topP = nil }
+        if !supportsRequestDefaults { result.clearRequestDefaults() }
         return result
     }
 }
@@ -156,7 +156,45 @@ extension LocalInferenceOptions {
         if !systemPrompt.isEmpty { parts.append("System prompt") }
         if let temperature { parts.append("Temperature \(temperature.formatted())") }
         if let topP { parts.append("Top-p \(topP.formatted())") }
+        if let topK { parts.append("Top-k \(topK)") }
+        if let minP { parts.append("Min-p \(minP.formatted())") }
+        if let repetitionPenalty { parts.append("Repeat \(repetitionPenalty.formatted())") }
+        if let presencePenalty { parts.append("Presence \(presencePenalty.formatted())") }
+        if let frequencyPenalty { parts.append("Frequency \(frequencyPenalty.formatted())") }
+        if let seed { parts.append("Seed \(seed)") }
         return parts.isEmpty ? "Runtime defaults" : parts.joined(separator: " · ")
+    }
+}
+
+struct SettingInfoButton: View {
+    let title: String
+    let detail: String
+    @State private var isPresented = false
+
+    var body: some View {
+        Button {
+            isPresented.toggle()
+        } label: {
+            Image(systemName: "info.circle")
+                .foregroundStyle(WorkbenchColor.muted)
+        }
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+        .help(detail)
+        .accessibilityLabel("\(title) info")
+        .popover(isPresented: $isPresented, arrowEdge: .trailing) {
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                Text(title)
+                    .font(WorkbenchTypography.emphasis)
+                    .foregroundStyle(WorkbenchColor.ink)
+                Text(detail)
+                    .font(WorkbenchTypography.secondary)
+                    .foregroundStyle(WorkbenchColor.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(WorkbenchSpacing.md)
+            .frame(width: 280, alignment: .leading)
+        }
     }
 }
 
@@ -167,6 +205,7 @@ struct ServingInferenceControls: View {
     var allowRequestDefaults = false
     /// False when `ServingExperimentalCard` shows the runtime's features beside this card.
     var showsAcceleration = true
+    var modelPath: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
@@ -179,7 +218,7 @@ struct ServingInferenceControls: View {
                 }
             }
             if showsAcceleration { ServingAccelerationRows(options: $options, context: context) }
-            ServingInferenceRows(options: $options, context: context, allowRequestDefaults: allowRequestDefaults)
+            ServingInferenceRows(options: $options, context: context, allowRequestDefaults: allowRequestDefaults, modelPath: modelPath)
             if let error = options.validationError { InlineMessage(kind: .warning, text: error) }
         }
         .padding(WorkbenchSpacing.md)
@@ -283,19 +322,50 @@ struct ServingInferenceRows<Accessory: View>: View {
     @Binding var options: LocalInferenceOptions
     let context: ServingInferenceContext
     var allowRequestDefaults = false
+    var modelPath: String? = nil
     /// Per-field accessory (source marker) shown under each field's caption.
     @ViewBuilder var accessory: (ServingInspectorPresentation.Field) -> Accessory
     typealias Field = ServingInspectorPresentation.Field
     @State private var editingCustomMaxTokens = false
     @State private var customMaxTokensText = ""
+    @State private var modelDefaults: ModelGenerationDefaults?
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+            if let modelDefaults, !modelDefaults.summaryChips.isEmpty {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        Label("Detected model defaults", systemImage: "doc.text.magnifyingglass")
+                            .font(WorkbenchTypography.metadata)
+                            .foregroundStyle(WorkbenchColor.accent)
+                        Spacer(minLength: WorkbenchSpacing.xs)
+                        if allowRequestDefaults && context.supportsRequestDefaults,
+                           modelDefaults.temperature != nil || modelDefaults.topP != nil {
+                            Button("Apply model config") { applyModelDefaults(modelDefaults) }
+                                .buttonStyle(.borderless)
+                                .controlSize(.small)
+                        }
+                    }
+                    ReclaimFlowLayout(spacing: WorkbenchSpacing.xxs, lineSpacing: WorkbenchSpacing.xxs) {
+                        ForEach(modelDefaults.summaryChips, id: \.self) { chip in
+                            Text(chip)
+                                .font(WorkbenchTypography.metadata)
+                                .foregroundStyle(WorkbenchColor.ink)
+                                .padding(.horizontal, WorkbenchSpacing.xs)
+                                .padding(.vertical, WorkbenchSpacing.xxxs)
+                                .background(WorkbenchColor.surface, in: Capsule())
+                        }
+                    }
+                }
+                .padding(WorkbenchSpacing.xs)
+                .background(WorkbenchColor.accent.opacity(.fill), in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+            }
             if context.hasGenerationDefaults {
-                LabeledContent("Max response tokens") {
+                LabeledContent {
                     HStack(spacing: WorkbenchSpacing.xs) {
                         Picker("Max response tokens", selection: $options.maximumTokens) {
-                            Text("Engine default").tag(Int?.none)
+                            let label = modelDefaults?.maxNewTokens.map { "Engine default (config \($0.formatted()))" } ?? "Engine default"
+                            Text(label).tag(Int?.none)
                             ForEach(LocalInferenceBounds.choices(LocalInferenceBounds.maximumTokens, including: options.maximumTokens), id: \.self) { value in
                                 Text(value.formatted()).tag(Optional(value))
                             }
@@ -311,8 +381,12 @@ struct ServingInferenceRows<Accessory: View>: View {
                         .buttonStyle(.borderless)
                         .controlSize(.small)
                     }
+                } label: {
+                    HStack(spacing: WorkbenchSpacing.xxs) {
+                        Text("Max response tokens")
+                        SettingInfoButton(title: "Max response tokens", detail: ServingInspectorPresentation.caption(Field.maximumTokens))
+                    }
                 }
-                .help(ServingInspectorPresentation.caption(Field.maximumTokens))
                 if editingCustomMaxTokens {
                     HStack(spacing: WorkbenchSpacing.xs) {
                         TextField("Tokens (\(LocalInferenceBounds.text(LocalInferenceBounds.maximumTokens)))", text: $customMaxTokensText)
@@ -328,28 +402,38 @@ struct ServingInferenceRows<Accessory: View>: View {
                 accessory(.maximumTokens)
             }
             if context.supportsReasoningOverride {
-                LabeledContent("Reasoning") {
+                LabeledContent {
                     Picker("Reasoning", selection: $options.thinkingOff) {
                         Text("Model default").tag(false)
                         Text("Off").tag(true)
                     }.labelsHidden().pickerStyle(.segmented).fixedSize().accessibilityIdentifier("serve-thinking")
+                } label: {
+                    HStack(spacing: WorkbenchSpacing.xxs) {
+                        Text("Reasoning")
+                        SettingInfoButton(title: "Reasoning", detail: ServingInspectorPresentation.caption(Field.thinkingOff))
+                    }
                 }
-                .help(ServingInspectorPresentation.caption(Field.thinkingOff))
                 accessory(.thinkingOff)
             }
             if allowRequestDefaults && context.supportsRequestDefaults {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
                     ServingSamplingRow(title: "Temperature", value: $options.temperature, range: LocalInferenceBounds.temperature,
-                                       step: 0.05, start: 0.8, identifier: "serve-default-temperature",
+                                       step: 0.05, start: modelDefaults?.temperature ?? 0.8,
+                                       deducedDefault: modelDefaults?.temperature,
+                                       identifier: "serve-default-temperature",
                                        help: ServingInspectorPresentation.caption(Field.temperature))
                     accessory(.temperature)
                     ServingSamplingRow(title: "Top-p", value: $options.topP, range: LocalInferenceBounds.topP,
-                                       step: 0.01, start: 0.95, identifier: "serve-default-top-p",
+                                       step: 0.01, start: modelDefaults?.topP ?? 0.95,
+                                       deducedDefault: modelDefaults?.topP,
+                                       identifier: "serve-default-top-p",
                                        help: ServingInspectorPresentation.caption(Field.topP))
                     accessory(.topP)
+
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-                        HStack {
+                        HStack(spacing: WorkbenchSpacing.xxs) {
                             Text("System prompt").font(WorkbenchTypography.label)
+                            SettingInfoButton(title: "System prompt", detail: ServingInspectorPresentation.caption(Field.systemPrompt))
                             Spacer(minLength: WorkbenchSpacing.xs)
                             Text("\(options.systemPrompt.utf8.count.formatted()) / \(LocalInferenceBounds.systemPromptBytesText) bytes")
                                 .font(WorkbenchTypography.metadata).monospacedDigit()
@@ -363,14 +447,27 @@ struct ServingInferenceRows<Accessory: View>: View {
                             .frame(minHeight: WorkbenchSize.Serving.promptMinimum, maxHeight: WorkbenchSize.Serving.promptMaximum)
                             .accessibilityLabel("Default system prompt").accessibilityIdentifier("serve-system-prompt")
                     }
-                    .contentShape(Rectangle())
-                    .help(ServingInspectorPresentation.caption(Field.systemPrompt))
                     accessory(.systemPrompt)
                 }
             } else if context.supportsRequestDefaults {
-                ServingCaption("System prompt, temperature and top-p apply to load-on-request endpoints. Turn on Load on request to set them.")
+                ServingCaption("System prompt and sampling defaults apply to load-on-request endpoints. Turn on Load on request to set them.")
             }
         }
+        .task(id: modelPath) {
+            guard let modelPath, !modelPath.isEmpty else {
+                modelDefaults = nil
+                return
+            }
+            let loaded = await WorkbenchIO.perform { ModelGenerationDefaults.read(modelPath: modelPath) }
+            if !Task.isCancelled {
+                modelDefaults = loaded
+            }
+        }
+    }
+
+    private func applyModelDefaults(_ defaults: ModelGenerationDefaults) {
+        if let v = defaults.temperature { options.temperature = v }
+        if let v = defaults.topP { options.topP = v }
     }
 
     private var trimmedCustomMaxTokens: String {
@@ -393,8 +490,8 @@ struct ServingInferenceRows<Accessory: View>: View {
 }
 
 extension ServingInferenceRows where Accessory == EmptyView {
-    init(options: Binding<LocalInferenceOptions>, context: ServingInferenceContext, allowRequestDefaults: Bool = false) {
-        self.init(options: options, context: context, allowRequestDefaults: allowRequestDefaults, accessory: { _ in EmptyView() })
+    init(options: Binding<LocalInferenceOptions>, context: ServingInferenceContext, allowRequestDefaults: Bool = false, modelPath: String? = nil) {
+        self.init(options: options, context: context, allowRequestDefaults: allowRequestDefaults, modelPath: modelPath, accessory: { _ in EmptyView() })
     }
 }
 
@@ -406,16 +503,20 @@ struct ServingSamplingRow: View {
     let step: Double
     /// Value set when the override is turned on.
     let start: Double
+    var deducedDefault: Double? = nil
     let identifier: String
-    /// Plain-English explanation shown when hovering anywhere on the row.
+    /// Plain-English explanation shown on hover and info popover.
     var help: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-            HStack(spacing: WorkbenchSpacing.sm) {
+            HStack(spacing: WorkbenchSpacing.xs) {
                 Toggle(title, isOn: Binding(get: { value != nil }, set: { value = $0 ? (value ?? start) : nil }))
                     .toggleStyle(.checkbox).font(WorkbenchTypography.label)
                     .accessibilityIdentifier("\(identifier)-override")
+                if let help {
+                    SettingInfoButton(title: title, detail: help)
+                }
                 Spacer(minLength: WorkbenchSpacing.xs)
                 if value != nil {
                     TextField(title, value: $value, format: .number.precision(.fractionLength(0...2)))
@@ -423,7 +524,8 @@ struct ServingSamplingRow: View {
                         .multilineTextAlignment(.trailing).frame(width: 60)
                         .accessibilityIdentifier(identifier)
                 } else {
-                    Text("Model default").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                    let suffix = deducedDefault.map { " (\(ModelGenerationDefaults.decimal($0)))" } ?? ""
+                    Text("Model default\(suffix)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
                 }
             }
             Slider(value: Binding(get: { min(max(value ?? start, range.lowerBound), range.upperBound) },
@@ -438,11 +540,54 @@ struct ServingSamplingRow: View {
             .labelsHidden().controlSize(.small)
             .disabled(value == nil)
         }
-        .contentShape(Rectangle())
-        .help(help ?? "")
     }
 
     private static func text(_ value: Double) -> String { String(format: "%g", value) }
+}
+
+struct ServingIntSamplingRow: View {
+    let title: String
+    @Binding var value: Int?
+    let range: ClosedRange<Int>
+    let step: Int
+    let start: Int
+    var deducedDefault: Int? = nil
+    let identifier: String
+    var help: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+            HStack(spacing: WorkbenchSpacing.xs) {
+                Toggle(title, isOn: Binding(get: { value != nil }, set: { value = $0 ? (value ?? start) : nil }))
+                    .toggleStyle(.checkbox).font(WorkbenchTypography.label)
+                    .accessibilityIdentifier("\(identifier)-override")
+                if let help {
+                    SettingInfoButton(title: title, detail: help)
+                }
+                Spacer(minLength: WorkbenchSpacing.xs)
+                if value != nil {
+                    TextField(title, value: $value, format: .number)
+                        .labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit()
+                        .multilineTextAlignment(.trailing).frame(width: 60)
+                        .accessibilityIdentifier(identifier)
+                } else {
+                    let suffix = deducedDefault.map { " (\($0))" } ?? ""
+                    Text("Model default\(suffix)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                }
+            }
+            Slider(value: Binding(get: { Double(min(max(value ?? start, range.lowerBound), range.upperBound)) },
+                                  set: { value = Int(($0 / Double(step)).rounded()) * step }),
+                   in: Double(range.lowerBound)...Double(range.upperBound)) {
+                Text(title)
+            } minimumValueLabel: {
+                Text("\(range.lowerBound)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+            } maximumValueLabel: {
+                Text("\(range.upperBound)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+            }
+            .labelsHidden().controlSize(.small)
+            .disabled(value == nil)
+        }
+    }
 }
 
 /// An optional engine feature: its name, where it works and its control. `detail` explains it on hover.
