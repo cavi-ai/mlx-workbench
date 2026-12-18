@@ -119,4 +119,40 @@ final class ServingInspectorPresentationTests: XCTestCase {
         XCTAssertEqual(ServingWorkspacePresentation.modelID(localRow), "custom-local-qwen")
         XCTAssertEqual(ServingWorkspacePresentation.modelPath(localRow), localFolder)
     }
+
+    @MainActor
+    func testUpdateSettingsProfilePreservesIdentityAndPersistsInferenceEdits() throws {
+        let dir = WorkbenchStatePaths.hostedTestRoot
+            .appendingPathComponent("profile-update-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        let world = FakeServeWorld()
+        let defaultsStore = ModelDefaultsStore(store: JSONStore(fileURL: dir.appendingPathComponent("model-defaults.json")))
+        let fleetStore = JSONStore<EndpointFleetConfig>(fileURL: dir.appendingPathComponent("fleet.json"))
+        var slot = EndpointSlot(enabled: false, port: 8095, modelPath: "/Models/qwen4", loadOnRequest: true)
+        slot.acceleration = LocalInferenceOptions(systemPrompt: "Be concise.", temperature: 0.6)
+        try fleetStore.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false)])
+
+        let supervisor = EndpointSupervisor(
+            lifecycle: world.lifecycle,
+            statusProvider: { try world.status() },
+            store: JSONStore(fileURL: dir.appendingPathComponent("legacy.json")),
+            fleetStore: fleetStore
+        )
+        supervisor.modelDefaultsStore = defaultsStore
+
+        let saved = try supervisor.saveSettingsProfile(name: "Coding crisp", fromSlot: slot.id)
+        let updatedOptions = LocalInferenceOptions(systemPrompt: "Write Swift.", temperature: 0.2, topP: 0.9, topK: 40)
+        let updated = try supervisor.updateSettingsProfile(saved, inference: updatedOptions, modelPath: slot.modelPath)
+
+        XCTAssertEqual(updated.id, saved.id)
+        XCTAssertEqual(updated.name, "Coding crisp")
+        XCTAssertEqual(updated.settings.inference, updatedOptions)
+
+        let persisted = defaultsStore.profiles(for: slot.modelPath)
+        XCTAssertEqual(persisted.count, 1)
+        XCTAssertEqual(persisted.first?.id, saved.id)
+        XCTAssertEqual(persisted.first?.settings.inference, updatedOptions)
+    }
 }
