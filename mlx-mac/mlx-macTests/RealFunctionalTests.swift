@@ -469,7 +469,7 @@ final class RealFunctionalTests: XCTestCase {
         await coordinator.stop()
     }
 
-    func testRealStopIdleRunningStopsNonSplashJITViaRealMLXAgentCLI() async throws {
+    func testKeyMigrationPreservesRunningGatewayWithoutIdleStopSupport() async throws {
         let testFile = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
         let repoRoot = testFile.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let vendorAgent = repoRoot.appendingPathComponent("vendor/mlx-agent", isDirectory: true)
@@ -579,7 +579,6 @@ final class RealFunctionalTests: XCTestCase {
             XCTAssertTrue(AppHost.render(error).contains("Splash"), "Unexpected error: \(error)")
         }
 
-        // EndpointSupervisor using real ServeLifecycle.live migrates the running non-Splash server onto the Workbench key without --if-idle error.
         let rawKey = "mlxw_" + String(repeating: "c", count: 64)
         let digest = EndpointCredentialStore.digest(rawKey)
         let fdPort = try Self.freeLoopbackPort()
@@ -593,8 +592,6 @@ final class RealFunctionalTests: XCTestCase {
                 frontDoor: FrontDoorSettings(port: fdPort, apiKeySHA256: digest)
             ),
         ])
-        defer { Task { @MainActor in _ = try? await api.serveStop(port: backendPort) } }
-
         let supervisor = EndpointSupervisor(
             lifecycle: .live(api: api),
             statusProvider: { try await api.serveStatus(receiptsDirectory: receiptsRoot.path) },
@@ -608,9 +605,11 @@ final class RealFunctionalTests: XCTestCase {
         let review = try await supervisor.previewProtectEndpoints([slot])
         XCTAssertTrue(review.endpoints.first?.restarts == true)
         let ok = await supervisor.confirmProtectEndpoints(review)
-        XCTAssertTrue(ok, supervisor.lastError ?? "confirmProtectEndpoints failed")
-        XCTAssertNil(supervisor.lastError)
-        XCTAssertEqual(supervisor.fleet.slots.first?.apiKeySHA256, digest)
-        _ = try? await api.serveStop(port: backendPort)
+        XCTAssertFalse(ok)
+        XCTAssertTrue(supervisor.lastError?.contains("Splash") == true, supervisor.lastError ?? "Expected idle-stop refusal")
+        XCTAssertNil(supervisor.fleet.slots.first?.apiKeySHA256)
+        let after = try await api.serveStatus(receiptsDirectory: receiptsRoot.path)
+        let stillRunning = try XCTUnwrap(after.first { $0.port == backendPort && $0.state == "running" })
+        XCTAssertTrue(stillRunning.sameProcess(as: runningServer))
     }
 }

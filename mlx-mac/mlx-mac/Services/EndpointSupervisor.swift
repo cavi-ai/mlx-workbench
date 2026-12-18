@@ -1512,8 +1512,11 @@ final class EndpointSupervisor: ObservableObject {
     /// Refuses before stopping anything when one is claimed, busy or not running.
     private func stopIdleRunning(_ slots: [EndpointSlot], purpose: String) async throws {
         guard !slots.isEmpty else { return }
+        guard let stop = lifecycle.stopObservedIfIdle else {
+            throw WorkflowEvidenceError.invalid("Idle-checked stop is unavailable in this runtime. No endpoint was changed.")
+        }
         let live = try await statusProvider()
-        var generations: [(server: ServerInfo, stop: @Sendable (ServerInfo) async throws -> Void)] = []
+        var generations: [ServerInfo] = []
         for slot in slots {
             if let mayStopSlot, !mayStopSlot(slot) {
                 throw WorkflowEvidenceError.invalid("Finish the operation using :\(slot.port) before \(purpose).")
@@ -1522,19 +1525,11 @@ final class EndpointSupervisor: ObservableObject {
                   server.matchesModel(of: slot), (server.activeRequests ?? 0) == 0 else {
                 throw WorkflowEvidenceError.invalid("Confirm the saved model is running and idle on :\(slot.port) before \(purpose).")
             }
-            // Only Splash JIT gateways implement `--if-idle`; other runtimes use identity-verified stop after idle checks.
-            let stop: (@Sendable (ServerInfo) async throws -> Void)? =
-                (server.jit == true && server.runtime == "splash")
-                    ? lifecycle.stopObservedIfIdle
-                    : (lifecycle.stopObserved ?? lifecycle.stopObservedIfIdle)
-            guard let stop else {
-                throw WorkflowEvidenceError.invalid("Idle-checked stop is unavailable in this runtime. No endpoint was changed.")
-            }
-            generations.append((server, stop))
+            generations.append(server)
         }
-        for entry in generations { try await entry.stop(entry.server) }
+        for server in generations { try await stop(server) }
         let after = try await statusProvider()
-        if let port = generations.compactMap(\.server.port).first(where: { port in after.contains { $0.port == port && $0.state?.lowercased() == "running" } }) {
+        if let port = generations.compactMap(\.port).first(where: { port in after.contains { $0.port == port && $0.state?.lowercased() == "running" } }) {
             throw WorkflowEvidenceError.invalid("Endpoint :\(port) is still running. Nothing was saved.")
         }
     }
