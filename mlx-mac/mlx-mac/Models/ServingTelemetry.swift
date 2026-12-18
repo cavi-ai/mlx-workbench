@@ -85,11 +85,11 @@ enum ServingRequestDefaults {
         return fields["system_prompt_sha256"]?.text == expectedHash
             && fields["temperature"]?.decimal == options.temperature
             && fields["top_p"]?.decimal == options.topP
-            && (fields["top_k"]?.decimal.map(Int.init) == options.topK)
+            && fields["top_k"]?.decimal == options.topK.map(Double.init)
             && fields["min_p"]?.decimal == options.minP
             && fields["repetition_penalty"]?.decimal == options.repetitionPenalty
             && fields["presence_penalty"]?.decimal == options.presencePenalty
             && fields["frequency_penalty"]?.decimal == options.frequencyPenalty
-            && (fields["seed"]?.decimal.map(Int.init) == options.seed)
+            && fields["seed"]?.decimal == options.seed.map(Double.init)
     }
 }
