@@ -475,9 +475,6 @@ final class CrossBoundaryE2ETests: XCTestCase {
                         Thread.sleep(forTimeInterval: 0.02)
                     }
                 }
-                if !proc.isRunning {
-                    proc.waitUntilExit()
-                }
             } else if let targetPID, kill(targetPID, 0) == 0 {
                 kill(targetPID, SIGTERM)
                 let termDeadline = Date().addingTimeInterval(0.5)
