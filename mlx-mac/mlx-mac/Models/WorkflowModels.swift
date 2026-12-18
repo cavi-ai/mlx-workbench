@@ -82,6 +82,10 @@ struct ConversionWorkflow: Codable, Equatable, Identifiable, Sendable {
     var allowedBits: [Int]? = nil
     /// The Library selected this sidecar and the conversion preview must include it.
     var expectedProjectorPath: String? = nil
+    /// Source quantization label carried from GGUF/config inspection (`Q4_K_M`, `BF16`, `4-bit MLX`).
+    var sourceQuantization: String? = nil
+    /// Engine quantization advisory captured during conversion preview.
+    var quantizationAdvisory: EngineQuantizationAdvisory? = nil
 
     var persistenceIdentifier: String {
         id.uuidString
