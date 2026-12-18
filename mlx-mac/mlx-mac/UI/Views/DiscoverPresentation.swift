@@ -226,6 +226,9 @@ struct DiscoverRow: Equatable, Identifiable {
     let isInLibrary: Bool
     var ownedModelPath: String? = nil
     var isRecommended = false
+    var recommendationReason: String? = nil
+    var estRamGb: Double? = nil
+    var staticFits: Bool? = nil
 
     static let recommendedTitle = "Recommended for this Mac"
     static let recommendedHelp = "The highest-ranked tool-calling chat model in these results that is not in your Library and fits this Mac's model budget right now."
@@ -351,7 +354,9 @@ struct DiscoverPresentation: Equatable {
                     contextTokens: contextTokens, hardware: hardware
                 ),
                 isInLibrary: ownedModel != nil,
-                ownedModelPath: ownedModel?.item.path
+                ownedModelPath: ownedModel?.item.path,
+                estRamGb: candidate.estRamGb,
+                staticFits: candidate.fits
             )
         }
         let hiddenOwnedCount = hideOwned ? allRows.filter(\.isInLibrary).count : 0
@@ -374,6 +379,7 @@ struct DiscoverPresentation: Equatable {
         var ordered = rows
         var pick = ordered.remove(at: index)
         pick.isRecommended = true
+        pick.recommendationReason = DiscoverRow.recommendedHelp
         return [pick] + ordered
     }
 }

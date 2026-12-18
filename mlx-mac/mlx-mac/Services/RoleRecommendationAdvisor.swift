@@ -221,7 +221,9 @@ enum RoleRecommendationAdvisor {
         let tokens = Set(haystack.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty })
         switch role {
         case .coding:
-            return ["coder", "code", "codellama", "starcoder", "devstral"].contains { haystack.contains($0) }
+            if isNonChatAudioCodec(model) { return false }
+            return ["code", "coder", "coding", "codellama", "starcoder", "devstral", "codestral"]
+                .contains { tokens.contains($0) }
         case .reasoning:
             return ["r1", "o1", "o3"].contains { tokens.contains($0) }
                 || ["think", "reason", "qwq"].contains { haystack.contains($0) }
@@ -237,5 +239,12 @@ enum RoleRecommendationAdvisor {
         default:
             return false
         }
+    }
+
+    /// Identifies neural audio codecs / tokenizers / vocoders that must never be recommended for chat/coding roles.
+    static func isNonChatAudioCodec(_ model: LibraryModel) -> Bool {
+        let haystack = (model.displayName + " " + model.item.name + " " + model.item.path + " " + (model.item.architecture ?? "")).lowercased()
+        let tokens = Set(haystack.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty })
+        return !tokens.isDisjoint(with: ["codec", "encodec", "dac", "snac", "mimi", "vocoder"])
     }
 }

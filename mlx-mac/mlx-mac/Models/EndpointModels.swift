@@ -5,11 +5,17 @@ enum LocalInferenceBounds {
     static let systemPromptBytes = 8192
     static let temperature: ClosedRange<Double> = 0...2
     static let topP: ClosedRange<Double> = 0...1
-    static let maximumTokens: ClosedRange<Int> = 256...65_536
+    static let topK: ClosedRange<Int> = 0...200
+    static let minP: ClosedRange<Double> = 0...1
+    static let repetitionPenalty: ClosedRange<Double> = 1...2
+    static let presencePenalty: ClosedRange<Double> = -2...2
+    static let frequencyPenalty: ClosedRange<Double> = -2...2
+    static let seed: ClosedRange<Int> = 0...2_147_483_647
+    static let maximumTokens: ClosedRange<Int> = 256...1_048_576
     static let sharedPrefixCacheMiB: ClosedRange<Int> = 16...2048
 
     static var systemPromptBytesText: String { systemPromptBytes.formatted(.number.locale(Locale(identifier: "en_US"))) }
-    static func text(_ range: ClosedRange<Int>) -> String { "\(range.lowerBound) to \(range.upperBound)" }
+    static func text(_ range: ClosedRange<Int>) -> String { "\(range.lowerBound.formatted()) to \(range.upperBound.formatted())" }
     static func text(_ range: ClosedRange<Double>) -> String { "\(number(range.lowerBound)) to \(number(range.upperBound))" }
     /// Picker choices: the lower bound doubled up to the upper bound, plus a saved value outside that list.
     static func choices(_ range: ClosedRange<Int>, including saved: Int? = nil) -> [Int] {
@@ -55,11 +61,20 @@ struct LocalInferenceOptions: Codable, Equatable, Sendable {
     var systemPrompt = ""
     var temperature: Double? = nil
     var topP: Double? = nil
+    var topK: Int? = nil
+    var minP: Double? = nil
+    var repetitionPenalty: Double? = nil
+    var presencePenalty: Double? = nil
+    var frequencyPenalty: Double? = nil
+    var seed: Int? = nil
     var sharedPrefixCacheMiB: Int? = nil
     /// Splash launch files; nil uses the family's cached draft and the model's own chat template.
     var splashDraftModel: String? = nil
     var splashChatTemplate: String? = nil
-    var hasRequestDefaults: Bool { !systemPrompt.isEmpty || temperature != nil || topP != nil }
+    var hasRequestDefaults: Bool {
+        !systemPrompt.isEmpty || temperature != nil || topP != nil || topK != nil || minP != nil
+            || repetitionPenalty != nil || presencePenalty != nil || frequencyPenalty != nil || seed != nil
+    }
     var textRequested: Bool { m5Prefill || promptLookup || thinkingOff }
     var accelerationRequested: Bool { m5Prefill || promptLookup || visionCache }
     var sharedPrefixCacheRequested: Bool { sharedPrefixCacheMiB != nil }
@@ -70,6 +85,12 @@ struct LocalInferenceOptions: Codable, Equatable, Sendable {
         if systemPrompt.utf8.count > Bounds.systemPromptBytes || systemPrompt.contains("\0") { return "System prompt must fit in \(Bounds.systemPromptBytesText) UTF-8 bytes without null characters." }
         if let temperature, !temperature.isFinite || !Bounds.temperature.contains(temperature) { return "Temperature must be from \(Bounds.text(Bounds.temperature))." }
         if let topP, !topP.isFinite || !Bounds.topP.contains(topP) { return "Top-p must be from \(Bounds.text(Bounds.topP))." }
+        if let topK, !Bounds.topK.contains(topK) { return "Top-k must be from \(Bounds.text(Bounds.topK))." }
+        if let minP, !minP.isFinite || !Bounds.minP.contains(minP) { return "Min-p must be from \(Bounds.text(Bounds.minP))." }
+        if let repetitionPenalty, !repetitionPenalty.isFinite || !Bounds.repetitionPenalty.contains(repetitionPenalty) { return "Repetition penalty must be from \(Bounds.text(Bounds.repetitionPenalty))." }
+        if let presencePenalty, !presencePenalty.isFinite || !Bounds.presencePenalty.contains(presencePenalty) { return "Presence penalty must be from \(Bounds.text(Bounds.presencePenalty))." }
+        if let frequencyPenalty, !frequencyPenalty.isFinite || !Bounds.frequencyPenalty.contains(frequencyPenalty) { return "Frequency penalty must be from \(Bounds.text(Bounds.frequencyPenalty))." }
+        if let seed, !Bounds.seed.contains(seed) { return "Seed must be from \(Bounds.text(Bounds.seed))." }
         if let maximumTokens, !Bounds.maximumTokens.contains(maximumTokens) { return "Default output length must be from \(Bounds.text(Bounds.maximumTokens)) tokens." }
         if visionCache && (textRequested || maximumTokens != nil) { return "Choose vision feature reuse separately from text-server settings." }
         if let mib = sharedPrefixCacheMiB {
@@ -82,16 +103,30 @@ struct LocalInferenceOptions: Codable, Equatable, Sendable {
         return nil
     }
 
-    init(m5Prefill: Bool = false, promptLookup: Bool = false, visionCache: Bool = false, thinkingOff: Bool = false, maximumTokens: Int? = nil, systemPrompt: String = "", temperature: Double? = nil, topP: Double? = nil, sharedPrefixCacheMiB: Int? = nil,
+    mutating func clearRequestDefaults() {
+        systemPrompt = ""
+        temperature = nil
+        topP = nil
+        topK = nil
+        minP = nil
+        repetitionPenalty = nil
+        presencePenalty = nil
+        frequencyPenalty = nil
+        seed = nil
+    }
+
+    init(m5Prefill: Bool = false, promptLookup: Bool = false, visionCache: Bool = false, thinkingOff: Bool = false, maximumTokens: Int? = nil, systemPrompt: String = "", temperature: Double? = nil, topP: Double? = nil, topK: Int? = nil, minP: Double? = nil, repetitionPenalty: Double? = nil, presencePenalty: Double? = nil, frequencyPenalty: Double? = nil, seed: Int? = nil, sharedPrefixCacheMiB: Int? = nil,
          splashDraftModel: String? = nil, splashChatTemplate: String? = nil) {
         self.m5Prefill = m5Prefill; self.promptLookup = promptLookup; self.visionCache = visionCache
         self.thinkingOff = thinkingOff; self.maximumTokens = maximumTokens
         self.systemPrompt = systemPrompt; self.temperature = temperature; self.topP = topP
+        self.topK = topK; self.minP = minP; self.repetitionPenalty = repetitionPenalty
+        self.presencePenalty = presencePenalty; self.frequencyPenalty = frequencyPenalty; self.seed = seed
         self.sharedPrefixCacheMiB = sharedPrefixCacheMiB
         self.splashDraftModel = splashDraftModel; self.splashChatTemplate = splashChatTemplate
     }
 
-    enum CodingKeys: String, CodingKey { case m5Prefill, promptLookup, visionCache, thinkingOff, maximumTokens, systemPrompt, temperature, topP, sharedPrefixCacheMiB, splashDraftModel, splashChatTemplate }
+    enum CodingKeys: String, CodingKey { case m5Prefill, promptLookup, visionCache, thinkingOff, maximumTokens, systemPrompt, temperature, topP, topK, minP, repetitionPenalty, presencePenalty, frequencyPenalty, seed, sharedPrefixCacheMiB, splashDraftModel, splashChatTemplate }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         m5Prefill = try values.decodeIfPresent(Bool.self, forKey: .m5Prefill) ?? false
@@ -102,6 +137,12 @@ struct LocalInferenceOptions: Codable, Equatable, Sendable {
         systemPrompt = try values.decodeIfPresent(String.self, forKey: .systemPrompt) ?? ""
         temperature = try values.decodeIfPresent(Double.self, forKey: .temperature)
         topP = try values.decodeIfPresent(Double.self, forKey: .topP)
+        topK = try values.decodeIfPresent(Int.self, forKey: .topK)
+        minP = try values.decodeIfPresent(Double.self, forKey: .minP)
+        repetitionPenalty = try values.decodeIfPresent(Double.self, forKey: .repetitionPenalty)
+        presencePenalty = try values.decodeIfPresent(Double.self, forKey: .presencePenalty)
+        frequencyPenalty = try values.decodeIfPresent(Double.self, forKey: .frequencyPenalty)
+        seed = try values.decodeIfPresent(Int.self, forKey: .seed)
         sharedPrefixCacheMiB = try values.decodeIfPresent(Int.self, forKey: .sharedPrefixCacheMiB)
         splashDraftModel = try values.decodeIfPresent(String.self, forKey: .splashDraftModel)
         splashChatTemplate = try values.decodeIfPresent(String.self, forKey: .splashChatTemplate)

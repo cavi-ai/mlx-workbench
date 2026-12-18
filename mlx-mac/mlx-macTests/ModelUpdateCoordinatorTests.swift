@@ -759,6 +759,28 @@ final class ModelUpdateCoordinatorTests: XCTestCase {
         XCTAssertNil(coordinator.review)
         XCTAssertNil(coordinator.error)
     }
+
+    func testAlreadyUpToDateFiresOnUpToDateCallbackWithAlertIDAndRepo() async throws {
+        let harness = try Harness(review: makeReview())
+        let alertID = UUID()
+        let api = ModelUpdateAPI(
+            candidates: { _ in harness.candidates },
+            prepare: { _, _ in throw ModelUpdateError.alreadyUpToDate(revision: self.newRevision) },
+            revalidate: { _, _ in },
+            download: { _ in harness.installation },
+            verify: { _, installed in installed },
+            switchEndpoints: { _, _ in },
+            quarantinePrevious: { _, _ in }
+        )
+        let coordinator = ModelUpdateCoordinator(api: api, store: harness.store)
+        var captured: (UUID?, String)?
+        coordinator.onUpToDate = { id, repo in captured = (id, repo) }
+
+        await coordinator.begin(repo: "org/model", alertID: alertID, preferredPath: harness.review.previous.path)
+
+        XCTAssertEqual(captured?.0, alertID)
+        XCTAssertEqual(captured?.1, "org/model")
+    }
 }
 
 @MainActor

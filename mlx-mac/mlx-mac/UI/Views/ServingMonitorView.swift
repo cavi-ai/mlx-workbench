@@ -424,7 +424,7 @@ struct ServingMonitorView: View {
 
     private static let settingGroups: [(title: String, keys: [ServingSettingKey])] = [
         ("Loading", [.loadOnRequest, .memoryPolicy, .splashPreset, .servingProfile]),
-        ("Generation", [.temperature, .topP, .maximumTokens, .thinkingOff, .systemPrompt]),
+        ("Generation", [.temperature, .topP, .topK, .minP, .repetitionPenalty, .presencePenalty, .frequencyPenalty, .seed, .maximumTokens, .thinkingOff, .systemPrompt]),
         ("Acceleration", [.m5Prefill, .promptLookup, .visionCache, .sharedPrefixCacheMiB]),
     ]
 

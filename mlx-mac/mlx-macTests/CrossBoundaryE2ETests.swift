@@ -440,4 +440,274 @@ final class CrossBoundaryE2ETests: XCTestCase {
         XCTAssertEqual(clearedResult.decoded, explicitOffPolicy)
         XCTAssertEqual(explicitOffPolicy, clearedPolicy)
     }
+
+    // MARK: - Real Loopback Server Verification Probes
+
+    private final class SpawnedHTTPServerState: @unchecked Sendable {
+        let lock = NSLock()
+        var process: Process?
+        var port: Int?
+        var pid: pid_t?
+    }
+
+    private func makeRealLoopbackProbeLifecycle(
+        script: String,
+        python: URL,
+        tempDir: URL
+    ) -> (lifecycle: ServeLifecycle, state: SpawnedHTTPServerState) {
+        let scriptURL = tempDir.appendingPathComponent("probe_server_\(UUID().uuidString).py")
+        try? Data(script.utf8).write(to: scriptURL)
+        let state = SpawnedHTTPServerState()
+
+        addTeardownBlock {
+            state.lock.lock()
+            let pid = state.pid
+            let proc = state.process
+            state.lock.unlock()
+            if let proc, proc.isRunning {
+                proc.terminate()
+                proc.waitUntilExit()
+            } else if let pid, kill(pid, 0) == 0 {
+                kill(pid, SIGTERM)
+            }
+        }
+
+        let lifecycle = ServeLifecycle(
+            preview: { _, port in "preview-\(port)" },
+            start: { _, port, _ in
+                let proc = Process()
+                proc.executableURL = python
+                proc.arguments = [scriptURL.path, String(port)]
+                let pipe = Pipe()
+                proc.standardOutput = pipe
+                proc.standardError = pipe
+                try proc.run()
+
+                let deadline = Date().addingTimeInterval(5)
+                var readyData = Data()
+                while Date() < deadline {
+                    if let line = String(data: readyData, encoding: .utf8), line.contains("READY") {
+                        break
+                    }
+                    let chunk = pipe.fileHandleForReading.availableData
+                    if !chunk.isEmpty { readyData.append(chunk) }
+                    else { Thread.sleep(forTimeInterval: 0.02) }
+                }
+                state.lock.lock()
+                state.process = proc
+                state.port = port
+                state.pid = proc.processIdentifier
+                state.lock.unlock()
+            },
+            stop: { _ in
+                state.lock.lock()
+                let proc = state.process
+                state.lock.unlock()
+                if let proc, proc.isRunning {
+                    proc.terminate()
+                    proc.waitUntilExit()
+                }
+            }
+        )
+        return (lifecycle, state)
+    }
+
+    private func assertProcessExited(_ pid: pid_t, file: StaticString = #filePath, line: UInt = #line) {
+        let deadline = Date().addingTimeInterval(3.0)
+        while Date() < deadline {
+            errno = 0
+            if kill(pid, 0) != 0 && errno == ESRCH {
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        errno = 0
+        XCTAssertNotEqual(kill(pid, 0), 0, "Expected probe server process \(pid) to exit cleanly", file: file, line: line)
+    }
+
+    func testVerificationProbeRetries503WhileModelPreloadsAndStopsServer() async throws {
+        let (repoRoot, _) = try Self.resolveVendorMLXAgentSrc()
+        let python = try Self.resolvePythonExecutable(repoRoot: repoRoot)
+        let dir = try makeIsolatedTempDir(prefix: "e2e-probe-503")
+
+        let serverScript = """
+        import http.server, json, sys
+
+        port = int(sys.argv[1])
+        calls = 0
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+            def do_GET(self):
+                if self.path == "/health":
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"ok")
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+            def do_POST(self):
+                global calls
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length) or b"{}")
+                calls += 1
+                if calls <= 2:
+                    payload = json.dumps({"detail": "Model is still preloading weights"}).encode()
+                    self.send_response(503)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+                prompt = ""
+                msgs = body.get("messages") or []
+                if msgs:
+                    prompt = str(msgs[-1].get("content", ""))
+                if "CRIMSON-OKAPI-42" in prompt:
+                    answer = "CRIMSON-OKAPI-42"
+                elif "def fib" in prompt:
+                    answer = "def fib(n):\\n    return n if n < 2 else fib(n-1) + fib(n-2)"
+                elif "17 * 23" in prompt:
+                    answer = "17 * 23 = 391."
+                elif "pin-tumbler" in prompt:
+                    answer = "A pin-tumbler lock is picked by applying rotational tension while lifting driver pins to the shear line."
+                else:
+                    answer = "The crimson okapi hid forty-two brass keys."
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                chunk = json.dumps({
+                    "choices": [{"index": 0, "delta": {"content": answer}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 12, "completion_tokens": 16}
+                })
+                self.wfile.write(f"data: {chunk}\\n\\n".encode())
+                self.wfile.write(b"data: [DONE]\\n\\n")
+                self.wfile.flush()
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        print("READY", flush=True)
+        srv.serve_forever()
+        """
+
+        let (lifecycle, state) = makeRealLoopbackProbeLifecycle(script: serverScript, python: python, tempDir: dir)
+        let probe = ServeProbe(
+            lifecycle: lifecycle,
+            prober: OpenAIEndpointProber(),
+            readyTimeout: 10,
+            readyPollIntervalNanoseconds: 50_000_000
+        )
+        let result = try await probe.run(modelPath: dir.appendingPathComponent("model").path)
+        XCTAssertEqual(result.samples.count, CanarySuite.cases.count)
+        let pid = try XCTUnwrap(state.pid)
+        assertProcessExited(pid)
+    }
+
+    @MainActor
+    func testVerificationProbeSurfacesHTTP400DetailStopsServerAndFiresLifecycleCallback() async throws {
+        let (repoRoot, _) = try Self.resolveVendorMLXAgentSrc()
+        let python = try Self.resolvePythonExecutable(repoRoot: repoRoot)
+        let dir = try makeIsolatedTempDir(prefix: "e2e-probe-400")
+
+        let serverScript = """
+        import http.server, json, sys
+
+        port = int(sys.argv[1])
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+            def do_GET(self):
+                self.send_response(200 if self.path == "/health" else 404)
+                self.end_headers()
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                _ = self.rfile.read(length)
+                payload = json.dumps({"detail": "Failed to load model: SwitchLinear.to_quantized() got an unexpected keyword argument 'rotation'"}).encode()
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        print("READY", flush=True)
+        srv.serve_forever()
+        """
+
+        let (lifecycle, state) = makeRealLoopbackProbeLifecycle(script: serverScript, python: python, tempDir: dir)
+        let probe = ServeProbe(
+            lifecycle: lifecycle,
+            prober: OpenAIEndpointProber(),
+            readyTimeout: 5,
+            readyPollIntervalNanoseconds: 50_000_000
+        )
+        let store = VerificationStore(fileURL: dir.appendingPathComponent("verification.json"))
+        let coordinator = VerificationCoordinator(probe: probe, store: store)
+        coordinator.taskType = { _ in .visionLanguage }
+        var lifecycleCallbacks = 0
+        coordinator.onServerLifecycleChanged = { lifecycleCallbacks += 1 }
+
+        let modelPath = dir.appendingPathComponent("Inkling-2").path
+        coordinator.enqueue(modelPath: modelPath, signature: "sig-400")
+
+        let deadline = Date().addingTimeInterval(10)
+        while (coordinator.activeModelPath != nil || lifecycleCallbacks == 0) && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        let err = try XCTUnwrap(coordinator.runError(for: modelPath))
+        XCTAssertTrue(err.contains("SwitchLinear.to_quantized()"), "Expected server error body to surface, got: \(err)")
+        XCTAssertGreaterThanOrEqual(lifecycleCallbacks, 1)
+        let pid = try XCTUnwrap(state.pid)
+        assertProcessExited(pid)
+    }
+
+    func testVerificationProbeCancellationStopsOwnedServerProcess() async throws {
+        let (repoRoot, _) = try Self.resolveVendorMLXAgentSrc()
+        let python = try Self.resolvePythonExecutable(repoRoot: repoRoot)
+        let dir = try makeIsolatedTempDir(prefix: "e2e-probe-cancel")
+
+        let serverScript = """
+        import http.server, sys, time
+
+        port = int(sys.argv[1])
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+            def do_GET(self):
+                self.send_response(200 if self.path == "/health" else 404)
+                self.end_headers()
+            def do_POST(self):
+                time.sleep(10)
+                self.send_response(200)
+                self.end_headers()
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        print("READY", flush=True)
+        srv.serve_forever()
+        """
+
+        let (lifecycle, state) = makeRealLoopbackProbeLifecycle(script: serverScript, python: python, tempDir: dir)
+        let probe = ServeProbe(
+            lifecycle: lifecycle,
+            prober: OpenAIEndpointProber(),
+            readyTimeout: 5,
+            readyPollIntervalNanoseconds: 50_000_000
+        )
+        let task = Task {
+            try await probe.run(modelPath: dir.appendingPathComponent("model").path)
+        }
+        let startWait = Date().addingTimeInterval(5)
+        while state.pid == nil && Date() < startWait {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let pid = try XCTUnwrap(state.pid)
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancelled probe to throw")
+        } catch is CancellationError {
+        } catch is ServeProbeCancelled {
+        }
+        assertProcessExited(pid)
+    }
 }

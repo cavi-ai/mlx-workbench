@@ -21,7 +21,7 @@ enum ServingInspectorPresentation {
 
     /// One case per `LocalInferenceOptions` field.
     enum Field: String, CaseIterable {
-        case m5Prefill, promptLookup, visionCache, thinkingOff, maximumTokens, systemPrompt, temperature, topP, sharedPrefixCacheMiB
+        case m5Prefill, promptLookup, visionCache, thinkingOff, maximumTokens, systemPrompt, temperature, topP, topK, minP, repetitionPenalty, presencePenalty, frequencyPenalty, seed, sharedPrefixCacheMiB
     }
 
     enum Control: String, CaseIterable {
@@ -46,6 +46,12 @@ enum ServingInspectorPresentation {
         case .systemPrompt: return "System prompt: standing instructions the model reads before every conversation, used when a client sends none. Up to \(Bounds.systemPromptBytesText) UTF-8 bytes."
         case .temperature: return "Temperature: how adventurous word choice is. Lower gives focused, repeatable answers; higher gives more varied ones. Used when a client sends none; range \(Bounds.text(Bounds.temperature))."
         case .topP: return "Top-p: keeps only the most likely next words whose chances add up to this share. Lower is safer; 1 keeps every option. Used when a client sends none; range \(Bounds.text(Bounds.topP))."
+        case .topK: return "Top-k: limits candidate tokens at each step to the k highest-scoring choices. 0 disables top-k filtering. Range \(Bounds.text(Bounds.topK))."
+        case .minP: return "Min-p: drops unlikely tokens whose probability falls below this fraction of the top token's probability. Helps keep high-temperature sampling coherent. Range \(Bounds.text(Bounds.minP))."
+        case .repetitionPenalty: return "Repetition penalty: penalizes tokens that already appeared in the prompt or reply. 1 disables penalty; higher values discourage loops. Range \(Bounds.text(Bounds.repetitionPenalty))."
+        case .presencePenalty: return "Presence penalty: subtracts a flat score from any token that has already appeared at least once, encouraging new topics. Range \(Bounds.text(Bounds.presencePenalty))."
+        case .frequencyPenalty: return "Frequency penalty: penalizes tokens proportionally to how often they have already appeared, curbing verbatim repetition. Range \(Bounds.text(Bounds.frequencyPenalty))."
+        case .seed: return "Seed: fixes pseudo-random sampling when supported by the runtime for repeatable outputs. Range \(Bounds.text(Bounds.seed))."
         case .sharedPrefixCacheMiB: return "Shared prefix cache: remembers the start of prompts that repeat, such as one long system prompt, so keyed MLX-LM endpoints answer sooner. Budget \(Bounds.text(Bounds.sharedPrefixCacheMiB)) MiB."
         }
     }
@@ -462,6 +468,7 @@ struct ServingInspector<Content: View>: View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             if slot.enabled { InlineMessage(kind: .info, text: "Changes require restarting this endpoint.") }
             ServingInferenceRows(options: $options, context: context, allowRequestDefaults: slot.usesJIT,
+                                 modelPath: slot.modelPath,
                                  accessory: { marker($0.settingKey) })
             resetConfirm
             if let defaultsPreview {
@@ -613,6 +620,12 @@ extension ServingInspectorPresentation {
         case .systemPrompt: return "Default system prompt"
         case .temperature: return "Temperature"
         case .topP: return "Top-p"
+        case .topK: return "Top-k"
+        case .minP: return "Min-p"
+        case .repetitionPenalty: return "Repetition penalty"
+        case .presencePenalty: return "Presence penalty"
+        case .frequencyPenalty: return "Frequency penalty"
+        case .seed: return "Seed"
         case .sharedPrefixCacheMiB: return "Shared prefix cache"
         case .splashDraftModel: return "Splash draft model"
         case .splashChatTemplate: return "Splash chat template"
@@ -643,6 +656,12 @@ extension ServingInspectorPresentation {
             return line.count > 40 ? String(line.prefix(40)) + "…" : line
         case .temperature: return sampling(options.temperature)
         case .topP: return sampling(options.topP)
+        case .topK: return options.topK.map(String.init) ?? "Model default"
+        case .minP: return sampling(options.minP)
+        case .repetitionPenalty: return sampling(options.repetitionPenalty)
+        case .presencePenalty: return sampling(options.presencePenalty)
+        case .frequencyPenalty: return sampling(options.frequencyPenalty)
+        case .seed: return options.seed.map(String.init) ?? "Random"
         case .sharedPrefixCacheMiB: return options.sharedPrefixCacheMiB.map { "\($0) MiB" } ?? "Off"
         case .splashDraftModel: return options.splashDraftModel ?? "Family's cached draft"
         case .splashChatTemplate: return options.splashChatTemplate ?? "Model's own template"
@@ -787,7 +806,7 @@ struct ServingDefaultsEditor: View {
                 }
             }
             ServingAccelerationRows(options: $options, context: context)
-            ServingInferenceRows(options: $options, context: context, allowRequestDefaults: loadOnRequest)
+            ServingInferenceRows(options: $options, context: context, allowRequestDefaults: loadOnRequest, modelPath: model.item.path)
             if let message = options.validationError { InlineMessage(kind: .warning, text: message) }
             if let error { InlineMessage(kind: .error, text: error) }
             if let preview { ModelDefaultsRestartList(preview: preview) }

@@ -9,7 +9,7 @@ import Foundation
 /// One serving setting a slot can override. Inference cases mirror `LocalInferenceOptions`.
 enum ServingSettingKey: String, Codable, CaseIterable, Hashable, Sendable {
     case loadOnRequest, memoryPolicy, splashPreset, servingProfile
-    case m5Prefill, promptLookup, visionCache, thinkingOff, maximumTokens, systemPrompt, temperature, topP, sharedPrefixCacheMiB
+    case m5Prefill, promptLookup, visionCache, thinkingOff, maximumTokens, systemPrompt, temperature, topP, topK, minP, repetitionPenalty, presencePenalty, frequencyPenalty, seed, sharedPrefixCacheMiB
     case splashDraftModel, splashChatTemplate
 }
 
@@ -134,6 +134,12 @@ enum ServingSettings {
         if old.systemPrompt != new.systemPrompt { keys.insert(.systemPrompt) }
         if old.temperature != new.temperature { keys.insert(.temperature) }
         if old.topP != new.topP { keys.insert(.topP) }
+        if old.topK != new.topK { keys.insert(.topK) }
+        if old.minP != new.minP { keys.insert(.minP) }
+        if old.repetitionPenalty != new.repetitionPenalty { keys.insert(.repetitionPenalty) }
+        if old.presencePenalty != new.presencePenalty { keys.insert(.presencePenalty) }
+        if old.frequencyPenalty != new.frequencyPenalty { keys.insert(.frequencyPenalty) }
+        if old.seed != new.seed { keys.insert(.seed) }
         if old.sharedPrefixCacheMiB != new.sharedPrefixCacheMiB { keys.insert(.sharedPrefixCacheMiB) }
         if old.splashDraftModel != new.splashDraftModel { keys.insert(.splashDraftModel) }
         if old.splashChatTemplate != new.splashChatTemplate { keys.insert(.splashChatTemplate) }
@@ -156,6 +162,12 @@ enum ServingSettings {
         if follows(.systemPrompt) { options.systemPrompt = base.systemPrompt }
         if follows(.temperature) { options.temperature = base.temperature }
         if follows(.topP) { options.topP = base.topP }
+        if follows(.topK) { options.topK = base.topK }
+        if follows(.minP) { options.minP = base.minP }
+        if follows(.repetitionPenalty) { options.repetitionPenalty = base.repetitionPenalty }
+        if follows(.presencePenalty) { options.presencePenalty = base.presencePenalty }
+        if follows(.frequencyPenalty) { options.frequencyPenalty = base.frequencyPenalty }
+        if follows(.seed) { options.seed = base.seed }
         if follows(.sharedPrefixCacheMiB) { options.sharedPrefixCacheMiB = base.sharedPrefixCacheMiB }
         if follows(.splashDraftModel) { options.splashDraftModel = base.splashDraftModel }
         if follows(.splashChatTemplate) { options.splashChatTemplate = base.splashChatTemplate }

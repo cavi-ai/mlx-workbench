@@ -514,33 +514,41 @@ struct ServeProbe: Sendable {
             // Each lane starts its own server with this exact model. MLX-LM's
             // model list enumerates the HF cache, not the model loaded here.
             let modelID = NSString(string: modelPath).expandingTildeInPath
+            let loadingDeadline = Date().addingTimeInterval(readyTimeout)
+            func sendWithPreloadWait(_ prompt: ProbePrompt, overrideMaxTokens: Int? = nil) async throws -> ProbeSample {
+                while true {
+                    try Task.checkCancellation()
+                    do {
+                        return try await prober.chat(
+                            baseURL: baseURL,
+                            model: modelID,
+                            prompt: prompt.prompt,
+                            maxTokens: overrideMaxTokens ?? prompt.maxTokens,
+                            tool: prompt.tool
+                        )
+                    } catch ProbeHTTPError.httpStatus(503, _) where Date() < loadingDeadline {
+                        try? await Task.sleep(nanoseconds: readyPollIntervalNanoseconds)
+                    }
+                }
+            }
             // Warm the same loaded model that will produce the measurements.
             // Warm-up responses never enter the returned samples.
             for prompt in warmup {
-                try Task.checkCancellation()
-                _ = try await prober.chat(baseURL: baseURL, model: modelID,
-                    prompt: prompt.prompt, maxTokens: prompt.maxTokens, tool: prompt.tool)
+                _ = try await sendWithPreloadWait(prompt)
             }
             for prompt in prompts {
                 try Task.checkCancellation()
                 if warmEachPrompt {
-                    _ = try await prober.chat(baseURL: baseURL, model: modelID,
-                        prompt: prompt.prompt, maxTokens: 1, tool: prompt.tool)
+                    _ = try await sendWithPreloadWait(prompt, overrideMaxTokens: 1)
                     try Task.checkCancellation()
                 }
-                let sample = try await prober.chat(
-                    baseURL: baseURL,
-                    model: modelID,
-                    prompt: prompt.prompt,
-                    maxTokens: prompt.maxTokens,
-                    tool: prompt.tool
-                )
+                let sample = try await sendWithPreloadWait(prompt)
                 try Task.checkCancellation()
                 samples[prompt.id] = sample
             }
             sampling?.cancel(); await sampling?.value
             systemMemory = await memory?.finish()
-            do { try await stopProbe(port: port, receipt: ownedServer) }
+            do { try await stopProbeDetached(port: port, receipt: ownedServer) }
             catch { throw ServeProbeError.stopFailed(error.localizedDescription, port: port, partial: snapshot()) }
             if Task.isCancelled { throw ServeProbeCancelled(partial: snapshot()) }
             return snapshot()
@@ -549,11 +557,18 @@ struct ServeProbe: Sendable {
             if case ServeProbeError.stopFailed = error { throw error }
             if error is ServeProbeCancelled { throw error }
             systemMemory = await memory?.finish()
-            do { try await stopProbe(port: port, receipt: ownedServer) }
+            do { try await stopProbeDetached(port: port, receipt: ownedServer) }
             catch { throw ServeProbeError.stopFailed(error.localizedDescription, port: port, partial: snapshot()) }
             if Task.isCancelled || error is CancellationError { throw ServeProbeCancelled(partial: snapshot()) }
             throw error
         }
+    }
+
+    /// Runs probe teardown in an uncancelled task so user or timeout cancellation never leaks the child server.
+    private func stopProbeDetached(port: Int, receipt: ComparisonServerReceipt?) async throws {
+        try await Task {
+            try await stopProbe(port: port, receipt: receipt)
+        }.value
     }
 
     private func stopProbe(port: Int, receipt: ComparisonServerReceipt?) async throws {
@@ -599,12 +614,12 @@ struct ServeProbe: Sendable {
         do {
             guard await waitUntilReady(baseURL: baseURL) else { throw ServeProbeError.serverNeverReady(timeout: readyTimeout) }
             let readiness = try await Self.agentChecks(baseURL: baseURL, agent: agent)
-            do { try await stopProbe(port: port, receipt: receipt) }
+            do { try await stopProbeDetached(port: port, receipt: receipt) }
             catch { throw ServeProbeError.stopFailed(error.localizedDescription, port: port) }
             return readiness
         } catch {
             if case ServeProbeError.stopFailed = error { throw error }
-            do { try await stopProbe(port: port, receipt: receipt) }
+            do { try await stopProbeDetached(port: port, receipt: receipt) }
             catch { throw ServeProbeError.stopFailed(error.localizedDescription, port: port) }
             throw error
         }
@@ -750,13 +765,16 @@ enum EphemeralPort {
 // MARK: - OpenAIEndpointProber
 
 enum ProbeHTTPError: LocalizedError, Equatable {
-    case httpStatus(Int)
+    case httpStatus(Int, detail: String? = nil)
     case invalidResponse
     case responseTooLarge
 
     var errorDescription: String? {
         switch self {
-        case .httpStatus(let code):
+        case .httpStatus(let code, let detail):
+            if let detail, !detail.isEmpty {
+                return "The model server returned HTTP \(code): \(detail)"
+            }
             return "The model server returned HTTP \(code)."
         case .invalidResponse:
             return "The model server returned an unreadable response."
@@ -890,6 +908,13 @@ struct OpenAIEndpointProber: EndpointProbing {
         var body: [String: JSONValue] = ["model": .string(model), "messages": .array(messages.map(JSONValue.object)),
             "max_tokens": .number(Double(settings.maximumTokens)), "temperature": .number(settings.temperature),
             "stream": .bool(true), "stream_options": .object(["include_usage": .bool(true)])]
+        if let topP = settings.topP { body["top_p"] = .number(topP) }
+        if let topK = settings.topK { body["top_k"] = .number(Double(topK)) }
+        if let minP = settings.minP { body["min_p"] = .number(minP) }
+        if let repetitionPenalty = settings.repetitionPenalty { body["repetition_penalty"] = .number(repetitionPenalty) }
+        if let presencePenalty = settings.presencePenalty { body["presence_penalty"] = .number(presencePenalty) }
+        if let frequencyPenalty = settings.frequencyPenalty { body["frequency_penalty"] = .number(frequencyPenalty) }
+        if let seed = settings.seed { body["seed"] = .number(Double(seed)) }
         if let schema = settings.schema {
             let format = try JSONSerialization.data(withJSONObject: schema.responseFormat())
             body["response_format"] = try JSONDecoder().decode(JSONValue.self, from: format)
@@ -905,7 +930,10 @@ struct OpenAIEndpointProber: EndpointProbing {
         let (bytes, response) = try await session.bytes(for: request)
         defer { bytes.task.cancel() }
         guard let http = response as? HTTPURLResponse else { throw ProbeHTTPError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else { throw ProbeHTTPError.httpStatus(http.statusCode) }
+        guard (200..<300).contains(http.statusCode) else {
+            let detail = await Self.extractErrorDetail(from: bytes, response: http)
+            throw ProbeHTTPError.httpStatus(http.statusCode, detail: detail)
+        }
 
         var text = ""
         var reasoning = ""
@@ -1057,5 +1085,60 @@ struct OpenAIEndpointProber: EndpointProbing {
         sample.streamedDeltas = streamedDeltas
         if let firstTokenAt, let lastTokenAt { sample.deltaWindowSeconds = lastTokenAt.timeIntervalSince(firstTokenAt) }
         return sample
+    }
+
+    private static func extractErrorDetail(from bytes: URLSession.AsyncBytes, response: HTTPURLResponse, maximumBytes: Int = 4096) async -> String? {
+        if response.value(forHTTPHeaderField: "Content-Type")?.lowercased().contains("text/event-stream") == true {
+            return nil
+        }
+        if response.expectedContentLength == 0 {
+            return nil
+        }
+        let expectedLength = response.expectedContentLength
+        let limit = expectedLength > 0 ? min(maximumBytes, Int(expectedLength)) : maximumBytes
+        let collected = await withTaskGroup(of: Data?.self) { group -> Data? in
+            group.addTask {
+                var data = Data()
+                var iterator = bytes.makeAsyncIterator()
+                do {
+                    while !Task.isCancelled, let byte = try await iterator.next() {
+                        data.append(byte)
+                        if data.count >= limit { break }
+                        if expectedLength < 0, byte == 125,
+                           (try? JSONSerialization.jsonObject(with: data)) != nil {
+                            break
+                        }
+                    }
+                } catch {}
+                return data
+            }
+            group.addTask {
+                try? await Task.sleep(for: .milliseconds(250))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            if first == nil {
+                bytes.task.cancel()
+            }
+            return first
+        }
+        guard let collected, !collected.isEmpty,
+              let raw = String(data: collected, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              !raw.hasPrefix(":") else { return nil }
+        if let object = try? JSONSerialization.jsonObject(with: collected) as? [String: Any] {
+            let message = (object["detail"] as? String)
+                ?? ((object["error"] as? [String: Any])?["message"] as? String)
+                ?? (object["message"] as? String)
+            if let cleaned = message?.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !cleaned.isEmpty {
+                return cleaned.count > 240 ? String(cleaned.prefix(237)) + "…" : cleaned
+            }
+        }
+        let collapsed = raw.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        return collapsed.count > 240 ? String(collapsed.prefix(237)) + "…" : collapsed
     }
 }

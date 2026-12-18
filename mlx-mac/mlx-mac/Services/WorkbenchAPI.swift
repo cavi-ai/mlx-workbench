@@ -1276,7 +1276,13 @@ actor WorkbenchAPI {
             guard defaults.validationError == nil, jit, plan.string("runtime") != "tasks",
                   configured["system_prompt"] as? String == (defaults.systemPrompt.isEmpty ? nil : defaults.systemPrompt),
                   (configured["temperature"] as? NSNumber)?.doubleValue == defaults.temperature,
-                  (configured["top_p"] as? NSNumber)?.doubleValue == defaults.topP else {
+                  (configured["top_p"] as? NSNumber)?.doubleValue == defaults.topP,
+                  (configured["top_k"] as? NSNumber)?.intValue == defaults.topK,
+                  (configured["min_p"] as? NSNumber)?.doubleValue == defaults.minP,
+                  (configured["repetition_penalty"] as? NSNumber)?.doubleValue == defaults.repetitionPenalty,
+                  (configured["presence_penalty"] as? NSNumber)?.doubleValue == defaults.presencePenalty,
+                  (configured["frequency_penalty"] as? NSNumber)?.doubleValue == defaults.frequencyPenalty,
+                  (configured["seed"] as? NSNumber)?.intValue == defaults.seed else {
                 throw WorkflowEvidenceError.invalid("The engine did not confirm these request defaults. Review the endpoint settings.")
             }
         }
