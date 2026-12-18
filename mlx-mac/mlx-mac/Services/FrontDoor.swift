@@ -90,6 +90,7 @@ final class FrontDoorCoordinator: ObservableObject {
     @Published private(set) var busy = false
     var fleetFileURL: URL?
     private let token: @Sendable (String) async throws -> String
+    private let keyFile: @Sendable (String) throws -> Void
     private let run: RunUnified
     private let fetchRoutes: RoutesUnified
     private let portInUse: @Sendable (Int) async -> Bool
@@ -102,10 +103,12 @@ final class FrontDoorCoordinator: ObservableObject {
          token: @escaping @Sendable (String) async throws -> String = { hash in
              try await Task.detached(priority: .utility) { try EndpointCredentialStore.token(for: hash) }.value
          },
+         keyFile: @escaping @Sendable (String) throws -> Void = { _ = try EndpointCredentialStore.materializePrivateKeyFile($0) },
          run: Run? = nil,
          routes: Routes? = nil,
          portInUse: @escaping @Sendable (Int) async -> Bool = FrontDoorCoordinator.livePortInUse) {
         self.token = token
+        self.keyFile = keyFile
         if let run {
             self.run = { port, key, _ in
                 try await run(port, key ?? "")
@@ -129,10 +132,11 @@ final class FrontDoorCoordinator: ObservableObject {
                      token: @escaping @Sendable (String) async throws -> String = { hash in
                          try await Task.detached(priority: .utility) { try EndpointCredentialStore.token(for: hash) }.value
                      },
+                     keyFile: @escaping @Sendable (String) throws -> Void = { _ = try EndpointCredentialStore.materializePrivateKeyFile($0) },
                      run: Run? = nil,
                      models: @escaping Models,
                      portInUse: @escaping @Sendable (Int) async -> Bool = FrontDoorCoordinator.livePortInUse) {
-        self.init(api: api, token: token, run: run,
+        self.init(api: api, token: token, keyFile: keyFile, run: run,
                   routes: { port, key in try await models(port, key).map { FrontDoorRoute(id: $0) } },
                   portInUse: portInUse)
     }
@@ -186,6 +190,7 @@ final class FrontDoorCoordinator: ObservableObject {
         } else {
             key = nil
         }
+        if let key { try? keyFile(key) }
         let id = UUID(); generation = id
         session = Task { [weak self, run] in
             do {
