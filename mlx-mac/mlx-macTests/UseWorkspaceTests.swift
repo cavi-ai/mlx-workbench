@@ -1393,4 +1393,56 @@ extension UseWorkspaceTests {
         XCTAssertNoThrow(try UseRequestDefaults(maximumTokens: 1_048_576).validate())
         XCTAssertThrowsError(try UseRequestDefaults(maximumTokens: 1_048_577).validate())
     }
+
+    func testResolveWidthsConservesAvailableWidthAndProtectsMainPaneMinimum() {
+        for width: CGFloat in [800, 900, 1050, 1180, 1440] {
+            let cols = UseWorkspaceLayout.columns(forWidth: width, mode: .chat, hasSessions: true)
+            let resolved = UseWorkspaceLayout.resolveWidths(
+                availableWidth: width,
+                columns: cols,
+                sidebarHidden: false,
+                preferredHistory: 600,
+                preferredContext: 600
+            )
+            XCTAssertEqual(
+                resolved.history + resolved.main + resolved.context + resolved.dividerWidth,
+                width,
+                accuracy: 0.001,
+                "Width \(width) must be conserved without overflow or clipping"
+            )
+            if cols.showHistory {
+                XCTAssertGreaterThanOrEqual(resolved.history, WorkbenchSize.Use.historyMinWidth)
+                XCTAssertLessThanOrEqual(resolved.history, resolved.maxHistory)
+                XCTAssertGreaterThanOrEqual(resolved.main, WorkbenchSize.Use.taskComposerMinWidth)
+            }
+            if cols.showContext {
+                XCTAssertGreaterThanOrEqual(resolved.context, WorkbenchSize.Use.contextMinWidth)
+                XCTAssertLessThanOrEqual(resolved.context, resolved.maxContext)
+                XCTAssertGreaterThanOrEqual(resolved.main, WorkbenchSize.Use.taskComposerMinWidth)
+            }
+            XCTAssertLessThanOrEqual(
+                resolved.maxHistory + WorkbenchSize.Use.taskComposerMinWidth + resolved.context + resolved.dividerWidth,
+                width + 0.001
+            )
+            XCTAssertLessThanOrEqual(
+                resolved.history + WorkbenchSize.Use.taskComposerMinWidth + resolved.maxContext + resolved.dividerWidth,
+                width + 0.001
+            )
+
+            let hidden = UseWorkspaceLayout.resolveWidths(
+                availableWidth: width,
+                columns: cols,
+                sidebarHidden: true,
+                preferredHistory: WorkbenchSize.Use.historyIdealWidth,
+                preferredContext: WorkbenchSize.Use.contextIdealWidth
+            )
+            XCTAssertEqual(hidden.history, 0)
+            XCTAssertEqual(hidden.maxHistory, 0)
+            XCTAssertEqual(
+                hidden.main + hidden.context + hidden.dividerWidth,
+                width,
+                accuracy: 0.001
+            )
+        }
+    }
 }

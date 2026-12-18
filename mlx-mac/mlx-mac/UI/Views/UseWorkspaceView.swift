@@ -12,6 +12,8 @@ struct UseWorkspaceView: View {
     @FocusState private var messageFocused: Bool
     @State private var showHistory = false
     @State private var sidebarHidden = false
+    @State private var preferredHistoryWidth: CGFloat = WorkbenchSize.Use.historyIdealWidth
+    @State private var preferredContextWidth: CGFloat = WorkbenchSize.Use.contextIdealWidth
     @State private var showSettings = false
     private struct Review: Identifiable {
         let id = UUID()
@@ -78,10 +80,24 @@ struct UseWorkspaceView: View {
                 forWidth: geometry.size.width,
                 mode: coordinator.selected?.mode, hasSessions: !coordinator.sessions.isEmpty
             )
-            HSplitView {
-                if layout.showHistory && !sidebarHidden {
-                    history(index)
-                        .frame(minWidth: WorkbenchSize.Use.historyMinWidth, idealWidth: WorkbenchSize.Use.historyIdealWidth, maxWidth: WorkbenchSize.Use.historyMaxWidth)
+            let widths = UseWorkspaceLayout.resolveWidths(
+                availableWidth: geometry.size.width,
+                columns: layout,
+                sidebarHidden: sidebarHidden,
+                preferredHistory: preferredHistoryWidth,
+                preferredContext: preferredContextWidth
+            )
+            HStack(spacing: 0) {
+                if widths.history > 0 {
+                    history(index, inSheet: false)
+                        .frame(width: widths.history, height: geometry.size.height, alignment: .topLeading)
+                        .clipped()
+                    UsePaneResizeHandle(
+                        width: $preferredHistoryWidth,
+                        range: WorkbenchSize.Use.historyMinWidth...widths.maxHistory,
+                        defaultWidth: WorkbenchSize.Use.historyIdealWidth,
+                        edge: .leading
+                    )
                 }
                 VStack(spacing: 0) {
                     header(showHistoryButton: layout.showHistoryButton, showSidebarToggle: layout.showHistory, showContext: layout.showContext, index: index)
@@ -100,12 +116,22 @@ struct UseWorkspaceView: View {
                         .disabled(!coordinator.canChange)
                     }
                 }
-                .frame(minWidth: WorkbenchSize.Use.taskComposerMinWidth, maxWidth: .infinity, maxHeight: .infinity)
-                if layout.showContext, let session = coordinator.selected {
+                .frame(width: widths.main, height: geometry.size.height, alignment: .topLeading)
+                .clipped()
+                if widths.context > 0, let session = coordinator.selected {
+                    UsePaneResizeHandle(
+                        width: $preferredContextWidth,
+                        range: WorkbenchSize.Use.contextMinWidth...widths.maxContext,
+                        defaultWidth: WorkbenchSize.Use.contextIdealWidth,
+                        edge: .trailing
+                    )
                     modelContext(session, index: index)
-                        .frame(minWidth: WorkbenchSize.Use.contextMinWidth, idealWidth: WorkbenchSize.Use.contextIdealWidth, maxWidth: WorkbenchSize.Use.contextMaxWidth)
+                        .frame(width: widths.context, height: geometry.size.height, alignment: .topLeading)
+                        .background(WorkbenchColor.sidebar)
+                        .clipped()
                 }
             }
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
         }
         .task(id: "\(isRouteActive):\(appHost.handoffs[.useModel]?.id.uuidString ?? ""):\(appHost.library.snapshot?.models.count ?? 0):\(coordinator.isSending)") {
             guard isRouteActive else { return }
@@ -125,7 +151,7 @@ struct UseWorkspaceView: View {
         .sheet(isPresented: gated($showHistory)) {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
                 HStack { Text("Work sessions").font(WorkbenchTypography.title); Spacer(); Button("Done") { showHistory = false } }
-                history(libraryIndex)
+                history(libraryIndex, inSheet: true)
             }.padding(WorkbenchSpacing.md)
                 .frame(width: WorkbenchSize.Use.settingsWidth, height: WorkbenchSize.Use.historyHeight)
         }
@@ -247,14 +273,30 @@ struct UseWorkspaceView: View {
         .disabled(!coordinator.canChange)
         .accessibilityIdentifier("use-new")
     }
-    private func history(_ index: UseLibraryIndex) -> some View {
+    private func history(_ index: UseLibraryIndex, inSheet: Bool = false) -> some View {
         let term = sessionSearch.trimmingCharacters(in: .whitespacesAndNewlines)
         let filteredSessions = term.isEmpty ? coordinator.sessions : coordinator.sessions.filter { session in
             session.title.localizedCaseInsensitiveContains(term)
                 || index.displayName(for: session).localizedCaseInsensitiveContains(term)
         }
-        return VStack(spacing: WorkbenchSpacing.xs) {
-            if coordinator.sessions.count > 3 || !term.isEmpty {
+        let showFilter = coordinator.sessions.count > 3 || !term.isEmpty
+        return VStack(alignment: .leading, spacing: 0) {
+            if !inSheet {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    Text("Sessions")
+                        .font(WorkbenchTypography.secondary)
+                        .foregroundStyle(WorkbenchColor.muted)
+                    Spacer()
+                    Text("\(coordinator.sessions.count)")
+                        .font(WorkbenchTypography.metadata)
+                        .monospacedDigit()
+                        .foregroundStyle(WorkbenchColor.muted)
+                }
+                .padding(.horizontal, WorkbenchSpacing.md)
+                .padding(.top, WorkbenchSpacing.sm)
+                .padding(.bottom, WorkbenchSpacing.xs)
+            }
+            if showFilter {
                 HStack(spacing: WorkbenchSpacing.xs) {
                     TextField("Filter sessions", text: $sessionSearch)
                         .textFieldStyle(.roundedBorder)
@@ -266,7 +308,10 @@ struct UseWorkspaceView: View {
                     }
                 }
                 .padding(.horizontal, WorkbenchSpacing.sm)
-                .padding(.top, WorkbenchSpacing.xs)
+                .padding(.bottom, WorkbenchSpacing.xs)
+            }
+            if !inSheet {
+                Divider()
             }
             List(selection: Binding(get: { coordinator.selected?.id }, set: { id in
                 guard let id else { return }
@@ -281,17 +326,29 @@ struct UseWorkspaceView: View {
             })) {
                 ForEach(filteredSessions) { session in
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-                        Text(session.title).font(WorkbenchTypography.emphasis).lineLimit(2)
+                        Text(session.title)
+                            .font(WorkbenchTypography.emphasis)
+                            .lineLimit(2)
+                            .truncationMode(.tail)
                         Label(index.displayName(for: session), systemImage: session.mode == .chat ? "bubble.left" : "tray.full")
-                            .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted).lineLimit(1)
-                    }.tag(session.id).padding(.vertical, WorkbenchSpacing.xxs)
-                        .accessibilityIdentifier("use-session-\(session.id)")
+                            .font(WorkbenchTypography.secondary)
+                            .foregroundStyle(WorkbenchColor.muted)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .tag(session.id)
+                    .padding(.vertical, WorkbenchSpacing.xxs)
+                    .accessibilityIdentifier("use-session-\(session.id)")
                 }
-            }.listStyle(.sidebar)
-                .scrollContentBackground(.hidden)
-                .disabled(!coordinator.canChange)
-                .accessibilityIdentifier("use-session-list")
+            }
+            .listStyle(.inset)
+            .scrollContentBackground(.hidden)
+            .disabled(!coordinator.canChange)
+            .accessibilityIdentifier("use-session-list")
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(inSheet ? Color.clear : WorkbenchColor.sidebar)
     }
     private var emptyState: some View {
         ContentUnavailableView {
@@ -1153,7 +1210,69 @@ private struct UseModelChooser: View {
     }
 }
 
-/// Column visibility policy for `UseWorkspaceView`.
+private struct UsePaneResizeHandle: View {
+    enum Edge {
+        case leading
+        case trailing
+    }
+
+    @Binding var width: CGFloat
+    let range: ClosedRange<CGFloat>
+    let defaultWidth: CGFloat
+    let edge: Edge
+
+    @State private var dragStartWidth: CGFloat?
+    @State private var isHovering = false
+
+    private var isActive: Bool {
+        isHovering || dragStartWidth != nil
+    }
+
+    var body: some View {
+        Rectangle()
+            .fill(isActive ? WorkbenchColor.accent : WorkbenchColor.hairline)
+            .frame(width: 1)
+            .overlay {
+                Color.clear
+                    .frame(width: 9)
+                    .contentShape(Rectangle())
+            }
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { value in
+                        let baseline = dragStartWidth ?? min(max(width, range.lowerBound), range.upperBound)
+                        if dragStartWidth == nil {
+                            dragStartWidth = baseline
+                        }
+                        let delta = edge == .leading ? value.translation.width : -value.translation.width
+                        width = min(max(baseline + delta, range.lowerBound), range.upperBound)
+                    }
+                    .onEnded { _ in
+                        dragStartWidth = nil
+                    }
+            )
+            .onTapGesture(count: 2) {
+                width = min(max(defaultWidth, range.lowerBound), range.upperBound)
+            }
+            .onHover { hovering in
+                guard hovering != isHovering else { return }
+                isHovering = hovering
+                if hovering {
+                    NSCursor.resizeLeftRight.push()
+                } else {
+                    NSCursor.pop()
+                }
+            }
+            .onDisappear {
+                if isHovering {
+                    isHovering = false
+                    NSCursor.pop()
+                }
+            }
+    }
+}
+
+/// Column visibility and deterministic sizing policy for `UseWorkspaceView`.
 enum UseWorkspaceLayout {
     struct Columns: Equatable {
         let showHistory: Bool
@@ -1161,9 +1280,69 @@ enum UseWorkspaceLayout {
         let showHistoryButton: Bool
     }
 
+    struct ColumnWidths: Equatable {
+        let history: CGFloat
+        let main: CGFloat
+        let context: CGFloat
+        let maxHistory: CGFloat
+        let maxContext: CGFloat
+        let dividerWidth: CGFloat
+    }
+
     static func columns(forWidth width: CGFloat, mode: UseMode?, hasSessions: Bool = true) -> Columns {
         let wide = width >= WorkbenchSize.Use.historyBreakpoint
         let showContext = width >= WorkbenchSize.Use.historyBreakpoint + 280 && mode == .chat
         return Columns(showHistory: wide && hasSessions, showContext: showContext, showHistoryButton: !wide && hasSessions)
+    }
+
+    static func resolveWidths(
+        availableWidth: CGFloat,
+        columns: Columns,
+        sidebarHidden: Bool,
+        preferredHistory: CGFloat,
+        preferredContext: CGFloat,
+        dividerThickness: CGFloat = 1
+    ) -> ColumnWidths {
+        let showHistory = columns.showHistory && !sidebarHidden
+        let showContext = columns.showContext
+        let dividerTotal = (showHistory ? dividerThickness : 0) + (showContext ? dividerThickness : 0)
+        let usable = max(0, availableWidth - dividerTotal)
+        let minMain = WorkbenchSize.Use.taskComposerMinWidth
+
+        var historyWidth = showHistory
+            ? min(max(preferredHistory, WorkbenchSize.Use.historyMinWidth), WorkbenchSize.Use.historyMaxWidth)
+            : 0
+        var contextWidth = showContext
+            ? min(max(preferredContext, WorkbenchSize.Use.contextMinWidth), WorkbenchSize.Use.contextMaxWidth)
+            : 0
+
+        var deficit = (historyWidth + contextWidth + minMain) - usable
+        if deficit > 0, showContext {
+            let shrink = min(deficit, contextWidth - WorkbenchSize.Use.contextMinWidth)
+            contextWidth -= shrink
+            deficit -= shrink
+        }
+        if deficit > 0, showHistory {
+            let shrink = min(deficit, historyWidth - WorkbenchSize.Use.historyMinWidth)
+            historyWidth -= shrink
+            deficit -= shrink
+        }
+
+        let maxHistory = showHistory
+            ? max(WorkbenchSize.Use.historyMinWidth, min(WorkbenchSize.Use.historyMaxWidth, usable - minMain - contextWidth))
+            : 0
+        let maxContext = showContext
+            ? max(WorkbenchSize.Use.contextMinWidth, min(WorkbenchSize.Use.contextMaxWidth, usable - minMain - historyWidth))
+            : 0
+        let mainWidth = max(0, usable - historyWidth - contextWidth)
+
+        return ColumnWidths(
+            history: historyWidth,
+            main: mainWidth,
+            context: contextWidth,
+            maxHistory: maxHistory,
+            maxContext: maxContext,
+            dividerWidth: dividerTotal
+        )
     }
 }

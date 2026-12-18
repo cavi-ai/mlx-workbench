@@ -306,8 +306,8 @@ enum WorkbenchSize {
     enum Use {
         static let historyBreakpoint: CGFloat = 900
         static let historyWidth: CGFloat = 210
-        static let historyMinWidth: CGFloat = 180
-        static let historyIdealWidth: CGFloat = 230
+        static let historyMinWidth: CGFloat = 200
+        static let historyIdealWidth: CGFloat = 240
         static let historyMaxWidth: CGFloat = 340
         static let contextMinWidth: CGFloat = 240
         static let contextIdealWidth: CGFloat = 280
