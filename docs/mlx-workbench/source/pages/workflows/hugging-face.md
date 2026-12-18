@@ -27,7 +27,7 @@ A download is its own confirmed step, separate from conversion. New files go ben
 
 Downloaded directories are passed to the converter as a local source, and converter workers run offline.
 
-Prefer original floating-point weights when a repository offers them. Conversion cannot recover precision removed by an earlier quantization.
+Prefer original floating-point weights when a repository offers them. Conversion cannot recover precision removed by an earlier quantization. When a repository lists **Published MLX builds available**, select **Check** to inspect a ready MLX build instead of converting. For GGUF repositories, each file displays its parsed precision, output widths higher than the selected GGUF file's bit width are disabled, and a double-quantization warning offers a one-click switch to any full-precision (`BF16`/`FP16`/`F32`) or higher-quant GGUF file in the same repository. Already-quantized repositories (declared in `config.json`) also surface a double-quantization warning during check.
 
 Some repositories need more than a plain conversion:
 
