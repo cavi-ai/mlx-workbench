@@ -900,12 +900,16 @@ final class UseWorkspaceTests: XCTestCase {
         await verification.waitForHistory()
 
         let slot = EndpointSlot(enabled: false, port: 8768, modelPath: ServingWorld.selectedModel, role: .coding)
-        let verifiedHost = try await ServingWorld.host(populated: false, verification: verification, initialSlots: [slot])
+        let resources = SystemResourceMonitor(probe: {
+            MemorySnapshot(totalBytes: 32_000_000_000, availableBytes: 24_000_000_000)
+        })
+        let verifiedHost = try await ServingWorld.host(populated: false, verification: verification, initialSlots: [slot],
+                                                       resources: resources)
         let savedModel = try XCTUnwrap(verifiedHost.librarySnapshot?.models.first { $0.item.path == ServingWorld.selectedModel })
         if case .ready = UseChatServerSetup.inlineDirectReview(model: savedModel, appHost: verifiedHost) {
             return XCTFail("Without a live memory reading, Start & Chat must open the review sheet")
         }
-        await verifiedHost.resources.refreshMemory()
+        await resources.refreshMemory()
         guard case .ready(let review) = UseChatServerSetup.inlineDirectReview(model: savedModel, appHost: verifiedHost) else {
             return XCTFail("A single verified stopped slot fitting in memory should be ready for one-click Start & Chat")
         }

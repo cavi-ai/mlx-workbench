@@ -1296,6 +1296,7 @@ enum ServingWorld {
     static func host(populated: Bool = true, serversError: Bool = false, accelerated: Bool = false,
                      verification: VerificationCoordinator? = nil, extraModels: [(String, Int64)] = [],
                      discoveredServers: [ServerInfo] = [], initialSlots: [EndpointSlot]? = nil,
+                     resources: SystemResourceMonitor? = nil,
                      onEngineFetch: @escaping @Sendable () -> Void = {}) async throws -> AppHost {
         let root = WorkbenchStatePaths.hostedTestRoot
         var slot = EndpointSlot(enabled: true, port: 8766, modelPath: "/models/Alder")
@@ -1332,7 +1333,7 @@ enum ServingWorld {
         let app = AppHost(config: .defaults(ggufRoots: []), discoveredRoots: [], vendorAgentPath: "", agentHealth: .notConfigured,
             runtimeReport: .checking, modelWorkflowAPI: api,
             modelWorkflowPersistence: ModelWorkflowPersistence(load: { [] }, upsert: { _ in }),
-            verification: verification, servingInventory: inventory, endpoint: supervisor, setup: setup)
+            verification: verification, servingInventory: inventory, endpoint: supervisor, setup: setup, resources: resources)
         await supervisor.reconcile()
         let library = ([("Dune", selectedModel, 4_000_000_000), ("Alder", "/models/Alder", 4_000_000_000)]
             + extraModels.map { ($0.0, "/models/\($0.0)", $0.1) }).map { name, path, bytes in

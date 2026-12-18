@@ -196,6 +196,7 @@ class AppHost {
         inferenceTasks: InferenceTaskCoordinator? = nil,
         endpointTest: EndpointTestCoordinator? = nil,
         frontDoor: FrontDoorCoordinator? = nil,
+        resources: SystemResourceMonitor? = nil,
         runtimeProbe: (@Sendable () -> RuntimeReport)? = nil
     ) {
         self.configModule = configModule
@@ -224,7 +225,7 @@ class AppHost {
         self.lab = LabCoordinator(api: api)
         let clock = LiveStateClock(fetch: { try await api.discoverServingServices() })
         self.liveClock = clock
-        self.resources = SystemResourceMonitor(
+        self.resources = resources ?? SystemResourceMonitor(
             statusProvider: { try await clock.snapshot().servers },
             memoryInterval: { clock.interval == LiveStateClock.visibleInterval ? .seconds(5) : LiveStateClock.hiddenInterval })
         let profiles = ServingProfileCoordinator(
