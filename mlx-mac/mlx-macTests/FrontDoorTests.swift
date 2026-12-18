@@ -48,6 +48,21 @@ final class FrontDoorTests: XCTestCase {
         XCTAssertEqual(calls.values.last, "ended")
     }
 
+    func testStartWritesThePrivateKeyFileLocalClientsRead() async throws {
+        let coordinator = FrontDoorCoordinator(api: Self.unusedAPI(), token: { [token] _ in token }, run: { _, _ in
+            try await Task.sleep(nanoseconds: 3_600_000_000_000)
+        }, models: { _, _ in ["gemma-3"] }, portInUse: { _ in false })
+        let file = WorkbenchStatePaths.applicationSupport().appendingPathComponent("keys/\(digest).key")
+        try? FileManager.default.removeItem(at: file)
+
+        await coordinator.start(FrontDoorSettings(port: 8939, apiKeySHA256: digest))
+        XCTAssertNil(coordinator.error)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), token + "\n")
+        let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
+        XCTAssertEqual(mode, 0o600)
+        await coordinator.stop()
+    }
+
     func testStartRefusesAPortInUseAndReportsAChildThatExits() async {
         let calls = FrontDoorCalls()
         func make(portInUse: Bool) -> FrontDoorCoordinator {

@@ -153,6 +153,15 @@ struct ScoutView: View {
         .task(id: loadsCuratedList) {
             if loadsCuratedList, session.state == .notRun { discover() }
         }
+        .onAppear { applySearchHandoff() }
+        .onChange(of: appHost.handoffs[.discoverSearch]) { _, _ in applySearchHandoff() }
+    }
+
+    private func applySearchHandoff() {
+        guard let request = appHost.handoffs.take(.discoverSearch) else { return }
+        search = request.query
+        role = ""
+        discover()
     }
 
     private var catalogSection: some View {
