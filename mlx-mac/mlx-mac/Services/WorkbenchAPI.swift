@@ -1151,14 +1151,41 @@ actor WorkbenchAPI {
         if visionCache { args += ["--vision-cache"] }
         if let mib = sharedPrefixCacheMiB ?? requestDefaults?.sharedPrefixCacheMiB {
             args += ["--shared-prefix-cache-mib", String(mib)]
+            switch requestDefaults?.sharedPrefixScheduling {
+            case "serial": args.append("--serial-prefix-scheduling")
+            case "adaptive": args.append("--adaptive-prefix-scheduling")
+            case "auto": args.append("--auto-prefix-scheduling")
+            case "capacity": args.append("--capacity-prefix-scheduling")
+            default: break
+            }
+        }
+        if let ssdGB = requestDefaults?.ssdMoEExpertMemoryGB {
+            args += ["--ssd-moe-expert-memory-gb", String(ssdGB)]
+        }
+        if let visionPrefixGiB = requestDefaults?.visionPrefixCacheGiB {
+            args += ["--prefix-cache-gib", String(visionPrefixGiB)]
         }
         if let maximumTokens { args += ["--max-tokens", String(maximumTokens)] }
         if let defaults = requestDefaults {
             if !defaults.systemPrompt.isEmpty { args += ["--system-prompt", defaults.systemPrompt] }
             if let value = defaults.temperature { args += ["--default-temperature", String(value)] }
             if let value = defaults.topP { args += ["--default-top-p", String(value)] }
-            if let path = defaults.splashDraftModel { args += ["--splash-draft-model", path] }
-            if let path = defaults.splashChatTemplate { args += ["--splash-chat-template", path] }
+            if let value = defaults.topK { args += ["--default-top-k", String(value)] }
+            if let value = defaults.minP { args += ["--default-min-p", String(value)] }
+            if let value = defaults.repetitionPenalty { args += ["--default-repetition-penalty", String(value)] }
+            if let value = defaults.presencePenalty { args += ["--default-presence-penalty", String(value)] }
+            if let value = defaults.frequencyPenalty { args += ["--default-frequency-penalty", String(value)] }
+            if let value = defaults.seed { args += ["--default-seed", String(value)] }
+            if runtime == "splash" {
+                if let memoryGB = defaults.splashMaxMemoryGB { args += ["--splash-max-memory-gb", String(memoryGB)] }
+                if let contextTokens = defaults.splashMaxContextTokens { args += ["--splash-max-context", String(contextTokens)] }
+                if let tuning = defaults.splashTuning { args += tuning.arguments }
+                if let path = defaults.splashDraftModel { args += ["--splash-draft-model", path] }
+                if let path = defaults.splashChatTemplate { args += ["--splash-chat-template", path] }
+            } else {
+                if let path = defaults.splashDraftModel { args += ["--splash-draft-model", path] }
+                if let path = defaults.splashChatTemplate { args += ["--splash-chat-template", path] }
+            }
         }
         if let apiKeyFile { args += ["--api-key-file", apiKeyFile] }
         else if let apiKeySHA256 { args += ["--api-key-sha256", apiKeySHA256] }
@@ -1276,7 +1303,13 @@ actor WorkbenchAPI {
             guard defaults.validationError == nil, jit, plan.string("runtime") != "tasks",
                   configured["system_prompt"] as? String == (defaults.systemPrompt.isEmpty ? nil : defaults.systemPrompt),
                   (configured["temperature"] as? NSNumber)?.doubleValue == defaults.temperature,
-                  (configured["top_p"] as? NSNumber)?.doubleValue == defaults.topP else {
+                  (configured["top_p"] as? NSNumber)?.doubleValue == defaults.topP,
+                  (configured["top_k"] as? NSNumber)?.doubleValue == defaults.topK.map(Double.init),
+                  (configured["min_p"] as? NSNumber)?.doubleValue == defaults.minP,
+                  (configured["repetition_penalty"] as? NSNumber)?.doubleValue == defaults.repetitionPenalty,
+                  (configured["presence_penalty"] as? NSNumber)?.doubleValue == defaults.presencePenalty,
+                  (configured["frequency_penalty"] as? NSNumber)?.doubleValue == defaults.frequencyPenalty,
+                  (configured["seed"] as? NSNumber)?.doubleValue == defaults.seed.map(Double.init) else {
                 throw WorkflowEvidenceError.invalid("The engine did not confirm these request defaults. Review the endpoint settings.")
             }
         }

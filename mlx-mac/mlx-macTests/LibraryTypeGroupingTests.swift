@@ -80,7 +80,7 @@ final class LibraryTypeGroupingTests: XCTestCase {
         let rows = ModelDetailsPresentation.identityRows(for: typed, prepareDestination: nil)
         XCTAssertEqual(rows.first { $0.label == "Type" }?.value, "Speech-to-text")
         XCTAssertEqual(rows.first { $0.label == "Use cases" }?.value, "Transcription, Diarization")
-        XCTAssertEqual(rows.first { $0.label == "Classified by" }?.value, "registry (confirmed)")
+        XCTAssertEqual(rows.first { $0.label == "Classified by" }?.value, "Catalog match · verified")
 
         let noUseCases = ModelDetailsPresentation.identityRows(for: model("/m/other", key: "other", type: .other), prepareDestination: nil)
         XCTAssertEqual(noUseCases.first { $0.label == "Type" }?.value, "Other")

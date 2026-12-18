@@ -76,20 +76,26 @@ struct UseInlineRequestSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-            LabeledContent("Response limit") {
+            LabeledContent {
                 Picker("Response limit", selection: Binding(
                     get: { session.settings.maximumTokens },
                     set: { value in apply { $0.maximumTokens = value } }
                 )) {
-                    let choices = Array(Set([512, 1024, 2048, 4096, 8192, 16384, 32768, session.settings.maximumTokens])).sorted()
+                    let presets = [512, 1024, 2048, 4096, 8192, 16384, 32768, 65_536, 131_072, 262_144, 524_288, 1_048_576, session.settings.maximumTokens]
+                    let choices = Array(Set(presets)).sorted()
                     ForEach(choices, id: \.self) { count in
                         Text("\(count.formatted()) tokens").tag(count)
                     }
                 }
                 .labelsHidden()
                 .fixedSize()
+            } label: {
+                HStack(spacing: WorkbenchSpacing.xxs) {
+                    Text("Response limit")
+                    SettingInfoButton(title: "Response limit", detail: ServingInspectorPresentation.caption(.maximumTokens))
+                }
             }
-            LabeledContent("Temperature") {
+            LabeledContent {
                 Picker("Temperature", selection: Binding(
                     get: { (session.settings.temperature * 10).rounded() / 10 },
                     set: { value in apply { $0.temperature = value } }
@@ -101,6 +107,11 @@ struct UseInlineRequestSettings: View {
                 }
                 .labelsHidden()
                 .fixedSize()
+            } label: {
+                HStack(spacing: WorkbenchSpacing.xxs) {
+                    Text("Temperature")
+                    SettingInfoButton(title: "Temperature", detail: ServingInspectorPresentation.caption(.temperature))
+                }
             }
             if !session.settings.systemPrompt.isEmpty {
                 Text("System instructions: \(session.settings.systemPrompt)")
@@ -133,6 +144,13 @@ struct UseSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var limit: String
     @State private var temperature: String
+    @State private var topPText: String
+    @State private var topKText: String
+    @State private var minPText: String
+    @State private var repetitionPenaltyText: String
+    @State private var presencePenaltyText: String
+    @State private var frequencyPenaltyText: String
+    @State private var seedText: String
     @State private var instructions: String
     @State private var structured: Bool
     @State private var definition: String
@@ -144,6 +162,13 @@ struct UseSettingsSheet: View {
         self.onOpenServing = onOpenServing
         _limit = State(initialValue: String(settings.maximumTokens))
         _temperature = State(initialValue: String(settings.temperature))
+        _topPText = State(initialValue: settings.topP.map { String($0) } ?? "")
+        _topKText = State(initialValue: settings.topK.map(String.init) ?? "")
+        _minPText = State(initialValue: settings.minP.map { String($0) } ?? "")
+        _repetitionPenaltyText = State(initialValue: settings.repetitionPenalty.map { String($0) } ?? "")
+        _presencePenaltyText = State(initialValue: settings.presencePenalty.map { String($0) } ?? "")
+        _frequencyPenaltyText = State(initialValue: settings.frequencyPenalty.map { String($0) } ?? "")
+        _seedText = State(initialValue: settings.seed.map(String.init) ?? "")
         _instructions = State(initialValue: settings.systemPrompt)
         _structured = State(initialValue: settings.schema != nil)
         _definition = State(initialValue: settings.schema?.definition ?? "")
@@ -152,8 +177,17 @@ struct UseSettingsSheet: View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             Text("Request settings").font(WorkbenchTypography.title)
             Form {
-                TextField("Response limit (1–32,768)", text: $limit).accessibilityIdentifier("use-token-limit")
+                TextField("Response limit (1–1,048,576)", text: $limit).accessibilityIdentifier("use-token-limit")
                 TextField("Temperature (0–2)", text: $temperature).accessibilityIdentifier("use-temperature")
+                DisclosureGroup("Advanced sampling") {
+                    TextField("Top-p (0–1, blank = default)", text: $topPText)
+                    TextField("Top-k (0–200, blank = default)", text: $topKText)
+                    TextField("Min-p (0–1, blank = default)", text: $minPText)
+                    TextField("Repetition penalty (1–2, blank = default)", text: $repetitionPenaltyText)
+                    TextField("Presence penalty (-2–2, blank = default)", text: $presencePenaltyText)
+                    TextField("Frequency penalty (-2–2, blank = default)", text: $frequencyPenaltyText)
+                    TextField("Seed (integer, blank = random)", text: $seedText)
+                }
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
                     Text("System instructions").font(WorkbenchTypography.label)
                     TextEditor(text: $instructions).font(WorkbenchTypography.body)
@@ -178,12 +212,37 @@ struct UseSettingsSheet: View {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Apply") {
-                    guard let tokens = Int(limit), let value = Double(temperature) else { error = UseSessionError.settings.localizedDescription; return }
+                    guard let tokens = Int(limit.replacingOccurrences(of: ",", with: "")),
+                          let value = Double(temperature) else { error = UseSessionError.settings.localizedDescription; return }
+                    func optionalDouble(_ text: String) -> (ok: Bool, value: Double?) {
+                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { return (true, nil) }
+                        guard let parsed = Double(trimmed) else { return (false, nil) }
+                        return (true, parsed)
+                    }
+                    func optionalInt(_ text: String) -> (ok: Bool, value: Int?) {
+                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { return (true, nil) }
+                        guard let parsed = Int(trimmed) else { return (false, nil) }
+                        return (true, parsed)
+                    }
+                    let topP = optionalDouble(topPText), topK = optionalInt(topKText), minP = optionalDouble(minPText)
+                    let rep = optionalDouble(repetitionPenaltyText), pres = optionalDouble(presencePenaltyText), freq = optionalDouble(frequencyPenaltyText)
+                    let seed = optionalInt(seedText)
+                    guard topP.ok && topK.ok && minP.ok && rep.ok && pres.ok && freq.ok && seed.ok else {
+                        error = UseSessionError.settings.localizedDescription
+                        return
+                    }
                     let schema: ReplySchema?
                     do { schema = structured ? try ReplySchema(definition) : nil }
                     catch { self.error = error.localizedDescription; return }
-                    let settings = UseRequestDefaults(maximumTokens: tokens, temperature: value,
-                                                      systemPrompt: instructions, schema: schema)
+                    let settings = UseRequestDefaults(
+                        maximumTokens: tokens, temperature: value,
+                        topP: topP.value, topK: topK.value, minP: minP.value,
+                        repetitionPenalty: rep.value, presencePenalty: pres.value,
+                        frequencyPenalty: freq.value, seed: seed.value,
+                        systemPrompt: instructions, schema: schema
+                    )
                     saving = true
                     Task {
                         defer { saving = false }

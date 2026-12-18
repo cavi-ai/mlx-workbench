@@ -23,7 +23,9 @@ final class ServeProbeTests: XCTestCase {
     }
 
     func testGatewayDefaultsPersistAndBindPreviewAndStatus() async throws {
-        let defaults = LocalInferenceOptions(systemPrompt: "Explain 'why'\n$HOME stays literal", temperature: 0, topP: 0.8)
+        let defaults = LocalInferenceOptions(systemPrompt: "Explain 'why'\n$HOME stays literal", temperature: 0, topP: 0.8,
+                                             topK: 40, minP: 0.05, repetitionPenalty: 1.1,
+                                             presencePenalty: 0.2, frequencyPenalty: -0.1, seed: 42)
         let saved = try JSONDecoder().decode(LocalInferenceOptions.self, from: JSONEncoder().encode(defaults))
         XCTAssertEqual(saved, defaults)
         XCTAssertEqual(try JSONDecoder().decode(LocalInferenceOptions.self, from: Data("{}".utf8)), .init())
@@ -31,7 +33,14 @@ final class ServeProbeTests: XCTestCase {
             XCTAssertEqual(args[try XCTUnwrap(args.firstIndex(of: "--system-prompt")) + 1], defaults.systemPrompt)
             XCTAssertEqual(args[try XCTUnwrap(args.firstIndex(of: "--default-temperature")) + 1], "0.0")
             XCTAssertEqual(args[try XCTUnwrap(args.firstIndex(of: "--default-top-p")) + 1], "0.8")
-            return ["plan": ["runtime": "mlx_lm", "preview_hash": "reviewed", "request_defaults": ["system_prompt": defaults.systemPrompt, "temperature": 0.0, "top_p": 0.8]]]
+            for (flag, expected) in [("top-k", "40"), ("min-p", "0.05"), ("repetition-penalty", "1.1"),
+                                     ("presence-penalty", "0.2"), ("frequency-penalty", "-0.1"), ("seed", "42")] {
+                XCTAssertEqual(args[try XCTUnwrap(args.firstIndex(of: "--default-\(flag)")) + 1], expected)
+            }
+            return ["plan": ["runtime": "mlx_lm", "preview_hash": "reviewed", "request_defaults": [
+                "system_prompt": defaults.systemPrompt, "temperature": 0.0, "top_p": 0.8, "top_k": 40,
+                "min_p": 0.05, "repetition_penalty": 1.1, "presence_penalty": 0.2, "frequency_penalty": -0.1, "seed": 42
+            ]]]
         })
         _ = try await api.servePreview(repo: "/Models/text", runtime: "auto", port: 8766, jit: true, requestDefaults: defaults)
         let lifecycle = ServeLifecycle.live(api: api, acceleration: defaults)
@@ -51,6 +60,13 @@ final class ServeProbeTests: XCTestCase {
         XCTAssertNotNil(LocalInferenceOptions(topP: 1.1).validationError)
         XCTAssertNotNil(LocalInferenceOptions(systemPrompt: String(repeating: "é", count: 4097)).validationError)
         XCTAssertEqual(ServingInferenceContext(runtime: "tasks").normalized(defaults), .init())
+    }
+
+    func testGatewayDefaultsRejectFractionalAndOutOfRangeIntegers() {
+        let options = LocalInferenceOptions(topK: 40, seed: 42)
+        XCTAssertTrue(ServingRequestDefaults.matches(.object(["top_k": .integer(40), "seed": .integer(42)]), options: options))
+        XCTAssertFalse(ServingRequestDefaults.matches(.object(["top_k": .number(40.5), "seed": .integer(42)]), options: options))
+        XCTAssertFalse(ServingRequestDefaults.matches(.object(["top_k": .integer(40), "seed": .number(1e30)]), options: options))
     }
 
     func testServingListHidesIdleCatalogAndStoppedReceiptsButKeepsReachableGateways() {
@@ -1451,5 +1467,81 @@ final class SplashLaunchArgumentTests: XCTestCase {
         XCTAssertEqual(value(after: "--splash-chat-template"), "/templates/chat.jinja")
         XCTAssertEqual(value(after: "--profile"), "agent")
         XCTAssertEqual(argv.suffix(3), ["--confirm", "--preview-hash", "reviewed"])
+    }
+
+    func testExtendedSplashAndMLXEngineServingArgumentsAndCodableRoundTrip() throws {
+        var tuning = SplashTuning(
+            verifyRows: "all",
+            cachedStates: "exact",
+            kvFormat: "bf16",
+            reasoningEffort: "low",
+            thinkingBudget: 2048,
+            persistentCache: true,
+            maxCacheDiskGB: 32,
+            expertMemory: .off,
+            pleMemory: .gigabytes(4.5),
+            sparseKVMemoryGB: 8,
+            weightsMode: "auto"
+        )
+        XCTAssertNil(tuning.problem)
+        let decodedTuning = try JSONDecoder().decode(SplashTuning.self, from: JSONEncoder().encode(tuning))
+        XCTAssertEqual(decodedTuning, tuning)
+
+        let splashOptions = LocalInferenceOptions(
+            splashDraftModel: "/models/drafts/qwen",
+            splashMaxMemoryGB: 48,
+            splashMaxContextTokens: 65536,
+            splashTuning: tuning
+        )
+        XCTAssertNil(splashOptions.validationError)
+        let splashArgv = WorkbenchAPI.serveArguments(
+            model: "/models/qwen4", runtime: "splash", port: 8095, receipts: "/state",
+            jit: true, previewHash: "reviewed", requestDefaults: splashOptions
+        )
+        XCTAssertTrue(splashArgv.contains("--splash-max-memory-gb"))
+        XCTAssertTrue(splashArgv.contains("48.0"))
+        XCTAssertTrue(splashArgv.contains("--splash-max-context"))
+        XCTAssertTrue(splashArgv.contains("65536"))
+        XCTAssertTrue(splashArgv.contains("--splash-expert-memory-gb"))
+        XCTAssertTrue(splashArgv.contains("off"))
+        XCTAssertTrue(splashArgv.contains("--splash-ple-memory-gb"))
+        XCTAssertTrue(splashArgv.contains("4.5"))
+        XCTAssertTrue(splashArgv.contains("--splash-sparse-kv-memory-gb"))
+        XCTAssertTrue(splashArgv.contains("--splash-weights"))
+        XCTAssertTrue(splashArgv.contains("auto"))
+
+        let textOptions = LocalInferenceOptions(ssdMoEExpertMemoryGB: 12.5)
+        XCTAssertNil(textOptions.validationError)
+        let textArgv = WorkbenchAPI.serveArguments(
+            model: "/models/moe", runtime: "mlx_lm", port: 8092, receipts: "/state",
+            jit: true, previewHash: "reviewed", requestDefaults: textOptions
+        )
+        XCTAssertTrue(textArgv.contains("--ssd-moe-expert-memory-gb"))
+        XCTAssertTrue(textArgv.contains("12.5"))
+        XCTAssertNotNil(LocalInferenceOptions(m5Prefill: true, ssdMoEExpertMemoryGB: 12.5).validationError)
+
+        let prefixOptions = LocalInferenceOptions(sharedPrefixCacheMiB: 256, sharedPrefixScheduling: "adaptive")
+        XCTAssertNil(prefixOptions.validationError)
+        let prefixArgv = WorkbenchAPI.serveArguments(
+            model: "/models/text", runtime: "mlx_lm", port: 8092, receipts: "/state",
+            jit: true, requestDefaults: prefixOptions, apiKeyFile: "/state/key"
+        )
+        XCTAssertTrue(prefixArgv.contains("--adaptive-prefix-scheduling"))
+        XCTAssertNotNil(LocalInferenceOptions(sharedPrefixScheduling: "adaptive").validationError)
+
+        let vlmOptions = LocalInferenceOptions(visionPrefixCacheGiB: 16)
+        XCTAssertNil(vlmOptions.validationError)
+        let vlmArgv = WorkbenchAPI.serveArguments(
+            model: "/models/vl", runtime: "mlx-vlm", port: 8093, receipts: "/state",
+            jit: true, previewHash: "reviewed", requestDefaults: vlmOptions
+        )
+        XCTAssertTrue(vlmArgv.contains("--prefix-cache-gib"))
+        XCTAssertTrue(vlmArgv.contains("16"))
+
+        let roundTripped = try JSONDecoder().decode(LocalInferenceOptions.self, from: JSONEncoder().encode(splashOptions))
+        XCTAssertEqual(roundTripped, splashOptions)
+
+        tuning.sparseKVMemoryGB = 0
+        XCTAssertNotNil(tuning.problem)
     }
 }

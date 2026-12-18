@@ -96,6 +96,18 @@ extension AppHost {
             guard let self else { return }
             _ = await self.watch.dismiss(alert).value
         }
+        modelUpdates.onUpToDate = { [weak self] alertID, repo in
+            guard let self else { return }
+            if let alertID {
+                _ = await self.watch.dismiss(alertID).value
+            }
+            let matchingIDs = self.watch.activeAlerts
+                .filter { $0.kind == .upstreamChange && $0.modelKey.caseInsensitiveCompare(repo) == .orderedSame }
+                .map(\.id)
+            for id in matchingIDs where id != alertID {
+                _ = await self.watch.dismiss(id).value
+            }
+        }
         modelUpdates.onDiscardReview = { [weak self] id in
             self?.modelUpdateCaptures.discard(id)
         }
@@ -136,11 +148,12 @@ extension AppHost {
             if let cachedRepo, cachedRepo.caseInsensitiveCompare(repo) != .orderedSame { continue }
             let signature = try? await WorkbenchIO.perform { Result { try ManagedModelInstallStore.signature(path: path) } }.get()
             let cache = ManagedModelInstallStore.cacheSelection(path: path, repo: repo)
+            let managedDir = ManagedModelInstallStore.managedDirectorySelection(path: path, repo: repo, root: root)
             let attributed = recorded.map {
                 $0.signature == signature && ManagedModelInstallStore.matchesManagedSourcePath($0, root: root)
             } ?? false
-            let known = attributed || cache != nil
-            let revision = attributed ? recorded?.revision : cache?.revision
+            let known = attributed || cache != nil || managedDir != nil
+            let revision = attributed ? recorded?.revision : (cache?.revision ?? managedDir?.revision)
             // Retained receipts can suggest preparation settings. They never assert
             // an unrecorded historical revision for a converted output.
             let job = jobs.filter { $0.out == path }.max { ($0.startedAt ?? "") < ($1.startedAt ?? "") }

@@ -1398,6 +1398,16 @@ final class EndpointSupervisor: ObservableObject {
         try modelDefaultsStore.saveProfile(renamed, for: modelPath)
     }
 
+    /// Updates a saved settings profile's inference settings while keeping its `id`, `name`, and other fields intact.
+    @discardableResult
+    func updateSettingsProfile(_ profile: ServingSettingsProfile, inference: LocalInferenceOptions, modelPath: String) throws -> ServingSettingsProfile {
+        guard let modelDefaultsStore else { throw WorkflowEvidenceError.invalid("Model defaults are unavailable.") }
+        var updated = profile
+        updated.settings.inference = inference
+        try modelDefaultsStore.saveProfile(updated, for: modelPath)
+        return updated
+    }
+
     func removeSettingsProfile(id: UUID, modelPath: String) throws {
         guard let modelDefaultsStore else { throw WorkflowEvidenceError.invalid("Model defaults are unavailable.") }
         try modelDefaultsStore.removeProfile(id: id, for: modelPath)

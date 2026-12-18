@@ -37,7 +37,7 @@ final class VerificationCoordinator: ObservableObject {
     private let historyQueue = DispatchQueue(label: "verification-history", qos: .utility)
     private var historyLoadTask: Task<Void, Never>?
     private var hasLoadedHistory = false
-    private var queuedTargets: [(path: String, signature: String?)] = []
+    private var queuedTargets: [(path: String, signature: String?, runtime: String?)] = []
     private var activeTask: Task<Void, Never>?
     private var activeRunID: UUID?
 
@@ -75,6 +75,12 @@ final class VerificationCoordinator: ObservableObject {
     var visionProbe: ServeProbe?
     /// Sends the agent canary's requests; without it text models get no agent-readiness evidence.
     var agent: (any AgentEndpointProbing)?
+    /// Optional per-model preferred runtime (for example `"splash"` or `"strata"` when configured on an endpoint).
+    var preferredRuntime: (String) -> String? = { _ in nil }
+    /// Optional runtime-specific probe factory used when an explicit or preferred runtime is set.
+    var runtimeProbe: ((String) -> ServeProbe)?
+    /// Notified whenever a server-backed verification finishes, fails, or cancels so server lists reconcile immediately.
+    var onServerLifecycleChanged: (@MainActor () async -> Void)?
 
     init(probe: ServeProbe, store: VerificationStore, now: @escaping () -> Date = Date.init) {
         self.probe = probe
@@ -124,13 +130,13 @@ final class VerificationCoordinator: ObservableObject {
     }
 
     /// Manual re-verification for any model (no workflow record attached).
-    func verifyNow(modelPath: String, signature: String?) {
+    func verifyNow(modelPath: String, signature: String?, runtime: String? = nil) {
         guard activeModelPath == nil else {
             lastError = "Another verification is already in progress."
             lastErrorModelPath = canonical(modelPath)
             return
         }
-        run(modelPath: modelPath, signature: signature, recordID: nil)
+        run(modelPath: modelPath, signature: signature, recordID: nil, explicitRuntime: runtime)
     }
 
     func isQueued(_ modelPath: String) -> Bool {
@@ -138,13 +144,13 @@ final class VerificationCoordinator: ObservableObject {
     }
 
     /// Runs immediately when idle, otherwise appends to the sequential verification queue without duplicating.
-    func enqueue(modelPath: String, signature: String?) {
+    func enqueue(modelPath: String, signature: String?, runtime: String? = nil) {
         let target = canonical(modelPath)
         guard activeModelPath != target, !queuedModelPaths.contains(target) else { return }
         if activeModelPath == nil {
-            run(modelPath: modelPath, signature: signature, recordID: nil)
+            run(modelPath: modelPath, signature: signature, recordID: nil, explicitRuntime: runtime)
         } else {
-            queuedTargets.append((path: modelPath, signature: signature))
+            queuedTargets.append((path: modelPath, signature: signature, runtime: runtime))
             queuedModelPaths = queuedTargets.map { canonical($0.path) }
         }
     }
@@ -324,13 +330,19 @@ extension VerificationCoordinator: ConversionCompletionVerifying {
         run(modelPath: modelPath, signature: signature, recordID: recordID)
     }
 
-    private func run(modelPath: String, signature: String?, recordID: UUID?) {
+    private func run(modelPath: String, signature: String?, recordID: UUID?, explicitRuntime: String? = nil) {
         let target = canonical(modelPath)
         let kind = taskType(modelPath)
         let speech = self.speech
         let decide = self.decide
         let render = self.render
-        let selectedProbe = (kind == .visionLanguage ? (visionProbe ?? probe) : probe)
+        let resolvedRuntime = explicitRuntime ?? preferredRuntime(modelPath)
+        let selectedProbe: ServeProbe = {
+            if let rt = resolvedRuntime, rt != "auto", let custom = runtimeProbe?(rt) {
+                return custom
+            }
+            return kind == .visionLanguage ? (visionProbe ?? probe) : probe
+        }()
         let agent = kind == .textLLM ? self.agent : nil
         let runID = UUID()
         activeRunID = runID
@@ -339,7 +351,10 @@ extension VerificationCoordinator: ConversionCompletionVerifying {
         case .speechToText: progressMessage = "Transcribing a spoken canary sentence."
         case .classification: progressMessage = "Routing a canary support ticket."
         case .imageGeneration: progressMessage = "Rendering a canary image."
-        default: progressMessage = "Starting verification server."
+        default:
+            progressMessage = resolvedRuntime == "splash"
+                ? "Starting Splash verification server."
+                : "Starting verification server."
         }
         errorsByCanonicalPath.removeValue(forKey: target)
         if lastErrorModelPath == target {
@@ -347,8 +362,14 @@ extension VerificationCoordinator: ConversionCompletionVerifying {
             lastErrorModelPath = nil
         }
 
+        let usesProbeServer = (kind == nil || kind == .textLLM || kind == .visionLanguage)
         activeTask = Task { [now] in
             defer {
+                if usesProbeServer {
+                    Task { @MainActor [weak self] in
+                        await self?.onServerLifecycleChanged?()
+                    }
+                }
                 if self.activeRunID == runID {
                     activeTask = nil
                     activeModelPath = nil
@@ -450,7 +471,7 @@ extension VerificationCoordinator: ConversionCompletionVerifying {
                     }
                 }
                 if let agent, outcome == .passed, !Task.isCancelled {
-                    await recordAgentReadiness(report, agent: agent)
+                    await recordAgentReadiness(report, agent: agent, probe: selectedProbe)
                 }
             } catch is CancellationError {
                 if let recordID {
@@ -473,16 +494,16 @@ extension VerificationCoordinator: ConversionCompletionVerifying {
         guard activeModelPath == nil, !queuedTargets.isEmpty else { return }
         let next = queuedTargets.removeFirst()
         queuedModelPaths = queuedTargets.map { canonical($0.path) }
-        run(modelPath: next.path, signature: next.signature, recordID: nil)
+        run(modelPath: next.path, signature: next.signature, recordID: nil, explicitRuntime: next.runtime)
     }
 
     /// Runs the agent canary after the task verdict is published and saves its
     /// evidence on the same report; a failure here never changes that verdict.
-    private func recordAgentReadiness(_ report: VerificationReport, agent: any AgentEndpointProbing) async {
+    private func recordAgentReadiness(_ report: VerificationReport, agent: any AgentEndpointProbing, probe selectedProbe: ServeProbe? = nil) async {
         progressMessage = "Checking agent tool calls."
         let readiness: AgentReadiness
         do {
-            readiness = try await probe.runAgentCanary(modelPath: report.modelPath, agent: agent)
+            readiness = try await (selectedProbe ?? probe).runAgentCanary(modelPath: report.modelPath, agent: agent)
         } catch {
             readiness = AgentReadiness(suiteVersion: AgentCanary.version, settings: AgentCanary.settings,
                                        contextTokens: nil, checks: [], error: AppHost.render(error))

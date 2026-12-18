@@ -2,7 +2,7 @@
 
 **Use** keeps conversations and model tasks in the workbench. Select a ready
 model in Library and choose **Chat** (or **Use** for a task model), or choose **Use…** beside a running
-server in Serving. **New** starts another work session with a ready model. Before your first session, search ready models by name or path and select one. Press Return to open a single match. Once you have saved sessions, wide windows keep history beside the conversation.
+server in Serving. **New** starts another work session with a ready model, while the model switcher menu (**Switch model…** when an endpoint is stopped, or clicking the active model title) switches an empty session's model in place without discarding your draft. Before your first session, search ready models by name or path and select one. Press Return to open a single match. Once you have saved sessions, wide windows keep history beside the conversation.
 
 ## Quick chat
 

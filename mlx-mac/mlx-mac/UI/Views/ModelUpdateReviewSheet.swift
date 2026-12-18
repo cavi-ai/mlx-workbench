@@ -94,8 +94,16 @@ struct ModelUpdateReviewSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-            Text("Review model update").font(WorkbenchTypography.title)
-            Text(coordinator.repo).font(WorkbenchTypography.cardTitle).textSelection(.enabled)
+            HStack(alignment: .firstTextBaseline, spacing: WorkbenchSpacing.sm) {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                    Text("Review model update").font(WorkbenchTypography.title)
+                    Text(coordinator.repo).font(WorkbenchTypography.cardTitle).textSelection(.enabled)
+                }
+                Spacer(minLength: WorkbenchSpacing.xs)
+                if let previous = selectedPrevious {
+                    sourceAttributionBadge(previous)
+                }
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
                     Text("The new revision downloads to a separate folder. Managed endpoints switch after verification.")
@@ -232,8 +240,23 @@ struct ModelUpdateReviewSheet: View {
 
     private func sourceConfirmation(_ previous: ModelUpdatePreviousModel) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-            Text("This model has no recorded repository source.").foregroundStyle(WorkbenchColor.warning)
-            Text(previous.path).font(WorkbenchTypography.compactValue).textSelection(.enabled)
+            Label("Repository source could not be confirmed automatically", systemImage: "exclamationmark.triangle.fill")
+                .font(WorkbenchTypography.emphasis)
+                .foregroundStyle(WorkbenchColor.warning)
+            HStack(spacing: WorkbenchSpacing.xs) {
+                Image(systemName: "folder")
+                    .foregroundStyle(WorkbenchColor.muted)
+                Text((previous.path as NSString).abbreviatingWithTildeInPath)
+                    .font(WorkbenchTypography.compactValue)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                Spacer(minLength: 0)
+                Button { copyPath(previous.path) } label: { Image(systemName: "doc.on.doc") }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .help("Copy full path")
+            }
             Toggle("I confirm this model came from \(coordinator.repo)", isOn: Binding(get: {
                 coordinator.activeRecord?.review.sourceConfirmed ?? coordinator.sourceConfirmed
             }, set: { confirmed in
@@ -241,6 +264,23 @@ struct ModelUpdateReviewSheet: View {
             }))
             .disabled(settingsLocked).accessibilityIdentifier("model-update-confirm-source")
         }
+        .padding(WorkbenchSpacing.sm)
+        .background(WorkbenchColor.warning.opacity(.fill), in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+        .overlay {
+            RoundedRectangle(cornerRadius: WorkbenchRadius.control)
+                .strokeBorder(WorkbenchColor.warning.opacity(.stroke), lineWidth: WorkbenchSpacing.hairline)
+        }
+    }
+
+    private func sourceAttributionBadge(_ previous: ModelUpdatePreviousModel) -> some View {
+        let verified = previous.needsSourceConfirmation != true
+        return Label(verified ? "Source verified" : "Confirm source",
+                     systemImage: verified ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+            .font(WorkbenchTypography.metadata)
+            .foregroundStyle(verified ? WorkbenchColor.success : WorkbenchColor.warning)
+            .padding(.horizontal, WorkbenchSpacing.xs)
+            .padding(.vertical, WorkbenchSpacing.xxs)
+            .background((verified ? WorkbenchColor.success : WorkbenchColor.warning).opacity(.fill), in: Capsule())
     }
 
     @ViewBuilder private func preparationSelection(_ review: ModelUpdateReview) -> some View {
@@ -353,73 +393,148 @@ struct ModelUpdateReviewSheet: View {
 
     private func reviewDetails(_ review: ModelUpdateReview) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-            GroupBox("Previous version") {
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-                    Text((review.previous.path as NSString).abbreviatingWithTildeInPath)
-                        .font(WorkbenchTypography.compactValue).textSelection(.enabled)
-                    if let revision = review.previous.revision {
-                        Text("Revision " + shortRevision(revision))
-                            .help(revision)
-                            .textSelection(.enabled)
+            // Styled version comparison card
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+                HStack(spacing: WorkbenchSpacing.sm) {
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                        Text("Installed").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                        Text(review.previous.revision.map(shortRevision) ?? "Local copy")
+                            .font(WorkbenchTypography.compactValue)
+                            .foregroundStyle(WorkbenchColor.ink)
+                            .padding(.horizontal, WorkbenchSpacing.xs)
+                            .padding(.vertical, WorkbenchSpacing.xxxs)
+                            .background(WorkbenchColor.well, in: Capsule())
+                            .help(review.previous.revision ?? review.previous.path)
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }
-            GroupBox("New revision") {
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                    Text(shortRevision(review.targetRevision))
-                        .font(WorkbenchTypography.compactValue)
-                        .help(review.targetRevision)
-                        .textSelection(.enabled)
-                    pathLine("Downloaded source", review.downloadedModelPath)
-                    if review.downloadedModelPath != review.destinationPath { pathLine("Prepared model", review.destinationPath) }
-                    if let bytes = review.downloadBytes { Text("Download: " + LibraryTablePresentation.byteCount(bytes)) }
-                    ForEach(review.additionalFiles ?? [], id: \.self) { file in
-                        pathLine(file == review.projectorFile ? "Vision projector" : "Companion file",
-                            URL(fileURLWithPath: review.sourceDirectory).appendingPathComponent(file).path)
+                    Image(systemName: "arrow.right")
+                        .foregroundStyle(WorkbenchColor.accent)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                        Text("New revision").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                        Text(shortRevision(review.targetRevision))
+                            .font(WorkbenchTypography.compactValue)
+                            .foregroundStyle(WorkbenchColor.accent)
+                            .padding(.horizontal, WorkbenchSpacing.xs)
+                            .padding(.vertical, WorkbenchSpacing.xxxs)
+                            .background(WorkbenchColor.accent.opacity(.fill), in: Capsule())
+                            .help(review.targetRevision)
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading)
+                    Spacer(minLength: WorkbenchSpacing.xs)
+                    if let bytes = review.downloadBytes {
+                        Label(LibraryTablePresentation.byteCount(bytes), systemImage: "arrow.down.circle.fill")
+                            .font(WorkbenchTypography.emphasis)
+                            .foregroundStyle(WorkbenchColor.accent)
+                            .padding(.horizontal, WorkbenchSpacing.sm)
+                            .padding(.vertical, WorkbenchSpacing.xxs)
+                            .background(WorkbenchColor.accent.opacity(.fill), in: Capsule())
+                    }
+                }
+                Divider()
+                if review.endpointSummary.isEmpty {
+                    Label("No managed endpoint currently uses the previous version.", systemImage: "checkmark.circle")
+                        .font(WorkbenchTypography.secondary)
+                        .foregroundStyle(WorkbenchColor.muted)
+                } else {
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                        Label("Endpoints switched after verification", systemImage: "server.rack")
+                            .font(WorkbenchTypography.emphasis)
+                            .foregroundStyle(WorkbenchColor.ink)
+                        ForEach(review.endpointSummary, id: \.self) { summary in
+                            Text(summary)
+                                .font(WorkbenchTypography.secondary)
+                                .foregroundStyle(WorkbenchColor.muted)
+                        }
+                    }
+                }
             }
+            .padding(WorkbenchSpacing.sm)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(WorkbenchColor.surface, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+            .overlay {
+                RoundedRectangle(cornerRadius: WorkbenchRadius.control)
+                    .strokeBorder(WorkbenchColor.hairline, lineWidth: WorkbenchSpacing.hairline)
+            }
+
             if let dependencies = review.dependencies, !dependencies.isEmpty {
                 GroupBox("Required source dependencies") {
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
                         ForEach(dependencies, id: \.modelPath) { dependency in
-                            VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-                                Text(dependency.resolution.source.repo).font(WorkbenchTypography.label)
-                                Text("Revision " + shortRevision(dependency.resolution.source.fetchRevision))
-                                    .help(dependency.resolution.source.fetchRevision)
-                                    .textSelection(.enabled)
-                                Text((dependency.modelPath as NSString).abbreviatingWithTildeInPath)
-                                    .font(WorkbenchTypography.compactValue).textSelection(.enabled)
+                            HStack(spacing: WorkbenchSpacing.xs) {
+                                Image(systemName: "shippingbox")
+                                    .foregroundStyle(WorkbenchColor.accent)
+                                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                                    Text(dependency.resolution.source.repo).font(WorkbenchTypography.label)
+                                    Text("Revision " + shortRevision(dependency.resolution.source.fetchRevision))
+                                        .font(WorkbenchTypography.metadata)
+                                        .foregroundStyle(WorkbenchColor.muted)
+                                        .help(dependency.resolution.source.fetchRevision)
+                                }
                             }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            if review.endpointSummary.isEmpty {
-                Text("No managed endpoint currently uses the previous version.").foregroundStyle(WorkbenchColor.muted)
-            } else {
-                Text("Endpoints to switch after verification").font(WorkbenchTypography.cardTitle)
-                ForEach(review.endpointSummary, id: \.self) { Text($0) }
-            }
-            Toggle("Move the previous version to Quarantine after the update", isOn: Binding(get: {
-                coordinator.activeRecord?.quarantinePrevious ?? quarantinePrevious
-            }, set: { if !accepted { quarantinePrevious = $0 } }))
+
+            // Styled cleanup / Quarantine card without redundant full path repetition
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                Toggle(isOn: Binding(get: {
+                    coordinator.activeRecord?.quarantinePrevious ?? quarantinePrevious
+                }, set: { if !accepted { quarantinePrevious = $0 } })) {
+                    Label("Move the previous version to Quarantine after the update", systemImage: "archivebox")
+                        .font(WorkbenchTypography.emphasis)
+                        .foregroundStyle(WorkbenchColor.ink)
+                }
                 .disabled(!review.previous.canQuarantine || review.cleanupPath == nil || settingsLocked)
                 .accessibilityIdentifier("model-update-quarantine-previous")
-            if let path = review.cleanupPath {
-                pathLine("Previous files selected for Quarantine", path)
+
                 if let files = review.cleanupFiles, !files.isEmpty {
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                        Text("GGUF files in this selection").font(WorkbenchTypography.label)
-                        ForEach(files, id: \.self) { file in Text(file).font(WorkbenchTypography.compactValue).textSelection(.enabled) }
+                        Text("GGUF files selected for Quarantine").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                        ForEach(files, id: \.self) { file in
+                            Text(file).font(WorkbenchTypography.compactValue).textSelection(.enabled)
+                        }
+                    }
+                } else if review.cleanupPath == nil && review.previous.canQuarantine {
+                    Text("No cleanup selection is available. The previous version will stay in place.").foregroundStyle(WorkbenchColor.muted)
+                }
+                if let reason = review.previous.retentionReason {
+                    Label(reason, systemImage: "info.circle")
+                        .foregroundStyle(WorkbenchColor.muted)
+                }
+                Text("Quarantine keeps a recoverable copy. Shared Hugging Face caches and models owned by other apps stay in place.")
+                    .font(WorkbenchTypography.metadata)
+                    .foregroundStyle(WorkbenchColor.muted)
+            }
+            .padding(WorkbenchSpacing.sm)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(WorkbenchColor.surface, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+            .overlay {
+                RoundedRectangle(cornerRadius: WorkbenchRadius.control)
+                    .strokeBorder(WorkbenchColor.hairline, lineWidth: WorkbenchSpacing.hairline)
+            }
+
+            DisclosureGroup("File locations") {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                    pathLine("Previous folder", review.previous.path)
+                    pathLine("Downloaded source", review.downloadedModelPath)
+                    if review.downloadedModelPath != review.destinationPath {
+                        pathLine("Prepared model", review.destinationPath)
+                    }
+                    if let path = review.cleanupPath {
+                        pathLine("Quarantine cleanup target", path)
+                    }
+                    ForEach(review.additionalFiles ?? [], id: \.self) { file in
+                        pathLine(file == review.projectorFile ? "Vision projector" : "Companion file",
+                                 URL(fileURLWithPath: review.sourceDirectory).appendingPathComponent(file).path)
+                    }
+                    if let dependencies = review.dependencies {
+                        ForEach(dependencies, id: \.modelPath) { dependency in
+                            pathLine("Dependency (\(dependency.resolution.source.repo))", dependency.modelPath)
+                        }
                     }
                 }
-            } else if review.previous.canQuarantine {
-                Text("No cleanup selection is available. The previous version will stay in place.").foregroundStyle(WorkbenchColor.muted)
+                .padding(.top, WorkbenchSpacing.xs)
             }
-            if let reason = review.previous.retentionReason { Text(reason).foregroundStyle(WorkbenchColor.muted) }
-            Text("Quarantine keeps a recoverable copy. Shared Hugging Face caches and models owned by other apps stay in place.")
-                .foregroundStyle(WorkbenchColor.muted)
         }
     }
 
@@ -589,11 +704,27 @@ struct ModelUpdateReviewSheet: View {
     }
 
     private func pathLine(_ label: String, _ path: String) -> some View {
-        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-            Text(label).foregroundStyle(WorkbenchColor.muted)
-            Text((path as NSString).abbreviatingWithTildeInPath)
-                .font(WorkbenchTypography.compactValue).textSelection(.enabled)
+        HStack(alignment: .center, spacing: WorkbenchSpacing.xs) {
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                Text(label).font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                Text((path as NSString).abbreviatingWithTildeInPath)
+                    .font(WorkbenchTypography.compactValue)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+            }
+            Spacer(minLength: 0)
+            Button { copyPath(path) } label: { Image(systemName: "doc.on.doc") }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .help("Copy path")
         }
+    }
+
+    private func copyPath(_ path: String) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(path, forType: .string)
     }
 
     private func shortRevision(_ revision: String) -> String {
