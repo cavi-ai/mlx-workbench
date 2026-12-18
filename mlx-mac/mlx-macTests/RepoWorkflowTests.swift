@@ -7,6 +7,7 @@ import XCTest
 final class RepoWorkflowTests: XCTestCase {
     private var repoCalls: [RepoConversionRequest] = []
     private var repoStarts: [RepoConversionRequest] = []
+    private var beforeRepoPreviewReturns: (() -> Void)?
 
     private func resolution(verdict: IntakeVerdict = .convertible, backend: String? = "mlx-audio") throws -> IntakeResolution {
         let json = """
@@ -31,6 +32,7 @@ final class RepoWorkflowTests: XCTestCase {
         )
         api.convertRepoPreview = { [weak self] request in
             self?.repoCalls.append(request)
+            self?.beforeRepoPreviewReturns?()
             return ["preview_hash": "repo-hash"]
         }
         api.convertRepoStart = { [weak self] request, _ in
@@ -148,6 +150,26 @@ final class RepoWorkflowTests: XCTestCase {
         await workflow.preview(qBits: 4, out: nil)
         XCTAssertEqual(workflow.workflow.state, .failed)
         XCTAssertTrue(repoCalls.isEmpty)
+    }
+
+    func testRepoPreviewCannotArmAReplacementWorkflow() async throws {
+        let workflow = coordinator()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("intake-\(UUID().uuidString)")
+        let intake = try resolution()
+        let first = root.appendingPathComponent("first").path
+        let second = root.appendingPathComponent("second").path
+        workflow.inspect(intake: intake, outputDirectory: first, qBits: 4, snapshot: nil)
+        let originalID = workflow.workflow.id
+        beforeRepoPreviewReturns = { [weak workflow] in
+            workflow?.inspect(intake: intake, outputDirectory: second, qBits: 8, snapshot: nil)
+        }
+
+        await workflow.preview(qBits: 4, out: nil)
+
+        XCTAssertNotEqual(workflow.workflow.id, originalID)
+        XCTAssertEqual(workflow.workflow.state, .inspectingSource)
+        XCTAssertNil(workflow.workflow.previewHash)
+        XCTAssertEqual(workflow.workflow.outputPath, second + "/whisper-tiny-MLX-8bit")
     }
 
     func testCompletionRunsTheCanaryOnlyForTypesThatHaveOne() async throws {
