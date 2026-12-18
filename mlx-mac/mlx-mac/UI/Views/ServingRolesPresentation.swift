@@ -121,6 +121,9 @@ enum ServingRolesPresentation {
 
     /// Whether the role's task types include the model's task.
     static func accepts(_ role: ServingRole, _ model: LibraryModel) -> Bool {
-        role.eligibleTaskTypes.contains(model.item.task?.type ?? .textLLM)
+        if role.isChat && RoleRecommendationAdvisor.isNonChatAudioCodec(model) {
+            return false
+        }
+        return role.eligibleTaskTypes.contains(model.item.task?.type ?? .textLLM)
     }
 }

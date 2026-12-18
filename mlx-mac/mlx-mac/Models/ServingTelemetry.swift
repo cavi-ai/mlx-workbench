@@ -76,10 +76,20 @@ struct ServingTelemetry: Codable, Equatable {
 enum ServingRequestDefaults {
     static func matches(_ raw: LabValue?, options: LocalInferenceOptions) -> Bool {
         guard let raw else { return !options.hasRequestDefaults }
-        guard let fields = raw.object, Set(fields.keys).isSubset(of: ["temperature", "top_p", "system_prompt_sha256"]) else { return false }
+        let allowedKeys: Set<String> = [
+            "temperature", "top_p", "top_k", "min_p", "repetition_penalty",
+            "presence_penalty", "frequency_penalty", "seed", "system_prompt_sha256"
+        ]
+        guard let fields = raw.object, Set(fields.keys).isSubset(of: allowedKeys) else { return false }
         let expectedHash = options.systemPrompt.isEmpty ? nil : SHA256.hash(data: Data(options.systemPrompt.utf8)).map { String(format: "%02x", $0) }.joined()
         return fields["system_prompt_sha256"]?.text == expectedHash
             && fields["temperature"]?.decimal == options.temperature
             && fields["top_p"]?.decimal == options.topP
+            && fields["top_k"]?.decimal == options.topK.map(Double.init)
+            && fields["min_p"]?.decimal == options.minP
+            && fields["repetition_penalty"]?.decimal == options.repetitionPenalty
+            && fields["presence_penalty"]?.decimal == options.presencePenalty
+            && fields["frequency_penalty"]?.decimal == options.frequencyPenalty
+            && fields["seed"]?.decimal == options.seed.map(Double.init)
     }
 }

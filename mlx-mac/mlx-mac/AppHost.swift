@@ -614,6 +614,33 @@ class AppHost {
                 lifecycle: .live(api: api, thinkingOff: false),
                 prober: OpenAIEndpointProber()
             )
+            self.verification.runtimeProbe = { runtime in
+                ServeProbe(
+                    lifecycle: .live(api: api, runtime: runtime),
+                    prober: OpenAIEndpointProber(requestTimeout: runtime == "splash" ? 900 : 180)
+                )
+            }
+        }
+        self.verification.preferredRuntime = { [weak self] path in
+            guard let self else { return nil }
+            let targetIdentity = HFRepoID.serveIdentity(for: path)
+            if let matchingSlot = self.endpoint.fleet.slots.first(where: { slot in
+                HFRepoID.serveIdentity(for: slot.modelPath) == targetIdentity
+            }) {
+                if matchingSlot.runtime == "splash" || matchingSlot.splashPresetName != nil {
+                    return "splash"
+                }
+                if matchingSlot.servingProfile != nil {
+                    return matchingSlot.servingProfile?.effectiveRuntime
+                }
+                if let explicit = matchingSlot.runtime, !explicit.isEmpty, explicit != "auto" {
+                    return explicit
+                }
+            }
+            if let model = self.libraryIndex.model(at: path), model.item.servingRuntime == "strata" {
+                return "strata"
+            }
+            return nil
         }
         self.verification.speech = SpeechCanaryRunner(
             synthesize: { try await SpeechClipSynthesizer.make(phrase: $0) },
@@ -622,6 +649,10 @@ class AppHost {
         self.verification.decide = { path, request in try await api.decide(path: path, request: request.path) }
         self.verification.render = { path, out, request in try await api.generate(path: path, out: out.path, request: request) }
         self.verification.agent = AgentHTTPProber()
+        self.verification.onServerLifecycleChanged = { [weak self] in
+            await self?.modelWorkflow.refreshServers()
+            await self?.servingInventory.refresh(fresh: true)
+        }
         // Record the environment fingerprint on every verification report.
         self.verification.environmentFingerprint = { [weak self] in
             self?.watch.currentFingerprintDescription

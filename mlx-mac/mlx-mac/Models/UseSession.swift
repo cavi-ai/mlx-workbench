@@ -20,12 +20,26 @@ enum UseMode: String, Codable, Sendable, CaseIterable {
 struct UseRequestDefaults: Codable, Equatable, Sendable {
     var maximumTokens = 1024
     var temperature = 0.7
+    var topP: Double? = nil
+    var topK: Int? = nil
+    var minP: Double? = nil
+    var repetitionPenalty: Double? = nil
+    var presencePenalty: Double? = nil
+    var frequencyPenalty: Double? = nil
+    var seed: Int? = nil
     var systemPrompt = ""
     var schema: ReplySchema?
     func validate() throws {
         try schema?.validate()
-        guard (1...32768).contains(maximumTokens), temperature.isFinite, (0...2).contains(temperature),
+        guard (1...1_048_576).contains(maximumTokens), temperature.isFinite, (0...2).contains(temperature),
               systemPrompt.utf8.count <= 8192 else { throw UseSessionError.settings }
+        if let topP, (!topP.isFinite || !(0.0...1.0).contains(topP)) { throw UseSessionError.settings }
+        if let topK, !(0...200).contains(topK) { throw UseSessionError.settings }
+        if let minP, (!minP.isFinite || !(0.0...1.0).contains(minP)) { throw UseSessionError.settings }
+        if let repetitionPenalty, (!repetitionPenalty.isFinite || !(1.0...2.0).contains(repetitionPenalty)) { throw UseSessionError.settings }
+        if let presencePenalty, (!presencePenalty.isFinite || !(-2.0...2.0).contains(presencePenalty)) { throw UseSessionError.settings }
+        if let frequencyPenalty, (!frequencyPenalty.isFinite || !(-2.0...2.0).contains(frequencyPenalty)) { throw UseSessionError.settings }
+        if let seed, !(0...2_147_483_647).contains(seed) { throw UseSessionError.settings }
     }
 }
 
@@ -83,7 +97,7 @@ struct UseSession: Codable, Identifiable, Equatable, Sendable {
     var id = UUID()
     var schema: Int = 1
     var title: String
-    let modelPath: String
+    var modelPath: String
     var modelName: String
     var mode: UseMode
     var endpoint: ServerInfo?

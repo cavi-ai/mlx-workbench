@@ -39,6 +39,7 @@ final class ModelUpdateCoordinator: ObservableObject {
     }
 
     var onCompletion: ((UUID) async -> Void)?
+    var onUpToDate: ((UUID?, String) async -> Void)?
     var onDiscardReview: ((UUID) -> Void)?
     private var api: ModelUpdateAPI
     private let store: JSONStore<ModelUpdateRecord>
@@ -140,6 +141,7 @@ final class ModelUpdateCoordinator: ObservableObject {
         } catch ModelUpdateError.alreadyUpToDate(let revision) {
             if request == generation {
                 upToDateStatus = ModelUpdateUpToDate(repo: repo, revision: revision, displayName: candidate.displayName)
+                await onUpToDate?(alertID, repo)
             }
         } catch {
             if let preparedID { onDiscardReview?(preparedID) }

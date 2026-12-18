@@ -147,6 +147,36 @@ final class UseWorkspaceCoordinator: ObservableObject {
         error = nil
     }
 
+    /// Switches the active empty session to a different model without losing the unsent draft,
+    /// or creates a new session if the current one already has conversation turns.
+    func switchModel(to model: LibraryModel, mode: UseMode, endpoint: ServerInfo? = nil) async throws {
+        await load()
+        guard canChange else { throw UseSessionError.busy }
+        guard UseMode.modes(for: model).contains(mode) else { throw UseSessionError.modelUnavailable }
+        if let endpoint {
+            guard UseChatClient.matches(endpoint, modelPath: model.item.path),
+                  mode == .tasks ? endpoint.runtime == "tasks" : UseChatClient.supports(endpoint) else {
+                throw UseSessionError.changed
+            }
+        }
+        if var current = _selected, current.turns.isEmpty, current.mode == mode {
+            isChanging = true
+            defer { isChanging = false }
+            try await flushDraft()
+            current.modelPath = model.item.path
+            current.modelName = model.displayName
+            current.title = mode == .chat ? UseSession.chatTitle(for: model.displayName) : model.displayName + " tasks"
+            current.endpoint = endpoint
+            current.updatedAt = Date()
+            setSelected(current, syncComposer: false)
+            try await saveSelected()
+            await refreshList()
+            error = nil
+        } else {
+            try await create(modelPath: model.item.path, modelName: model.displayName, mode: mode, endpoint: endpoint)
+        }
+    }
+
     func select(id: UUID) async throws {
         guard canChange else { throw UseSessionError.busy }
         isChanging = true
@@ -472,7 +502,7 @@ final class UseWorkspaceCoordinator: ObservableObject {
             if case UseSessionError.requestTooLarge = error { requestRejected = true }
             else { requestRejected = false }
             let refusal = requestRejected || (error as? ProbeHTTPError).map { value in
-                if case .httpStatus(let status) = value { return [400, 401, 403, 404, 409, 422].contains(status) }
+                if case .httpStatus(let status, _) = value { return [400, 401, 403, 404, 409, 422].contains(status) }
                 return false
             } ?? false
             let notice = cancelled

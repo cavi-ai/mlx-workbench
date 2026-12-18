@@ -114,13 +114,18 @@ clears its preview; review the new plan before confirming.
 
 The **Inference** section offers **Thinking** (off) for MLX-LM and Splash models
 whose chat template supports it, and a default output length for MLX-LM and Strata. Output
-length ranges from 256 to 65536 tokens; the engine default is 8,192. On
-load-on-request chat endpoints it also sets a default system prompt (up to 8,192
-UTF-8 bytes), temperature (0 to 2) and top-p (0 to 1), used only when a client omits
+length ranges from 256 to 1,048,576 tokens; the engine default is 8,192. When a selected
+model includes `generation_config.json` or `config.json`, Inference surfaces those deduced
+defaults inline alongside each override control and lets you apply them with one click. Each
+setting carries an info button with hover and popover explanations, and compatible models surface deduced values read from `generation_config.json` and `config.json`. On
+load-on-request chat endpoints (including MLX-LM, MLX-VLM, Splash, and Strata) it also sets a default system prompt (up to 8,192
+UTF-8 bytes), temperature (0 to 2), top-p (0 to 1), and expandable **Advanced sampling** defaults
+(top-k from 0 to 200, min-p from 0 to 1, repetition penalty from 1 to 2, presence and frequency
+penalties from -2 to 2, and seed), used only when a client omits
 them. Client requests can supply their own limits. Thinking off can trade
-deliberation for shorter responses. **Experimental** holds M5 prefill, prompt
-lookup, the vision cache and the shared prefix cache (16 to 2048 MiB). The same
-bounds validate the settings, so each caption states the range the preview accepts.
+deliberation for shorter responses. **Runtime options** holds M5 prefill, prompt
+lookup, SSD-tiered MoE expert cache (0.1 to 4,096 GB on keyed or load-on-request MLX-LM endpoints), the shared prefix cache (16 to 2048 MiB) with **Prefix cache scheduling** (`Serial`, `Adaptive`, `Auto`, or `Capacity`), the MLX-VLM image feature cache and **Vision prompt prefix cache** (1 to 64 GiB), and inline **Splash** decoding, cache, weight-loading (`Original` or `Auto`), MoE expert RAM, PLE row cache, and sparse KV RAM overrides alongside named Splash presets. The same
+bounds validate the settings, so each control states the range the preview accepts.
 
 Under **Hardware acceleration**, **M5 prompt processing** requests the engine's
 experimental Q4 kernel. It requires an M5 GPU and supported Qwen2 models, FP16
@@ -137,7 +142,7 @@ The status timeout includes engine startup and time spent waiting behind another
 status check; replacing the status process does not reset that timeout.
 
 Saved load-on-request chat endpoints also offer a default system prompt,
-temperature and top-p. The gateway applies sampling defaults only when omitted
+temperature, top-p and advanced sampling overrides. The gateway applies sampling defaults only when omitted
 by the client, and adds the system prompt only when the client has supplied no
 system or developer prompt. Typed task endpoints retain their per-request
 settings. A saved endpoint must be stopped to edit launch defaults; preview and

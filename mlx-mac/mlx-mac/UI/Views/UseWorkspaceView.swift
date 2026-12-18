@@ -172,23 +172,23 @@ struct UseWorkspaceView: View {
                         .accessibilityLabel("Work sessions").accessibilityIdentifier("use-history")
                 }
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                    let title = coordinator.selected?.title ?? "Choose a model"
                     HStack(spacing: WorkbenchSpacing.xs) {
-                        Text(title)
-                            .font(WorkbenchTypography.inspectorTitle)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
                         if let session = coordinator.selected {
+                            modelSwitcherMenu(session: session, index: index, compactTitle: true)
                             StatusBadge(status: WorkbenchStatus(
                                 label: session.mode == .chat ? "Chat" : (index.model(for: session.modelPath)?.item.task?.type.title ?? "Tasks"),
                                 tone: .information,
                                 isLive: false
                             ))
+                        } else {
+                            Text("Choose a model")
+                                .font(WorkbenchTypography.inspectorTitle)
+                                .lineLimit(1)
                         }
                     }
                     if !showContext, let session = coordinator.selected {
                         let modelName = index.displayName(for: session)
-                        if !title.localizedCaseInsensitiveContains(modelName) {
+                        if !session.title.localizedCaseInsensitiveContains(modelName) {
                             Text(modelName)
                                 .font(WorkbenchTypography.secondary)
                                 .foregroundStyle(WorkbenchColor.muted)
@@ -319,7 +319,7 @@ struct UseWorkspaceView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
                 Text("Model").font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
-                Text(index.displayName(for: session)).font(WorkbenchTypography.emphasis).textSelection(.enabled)
+                modelSwitcherMenu(session: session, index: index, compactTitle: false)
                 endpointPicker(session)
                 HStack(spacing: WorkbenchSpacing.sm) {
                     refreshServersButton
@@ -673,7 +673,10 @@ struct UseWorkspaceView: View {
         HStack(spacing: WorkbenchSpacing.sm) {
             let hasLiveEndpoint = session.endpoint.map(endpointIsLive) ?? false
             if !hasModel {
-                Button("Find model in Library") { onRouteSelection(.library) }
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    modelSwitcherMenu(session: session, index: index, overrideTitle: "Choose model…")
+                    Button("Find model in Library") { onRouteSelection(.library) }
+                }
             } else if session.endpoint == nil || !hasLiveEndpoint {
                 HStack(spacing: WorkbenchSpacing.xs) {
                     if let model = index.model(for: session.modelPath) {
@@ -694,6 +697,7 @@ struct UseWorkspaceView: View {
                         .accessibilityIdentifier("use-start-and-chat")
                     }
                     manageServer(session, index: index)
+                    modelSwitcherMenu(session: session, index: index, overrideTitle: "Switch model…")
                 }
             } else if UseChatClient.supportsImages(session.endpoint) {
                 Button { chooseImage() } label: { Label("Image", systemImage: "photo.badge.plus") }
@@ -762,6 +766,85 @@ struct UseWorkspaceView: View {
             try await coordinator.create(modelPath: model.item.path, modelName: model.displayName, mode: mode,
                                          endpoint: servers.count == 1 ? servers.first : nil)
         } catch { coordinator.showError(error) }
+    }
+
+    private func switchToModel(_ model: LibraryModel) async {
+        let preferredMode = coordinator.selected?.mode
+        let available = UseMode.modes(for: model)
+        let mode = (preferredMode.flatMap { available.contains($0) ? $0 : nil }) ?? available.first ?? .tasks
+        let servers = workflow.servers.filter { server in
+            guard UseChatClient.matches(server, modelPath: model.item.path) else { return false }
+            return mode == .chat ? UseChatClient.supports(server) : (try? ServedTaskOrigin(server: server)) != nil
+        }
+        let chosen = servers.first(where: { $0.state == "running" }) ?? (servers.count == 1 ? servers.first : nil)
+        do {
+            try await coordinator.switchModel(to: model, mode: mode, endpoint: chosen)
+            inlineStartError = nil
+        } catch { coordinator.showError(error) }
+    }
+
+    private func modelSwitcherMenu(session: UseSession, index: UseLibraryIndex, compactTitle: Bool = false, overrideTitle: String? = nil) -> some View {
+        let title = overrideTitle ?? (compactTitle ? session.title : index.displayName(for: session))
+        let runningPairs: [(model: LibraryModel, port: Int?)] = index.usable.compactMap { model in
+            let running = workflow.servers.first {
+                $0.state == "running" && UseChatClient.supports($0) && UseChatClient.matches($0, modelPath: model.item.path)
+            }
+            return running.map { (model, $0.port) }
+        }
+        let runningPaths = Set(runningPairs.map { $0.model.item.path })
+        let otherModels = index.usable.filter { !runningPaths.contains($0.item.path) }
+        return Menu {
+            if !runningPairs.isEmpty {
+                Section("Running servers") {
+                    ForEach(runningPairs, id: \.model.item.path) { pair in
+                        Button {
+                            Task { await switchToModel(pair.model) }
+                        } label: {
+                            let suffix = pair.port.map { " · :\($0)" } ?? ""
+                            let active = Quarantine.resolve(pair.model.item.path) == Quarantine.resolve(session.modelPath)
+                            Label("\(pair.model.displayName)\(suffix)", systemImage: active ? "checkmark.circle.fill" : "bolt.circle.fill")
+                        }
+                    }
+                }
+            }
+            if !otherModels.isEmpty {
+                Section("Ready models") {
+                    ForEach(otherModels, id: \.item.path) { model in
+                        Button {
+                            Task { await switchToModel(model) }
+                        } label: {
+                            if Quarantine.resolve(model.item.path) == Quarantine.resolve(session.modelPath) {
+                                Label(model.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(model.displayName)
+                            }
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button("Browse all models…") { showModelChooserSheet = true }
+            if index.usable.isEmpty {
+                Button("Open Library") { onRouteSelection(.library) }
+            }
+        } label: {
+            if overrideTitle != nil {
+                Label(title, systemImage: "arrow.triangle.2.circlepath")
+            } else {
+                HStack(spacing: WorkbenchSpacing.xxs) {
+                    Text(title)
+                        .font(compactTitle ? WorkbenchTypography.inspectorTitle : WorkbenchTypography.emphasis)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Image(systemName: "chevron.down")
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.muted)
+                }
+            }
+        }
+        .disabled(!coordinator.canChange)
+        .help("Switch the active model")
+        .accessibilityIdentifier(overrideTitle != nil ? "use-switch-model" : "use-model-switcher")
     }
     private func consumeHandoff() async {
         guard let request = appHost.handoffs[.useModel], coordinator.hasLoaded, appHost.librarySnapshot != nil else { return }
