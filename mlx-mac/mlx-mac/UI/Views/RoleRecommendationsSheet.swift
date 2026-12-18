@@ -241,7 +241,8 @@ struct RoleRecommendationsSheet: View {
                     role: rec.role,
                     allowUnverified: unverified,
                     loadOnRequest: true,
-                    memoryPolicy: policy
+                    memoryPolicy: policy,
+                    requireAPIKey: true
                 )
                 if slotID == nil, let error = endpoint.lastError {
                     applyErrors.append("\(rec.role.title): \(error)")

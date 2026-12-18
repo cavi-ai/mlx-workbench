@@ -153,7 +153,7 @@ final class ClientSetupSession: ObservableObject {
         activeTask?.cancel()
     }
 
-    init(wiring: WiringCoordinator, client: ServingClient = .opencode, server: ServerInfo? = nil, prefersFrontDoor: Bool = false,
+    init(wiring: WiringCoordinator, client: ServingClient = .opencode, server: ServerInfo? = nil, prefersFrontDoor: Bool = true,
          servers: @escaping () async throws -> [ServerInfo],
          frontDoor: @escaping @MainActor () async -> WireEndpoint? = { nil },
          fleet: @escaping @MainActor () -> EndpointFleetConfig? = { nil },
@@ -339,7 +339,7 @@ final class ClientSetupSession: ObservableObject {
         busy = true; error = nil; result = nil; checkedAt = nil; defer { busy = false }
         do {
             guard await wiring.matchesAppliedConfig(receipt, endpoint: door) else { throw changedConfig() }
-            let key = try await wiring.inferenceKey(frontDoor: door, current: readFrontDoor)
+            let key = door.apiKeySHA256 == nil ? nil : try await wiring.inferenceKey(frontDoor: door, current: readFrontDoor)
             let response = try await testFrontDoor(client, door, key)
             try Task.checkCancellation()
             guard await readFrontDoor() == door else { throw changedFrontDoor() }
