@@ -15,12 +15,16 @@ async function frontDoor(): Promise<Door | undefined> {
   const fleet = JSON.parse(await readFile(join(STATE, "endpoint-fleet.json"), "utf8"))
   const door = (Array.isArray(fleet) ? fleet[0] : fleet)?.frontDoor
   const port = door?.port, digest = door?.apiKeySHA256
-  if (!Number.isInteger(port) || typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest)) return
-  const apiKey = (await readFile(join(STATE, "keys", `${digest}.key`), "utf8")).trim()
-  if (createHash("sha256").update(apiKey).digest("hex") !== digest) return
+  if (!Number.isInteger(port)) return
+  let apiKey = ""
+  if (digest) {
+    if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest)) return
+    apiKey = (await readFile(join(STATE, "keys", `${digest}.key`), "utf8")).trim()
+    if (createHash("sha256").update(apiKey).digest("hex") !== digest) return
+  }
   const baseURL = `http://127.0.0.1:${port}/v1`
   const res = await fetch(`${baseURL}/models`, {
-    headers: { Authorization: `Bearer ${apiKey}` },
+    headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
     signal: AbortSignal.timeout(5_000),
   })
   if (!res.ok) return
@@ -51,7 +55,7 @@ export default Plugin.define({
       for (const route of current.routes) {
         providers.models.update(PROVIDER_ID, route.id, (model) => {
           model.name = route.id
-          model.settings = { ...model.settings, baseURL: current.baseURL, apiKey: current.apiKey, timeout: false }
+          model.settings = { ...model.settings, baseURL: current.baseURL, apiKey: current.apiKey || "open-loopback", timeout: false }
           model.capabilities = {
             ...model.capabilities,
             tools: true,
