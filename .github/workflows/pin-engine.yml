@@ -1,6 +1,8 @@
 name: pin-engine
 on:
   workflow_dispatch:
+  repository_dispatch:
+    types: [server-merged]
 permissions:
   contents: read
 concurrency:
@@ -8,19 +10,15 @@ concurrency:
   cancel-in-progress: false
 jobs:
   pin:
-    runs-on: linux-x64
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      # Token: contents read on mlx-agent; contents write here.
+      # Fine-grained token: contents read on mlx-agent; contents + pull requests write here.
       - name: Require CONSUMER_DISPATCH_TOKEN
         env:
           TOKEN: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
         run: test -n "$TOKEN" || { echo "::error::Add the CONSUMER_DISPATCH_TOKEN repository secret"; exit 1; }
-      - name: Engine access
-        env:
-          TOKEN: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
-        run: git config --global url."https://x-access-token:${TOKEN}@${GITHUB_SERVER_URL#https://}/cavi-ai/".insteadOf "https://github.com/cavi-ai/"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           token: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
           submodules: true
@@ -32,20 +30,25 @@ jobs:
           to=$(git -C vendor/mlx-agent rev-parse FETCH_HEAD)
           if [ "$from" != "$to" ]; then
             git -C vendor/mlx-agent checkout -q "$to"
-            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "branch=bot/pin-engine-${to:0:7}" >> "$GITHUB_OUTPUT"
+            echo "body=- mlx-agent ${from:0:7} -> ${to:0:7}" >> "$GITHUB_OUTPUT"
           fi
-      - if: steps.sync.outputs.changed
-        # The pin commits straight to main; [skip ci] keeps the commit from starting any workflow.
+      - if: steps.sync.outputs.branch
+        env:
+          GH_TOKEN: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
+          BRANCH: ${{ steps.sync.outputs.branch }}
+          BODY: ${{ steps.sync.outputs.body }}
         run: |
-          set -euo pipefail
-          git config user.name "cavi-ai pin bot"
-          git config user.email "pin-bot@noreply.cavi-ai.xyz"
+          if git ls-remote --exit-code origin "refs/heads/$BRANCH" >/dev/null; then
+            echo "$BRANCH already proposed"; exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
           git add vendor/mlx-agent
-          git commit -q -m "chore: pin mlx-agent to main [skip ci]"
-          for attempt in 1 2 3; do
-            git push -q origin HEAD:main && exit 0
-            echo "main moved; rebasing the pin ($attempt/3)"
-            git pull -q --rebase origin main
+          git commit -q -m "chore: pin mlx-agent to main"
+          git push -q origin "$BRANCH"
+          for old in $(gh pr list --state open --json number,headRefName -q '.[] | select(.headRefName | startswith("bot/pin-engine-")) | .number'); do
+            gh pr close "$old" --delete-branch --comment "Superseded by a newer engine pin."
           done
-          echo "::error::Could not push the pin to main"
-          exit 1
+          gh pr create --head "$BRANCH" --title "chore: pin mlx-agent to main" --body "$BODY"

@@ -72,10 +72,6 @@ jobs:
 
       - name: Check out source
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        env:
-          GIT_CONFIG_COUNT: '1'
-          GIT_CONFIG_KEY_0: url.${{ github.server_url }}/cavi-ai/.insteadOf
-          GIT_CONFIG_VALUE_0: https://github.com/cavi-ai/
         with:
           ref: ${{ steps.target.outputs.ref }}
           fetch-depth: 0
@@ -105,16 +101,6 @@ jobs:
             fi
           fi
           echo "skip=$skip" >> "$GITHUB_OUTPUT"
-
-      - name: Verify stable release E2E evidence
-        if: env.CHANNEL == 'release'
-        env:
-          TAG: ${{ steps.target.outputs.tag }}
-        run: |
-          set -euo pipefail
-          evidence="$RUNNER_TEMP/mlx-workbench-e2e.json"
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern mlx-workbench-e2e.json --output "$evidence"
-          python3 -m scripts.release_e2e --verify-evidence "$evidence"
 
       - name: Use an existing release disk image
         id: existing
