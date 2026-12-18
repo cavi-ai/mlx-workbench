@@ -183,6 +183,22 @@ final class LibraryViewTests: XCTestCase {
         XCTAssertEqual(ids(model(.videoGeneration, quantization: "q4")), ["reuse"])
         XCTAssertEqual(ids(model(.textToSpeech, quantization: "q8")), [])
     }
+    func testServingAddressUsesOnlyAdvertisedWorkbenchRoutes() {
+        var slot = EndpointSlot(enabled: true, port: 49152, modelPath: "/Models/example", loadOnRequest: false)
+        let listener = FrontDoorListener(port: 8090, models: ["example"])
+        func address(_ listener: FrontDoorListener?) -> String? {
+            ServingWorkspacePresentation.baseURL(.endpoint(slot: slot, server: nil, service: nil), listener: listener)
+        }
+
+        XCTAssertEqual(address(listener), "http://127.0.0.1:49152/v1")
+        slot.loadOnRequest = true
+        XCTAssertEqual(address(nil), "http://127.0.0.1:49152/v1")
+        XCTAssertEqual(address(FrontDoorListener(port: 8090, models: ["other"])), "http://127.0.0.1:49152/v1")
+        XCTAssertEqual(address(listener), "http://127.0.0.1:8090/v1")
+        slot.apiKeySHA256 = String(repeating: "a", count: 64)
+        XCTAssertEqual(address(listener), "http://127.0.0.1:49152/v1")
+    }
+
     func testModelSourceFoldersCombineFormatsAndManagedStorageAtOnePath() {
         var config = Config.defaults(ggufRoots: ["/Models/shared", "/Models/shared/"])
         config.mlxRoots = ["/Models/shared", "/Models/managed"]

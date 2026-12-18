@@ -1775,16 +1775,9 @@ class AppHost {
             await self.refreshManagedModelRecords()
             await self.comparison.waitForHistory()
             await self.endpoint.startMonitoring(on: self.liveClock)
-            if self.endpoint.fleet.frontDoor == nil {
-                try? await self.endpoint.ensureWorkbenchKey()
-            }
-            let doorPort = self.endpoint.fleet.frontDoor?.port ?? ServingRole.workbenchAPIDefaultPort
-            let doorDigest = self.endpoint.fleet.frontDoor?.apiKeySHA256
-            if let doorDigest {
-                try? EndpointCredentialStore.syncActiveAgentKeyFile(for: doorDigest)
-            }
-            if !self.frontDoor.isRunning {
-                await self.frontDoor.start(port: doorPort, apiKeySHA256: doorDigest, fleetFileURL: self.endpoint.fleetFileURL)
+            await self.frontDoor.startProtected(using: self.endpoint)
+            if let digest = self.endpoint.fleet.frontDoor?.apiKeySHA256 {
+                try? EndpointCredentialStore.syncActiveAgentKeyFile(for: digest)
             }
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled else { return }

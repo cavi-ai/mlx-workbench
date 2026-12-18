@@ -59,6 +59,20 @@ final class TerminalSessionTests: XCTestCase {
         XCTAssertEqual(session.state, .stopped)
     }
 
+    @MainActor
+    func testWorkbenchOpenAIDefaultsKeepTheURLAndKeyTogether() {
+        let local = ["OPENAI_BASE_URL": "http://127.0.0.1:8090/v1", "OPENAI_API_KEY": "local-test-key"]
+        func openAIEnvironment(_ base: [String: String], localDefaults: [String: String]? = nil) -> Set<String> {
+            Set(TerminalSession.environment(base: base, shell: "/bin/zsh", folder: home, workbenchEnvironment: localDefaults ?? local)
+                .filter { $0.hasPrefix("OPENAI_") })
+        }
+
+        XCTAssertEqual(openAIEnvironment([:]), Set(local.map { "\($0.key)=\($0.value)" }))
+        XCTAssertEqual(openAIEnvironment(["OPENAI_BASE_URL": "https://example.test/v1"]), ["OPENAI_BASE_URL=https://example.test/v1"])
+        XCTAssertEqual(openAIEnvironment(["OPENAI_API_KEY": "external-test-key"]), ["OPENAI_API_KEY=external-test-key"])
+        XCTAssertTrue(openAIEnvironment([:], localDefaults: ["OPENAI_BASE_URL": "http://127.0.0.1:8090/v1"]).isEmpty)
+    }
+
     /// No real user files load: HOME and ZDOTDIR point at the test home.
     private func environment() -> [String: String] {
         ["HOME": home.path, "ZDOTDIR": home.path, "PATH": "/usr/bin:/bin", "USER": NSUserName(), "TMPDIR": NSTemporaryDirectory()]

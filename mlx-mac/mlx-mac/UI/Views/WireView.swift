@@ -141,6 +141,7 @@ struct WireView: View {
     @State private var importAfterCapture = false
     @State private var isPreparingCapture = false
     @State private var captureError: String?
+    @State private var routingError: String?
     @State private var layout = ClientsLayout()
     @State private var showsSetupDoctor = false
     @State private var showsConnectWizard = false
@@ -416,12 +417,13 @@ struct WireView: View {
                     )
                     Button("Route models on Workbench API") {
                         Task {
-                            _ = await endpoint.routeAllEndpointsThroughWorkbenchAPI()
-                            if !frontDoor.isRunning {
-                                let port = endpoint.fleet.frontDoor?.port ?? ServingRole.workbenchAPIDefaultPort
-                                let digest = endpoint.fleet.frontDoor?.apiKeySHA256
-                                await frontDoor.start(port: port, apiKeySHA256: digest, fleetFileURL: endpoint.fleetFileURL)
+                            routingError = nil
+                            guard await endpoint.routeAllEndpointsThroughWorkbenchAPI() else {
+                                routingError = endpoint.lastError
+                                return
                             }
+                            await frontDoor.startProtected(using: endpoint)
+                            routingError = frontDoor.error
                             await refreshServers()
                         }
                     }
@@ -430,6 +432,9 @@ struct WireView: View {
                     .disabled(endpoint.isChanging || frontDoor.busy)
                     .accessibilityIdentifier("clients-route-workbench-api")
                 }
+            }
+            if let error = routingError {
+                InlineMessage(kind: .error, text: error)
             }
             noticeViews(.header)
         }

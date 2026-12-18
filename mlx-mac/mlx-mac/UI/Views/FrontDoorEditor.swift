@@ -102,7 +102,12 @@ struct WorkbenchAPIRowView: View {
                     Button(row.stopTitle) { Task { await coordinator.stop() } }.disabled(coordinator.busy)
                         .accessibilityIdentifier("front-door-stop")
                 } else {
-                    Button("Start") { Task { await start(settings) } }
+                    Button("Start") {
+                        Task {
+                            message = nil
+                            await coordinator.startProtected(using: endpoint)
+                        }
+                    }
                         .disabled(coordinator.busy || endpoint.isChanging)
                         .accessibilityIdentifier("front-door-start")
                         .help("Start the single shared loopback address for all models and roles.")
@@ -146,7 +151,12 @@ struct WorkbenchAPIRowView: View {
                     Spacer(minLength: 0)
                     Button("Route \(unroutedSlots.count) through :\(settings.port)") {
                         Task {
-                            _ = await endpoint.routeAllEndpointsThroughWorkbenchAPI()
+                            guard await endpoint.routeAllEndpointsThroughWorkbenchAPI() else {
+                                message = endpoint.lastError
+                                return
+                            }
+                            message = nil
+                            await coordinator.startProtected(using: endpoint)
                             await coordinator.refresh()
                         }
                     }
@@ -165,23 +175,5 @@ struct WorkbenchAPIRowView: View {
         .padding(.vertical, WorkbenchSpacing.xs)
         .sheet(isPresented: $showsSetup) { ClientSetupWizard(appHost: appHost, client: .opencode, prefersFrontDoor: true) }
         .sheet(isPresented: $showsKeyWizard) { WorkbenchKeyWizard(appHost: appHost) }
-    }
-
-    private func start(_ settings: FrontDoorSettings?) async {
-        message = nil
-        if settings == nil {
-            do {
-                try await endpoint.ensureWorkbenchKey()
-            } catch {
-                message = AppHost.render(error)
-                return
-            }
-        }
-        let active = endpoint.fleet.frontDoor ?? settings
-        await coordinator.start(
-            port: active?.port ?? FrontDoorEditor.defaultPort,
-            apiKeySHA256: active?.apiKeySHA256,
-            fleetFileURL: endpoint.fleetFileURL
-        )
     }
 }

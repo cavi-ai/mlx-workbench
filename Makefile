@@ -50,7 +50,7 @@ help:
 	hdr "Test"; \
 	row "make test" "Python compatibility and contract tests"; \
 	row "make e2e-contract-test" "fast Swift <-> mlx-agent CLI, schema, and loopback front-door contract tests"; \
-	row "make test-functional" "zero-mock real-process Python + Swift single-port & E2E functional tests"; \
+	row "make test-functional" "Python and Swift single-port contract and functional tests"; \
 	row "make test-ui" "Swift UI/UX layout, remodel, and DesignLint tests (separated from functional tests)"; \
 	row "make test-swift" "unit tests for Swift app"; \
 	row "make test-native-ui" "isolated macOS VM UI tests; NATIVE_UI_BASE_VM names a prepared Tart VM"; \

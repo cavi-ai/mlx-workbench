@@ -110,7 +110,8 @@ final class RealFunctionalTests: XCTestCase {
         let backendScript = temp.appendingPathComponent("jit_serve.py")
         try Self.backendScript.write(to: backendScript, atomically: true, encoding: .utf8)
 
-        let modelPath = "/Users/dev/.models/mlx/Real-Functional-Model"
+        let modelPath = temp.appendingPathComponent("Real-Functional-Model").path
+        try FileManager.default.createDirectory(atPath: modelPath, withIntermediateDirectories: false)
         let backendPort = try Self.freeLoopbackPort()
         let cfgURL = serveDir.appendingPathComponent("\(backendPort).jit-config.json")
         let cfgData = try JSONSerialization.data(withJSONObject: [
@@ -287,7 +288,8 @@ final class RealFunctionalTests: XCTestCase {
         let backendScript = temp.appendingPathComponent("jit_serve.py")
         try Self.backendScript.write(to: backendScript, atomically: true, encoding: .utf8)
 
-        let modelPath = "/Users/dev/.models/mlx/Real-Protected-Model"
+        let modelPath = temp.appendingPathComponent("Real-Protected-Model").path
+        try FileManager.default.createDirectory(atPath: modelPath, withIntermediateDirectories: false)
         let backendPort = try Self.freeLoopbackPort()
         let cfgURL = serveDir.appendingPathComponent("\(backendPort).jit-config.json")
         try JSONSerialization.data(withJSONObject: [

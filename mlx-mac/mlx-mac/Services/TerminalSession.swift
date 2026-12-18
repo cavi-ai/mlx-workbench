@@ -84,10 +84,11 @@ final class TerminalSession: ObservableObject, LocalProcessTerminalViewDelegate 
                 values[key] = value
             }
         }
-        for key in ["OPENAI_BASE_URL", "OPENAI_API_KEY"] where values[key] == nil {
-            if let value = workbenchEnvironment[key], !value.isEmpty {
-                values[key] = value
-            }
+        if values["OPENAI_BASE_URL"] == nil, values["OPENAI_API_KEY"] == nil,
+           let url = workbenchEnvironment["OPENAI_BASE_URL"], !url.isEmpty,
+           let key = workbenchEnvironment["OPENAI_API_KEY"], !key.isEmpty {
+            values["OPENAI_BASE_URL"] = url
+            values["OPENAI_API_KEY"] = key
         }
         return values.map { "\($0.key)=\($0.value)" }.sorted()
     }
