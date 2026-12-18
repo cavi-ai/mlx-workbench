@@ -125,7 +125,7 @@ enum InferenceSettings {
         static let caption = TextSetting(title: "Caption", limit: 2000)
         static let lyrics = TextSetting(title: "Lyrics", limit: 10000)
         static let duration = NumberSetting(title: "Duration", range: 0...360, excludesLowerBound: true, unit: " seconds")
-        static let steps = IntegerSetting(title: "Steps", range: 1...30)
+        static let steps = IntegerSetting(title: "Steps", range: 1...64)
     }
 
     /// The first rejected setting's message, or nil when every check passes.

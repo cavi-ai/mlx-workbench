@@ -31,9 +31,11 @@ enum TaskKind: Equatable, Sendable {
     case embedding
     case meshGeneration
     case musicGeneration
+    case sourceSeparation
     case transcribe
     case speak
     case imageGeneration
+    case imageSegmentation
     case imageUnderstanding
     case videoUnderstanding
     case videoGeneration
@@ -45,9 +47,11 @@ enum TaskKind: Equatable, Sendable {
         case .embedding: "embedding"
         case .meshGeneration: "mesh_generation"
         case .musicGeneration: "music_generation"
+        case .sourceSeparation: "source_separation"
         case .transcribe: "transcribe"
         case .speak: "speak"
         case .imageGeneration: "image_generation"
+        case .imageSegmentation: "image_segmentation"
         case .imageUnderstanding: "image_understanding"
         case .videoUnderstanding: "video_understanding"
         case .videoGeneration: "video_generation"
@@ -57,7 +61,7 @@ enum TaskKind: Equatable, Sendable {
 
     var isSupported: Bool {
         switch self {
-        case .classification, .embedding, .meshGeneration, .musicGeneration, .transcribe, .speak, .imageGeneration, .imageUnderstanding, .videoUnderstanding, .videoGeneration: true
+        case .classification, .embedding, .meshGeneration, .musicGeneration, .sourceSeparation, .transcribe, .speak, .imageGeneration, .imageSegmentation, .imageUnderstanding, .videoUnderstanding, .videoGeneration: true
         case .unsupported: false
         }
     }
@@ -97,9 +101,11 @@ extension TaskKind: Codable {
         case "embedding": self = .embedding
         case "mesh_generation": self = .meshGeneration
         case "music_generation": self = .musicGeneration
+        case "source_separation": self = .sourceSeparation
         case "transcribe": self = .transcribe
         case "speak": self = .speak
         case "image_generation": self = .imageGeneration
+        case "image_segmentation": self = .imageSegmentation
         case "image_understanding": self = .imageUnderstanding
         case "video_understanding": self = .videoUnderstanding
         case "video_generation": self = .videoGeneration
@@ -234,7 +240,7 @@ struct TaskRequest: Codable, Equatable, Sendable {
     let parameters: [String: JSONValue]
 
     init(kind: TaskKind, modelPath: String, parameters: [String: JSONValue]) {
-        self.schema = [.embedding, .meshGeneration, .transcribe, .speak, .imageGeneration, .imageUnderstanding, .videoUnderstanding, .videoGeneration].contains(kind) ? "task-request/2" : "task-request/1"
+        self.schema = [.embedding, .meshGeneration, .sourceSeparation, .imageSegmentation, .transcribe, .speak, .imageGeneration, .imageUnderstanding, .videoUnderstanding, .videoGeneration].contains(kind) ? "task-request/2" : "task-request/1"
         self.kind = kind
         self.modelPath = modelPath
         self.parameters = parameters
@@ -246,7 +252,8 @@ struct TaskRequest: Codable, Equatable, Sendable {
              ("task-request/2", .transcribe), ("task-request/2", .speak),
              ("task-request/2", .imageGeneration), ("task-request/2", .imageUnderstanding): true
         case ("task-request/2", .videoUnderstanding), ("task-request/2", .videoGeneration): true
-        case ("task-request/2", .embedding), ("task-request/2", .meshGeneration): true
+        case ("task-request/2", .embedding), ("task-request/2", .meshGeneration),
+             ("task-request/2", .sourceSeparation), ("task-request/2", .imageSegmentation): true
         default: false
         }
     }
@@ -281,27 +288,115 @@ struct TaskRequest: Codable, Equatable, Sendable {
             }
         case .musicGeneration:
             typealias Rules = InferenceSettings.Music
-            guard Set(parameters.keys).isSubset(of: ["caption", "lyrics", "duration", "steps", "seed"]),
+            let allowed: Set<String> = [
+                "caption", "lyrics", "duration", "steps", "seed", "bpm", "time_signature",
+                "reference", "key", "keep_caption", "guidance", "shift", "planner_mode",
+                "planner_temp", "language", "lora", "task", "source", "cover_strength",
+                "repaint_start", "repaint_end", "tracks",
+            ]
+            guard Set(parameters.keys).isSubset(of: allowed),
                   let caption = parameters["caption"]?.stringValue, Rules.caption.accepts(caption),
                   parameters["lyrics"] == nil || parameters["lyrics"]?.stringValue.map(Rules.lyrics.accepts) == true,
                   parameters["duration"] == nil || parameters["duration"]?.numberValue.map(Rules.duration.accepts) == true,
-                  parameters["steps"] == nil || parameters["steps"]?.integerValue.map(Rules.steps.accepts) == true,
-                  parameters["seed"] == nil || parameters["seed"]?.integerValue.map(InferenceSettings.seed.accepts) == true else {
+                  parameters["steps"] == nil || parameters["steps"]?.integerValue.map({ (1...64).contains($0) }) == true,
+                  parameters["seed"] == nil || parameters["seed"]?.integerValue.map(InferenceSettings.seed.accepts) == true,
+                  parameters["bpm"] == nil || parameters["bpm"]?.integerValue.map({ (30...300).contains($0) }) == true,
+                  parameters["time_signature"] == nil || parameters["time_signature"]?.integerValue.map({ [2, 3, 4, 6].contains($0) }) == true,
+                  parameters["key"] == nil || parameters["key"]?.stringValue != nil,
+                  parameters["keep_caption"] == nil || parameters["keep_caption"]?.boolValue != nil,
+                  parameters["guidance"] == nil || parameters["guidance"]?.numberValue.map({ $0.isFinite && (0.0...20.0).contains($0) }) == true,
+                  parameters["shift"] == nil || parameters["shift"]?.numberValue.map({ $0.isFinite && (0.1...10.0).contains($0) }) == true,
+                  parameters["planner_mode"] == nil || parameters["planner_mode"]?.stringValue.map({ ["auto", "off"].contains($0) }) == true,
+                  parameters["planner_temp"] == nil || parameters["planner_temp"]?.numberValue.map({ $0.isFinite && (0.0...2.0).contains($0) }) == true,
+                  parameters["language"] == nil || parameters["language"]?.stringValue != nil,
+                  parameters["lora"] == nil || parameters["lora"]?.stringValue.map(Self.absolutePath) == true,
+                  parameters["reference"] == nil || parameters["reference"]?.stringValue.map(Self.absolutePath) == true,
+                  parameters["source"] == nil || parameters["source"]?.stringValue.map(Self.absolutePath) == true,
+                  parameters["task"] == nil || parameters["task"]?.stringValue.map({ ["text2music", "cover", "repaint", "complete"].contains($0) }) == true,
+                  parameters["cover_strength"] == nil || parameters["cover_strength"]?.numberValue.map({ $0.isFinite && (0.0...1.0).contains($0) }) == true,
+                  parameters["repaint_start"] == nil || parameters["repaint_start"]?.numberValue.map({ $0.isFinite && $0 >= 0 }) == true,
+                  parameters["repaint_end"] == nil || parameters["repaint_end"]?.numberValue.map({ $0.isFinite && $0 >= 0 }) == true,
+                  parameters["tracks"] == nil || parameters["tracks"]?.arrayValue.map({ !$0.isEmpty && $0.allSatisfy({ $0.stringValue != nil }) }) == true else {
                 throw TaskProtocolError.invalidRequest
             }
-        case .transcribe:
-            guard Set(parameters.keys).isSubset(of: ["audio_path", "language"]),
+        case .sourceSeparation:
+            guard Set(parameters.keys).isSubset(of: ["audio_path", "part", "prompt", "anchors"]),
                   let audioPath = parameters["audio_path"]?.stringValue,
                   Self.absolutePath(audioPath),
-                  parameters["language"] == nil || parameters["language"]?.stringValue != nil else {
+                  parameters["part"] == nil || parameters["part"]?.stringValue.map({ ["stem", "rest"].contains($0) }) == true else {
+                throw TaskProtocolError.invalidRequest
+            }
+            if let prompt = parameters["prompt"] {
+                guard let text = prompt.stringValue else { throw TaskProtocolError.invalidRequest }
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, trimmed.count <= 500,
+                      !trimmed.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else {
+                    throw TaskProtocolError.invalidRequest
+                }
+            }
+            if let anchors = parameters["anchors"] {
+                guard let prompt = parameters["prompt"]?.stringValue, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      let rows = anchors.arrayValue, (1...64).contains(rows.count) else {
+                    throw TaskProtocolError.invalidRequest
+                }
+                var spans: [(Double, Double)] = []
+                for rowValue in rows {
+                    guard let row = rowValue.arrayValue, row.count == 3,
+                          let sign = row[0].stringValue, sign == "+" || sign == "-",
+                          let start = row[1].numberValue, let end = row[2].numberValue,
+                          start.isFinite, end.isFinite, start >= 0, end <= 10, start < end,
+                          !spans.contains(where: { $0.0 < end && start < $0.1 }) else {
+                        throw TaskProtocolError.invalidRequest
+                    }
+                    spans.append((start, end))
+                }
+            }
+        case .imageSegmentation:
+            guard Set(parameters.keys).isSubset(of: ["image_path", "box", "mask_threshold", "points", "labels"]),
+                  let imagePath = parameters["image_path"]?.stringValue, Self.absolutePath(imagePath),
+                  let boxValues = parameters["box"]?.arrayValue, boxValues.count == 4 else {
+                throw TaskProtocolError.invalidRequest
+            }
+            let box = boxValues.compactMap(\.integerValue)
+            guard box.count == 4, box[0] >= 0, box[1] >= 0, box[0] < box[2], box[1] < box[3],
+                  let threshold = parameters["mask_threshold"]?.numberValue, threshold.isFinite else {
+                throw TaskProtocolError.invalidRequest
+            }
+            let points = parameters["points"]?.arrayValue ?? []
+            let labels = parameters["labels"]?.arrayValue ?? []
+            guard (parameters["points"] == nil) == (parameters["labels"] == nil),
+                  points.count == labels.count else { throw TaskProtocolError.invalidRequest }
+            for (ptVal, lblVal) in zip(points, labels) {
+                guard let pt = ptVal.arrayValue, pt.count == 2,
+                      let x = pt[0].integerValue, let y = pt[1].integerValue, x >= 0, y >= 0,
+                      let label = lblVal.integerValue, label == 0 || label == 1 else {
+                    throw TaskProtocolError.invalidRequest
+                }
+            }
+        case .transcribe:
+            guard Set(parameters.keys).isSubset(of: ["audio_path", "language", "words", "prompt", "temperature", "delay_ms", "frame_len"]),
+                  let audioPath = parameters["audio_path"]?.stringValue,
+                  Self.absolutePath(audioPath),
+                  parameters["language"] == nil || parameters["language"]?.stringValue != nil,
+                  parameters["words"] == nil || parameters["words"]?.boolValue != nil,
+                  parameters["prompt"] == nil || parameters["prompt"]?.stringValue.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.count <= 2000 }) == true,
+                  parameters["temperature"] == nil || parameters["temperature"]?.numberValue.map({ $0.isFinite && (0.0...2.0).contains($0) }) == true,
+                  parameters["delay_ms"] == nil || parameters["delay_ms"]?.integerValue.map({ (0...10_000).contains($0) }) == true,
+                  parameters["frame_len"] == nil || parameters["frame_len"]?.numberValue.map({ $0.isFinite && (0.01...60.0).contains($0) }) == true else {
                 throw TaskProtocolError.invalidRequest
             }
         case .speak:
-            guard Set(parameters.keys).isSubset(of: ["text", "voice", "speed", "lang_code"]),
+            guard Set(parameters.keys).isSubset(of: ["text", "voice", "speed", "lang_code", "ref_audio", "ref_text", "instruct", "temperature", "top_p", "seed"]),
                   let text = parameters["text"]?.stringValue,
                   parameters["voice"] == nil || parameters["voice"]?.stringValue != nil,
                   parameters["speed"] == nil || parameters["speed"]?.numberValue != nil,
-                  parameters["lang_code"] == nil || parameters["lang_code"]?.stringValue != nil else {
+                  parameters["lang_code"] == nil || parameters["lang_code"]?.stringValue != nil,
+                  parameters["ref_audio"] == nil || parameters["ref_audio"]?.stringValue.map(Self.absolutePath) == true,
+                  parameters["ref_text"] == nil || (parameters["ref_audio"] != nil && parameters["ref_text"]?.stringValue.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.count <= 2000 }) == true),
+                  parameters["instruct"] == nil || parameters["instruct"]?.stringValue.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.count <= 1000 }) == true,
+                  parameters["temperature"] == nil || parameters["temperature"]?.numberValue.map({ $0.isFinite && (0.0...2.0).contains($0) }) == true,
+                  parameters["top_p"] == nil || parameters["top_p"]?.numberValue.map({ $0.isFinite && $0 > 0.0 && $0 <= 1.0 }) == true,
+                  parameters["seed"] == nil || parameters["seed"]?.integerValue.map({ (0...4_294_967_295).contains($0) }) == true else {
                 throw TaskProtocolError.invalidRequest
             }
             _ = text
@@ -329,10 +424,13 @@ struct TaskRequest: Codable, Equatable, Sendable {
                 throw TaskProtocolError.invalidRequest
             }
         case .videoGeneration:
-            guard Set(parameters.keys).isSubset(of: ["prompt", "width", "height", "frames", "fps", "steps", "seed", "denoiser_cache", "cache_memory_mib"]),
+            guard Set(parameters.keys).isSubset(of: ["prompt", "width", "height", "frames", "fps", "steps", "seed", "denoiser_cache", "cache_memory_mib", "image", "audio", "audio_start"]),
                   parameters["prompt"]?.stringValue != nil,
                   ["width", "height", "frames", "steps", "seed"].allSatisfy({ parameters[$0] == nil || parameters[$0]?.integerValue != nil }),
-                  parameters["fps"] == nil || parameters["fps"]?.numberValue?.isFinite == true else {
+                  parameters["fps"] == nil || parameters["fps"]?.numberValue?.isFinite == true,
+                  parameters["image"] == nil || parameters["image"]?.stringValue.map(Self.absolutePath) == true,
+                  parameters["audio"] == nil || parameters["audio"]?.stringValue.map(Self.absolutePath) == true,
+                  parameters["audio_start"] == nil || parameters["audio_start"]?.numberValue?.isFinite == true else {
                 throw TaskProtocolError.invalidRequest
             }
             try MediaReuseSettings.validate(parameters)
@@ -478,7 +576,8 @@ struct TaskRecord: Codable, Equatable, Sendable {
              ("task-run/2", .transcribe), ("task-run/2", .speak),
              ("task-run/2", .imageGeneration), ("task-run/2", .imageUnderstanding),
              ("task-run/2", .videoGeneration), ("task-run/2", .videoUnderstanding),
-             ("task-run/2", .embedding), ("task-run/2", .meshGeneration): state.isSupported && inputArtifacts == nil
+             ("task-run/2", .embedding), ("task-run/2", .meshGeneration),
+             ("task-run/2", .sourceSeparation), ("task-run/2", .imageSegmentation): state.isSupported && inputArtifacts == nil
         case ("task-run/3", .videoGeneration), ("task-run/3", .meshGeneration):
             state.isSupported && inputArtifact == nil && inputArtifacts?.isValid(for: kind) == true
         default: false
@@ -639,4 +738,5 @@ struct TaskResultProjection: Equatable, Sendable {
 extension JSONValue {
     var stringValue: String? { if case .string(let value) = self { value } else { nil } }
     var numberValue: Double? { if case .number(let value) = self { value } else { nil } }
+    var boolValue: Bool? { if case .bool(let value) = self { value } else { nil } }
 }

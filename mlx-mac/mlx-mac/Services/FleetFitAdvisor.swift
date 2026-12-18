@@ -258,11 +258,11 @@ enum FleetFitAdvisor {
     ) -> Modality {
         if let kinds = server?.taskKinds, !kinds.isEmpty {
             let lowered = Set(kinds.map { $0.lowercased() })
-            if !lowered.isDisjoint(with: ["transcribe", "speak", "music_generation", "sound_effects"]) {
+            if !lowered.isDisjoint(with: ["transcribe", "speak", "music_generation", "sound_effects", "source_separation"]) {
                 return .audio
             }
             if lowered.contains("video_generation") { return .video }
-            if lowered.contains("image_generation") { return .image }
+            if !lowered.isDisjoint(with: ["image_generation", "image_segmentation"]) { return .image }
             if lowered.contains("mesh_generation") { return .mesh }
             if !lowered.isDisjoint(with: ["embedding", "classification"]) { return .embedding }
         }
@@ -270,9 +270,9 @@ enum FleetFitAdvisor {
             switch taskType {
             case .textLLM, .speculativeDraft: return .llm
             case .visionLanguage, .visionProjector: return .vision
-            case .speechToText, .textToSpeech, .musicGeneration: return .audio
+            case .speechToText, .textToSpeech, .musicGeneration, .sourceSeparation: return .audio
             case .videoGeneration: return .video
-            case .imageGeneration: return .image
+            case .imageGeneration, .imageSegmentation: return .image
             case .embedding, .classification: return .embedding
             case .meshGeneration: return .mesh
             case .other: break

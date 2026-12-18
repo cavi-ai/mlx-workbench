@@ -10,8 +10,8 @@ enum UseMode: String, Codable, Sendable, CaseIterable {
         switch model.item.task?.type {
         case .textLLM: return [.chat]
         case .visionLanguage: return [.chat, .tasks]
-        case .classification, .embedding, .meshGeneration, .musicGeneration, .speechToText,
-             .textToSpeech, .imageGeneration, .videoGeneration: return [.tasks]
+        case .classification, .embedding, .meshGeneration, .musicGeneration, .sourceSeparation,
+             .speechToText, .textToSpeech, .imageGeneration, .imageSegmentation, .videoGeneration: return [.tasks]
         default: return []
         }
     }

@@ -463,17 +463,39 @@ struct ServingMonitorView: View {
         let memory = memoryRow(row)
         let server = ServingWorkspacePresentation.server(row)
         return MonitorCard(title: "Memory") {
-            VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-                if let value = memory.reportedBytes { MonitorField(label: "Provider allocation", value: MonitorFormat.bytes(value)) }
-                if let pid = memory.modelPID { MonitorField(label: "Model process", value: MonitorFormat.bytes(memory.readings[pid]) + " · PID \(pid)") }
-                if let pid = memory.gatewayPID { MonitorField(label: "Gateway", value: MonitorFormat.bytes(memory.readings[pid]) + " · PID \(pid)") }
-                if let pid = memory.hostPID { MonitorField(label: "Shared host", value: MonitorFormat.bytes(memory.readings[pid]) + " · PID \(pid)") }
-                if let reading = server?.workerMemory { MonitorField(label: "MLX allocator", value: ServingInventoryPresentation.allocatorSummary(reading)) }
-                if let allocation = server?.memoryAllocation {
-                    if let bytes = allocation.estimatedResidentBytes { MonitorField(label: "Source estimate", value: MonitorFormat.bytes(bytes)) }
-                    if let bytes = allocation.budgetBytes { MonitorField(label: "Memory budget", value: MonitorFormat.bytes(bytes)) }
-                    if let mode = allocation.mode { MonitorField(label: "Allocation mode", value: mode) }
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 150, maximum: 240), spacing: WorkbenchSpacing.xs)],
+                alignment: .leading,
+                spacing: WorkbenchSpacing.xs
+            ) {
+                if let value = memory.reportedBytes {
+                    ServiceMetricTile(icon: "memorychip", label: "Provider alloc", value: MonitorFormat.bytes(value), tint: WorkbenchColor.accent)
                 }
+                if let pid = memory.modelPID {
+                    ServiceMetricTile(icon: "cpu", label: "Model process", value: MonitorFormat.bytes(memory.readings[pid]), detail: "PID \(String(pid))", tint: WorkbenchColor.accent)
+                }
+                if let pid = memory.gatewayPID {
+                    ServiceMetricTile(icon: "server.rack", label: "Gateway", value: MonitorFormat.bytes(memory.readings[pid]), detail: "PID \(String(pid))", tint: WorkbenchColor.muted)
+                }
+                if let pid = memory.hostPID {
+                    ServiceMetricTile(icon: "desktopcomputer", label: "Shared host", value: MonitorFormat.bytes(memory.readings[pid]), detail: "PID \(String(pid))", tint: WorkbenchColor.muted)
+                }
+                if let reading = server?.workerMemory {
+                    ServiceMetricTile(icon: "square.stack.3d.up", label: "MLX allocator", value: ServingInventoryPresentation.allocatorSummary(reading), tint: WorkbenchColor.accent)
+                }
+                if let allocation = server?.memoryAllocation {
+                    if let bytes = allocation.estimatedResidentBytes {
+                        ServiceMetricTile(icon: "chart.bar", label: "Source estimate", value: MonitorFormat.bytes(bytes), tint: WorkbenchColor.muted)
+                    }
+                    if let bytes = allocation.budgetBytes {
+                        ServiceMetricTile(icon: "gauge.medium", label: "Memory budget", value: MonitorFormat.bytes(bytes), tint: WorkbenchColor.success)
+                    }
+                }
+            }
+            if let mode = server?.memoryAllocation?.mode {
+                Text("Allocation mode: \(mode)")
+                    .font(WorkbenchTypography.metadata)
+                    .foregroundStyle(WorkbenchColor.muted)
             }
             if memory.unknownOwnership {
                 Text("The model process was not reported, so its memory is not included.").foregroundStyle(WorkbenchColor.muted)
@@ -516,9 +538,19 @@ struct ServingMonitorView: View {
             if let service {
                 ServingServiceDetails(service: service, inventory: inventory, sections: [.source])
             } else {
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-                    MonitorField(label: "Model", value: ServingWorkspacePresentation.modelID(row))
-                    if let path { MonitorField(label: "Model path", value: (path as NSString).abbreviatingWithTildeInPath, monospaced: true) }
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                    Text(ServingWorkspacePresentation.modelID(row))
+                        .font(WorkbenchTypography.value)
+                        .foregroundStyle(WorkbenchColor.ink)
+                        .textSelection(.enabled)
+                    if let path {
+                        DisclosureGroup("Technical details") {
+                            MonitorField(label: "Model path", value: (path as NSString).abbreviatingWithTildeInPath, monospaced: true)
+                                .padding(.top, WorkbenchSpacing.xxs)
+                        }
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.muted)
+                    }
                 }
             }
         }

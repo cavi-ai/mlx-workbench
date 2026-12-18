@@ -33,16 +33,18 @@ final class LibraryRemodelTests: XCTestCase {
             .speechToText: "waveform",
             .textToSpeech: "speaker.wave.2",
             .musicGeneration: "music.note",
+            .sourceSeparation: "waveform.badge.magnifyingglass",
             .embedding: "point.3.connected.trianglepath.dotted",
             .classification: "tag",
             .imageGeneration: "photo",
+            .imageSegmentation: "square.dashed",
             .videoGeneration: "film",
             .meshGeneration: "cube.transparent",
             .visionProjector: "eye",
             .speculativeDraft: "bolt",
             .other: "cube",
         ]
-        XCTAssertEqual(ModelTaskType.allCases.count, 13)
+        XCTAssertEqual(ModelTaskType.allCases.count, 15)
         XCTAssertEqual(Set(ModelTaskType.allCases), Set(expected.keys))
         for type in ModelTaskType.allCases {
             XCTAssertEqual(type.symbolName, expected[type], type.rawValue)

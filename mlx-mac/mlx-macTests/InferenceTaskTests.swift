@@ -1408,9 +1408,9 @@ final class InferenceTaskTests: XCTestCase {
                        "Height must be a multiple of 16 pixels.")
         XCTAssertEqual(comparePrompt(.imageGeneration) { $0.size = "1000" }, "Image size must be a multiple of 16 pixels.")
 
-        let music = comparePrompt(.musicGeneration) { $0.steps = "31" }
-        XCTAssertEqual(MusicTaskDraft(caption: "Quiet piano", steps: 31).validationError, music)
-        XCTAssertEqual(music, "Steps must be a whole number from 1 to 30.")
+        let music = comparePrompt(.musicGeneration) { $0.steps = "65" }
+        XCTAssertEqual(MusicTaskDraft(caption: "Quiet piano", steps: 65).validationError, music)
+        XCTAssertEqual(music, "Steps must be a whole number from 1 to 64.")
 
         XCTAssertEqual(SpeakTaskDraft(text: "Read this.", speed: "3").validationError, "Speed must be a number from 0.5 to 2.")
         XCTAssertEqual(VideoUnderstandingTaskDraft(videoPath: "/tmp/in.mp4", prompt: "What moves?", fps: "2.5").validationError, nil)
@@ -2560,5 +2560,155 @@ extension InferenceTaskTests {
         catch TaskRecipeError.changed {}
         try FileManager.default.removeItem(at: url)
         do { _ = try await TaskReviewInput.verify(task, root: fixture.root); XCTFail("Missing WAV") } catch {}
+    }
+
+    func testSourceSeparationDraftValidatesSAMAudioAnchorsAndPartRoundTrip() throws {
+        var draft = SourceSeparationTaskDraft(
+            audioPath: "/Audio/mix.wav",
+            part: .rest,
+            prompt: "drums",
+            anchors: [
+                SeparationAnchorDraft(include: true, start: "0.5", end: "2.5"),
+                SeparationAnchorDraft(include: false, start: "4.0", end: "6.0"),
+            ]
+        )
+        let request = try draft.request(modelPath: "/Models/sam-audio", requiresPrompt: true)
+        XCTAssertEqual(request.kind, .sourceSeparation)
+        XCTAssertEqual(request.schema, "task-request/2")
+        XCTAssertEqual(request.parameters["part"], .string("rest"))
+        XCTAssertEqual(request.parameters["prompt"], .string("drums"))
+        XCTAssertEqual(request.parameters["anchors"]?.arrayValue?.count, 2)
+
+        var reloaded = SourceSeparationTaskDraft()
+        try reloaded.load(request, retainedAudioPath: "/Audio/retained.wav")
+        XCTAssertEqual(reloaded.part, .rest)
+        XCTAssertEqual(reloaded.prompt, "drums")
+        XCTAssertEqual(reloaded.anchors.count, 2)
+        XCTAssertEqual(reloaded.anchors[0].include, true)
+        XCTAssertEqual(reloaded.anchors[1].include, false)
+
+        // Overlapping spans and out-of-range spans fail closed.
+        draft.anchors = [
+            SeparationAnchorDraft(include: true, start: "0", end: "3"),
+            SeparationAnchorDraft(include: false, start: "2", end: "5"),
+        ]
+        XCTAssertNotNil(draft.validationError(requiresPrompt: true))
+        XCTAssertThrowsError(try draft.request(modelPath: "/Models/sam-audio", requiresPrompt: true))
+
+        draft.anchors = [SeparationAnchorDraft(include: true, start: "0", end: "11")]
+        XCTAssertNotNil(draft.validationError(requiresPrompt: true))
+
+        draft.anchors = []
+        draft.prompt = ""
+        XCTAssertNotNil(draft.validationError(requiresPrompt: true))
+        XCTAssertNil(draft.validationError(requiresPrompt: false))
+    }
+
+    func testImageSegmentationDraftValidatesBoxPointsAndRoundTrips() throws {
+        var draft = ImageSegmentationTaskDraft(
+            imagePath: "/Images/photo.png",
+            x1: "10", y1: "20", x2: "300", y2: "400",
+            maskThreshold: "0.25",
+            points: [
+                SegmentationPointDraft(x: "120", y: "180", include: true),
+                SegmentationPointDraft(x: "20", y: "30", include: false),
+            ]
+        )
+        let request = try draft.request(modelPath: "/Models/sam2")
+        XCTAssertEqual(request.kind, .imageSegmentation)
+        XCTAssertEqual(request.schema, "task-request/2")
+        XCTAssertEqual(request.parameters["labels"], .array([.number(1), .number(0)]))
+
+        var reloaded = ImageSegmentationTaskDraft()
+        try reloaded.load(request, retainedImagePath: "/Images/retained.png")
+        XCTAssertEqual(reloaded.x1, "10")
+        XCTAssertEqual(reloaded.y2, "400")
+        XCTAssertEqual(reloaded.points.count, 2)
+        XCTAssertEqual(reloaded.points[0].include, true)
+        XCTAssertEqual(reloaded.points[1].include, false)
+
+        draft.x2 = "5"
+        XCTAssertThrowsError(try draft.request(modelPath: "/Models/sam2"))
+    }
+
+    func testMusicDraftSupportsAceStepModesStructureAndInstrumentalToggle() throws {
+        var draft = MusicTaskDraft(caption: "Acoustic guitar ballad")
+        draft.instrumental = true
+        draft.task = .complete
+        draft.sourcePath = "/Audio/vocals.wav"
+        draft.selectedTracks = ["guitar", "drums"]
+        draft.bpm = "112"
+        draft.timeSignature = 3
+        draft.key = "F# minor"
+        draft.steps = 48
+        draft.guidance = "7.5"
+        draft.plannerMode = .auto
+        let request = try draft.request(modelPath: "/Models/acestep")
+        XCTAssertEqual(request.parameters["lyrics"], .string("[instrumental]"))
+        XCTAssertEqual(request.parameters["task"], .string("complete"))
+        XCTAssertEqual(request.parameters["tracks"], .array([.string("drums"), .string("guitar")]))
+        XCTAssertEqual(request.parameters["bpm"], .number(112))
+        XCTAssertEqual(request.parameters["time_signature"], .number(3))
+        XCTAssertEqual(request.parameters["steps"], .number(48))
+
+        var reloaded = MusicTaskDraft()
+        try reloaded.load(request)
+        XCTAssertTrue(reloaded.instrumental)
+        XCTAssertEqual(reloaded.task, .complete)
+        XCTAssertEqual(reloaded.selectedTracks, ["drums", "guitar"])
+        XCTAssertEqual(reloaded.bpm, "112")
+        XCTAssertEqual(reloaded.timeSignature, 3)
+        XCTAssertEqual(reloaded.key, "F# minor")
+    }
+
+    func testSpeakTranscribeVideoAndMeshDraftsSupportRealEngineParameters() throws {
+        var clone = SpeakTaskDraft(mode: .clone, text: "Hello world")
+        clone.refAudioPath = "/Audio/ref.wav"
+        clone.refText = "Reference phrase"
+        clone.temperature = "0.6"
+        clone.topP = "0.9"
+        clone.seed = "7"
+        let cloneReq = try clone.request(modelPath: "/Models/tts")
+        XCTAssertEqual(cloneReq.parameters["ref_audio"], .string("/Audio/ref.wav"))
+        XCTAssertEqual(cloneReq.parameters["ref_text"], .string("Reference phrase"))
+        var cloneLoaded = SpeakTaskDraft()
+        try cloneLoaded.load(cloneReq)
+        XCTAssertEqual(cloneLoaded.mode, .clone)
+
+        var design = SpeakTaskDraft(mode: .design, text: "Hello", instruct: "Warm calm narrator")
+        let designReq = try design.request(modelPath: "/Models/tts")
+        XCTAssertEqual(designReq.parameters["instruct"], .string("Warm calm narrator"))
+        design.instruct = ""
+        XCTAssertThrowsError(try design.request(modelPath: "/Models/tts"))
+
+        var transcribe = TranscribeTaskDraft(audioPath: "/Audio/clip.wav", language: "en")
+        transcribe.words = true
+        transcribe.prompt = "MLX Workbench"
+        transcribe.temperature = "0.2"
+        transcribe.delayMs = "500"
+        transcribe.frameLen = "1.5"
+        let trReq = try transcribe.request(modelPath: "/Models/whisper")
+        XCTAssertEqual(trReq.parameters["words"], .bool(true))
+        XCTAssertEqual(trReq.parameters["delay_ms"], .number(500))
+
+        var video = VideoGenerationTaskDraft(prompt: "Camera orbits lighthouse")
+        video.imagePath = "/Images/first.png"
+        video.audioPath = "/Audio/score.wav"
+        video.audioStart = "2.5"
+        let vidReq = try video.request(modelPath: "/Models/ltx")
+        XCTAssertEqual(vidReq.parameters["image"], .string("/Images/first.png"))
+        XCTAssertEqual(vidReq.parameters["audio"], .string("/Audio/score.wav"))
+        XCTAssertEqual(vidReq.parameters["audio_start"], .number(2.5))
+
+        var mesh = MeshGenerationTaskDraft(imagePath: "/Images/obj.png")
+        mesh.noTexture = true
+        mesh.decimateAggression = "5"
+        mesh.ssSteps = "12"
+        mesh.slatGuidance = "4.5"
+        let meshReq = try mesh.request(modelPath: "/Models/trellis")
+        XCTAssertEqual(meshReq.parameters["no_texture"], .bool(true))
+        XCTAssertEqual(meshReq.parameters["decimate_aggression"], .number(5))
+        XCTAssertEqual(meshReq.parameters["ss_steps"], .number(12))
+        XCTAssertEqual(meshReq.parameters["slat_guidance"], .number(4.5))
     }
 }

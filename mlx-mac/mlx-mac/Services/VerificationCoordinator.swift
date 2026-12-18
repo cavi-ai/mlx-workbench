@@ -45,7 +45,7 @@ final class VerificationCoordinator: ObservableObject {
         switch taskType {
         case nil, .textLLM, .visionLanguage, .speechToText, .classification, .imageGeneration:
             return true
-        case .embedding, .textToSpeech, .musicGeneration, .videoGeneration, .meshGeneration, .visionProjector, .speculativeDraft, .other:
+        case .embedding, .textToSpeech, .musicGeneration, .sourceSeparation, .imageSegmentation, .videoGeneration, .meshGeneration, .visionProjector, .speculativeDraft, .other:
             return false
         }
     }
