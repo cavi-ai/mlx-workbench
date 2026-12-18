@@ -458,7 +458,8 @@ final class RecommendationEngineTests: XCTestCase {
             agentHealth: .ready(path: "/tmp/vendor/mlx-agent", cli: "/tmp/vendor/mlx-agent/scripts/mlx-agent"),
             runtimeReport: makeRuntimeReport(),
             hardwareProfile: HardwareProfile(chip: "Apple", model: "Mac", memoryBytes: 16_000, macOSVersion: "15.0"),
-            now: { self.fixtureNow }
+            now: { self.fixtureNow },
+            watch: makeFixedEnvironmentWatch()
         )
         host.librarySnapshot = makeSnapshot(models: [first, second], memoryBytes: 16_000)
         host.catalog = .current(
@@ -526,7 +527,8 @@ final class RecommendationEngineTests: XCTestCase {
             agentHealth: .ready(path: "/tmp/vendor/mlx-agent", cli: "/tmp/vendor/mlx-agent/scripts/mlx-agent"),
             runtimeReport: makeRuntimeReport(),
             hardwareProfile: HardwareProfile(chip: "Apple", model: "Mac", memoryBytes: 16_000, macOSVersion: "15.0"),
-            now: { self.fixtureNow }
+            now: { self.fixtureNow },
+            watch: makeFixedEnvironmentWatch()
         )
         host.librarySnapshot = makeSnapshot(models: [first], memoryBytes: 16_000)
         host.catalog = .current(
@@ -575,6 +577,19 @@ final class RecommendationEngineTests: XCTestCase {
 private extension RecommendationEngineTests {
     var fixtureNow: Date {
         Date(timeIntervalSince1970: 1_725_000_000)
+    }
+
+    @MainActor
+    func makeFixedEnvironmentWatch() -> WatchCoordinator {
+        let directory = WorkbenchStatePaths.hostedTestRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        return WatchCoordinator(
+            watchDiff: { [] },
+            watchSnapshot: {},
+            fingerprint: { EnvironmentFingerprint(macOSVersion: "15.0", chip: "Apple", mlxLMVersion: nil) },
+            verifiedReports: { [] },
+            alertStore: JSONStore(fileURL: directory.appendingPathComponent("alerts.json")),
+            stateStore: JSONStore(fileURL: directory.appendingPathComponent("state.json"))
+        )
     }
 
     func makeSnapshot(models: [LibraryModel], memoryBytes: Int64?) -> LibrarySnapshot {
