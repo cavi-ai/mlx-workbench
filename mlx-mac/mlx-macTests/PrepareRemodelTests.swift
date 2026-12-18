@@ -430,6 +430,90 @@ final class PrepareRemodelTests: XCTestCase {
         }
     }
 
+    // MARK: - Precision hardening
+
+    func testSourcePrecisionParsesGGUFAndCheckpointFormatsAndEnforcesUpperBounds() {
+        let q4 = SourcePrecision.parse(quantization: "Q4_K_M")
+        XCTAssertEqual(q4?.effectiveBits, 4)
+        XCTAssertTrue(q4?.isQuantized == true)
+        XCTAssertEqual([2, 3, 4, 5, 6, 8, 16, 32].filter { q4?.isAllowed(targetBits: $0) == true }, [2, 3, 4])
+        XCTAssertEqual(q4?.bestAllowedBits(preferred: 8, among: [2, 3, 4, 5, 6, 8, 16, 32]), 4)
+        XCTAssertEqual(q4?.shortUnavailableTag(for: 8), "Needs ≥8-bit")
+        XCTAssertEqual(q4?.shortUnavailableTag(for: 16), "Needs FP16")
+
+        let q8 = SourcePrecision.parse(quantization: "Q8_0")
+        XCTAssertEqual([2, 3, 4, 5, 6, 8, 16, 32].filter { q8?.isAllowed(targetBits: $0) == true }, [2, 3, 4, 5, 6, 8])
+
+        let bf16 = SourcePrecision.parse(quantization: "BF16")
+        XCTAssertEqual(bf16?.isFullPrecision, true)
+        XCTAssertEqual(bf16?.isQuantized, false)
+        XCTAssertEqual([2, 3, 4, 5, 6, 8, 16, 32].filter { bf16?.isAllowed(targetBits: $0) == true }, [2, 3, 4, 5, 6, 8, 16])
+
+        let f32 = SourcePrecision.parse(quantization: "F32")
+        XCTAssertEqual([2, 3, 4, 5, 6, 8, 16, 32].filter { f32?.isAllowed(targetBits: $0) == true }, [2, 3, 4, 5, 6, 8, 16, 32])
+
+        XCTAssertNil(SourcePrecision.parse(quantization: "unknown", filename: "/models/plain.gguf"))
+        XCTAssertEqual(SourcePrecision.parse(quantization: nil, filename: "/models/Qwen3-8B-IQ4_XS.gguf")?.effectiveBits, 4)
+        XCTAssertEqual(SourcePrecision.parse(quantization: nil, filename: "/models/Qwen3-8B-FP8.gguf")?.effectiveBits, 8)
+    }
+
+    func testConversionQuantizationAdvisorWarnsOnlyForQuantizedSources() {
+        let bf16 = SourcePrecision.parse(quantization: "BF16")
+        XCTAssertNil(ConversionQuantizationAdvisor.evaluate(source: bf16, targetBits: 4))
+
+        let q4 = SourcePrecision.parse(quantization: "Q4_K_M")
+        let advisory = ConversionQuantizationAdvisor.evaluate(source: q4, targetBits: 4)
+        XCTAssertEqual(advisory?.requiresAcknowledgement, true)
+        XCTAssertTrue(advisory?.title.contains("Double-quantization") == true)
+        XCTAssertTrue(advisory?.recommendation.contains("FP16/BF16") == true)
+
+        let mlx = SourcePrecision(label: "4-bit MLX", effectiveBits: 4, isQuantized: true, isAlreadyMLX: true)
+        let mlxAdvisory = ConversionQuantizationAdvisor.evaluate(source: mlx, targetBits: 4)
+        XCTAssertEqual(mlxAdvisory?.title, "Source is already quantized for MLX")
+        XCTAssertEqual(mlxAdvisory?.requiresAcknowledgement, true)
+    }
+
+    func testHigherPrecisionRecoveryFindsFullPrecisionAndHighestQuantSiblingsFirst() {
+        func gguf(_ path: String, quant: String, modelKey: String = "qwen3-8b", repo: String? = nil, baseRepo: String? = nil) -> LibraryModel {
+            var item = ModelItem(
+                path: path,
+                name: URL(fileURLWithPath: path).lastPathComponent,
+                bytes: 4_000_000_000,
+                modifiedAt: nil,
+                shard: nil,
+                modelKey: modelKey,
+                architecture: "qwen3",
+                quantization: quant,
+                parameters: "8B",
+                structure: nil,
+                signature: nil,
+                companion: false,
+                readable: true,
+                status: "needs_conversion",
+                outputs: [],
+                tensorCount: nil,
+                error: nil
+            )
+            item.repo = repo
+            if let baseRepo {
+                item.identity = ModelIdentity(dictionary: ["base_model_repo": baseRepo])
+            }
+            return LibraryModel(item: item, readiness: .needsConversion)
+        }
+
+        let q4 = gguf("/models/Qwen3-8B-Q4_K_M.gguf", quant: "Q4_K_M", repo: "bartowski/Qwen3-8B-GGUF", baseRepo: "https://huggingface.co/Qwen/Qwen3-8B")
+        let q8 = gguf("/models/Qwen3-8B-Q8_0.gguf", quant: "Q8_0")
+        let bf16 = gguf("/models/Qwen3-8B-BF16.gguf", quant: "BF16")
+        let unrelated = gguf("/models/Llama-3-8B-BF16.gguf", quant: "BF16", modelKey: "llama-3-8b")
+        let record = workflow(sourcePath: q4.item.path, outputPath: "/models/Qwen3-8B-Q4_K_M-MLX-4bit", state: .inspectingSource)
+
+        let recovery = HigherPrecisionRecovery.resolve(source: q4, workflow: record, allModels: [q4, q8, bf16, unrelated])
+        XCTAssertEqual(recovery.localSources.map(\.item.path), [bf16.item.path, q8.item.path])
+        XCTAssertEqual(recovery.upstreamBaseRepo, "Qwen/Qwen3-8B")
+        XCTAssertEqual(recovery.sourceGGUFRepo, "bartowski/Qwen3-8B-GGUF")
+        XCTAssertEqual(recovery.discoverQuery, "Qwen3-8B")
+    }
+
     // MARK: - Helpers
 
     private func tileFit(

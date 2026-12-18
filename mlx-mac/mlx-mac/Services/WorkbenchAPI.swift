@@ -1157,6 +1157,12 @@ actor WorkbenchAPI {
             if !defaults.systemPrompt.isEmpty { args += ["--system-prompt", defaults.systemPrompt] }
             if let value = defaults.temperature { args += ["--default-temperature", String(value)] }
             if let value = defaults.topP { args += ["--default-top-p", String(value)] }
+            if let value = defaults.topK { args += ["--default-top-k", String(value)] }
+            if let value = defaults.minP { args += ["--default-min-p", String(value)] }
+            if let value = defaults.repetitionPenalty { args += ["--default-repetition-penalty", String(value)] }
+            if let value = defaults.presencePenalty { args += ["--default-presence-penalty", String(value)] }
+            if let value = defaults.frequencyPenalty { args += ["--default-frequency-penalty", String(value)] }
+            if let value = defaults.seed { args += ["--default-seed", String(value)] }
             if let path = defaults.splashDraftModel { args += ["--splash-draft-model", path] }
             if let path = defaults.splashChatTemplate { args += ["--splash-chat-template", path] }
         }

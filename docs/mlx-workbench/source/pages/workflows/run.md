@@ -119,8 +119,10 @@ model includes `generation_config.json` or `config.json`, Inference surfaces tho
 defaults inline alongside each override control and lets you apply them with one click. Each
 setting carries an info button with hover and popover explanations, and compatible models surface deduced values read from `generation_config.json` and `config.json`. On
 load-on-request chat endpoints it also sets a default system prompt (up to 8,192
-UTF-8 bytes), temperature (0 to 2), and top-p (0 to 1), used only when a client omits
-them; per-request **Advanced sampling** controls (`top-k`, `min-p`, repetition/presence/frequency penalties, and `seed`) live in **Use**. Client requests can supply their own limits. Thinking off can trade
+UTF-8 bytes), temperature (0 to 2), top-p (0 to 1), and expandable **Advanced sampling** defaults
+(top-k from 0 to 200, min-p from 0 to 1, repetition penalty from 1 to 2, presence and frequency
+penalties from -2 to 2, and seed), used only when a client omits
+them. Client requests can supply their own limits. Thinking off can trade
 deliberation for shorter responses. **Experimental** holds M5 prefill, prompt
 lookup, the vision cache and the shared prefix cache (16 to 2048 MiB). The same
 bounds validate the settings, so each control states the range the preview accepts.
@@ -140,7 +142,7 @@ The status timeout includes engine startup and time spent waiting behind another
 status check; replacing the status process does not reset that timeout.
 
 Saved load-on-request chat endpoints also offer a default system prompt,
-temperature and top-p overrides. The gateway applies sampling defaults only when omitted
+temperature, top-p and advanced sampling overrides. The gateway applies sampling defaults only when omitted
 by the client, and adds the system prompt only when the client has supplied no
 system or developer prompt. Typed task endpoints retain their per-request
 settings. A saved endpoint must be stopped to edit launch defaults; preview and

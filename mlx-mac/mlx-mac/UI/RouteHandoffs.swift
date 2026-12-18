@@ -21,6 +21,12 @@ extension HandoffKind where Value == ServeRuntimeRequest { static var serveWithR
 extension HandoffKind where Value == ActivityInferenceRequest { static var revealInference: Self { Self(name: "revealInference") } }
 extension HandoffKind where Value == EndpointTestResumeRequest { static var reopenPromptTest: Self { Self(name: "reopenPromptTest") } }
 extension HandoffKind where Value == ReclaimFocusRequest { static var openReclaim: Self { Self(name: "openReclaim") } }
+extension HandoffKind where Value == DiscoverSearchRequest { static var discoverSearch: Self { Self(name: "discoverSearch") } }
+
+struct DiscoverSearchRequest: Equatable {
+    let id = UUID()
+    let query: String
+}
 
 struct ReclaimFocusRequest: Equatable {
     let id = UUID()

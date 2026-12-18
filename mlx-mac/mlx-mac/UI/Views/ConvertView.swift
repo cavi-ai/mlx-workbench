@@ -530,6 +530,7 @@ struct ConvertView: View {
     @State private var progress: ConversionProgressSnapshot?
     @State private var isLogExpanded = false
     @State private var reclaimSource = true
+    @State private var acknowledgedRequantization = false
 
     init(appHost: AppHost, onRouteSelection: @escaping (AppRoute) -> Void = { _ in }) {
         self.appHost = appHost
@@ -548,6 +549,27 @@ struct ConvertView: View {
     }
 
     private var sourceModel: LibraryModel? { presentation.sourceModel(in: appHost.librarySnapshot) }
+
+    private var sourcePrecision: SourcePrecision? {
+        SourcePrecision.parse(
+            quantization: sourceModel?.item.quantization ?? modelWorkflow.workflow.sourceQuantization,
+            filename: presentation.sourcePath
+        )
+    }
+
+    private var activeAdvisory: ConversionQuantizationAdvisory? {
+        let target = presentation.highlightedBits(selected: qBits) ?? qBits
+        return ConversionQuantizationAdvisor.evaluate(
+            source: sourcePrecision,
+            targetBits: target,
+            engineAdvisory: modelWorkflow.workflow.quantizationAdvisory
+        )
+    }
+
+    private var isSelectedPrecisionAllowed: Bool {
+        let target = presentation.highlightedBits(selected: qBits) ?? qBits
+        return sourcePrecision?.isAllowed(targetBits: target) ?? true
+    }
 
     /// Cleanup only reaches sources inside the configured model folders.
     private var sourceCleanupIsPossible: Bool {
@@ -610,11 +632,16 @@ struct ConvertView: View {
             .onPasteCommand(of: [.plainText, .url]) { _ in pasteIntake() }
         }
         .onChange(of: qBits) { _, bits in
+            acknowledgedRequantization = false
             modelWorkflow.selectPrecision(bits)
         }
-        // A new workflow (intake, Library) names its destination's width; the tiles follow it.
+        // A new workflow (intake, Library) names its destination's width; the tiles follow it, clamped to source precision.
         .onChange(of: modelWorkflow.workflow.id, initial: true) { _, _ in
-            if let bits = modelWorkflow.workflow.destinationBits, presentation.bitWidths.contains(bits) { qBits = bits }
+            acknowledgedRequantization = false
+            clampPrecisionToSource(preferred: modelWorkflow.workflow.destinationBits ?? qBits)
+        }
+        .onChange(of: sourceModel?.item.quantization) { _, _ in
+            clampPrecisionToSource(preferred: modelWorkflow.workflow.destinationBits ?? qBits)
         }
         .onChange(of: modelWorkflow.workflow.state, initial: true) { _, newState in
             if newState == .failed || newState == .verificationFailed {
@@ -661,6 +688,15 @@ struct ConvertView: View {
         }.value
         guard !Task.isCancelled, modelWorkflow.workflow.id == workflowID else { return }
         progress = reading
+    }
+
+    private func clampPrecisionToSource(preferred: Int) {
+        let candidate = presentation.bitWidths.contains(preferred) ? preferred : (presentation.bitWidths.first ?? qBits)
+        if let allowed = sourcePrecision?.bestAllowedBits(preferred: candidate, among: presentation.bitWidths) {
+            qBits = allowed
+        } else if presentation.bitWidths.contains(candidate) {
+            qBits = candidate
+        }
     }
 
     private func pasteIntake() {
@@ -714,6 +750,9 @@ struct ConvertView: View {
                     Button("Change precision") { modelWorkflow.changePrecision() }
                 }
             }
+            if let advisory = activeAdvisory {
+                quantizationAdvisoryCard(advisory)
+            }
             Divider()
             destinationEndpoint
             if presentation.showsSourceCleanupChoice {
@@ -762,6 +801,71 @@ struct ConvertView: View {
         }
     }
 
+    @ViewBuilder
+    private func quantizationAdvisoryCard(_ advisory: ConversionQuantizationAdvisory) -> some View {
+        let recovery = HigherPrecisionRecovery.resolve(
+            source: sourceModel,
+            workflow: modelWorkflow.workflow,
+            allModels: appHost.librarySnapshot?.models ?? []
+        )
+        WorkbenchSurface {
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+                InlineMessage(notice: UserNotice(
+                    kind: .warning,
+                    title: advisory.title,
+                    detail: "\(advisory.detail) \(advisory.recommendation)"
+                ))
+                if recovery.hasAnyAction {
+                    ReclaimFlowLayout(spacing: WorkbenchSpacing.xs, lineSpacing: WorkbenchSpacing.xs) {
+                        ForEach(recovery.localSources, id: \.item.path) { candidate in
+                            let label = SourcePrecision.parse(
+                                quantization: candidate.item.quantization,
+                                filename: candidate.item.path
+                            )?.badgeText ?? "higher precision"
+                            Button("Switch to \(candidate.displayName) (\(label))") {
+                                appHost.modelWorkflow.inspect(
+                                    source: candidate.item,
+                                    snapshot: appHost.librarySnapshot,
+                                    qBits: appHost.config.qBits
+                                )
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        if let repo = recovery.upstreamBaseRepo {
+                            Button("Get full-precision weights (\(repo))") {
+                                appHost.intake.open(with: repo)
+                                openWindow(id: IntakeWindow.id)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        if let ggufRepo = recovery.sourceGGUFRepo {
+                            Button("Browse higher quants (\(ggufRepo))") {
+                                appHost.intake.open(with: ggufRepo)
+                                openWindow(id: IntakeWindow.id)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        if let query = recovery.discoverQuery {
+                            Button("Find full-precision or MLX models") {
+                                appHost.handoffs.send(DiscoverSearchRequest(query: query), as: .discoverSearch)
+                                onRouteSelection(.discover)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                if advisory.requiresAcknowledgement && (presentation.canPreview || presentation.canConfirm) {
+                    Toggle("I understand this re-quantizes an already-quantized model", isOn: $acknowledgedRequantization)
+                        .accessibilityIdentifier("prepare-acknowledge-requantize")
+                }
+            }
+        }
+    }
+
     private var sourceEndpoint: some View {
         let symbol = (outputModel ?? sourceModel)?.item.task?.type.symbolName ?? ModelTaskType.other.symbolName
         let size = sourceModel.map(\.item.bytes).flatMap { $0 > 0 ? LibraryTablePresentation.byteCount($0) : nil }
@@ -771,7 +875,20 @@ struct ConvertView: View {
                 Text(presentation.displayName).font(WorkbenchTypography.section)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             } icon: { Image(systemName: symbol).foregroundStyle(WorkbenchColor.muted) }
-            if let size { Text(size).font(WorkbenchTypography.secondaryTabular).foregroundStyle(WorkbenchColor.muted) }
+            if size != nil || sourcePrecision != nil {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    if let size {
+                        Text(size)
+                            .font(WorkbenchTypography.secondaryTabular)
+                            .foregroundStyle(WorkbenchColor.muted)
+                    }
+                    if let sourcePrecision {
+                        Text(sourcePrecision.badgeText)
+                            .font(WorkbenchTypography.secondary)
+                            .foregroundStyle(sourcePrecision.isQuantized ? WorkbenchColor.warning : (sourcePrecision.isFullPrecision ? WorkbenchColor.success : WorkbenchColor.muted))
+                    }
+                }
+            }
             pathLine(presentation.sourceDisplay)
         }
     }
@@ -818,7 +935,11 @@ struct ConvertView: View {
                 ForEach(presentation.bitWidths, id: \.self) { bits in
                     let label = bits == 32 && presentation.isRepoSource && presentation.sourceBackend != "mlx-lm" ? "Unquantized" : PrepareTile(bits: bits, size: .unknown).widthLabel
                     let tileSize = presentation.size(forBits: bits, actualBytes: presentation.actualBytes(outputModel: outputModel))
-                    let isSelected = highlighted == bits
+                    let isAllowed = sourcePrecision?.isAllowed(targetBits: bits) ?? true
+                    let unavailableTag = sourcePrecision?.shortUnavailableTag(for: bits)
+                    let unavailableReason = sourcePrecision?.disabledReason(for: bits)
+                    let showsRequantizeTag = (sourcePrecision?.isQuantized == true) && isAllowed
+                    let isSelected = highlighted == bits && isAllowed
                     Button {
                         if presentation.state == .readyToConfirm && bits != highlighted {
                             qBits = bits
@@ -832,6 +953,10 @@ struct ConvertView: View {
                             label: label,
                             size: tileSize,
                             isSelected: isSelected,
+                            isPrecisionAllowed: isAllowed,
+                            unavailableTag: unavailableTag,
+                            unavailableReason: unavailableReason,
+                            showsRequantizeTag: showsRequantizeTag,
                             resources: appHost.resources,
                             parameters: taskModel?.item.parameters,
                             task: taskModel?.item.task?.type ?? intakeTask,
@@ -839,14 +964,11 @@ struct ConvertView: View {
                             reserveGB: appHost.config.fitReserveGB,
                             hardware: appHost.hardwareProfile
                         )
-                    }.buttonStyle(.plain).disabled(!tilesEnabled)
+                    }.buttonStyle(.plain).disabled(!tilesEnabled || !isAllowed)
                         .accessibilityIdentifier("prepare-precision-\(bits)")
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
+                        .accessibilityHint(unavailableReason ?? "")
                 }
-            }
-            if (highlighted ?? qBits) >= 16, sourceModel?.item.quantization?.lowercased().hasPrefix("q") == true {
-                Text("Full precision cannot restore information lost to earlier quantization.")
-                    .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             }
             let selectedSize = presentation.size(forBits: highlighted ?? qBits, actualBytes: presentation.actualBytes(outputModel: outputModel))
             PrepareSelectedSummary(resources: appHost.resources, size: selectedSize,
@@ -880,10 +1002,13 @@ struct ConvertView: View {
 
     @ViewBuilder
     private func actionButtons(_ items: [PrepareActionPlan.Item]) -> some View {
+        let needsAck = activeAdvisory?.requiresAcknowledgement == true && !acknowledgedRequantization
         ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+            let isConversionStep = item.action == .preview || item.action == .confirm
+            let blockedByPrecision = isConversionStep && (!presentation.bitWidths.contains(qBits) || !isSelectedPrecisionAllowed || needsAck)
             Button(title(for: item.action)) { perform(item.action) }
                 .prepareButtonStyle(prominent: item.isProminent)
-                .disabled(!item.isEnabled || ((item.action == .preview || item.action == .confirm) && !presentation.bitWidths.contains(qBits)))
+                .disabled(!item.isEnabled || blockedByPrecision)
         }
     }
 
@@ -1099,6 +1224,10 @@ private struct PreparePrecisionTileLabel: View {
     let label: String
     let size: PrepareTile.Size
     let isSelected: Bool
+    let isPrecisionAllowed: Bool
+    let unavailableTag: String?
+    let unavailableReason: String?
+    let showsRequantizeTag: Bool
     @ObservedObject var resources: SystemResourceMonitor
     let parameters: String?
     let task: ModelTaskType?
@@ -1115,31 +1244,44 @@ private struct PreparePrecisionTileLabel: View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
             Text(label)
                 .font(WorkbenchTypography.emphasis)
-                .foregroundStyle(isSelected ? WorkbenchColor.onAccentFill : WorkbenchColor.ink)
-            if size != .unknown {
-                Text(size.text)
+                .foregroundStyle(isSelected ? WorkbenchColor.onAccentFill : (isPrecisionAllowed ? WorkbenchColor.ink : WorkbenchColor.muted))
+            if let unavailableTag {
+                Text(unavailableTag)
                     .font(WorkbenchTypography.metadata)
-                    .foregroundStyle(isSelected ? WorkbenchColor.onAccentFill : WorkbenchColor.muted)
+                    .foregroundStyle(WorkbenchColor.muted)
                     .lineLimit(1)
-            }
-            if fit.state == .estimated {
-                Text(fit.word)
-                    .font(WorkbenchTypography.metadata)
-                    .foregroundStyle(isSelected ? WorkbenchColor.onAccentFill : fit.tone.color)
-                    .lineLimit(1)
+            } else {
+                if size != .unknown {
+                    Text(size.text)
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(isSelected ? WorkbenchColor.onAccentFill : WorkbenchColor.muted)
+                        .lineLimit(1)
+                }
+                if fit.state == .estimated {
+                    Text(fit.word)
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(isSelected ? WorkbenchColor.onAccentFill : fit.tone.color)
+                        .lineLimit(1)
+                }
+                if showsRequantizeTag {
+                    Text("Re-quantize")
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(isSelected ? WorkbenchColor.onAccentFill : WorkbenchColor.warning)
+                        .lineLimit(1)
+                }
             }
         }
         .padding(.horizontal, WorkbenchSpacing.md)
         .padding(.vertical, WorkbenchSpacing.sm)
         .frame(minWidth: 112, alignment: .leading)
         .background(
-            isSelected ? WorkbenchColor.accent : WorkbenchColor.surface,
+            isSelected ? WorkbenchColor.accent : (isPrecisionAllowed ? WorkbenchColor.surface : WorkbenchColor.well),
             in: RoundedRectangle(cornerRadius: WorkbenchRadius.control)
         )
         .overlay(
             RoundedRectangle(cornerRadius: WorkbenchRadius.control)
                 .stroke(isSelected ? WorkbenchColor.accent : WorkbenchColor.hairline)
         )
-        .help(fit.help)
+        .help(unavailableReason ?? fit.help)
     }
 }

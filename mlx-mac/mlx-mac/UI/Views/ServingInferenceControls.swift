@@ -329,6 +329,12 @@ struct ServingInferenceRows<Accessory: View>: View {
     @State private var editingCustomMaxTokens = false
     @State private var customMaxTokensText = ""
     @State private var modelDefaults: ModelGenerationDefaults?
+    @State private var showAdvancedSampling = false
+
+    private var hasAdvancedSampling: Bool {
+        options.topK != nil || options.minP != nil || options.repetitionPenalty != nil
+            || options.presencePenalty != nil || options.frequencyPenalty != nil || options.seed != nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
@@ -339,8 +345,7 @@ struct ServingInferenceRows<Accessory: View>: View {
                             .font(WorkbenchTypography.metadata)
                             .foregroundStyle(WorkbenchColor.accent)
                         Spacer(minLength: WorkbenchSpacing.xs)
-                        if allowRequestDefaults && context.supportsRequestDefaults,
-                           modelDefaults.temperature != nil || modelDefaults.topP != nil {
+                        if allowRequestDefaults && context.supportsRequestDefaults {
                             Button("Apply model config") { applyModelDefaults(modelDefaults) }
                                 .buttonStyle(.borderless)
                                 .controlSize(.small)
@@ -430,6 +435,66 @@ struct ServingInferenceRows<Accessory: View>: View {
                                        help: ServingInspectorPresentation.caption(Field.topP))
                     accessory(.topP)
 
+                    DisclosureGroup("Advanced sampling", isExpanded: $showAdvancedSampling) {
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+                            ServingIntSamplingRow(title: "Top-k", value: $options.topK, range: LocalInferenceBounds.topK,
+                                                  step: 1, start: modelDefaults?.topK ?? 40,
+                                                  deducedDefault: modelDefaults?.topK,
+                                                  identifier: "serve-default-top-k",
+                                                  help: ServingInspectorPresentation.caption(Field.topK))
+                            accessory(.topK)
+                            ServingSamplingRow(title: "Min-p", value: $options.minP, range: LocalInferenceBounds.minP,
+                                               step: 0.01, start: modelDefaults?.minP ?? 0.05,
+                                               deducedDefault: modelDefaults?.minP,
+                                               identifier: "serve-default-min-p",
+                                               help: ServingInspectorPresentation.caption(Field.minP))
+                            accessory(.minP)
+                            ServingSamplingRow(title: "Repetition penalty", value: $options.repetitionPenalty, range: LocalInferenceBounds.repetitionPenalty,
+                                               step: 0.05, start: modelDefaults?.repetitionPenalty ?? 1.05,
+                                               deducedDefault: modelDefaults?.repetitionPenalty,
+                                               identifier: "serve-default-repetition-penalty",
+                                               help: ServingInspectorPresentation.caption(Field.repetitionPenalty))
+                            accessory(.repetitionPenalty)
+                            ServingSamplingRow(title: "Presence penalty", value: $options.presencePenalty, range: LocalInferenceBounds.presencePenalty,
+                                               step: 0.1, start: 0.0,
+                                               deducedDefault: nil,
+                                               identifier: "serve-default-presence-penalty",
+                                               help: ServingInspectorPresentation.caption(Field.presencePenalty))
+                            accessory(.presencePenalty)
+                            ServingSamplingRow(title: "Frequency penalty", value: $options.frequencyPenalty, range: LocalInferenceBounds.frequencyPenalty,
+                                               step: 0.1, start: 0.0,
+                                               deducedDefault: nil,
+                                               identifier: "serve-default-frequency-penalty",
+                                               help: ServingInspectorPresentation.caption(Field.frequencyPenalty))
+                            accessory(.frequencyPenalty)
+                            HStack(spacing: WorkbenchSpacing.sm) {
+                                Toggle("Seed", isOn: Binding(get: { options.seed != nil }, set: { options.seed = $0 ? (options.seed ?? 42) : nil }))
+                                    .toggleStyle(.checkbox)
+                                    .font(WorkbenchTypography.label)
+                                    .accessibilityIdentifier("serve-default-seed-override")
+                                SettingInfoButton(title: "Seed", detail: ServingInspectorPresentation.caption(Field.seed))
+                                Spacer(minLength: WorkbenchSpacing.xs)
+                                if options.seed != nil {
+                                    TextField("Seed", value: $options.seed, format: .number)
+                                        .labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit()
+                                        .multilineTextAlignment(.trailing).frame(width: 96)
+                                        .accessibilityIdentifier("serve-default-seed")
+                                    Button {
+                                        options.seed = Int.random(in: 0...999_999)
+                                    } label: {
+                                        Image(systemName: "die.face.5")
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .help("Pick a random seed")
+                                } else {
+                                    Text("Random").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                                }
+                            }
+                            accessory(.seed)
+                        }
+                        .padding(.top, WorkbenchSpacing.xs)
+                    }
+
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
                         HStack(spacing: WorkbenchSpacing.xxs) {
                             Text("System prompt").font(WorkbenchTypography.label)
@@ -453,6 +518,9 @@ struct ServingInferenceRows<Accessory: View>: View {
                 ServingCaption("System prompt and sampling defaults apply to load-on-request endpoints. Turn on Load on request to set them.")
             }
         }
+        .onAppear {
+            if hasAdvancedSampling { showAdvancedSampling = true }
+        }
         .task(id: modelPath) {
             guard let modelPath, !modelPath.isEmpty else {
                 modelDefaults = nil
@@ -468,6 +536,9 @@ struct ServingInferenceRows<Accessory: View>: View {
     private func applyModelDefaults(_ defaults: ModelGenerationDefaults) {
         if let v = defaults.temperature { options.temperature = v }
         if let v = defaults.topP { options.topP = v }
+        if let v = defaults.topK { options.topK = v }
+        if let v = defaults.minP { options.minP = v }
+        if let v = defaults.repetitionPenalty { options.repetitionPenalty = v }
     }
 
     private var trimmedCustomMaxTokens: String {
