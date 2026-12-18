@@ -440,4 +440,117 @@ final class CrossBoundaryE2ETests: XCTestCase {
         XCTAssertEqual(clearedResult.decoded, explicitOffPolicy)
         XCTAssertEqual(explicitOffPolicy, clearedPolicy)
     }
+
+    @MainActor
+    func testRealGGUFScanAndWorkflowCoordinatorEnforcePrecisionLimits() async throws {
+        let (repoRoot, vendorSrc) = try Self.resolveVendorMLXAgentSrc()
+        let python = try Self.resolvePythonExecutable(repoRoot: repoRoot)
+        let workDir = try makeIsolatedTempDir(prefix: "e2e-quant-hardening")
+        let receiptsDir = workDir.appendingPathComponent("receipts", isDirectory: true)
+        try FileManager.default.createDirectory(at: receiptsDir, withIntermediateDirectories: false)
+
+        let q4Path = workDir.appendingPathComponent("qwen3-8b-Q4_K_M.gguf")
+        let f16Path = workDir.appendingPathComponent("qwen3-8b-F16.gguf")
+        try Self.writeMinimalGGUF(
+            to: q4Path,
+            architecture: "qwen3",
+            name: "Qwen3 8B",
+            fileType: 15,
+            baseRepoURL: "https://huggingface.co/Qwen/Qwen3-8B"
+        )
+        try Self.writeMinimalGGUF(
+            to: f16Path,
+            architecture: "qwen3",
+            name: "Qwen3 8B",
+            fileType: 1,
+            baseRepoURL: "https://huggingface.co/Qwen/Qwen3-8B"
+        )
+
+        let checkpointDir = workDir.appendingPathComponent("fp8-checkpoint", isDirectory: true)
+        try FileManager.default.createDirectory(at: checkpointDir, withIntermediateDirectories: false)
+        let fp8Config = #"{"model_type":"qwen3","quantization_config":{"quant_method":"fp8"}}"#
+        try fp8Config.write(to: checkpointDir.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
+        let fp8Precision = SourcePrecision.inspectLocalCheckpoint(at: checkpointDir.path)
+        XCTAssertEqual(fp8Precision?.label, "FP8")
+        XCTAssertEqual(fp8Precision?.effectiveBits, 8)
+        XCTAssertEqual(fp8Precision?.isQuantized, true)
+
+        let cliProcess = CLIProcess()
+        let api = WorkbenchAPI(
+            cli: cliProcess,
+            agentPath: repoRoot.appendingPathComponent("vendor/mlx-agent").path,
+            receiptDirectory: receiptsDir.path
+        )
+
+        let scan = try await api.scan(ggufRoots: [workDir.path], mlxRoots: [], signatures: false)
+        let q4Item = try XCTUnwrap(scan.models.first { $0.path.hasSuffix("qwen3-8b-Q4_K_M.gguf") })
+        let f16Item = try XCTUnwrap(scan.models.first { $0.path.hasSuffix("qwen3-8b-F16.gguf") })
+        XCTAssertEqual(q4Item.quantization, "Q4_K_M")
+        XCTAssertEqual(f16Item.quantization, "F16")
+
+        let workflowAPI = ModelWorkflowAPI.live(api: api)
+        let coordinator = ModelWorkflowCoordinator(
+            api: workflowAPI,
+            persistence: ModelWorkflowPersistence(load: { [] }, upsert: { _ in })
+        )
+        coordinator.inspect(source: q4Item, snapshot: nil, qBits: 8)
+        XCTAssertTrue(coordinator.workflow.outputPath.hasSuffix("-MLX-4bit"), "8-bit must clamp to 4-bit for Q4_K_M GGUF")
+
+        coordinator.selectPrecision(8)
+        XCTAssertTrue(coordinator.workflow.outputPath.hasSuffix("-MLX-4bit"), "selectPrecision(8) must be ignored for Q4_K_M")
+
+        await coordinator.preview(qBits: 8, out: nil)
+        XCTAssertEqual(coordinator.workflow.state, .failed)
+        XCTAssertNil(coordinator.workflow.previewHash)
+        XCTAssertTrue(coordinator.workflow.errorMessage?.contains("Needs at least 8-bit") == true)
+
+        coordinator.inspect(source: f16Item, snapshot: nil, qBits: 4)
+        await coordinator.preview(qBits: 4, out: nil)
+        XCTAssertEqual(coordinator.workflow.state, .readyToConfirm)
+        XCTAssertEqual(coordinator.workflow.previewHash?.count, 64)
+        XCTAssertNil(coordinator.workflow.quantizationAdvisory)
+    }
+
+    private static func writeMinimalGGUF(
+        to url: URL,
+        architecture: String,
+        name: String,
+        fileType: UInt32,
+        baseRepoURL: String
+    ) throws {
+        var data = Data("GGUF".utf8)
+        func appendUInt32(_ value: UInt32) {
+            var le = value.littleEndian
+            data.append(Data(bytes: &le, count: 4))
+        }
+        func appendUInt64(_ value: UInt64) {
+            var le = value.littleEndian
+            data.append(Data(bytes: &le, count: 8))
+        }
+        func appendString(_ value: String) {
+            let utf8 = Data(value.utf8)
+            appendUInt64(UInt64(utf8.count))
+            data.append(utf8)
+        }
+        func appendKVString(_ key: String, _ value: String) {
+            appendString(key)
+            appendUInt32(8) // GGUF_TYPE_STRING
+            appendString(value)
+        }
+        func appendKVUInt32(_ key: String, _ value: UInt32) {
+            appendString(key)
+            appendUInt32(4) // GGUF_TYPE_UINT32
+            appendUInt32(value)
+        }
+
+        appendUInt32(3) // version
+        appendUInt64(291) // tensor_count
+        appendUInt64(5) // metadata pair_count
+        appendKVString("general.architecture", architecture)
+        appendKVString("general.name", name)
+        appendKVUInt32("general.file_type", fileType)
+        appendKVUInt32("\(architecture).block_count", 32)
+        appendKVString("general.base_model.0.repo_url", baseRepoURL)
+        try data.write(to: url)
+    }
 }

@@ -91,6 +91,18 @@ struct IntakeGGUFFile: Codable, Equatable, Hashable, Identifiable {
     var id: String { name }
 }
 
+struct IntakeMLXConversion: Codable, Equatable, Hashable, Identifiable {
+    let repo: String
+    let downloads: Int
+    let libraryName: String?
+    var id: String { repo }
+
+    enum CodingKeys: String, CodingKey {
+        case repo, downloads
+        case libraryName = "library_name"
+    }
+}
+
 struct IntakeFiles: Codable, Equatable {
     let safetensors: Int
     let gguf: [IntakeGGUFFile]
@@ -122,12 +134,14 @@ struct IntakeResolution: Codable, Equatable {
     /// A curated recipe: the model is a pinned base repository plus a LoRA this repository ships.
     let recipe: IntakeRecipe?
     let files: IntakeFiles
+    var mlxConversions: [IntakeMLXConversion]? = nil
     let warnings: [String]
     /// The local cache already holds every file a fetch would download; nil from older agents.
     var cached: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
         case schema, source, verdict, reasons, backend, components, task, gated, bytes, files, warnings, cached
+        case mlxConversions = "mlx_conversions"
         case estimatedOutputBytes = "estimated_output_bytes"
         case downloadBytes = "download_bytes"
         case qBits = "q_bits"
