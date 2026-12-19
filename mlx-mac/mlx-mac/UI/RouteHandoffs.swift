@@ -18,6 +18,32 @@ extension HandoffKind where Value == WorkflowReportImportRequest { static var im
 
 extension HandoffKind where Value == ServingFocusRequest { static var openServing: Self { Self(name: "openServing") } }
 extension HandoffKind where Value == ServeRuntimeRequest { static var serveWithRuntime: Self { Self(name: "serveWithRuntime") } }
+extension HandoffKind where Value == ActivityInferenceRequest { static var revealInference: Self { Self(name: "revealInference") } }
+extension HandoffKind where Value == EndpointTestResumeRequest { static var reopenPromptTest: Self { Self(name: "reopenPromptTest") } }
+extension HandoffKind where Value == ReclaimFocusRequest { static var openReclaim: Self { Self(name: "openReclaim") } }
+extension HandoffKind where Value == DiscoverSearchRequest { static var discoverSearch: Self { Self(name: "discoverSearch") } }
+
+struct DiscoverSearchRequest: Equatable {
+    let id = UUID()
+    let query: String
+}
+
+struct ReclaimFocusRequest: Equatable {
+    let id = UUID()
+    let tab: ReclaimTab
+    var doctorFindings: [DoctorFinding]? = nil
+    var diagnoses: [String: HFCacheFindingDiagnosis]? = nil
+}
+
+struct ActivityInferenceRequest: Equatable {
+    let id = UUID()
+    let target: ActivityInferenceID
+}
+
+struct EndpointTestResumeRequest: Equatable {
+    let id = UUID()
+    let activityID: UUID
+}
 
 /// Opens Run's Start now setup for one model with a runtime selected; serving still needs preview and confirmation.
 struct ServeRuntimeRequest: Equatable {

@@ -14,6 +14,8 @@ struct DiscoverFitField: View {
     let reserveGB: Double
     let hardware: HardwareProfile
     let library: LibrarySnapshot?
+    var managedInstalls: [ManagedModelInstall] = []
+    @Binding var hideOwned: Bool
     let layout: DiscoverLayout
     /// Whether the running discovery was started in Fast mode.
     let fast: Bool
@@ -21,9 +23,13 @@ struct DiscoverFitField: View {
     let isStopping: Bool
     let onStop: () -> Void
     let onClear: () -> Void
+    var onShowInLibrary: (String) -> Void = { _ in }
+    var onOpenIntake: (() -> Void)? = nil
+    var onOpenRecommend: (() -> Void)? = nil
 
     @Environment(\.openWindow) private var openWindow
     @Environment(\.isRouteActive) private var isRouteActive
+    @State private var inspectedRow: DiscoverRow?
 
     private var status: DiscoverStatePresentation { DiscoverStatePresentation.make(state, fast: fast) }
 
@@ -35,7 +41,9 @@ struct DiscoverFitField: View {
             reserveGB: reserveGB,
             contextTokens: resources.contextTokens,
             hardware: hardware,
-            library: library
+            library: library,
+            managedInstalls: managedInstalls,
+            hideOwned: hideOwned
         )
     }
 
@@ -61,6 +69,18 @@ struct DiscoverFitField: View {
                 EmptyView()
             }
             let built = presentation
+            if built.hiddenOwnedCount > 0 {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(WorkbenchColor.success)
+                    Text("Hiding \(built.hiddenOwnedCount) model\(built.hiddenOwnedCount == 1 ? "" : "s") already in your Library.")
+                        .font(WorkbenchTypography.secondary)
+                        .foregroundStyle(WorkbenchColor.muted)
+                    Button("Show all") { hideOwned = false }
+                        .buttonStyle(.borderless)
+                        .font(WorkbenchTypography.secondary)
+                }
+            }
             if !built.rows.isEmpty {
                 resultsHeader(count: built.rows.count)
                 if let snapshot {
@@ -72,6 +92,27 @@ struct DiscoverFitField: View {
                 }
                 legend(built.legend)
                 rows(built.rows)
+                    .sheet(item: $inspectedRow) { row in
+                        DiscoverCandidateDetailSheet(
+                            row: row,
+                            searchContext: snapshot.map(resultContext),
+                            intakeIsBusy: intake.isBusy,
+                            onAdd: {
+                                inspectedRow = nil
+                                DiscoverIntakeAction.perform(repo: row.repo, intake: intake) { openWindow(id: IntakeWindow.id) }
+                            },
+                            onShowInLibrary: row.ownedModelPath.map { path in
+                                {
+                                    inspectedRow = nil
+                                    onShowInLibrary(path)
+                                }
+                            },
+                            onCopy: { copy(row.repo) },
+                            onOpen: { openOnHuggingFace(row.repo) }
+                        )
+                    }
+            } else if built.hiddenOwnedCount > 0, status.kind == .populated {
+                resultsHeader(count: 0)
             } else if status.kind == .running {
                 legend(built.legend)
                 placeholderRows
@@ -118,10 +159,18 @@ struct DiscoverFitField: View {
                     .buttonStyle(.bordered)
                     .disabled(state.isRunning)
             }
-            Text("Memory fit is an estimate. Use Recommend for a task to check installed candidates through local runtimes.")
-                .font(WorkbenchTypography.secondary)
-                .foregroundStyle(WorkbenchColor.muted)
-                .fixedSize(horizontal: false, vertical: true)
+            ReclaimFlowLayout(spacing: WorkbenchSpacing.xxs, lineSpacing: WorkbenchSpacing.xxs) {
+                Text("Memory fit is an estimate.")
+                if let onOpenRecommend {
+                    Button("Recommend for a task", action: onOpenRecommend)
+                        .buttonStyle(.link)
+                } else {
+                    Text("Use Recommend for a task")
+                }
+                Text("to check installed candidates through local runtimes.")
+            }
+            .font(WorkbenchTypography.secondary)
+            .foregroundStyle(WorkbenchColor.muted)
         }
     }
 
@@ -137,6 +186,9 @@ struct DiscoverFitField: View {
                     DiscoverRowView(
                         row: row, isWide: layout.isWideRow, intakeIsBusy: intake.isBusy,
                         onAdd: { DiscoverIntakeAction.perform(repo: row.repo, intake: intake) { openWindow(id: IntakeWindow.id) } },
+                        onOpenIntake: { openWindow(id: IntakeWindow.id) },
+                        onShowInLibrary: row.ownedModelPath.map { path in { onShowInLibrary(path) } },
+                        onInspect: { inspectedRow = row },
                         onCopy: { copy(row.repo) },
                         onOpen: { openOnHuggingFace(row.repo) }
                     )
@@ -238,37 +290,74 @@ struct DiscoverRowView: View {
     let isWide: Bool
     let intakeIsBusy: Bool
     let onAdd: () -> Void
+    var onOpenIntake: (() -> Void)? = nil
+    var onShowInLibrary: (() -> Void)? = nil
+    var onInspect: (() -> Void)? = nil
     let onCopy: () -> Void
     let onOpen: () -> Void
+
+    @State private var isHovered = false
 
     var body: some View {
         Group {
             if isWide {
                 HStack(alignment: .top, spacing: WorkbenchSize.Discover.columnGap) {
-                    verdictSymbol
-                    nameColumn.frame(minWidth: WorkbenchSize.Discover.nameMinimum, maxWidth: .infinity, alignment: .leading)
-                    fitColumn.frame(width: WorkbenchSize.Discover.barWidth, alignment: .leading)
-                    figures.frame(width: WorkbenchSize.Discover.figuresWidth, alignment: .leading)
-                    addButton.frame(width: WorkbenchSize.Discover.actionWidth, alignment: .trailing)
+                    inspectableSummary {
+                        HStack(alignment: .top, spacing: WorkbenchSize.Discover.columnGap) {
+                            verdictSymbol
+                            nameColumn.frame(minWidth: WorkbenchSize.Discover.nameMinimum, maxWidth: .infinity, alignment: .leading)
+                            fitColumn.frame(width: WorkbenchSize.Discover.barWidth, alignment: .leading)
+                            figures.frame(width: WorkbenchSize.Discover.figuresWidth, alignment: .leading)
+                        }
+                    }
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        addButton
+                        if onInspect != nil {
+                            Button { onInspect?() } label: {
+                                Image(systemName: "info.circle")
+                                    .foregroundStyle(WorkbenchColor.muted)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Inspect model details")
+                            .accessibilityLabel("Inspect \(row.repo)")
+                        }
+                    }
+                    .frame(width: WorkbenchSize.Discover.actionWidth + WorkbenchSpacing.lg, alignment: .trailing)
                 }
             } else {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                    HStack(alignment: .top, spacing: WorkbenchSize.Discover.columnGap) {
-                        verdictSymbol
-                        nameColumn
+                    inspectableSummary {
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                            HStack(alignment: .top, spacing: WorkbenchSize.Discover.columnGap) {
+                                verdictSymbol
+                                nameColumn
+                            }
+                            fitColumn
+                        }
                     }
-                    fitColumn
                     HStack(alignment: .center, spacing: WorkbenchSize.Discover.columnGap) {
                         figures
                         Spacer(minLength: 0)
+                        if onInspect != nil {
+                            Button("Details") { onInspect?() }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                        }
                         addButton
                     }
                 }
             }
         }
         .padding(.vertical, WorkbenchSpacing.sm)
+        .padding(.horizontal, WorkbenchSpacing.xs)
+        .background(isHovered && onInspect != nil ? WorkbenchColor.well.opacity(.fill) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+        .onHover { isHovered = $0 }
         .contentShape(Rectangle())
         .contextMenu {
+            if let onInspect {
+                Button("Inspect details…", action: onInspect)
+            }
             Button("Copy repo id", action: onCopy)
             Button("Open on Hugging Face", action: onOpen)
         }
@@ -276,6 +365,19 @@ struct DiscoverRowView: View {
         .accessibilityLabel(row.accessibilityLabel)
         .accessibilityAction(named: "Copy repo id", onCopy)
         .accessibilityAction(named: "Open on Hugging Face", onOpen)
+    }
+
+    @ViewBuilder
+    private func inspectableSummary<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        if let onInspect {
+            Button(action: onInspect) {
+                content().contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Click to see why this model is listed and inspect memory fit")
+        } else {
+            content()
+        }
     }
 
     private var verdictSymbol: some View {
@@ -374,12 +476,25 @@ struct DiscoverRowView: View {
         .lineLimit(1)
     }
 
+    @ViewBuilder
     private var addButton: some View {
-        Button(DiscoverIntakeAction.title, action: onAdd)
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(!DiscoverIntakeAction.isEnabled(intakeIsBusy: intakeIsBusy))
-            .help(DiscoverIntakeAction.help(intakeIsBusy: intakeIsBusy))
+        if row.isInLibrary, let onShowInLibrary {
+            Button("Show in Library", action: onShowInLibrary)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Open this model in your Library")
+        } else if intakeIsBusy, let onOpenIntake {
+            Button("View download…", action: onOpenIntake)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("An intake is already in progress. Open the Intake window to view progress or cancel.")
+        } else {
+            Button(DiscoverIntakeAction.title, action: onAdd)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!DiscoverIntakeAction.isEnabled(intakeIsBusy: intakeIsBusy))
+                .help(DiscoverIntakeAction.help(intakeIsBusy: intakeIsBusy))
+        }
     }
 }
 
@@ -408,5 +523,147 @@ struct DiscoverFitBar: View {
             .workbenchAnimation(WorkbenchMotion.standard, value: revealed && isRouteActive)
             .onAppear { revealed = true }
             .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Candidate detail sheet
+
+private struct DiscoverCandidateDetailSheet: View {
+    let row: DiscoverRow
+    let searchContext: String?
+    let intakeIsBusy: Bool
+    let onAdd: () -> Void
+    let onShowInLibrary: (() -> Void)?
+    let onCopy: () -> Void
+    let onOpen: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+            HStack(alignment: .top, spacing: WorkbenchSpacing.sm) {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                    if row.isRecommended {
+                        Label(DiscoverRow.recommendedTitle, systemImage: "star.fill")
+                            .font(WorkbenchTypography.metadata)
+                            .foregroundStyle(WorkbenchColor.accent)
+                            .padding(.horizontal, WorkbenchSpacing.xs)
+                            .padding(.vertical, WorkbenchSpacing.xxxs)
+                            .background(WorkbenchColor.accent.opacity(.fill), in: Capsule())
+                    }
+                    Text(row.repo)
+                        .font(WorkbenchTypography.title)
+                        .foregroundStyle(WorkbenchColor.ink)
+                        .textSelection(.enabled)
+                }
+                Spacer(minLength: WorkbenchSpacing.xs)
+                if row.isInLibrary {
+                    Label("In Library", systemImage: "checkmark.circle.fill")
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.success)
+                        .padding(.horizontal, WorkbenchSpacing.xs)
+                        .padding(.vertical, WorkbenchSpacing.xxxs)
+                        .background(WorkbenchColor.success.opacity(.fill), in: Capsule())
+                }
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+                    // Why listed / recommended
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                        Label(row.isRecommended ? "Why this Mac recommends it" : "Discovery match",
+                              systemImage: row.isRecommended ? "sparkles" : "magnifyingglass")
+                            .font(WorkbenchTypography.emphasis)
+                            .foregroundStyle(WorkbenchColor.ink)
+                        Text(row.recommendationReason ?? searchContext ?? "Returned from your Hugging Face MLX model search.")
+                            .font(WorkbenchTypography.secondary)
+                            .foregroundStyle(WorkbenchColor.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(WorkbenchSpacing.sm)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(WorkbenchColor.surface, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+
+                    // Memory fit card
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                        HStack(spacing: WorkbenchSpacing.xs) {
+                            Image(systemName: row.fit.symbol)
+                                .foregroundStyle(row.fit.tone.color)
+                            Text("Memory fit: \(row.fit.word)")
+                                .font(WorkbenchTypography.emphasis)
+                                .foregroundStyle(WorkbenchColor.ink)
+                            Spacer()
+                            if let weights = row.fit.weightsText {
+                                Text(weights)
+                                    .font(WorkbenchTypography.secondaryTabular)
+                                    .foregroundStyle(WorkbenchColor.muted)
+                            }
+                        }
+                        if row.fit.showsTrack {
+                            DiscoverFitBar(fill: row.fit.fill, tone: row.fit.tone)
+                        }
+                        Text(row.fit.help)
+                            .font(WorkbenchTypography.secondary)
+                            .foregroundStyle(WorkbenchColor.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(WorkbenchSpacing.sm)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(WorkbenchColor.surface, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+
+                    // Capabilities & community stats
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                        Text("Capabilities & metadata")
+                            .font(WorkbenchTypography.emphasis)
+                            .foregroundStyle(WorkbenchColor.ink)
+                        if !row.roles.isEmpty {
+                            ReclaimFlowLayout(spacing: WorkbenchSpacing.xs, lineSpacing: WorkbenchSpacing.xs) {
+                                ForEach(row.roles, id: \.self) { role in
+                                    Label(role, systemImage: "tag")
+                                        .font(WorkbenchTypography.metadata)
+                                        .foregroundStyle(WorkbenchColor.accent)
+                                        .padding(.horizontal, WorkbenchSpacing.xs)
+                                        .padding(.vertical, WorkbenchSpacing.xxxs)
+                                        .background(WorkbenchColor.accent.opacity(.fill), in: Capsule())
+                                }
+                            }
+                        }
+                        HStack(spacing: WorkbenchSpacing.md) {
+                            if let downloads = row.downloadsText {
+                                Label("\(downloads) downloads", systemImage: "arrow.down.circle")
+                            }
+                            if let likes = row.likesText {
+                                Label("\(likes) likes", systemImage: "heart")
+                            }
+                            if let license = row.license {
+                                Label("License: \(license)", systemImage: "doc.text")
+                            }
+                        }
+                        .font(WorkbenchTypography.secondary)
+                        .foregroundStyle(WorkbenchColor.muted)
+                    }
+                    .padding(WorkbenchSpacing.sm)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(WorkbenchColor.surface, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+                }
+            }
+
+            HStack(spacing: WorkbenchSpacing.sm) {
+                Button("Copy Repo ID", action: onCopy)
+                Button("Hugging Face") { onOpen() }
+                Spacer()
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                if let onShowInLibrary {
+                    Button("Show in Library", action: onShowInLibrary)
+                        .buttonStyle(.workbenchPrimary)
+                } else {
+                    Button(DiscoverIntakeAction.title, action: onAdd)
+                        .buttonStyle(.workbenchPrimary)
+                        .disabled(!DiscoverIntakeAction.isEnabled(intakeIsBusy: intakeIsBusy))
+                }
+            }
+        }
+        .padding(WorkbenchSpacing.lg)
+        .frame(width: 520, height: 460)
     }
 }

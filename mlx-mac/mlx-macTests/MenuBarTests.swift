@@ -34,10 +34,10 @@ final class MenuBarTests: XCTestCase {
         let endpoint = slot("/models/qwen", port: 8766)
         let running = ServerInfo(repo: endpoint.modelPath, runtime: "mlx", port: endpoint.port, pid: 1, state: "running", logPath: nil, startedAt: nil, receipt: "r")
         let state = EndpointState.running(modelPath: endpoint.modelPath, port: endpoint.port)
-        XCTAssertEqual(ServedModelsSelection.connection(slot: endpoint, state: state, servers: [running])?.modelName, endpoint.modelPath)
-        XCTAssertNil(ServedModelsSelection.connection(slot: endpoint, state: .disabled, servers: [running]))
-        XCTAssertNil(ServedModelsSelection.connection(slot: endpoint, state: .modelMismatch(servedModel: "other", port: endpoint.port), servers: [running]))
-        XCTAssertNil(ServedModelsSelection.connection(slot: endpoint, state: state, servers: []))
+        XCTAssertEqual(ServedModelsSelection.connection(slot: endpoint, state: state, server: running)?.modelName, endpoint.modelPath)
+        XCTAssertNil(ServedModelsSelection.connection(slot: endpoint, state: .disabled, server: running))
+        XCTAssertNil(ServedModelsSelection.connection(slot: endpoint, state: .modelMismatch(servedModel: "other", port: endpoint.port), server: running))
+        XCTAssertNil(ServedModelsSelection.connection(slot: endpoint, state: state, server: nil))
         XCTAssertEqual(MenuBarPresentation.availability(endpoint, state: .starting, residency: nil), "Starting…")
     }
 
@@ -66,9 +66,9 @@ final class MenuBarTests: XCTestCase {
         ]
         XCTAssertEqual(MenuBarPresentation.fleetSummary(slots: [running, starting, off], states: states), "1 of 2 endpoints running")
         XCTAssertEqual(MenuBarPresentation.fleetSummary(slots: [running], states: states), "1 of 1 endpoint running")
-        XCTAssertEqual(MenuBarPresentation.fleetSummary(slots: [off], states: states), "No always-on endpoints")
-        XCTAssertEqual(MenuBarPresentation.fleetSummary(slots: [], states: [:]), "No always-on endpoints")
-        XCTAssertEqual(MenuBarPresentation.fleetSummary(slots: [slot("", port: 4)], states: [:]), "No always-on endpoints")
+        XCTAssertEqual(MenuBarPresentation.fleetSummary(slots: [off], states: states), "No Workbench endpoints enabled")
+        XCTAssertEqual(MenuBarPresentation.fleetSummary(slots: [], states: [:]), "No Workbench endpoints enabled")
+        XCTAssertEqual(MenuBarPresentation.fleetSummary(slots: [slot("", port: 4)], states: [:]), "No Workbench endpoints enabled")
     }
 
     func testIconsFollowTheSlotState() {
@@ -92,15 +92,24 @@ final class MenuBarTests: XCTestCase {
         let slot = EndpointSlot(enabled: true, port: 8766, modelPath: "/models/Qwen3-8B-4bit")
         let owned = engineServer(slot.modelPath, port: slot.port, pid: 10, managed: true, residency: "loaded")
         let thirdParty = engineServer("/models/ollama-model", port: 11434, pid: 30, managed: false, residency: "unloaded")
-        let bare = ServerInfo(path: "/models/bare", port: 9001, pid: 40, state: "running")
-        let snapshot = ServingInventorySnapshot.make(engine: [owned, thirdParty], hosts: [], managedReceipts: managedReceipts,
+        let bare = engineServer("/models/bare", port: 9001, pid: 40, managed: true, residency: "loaded")
+        let snapshot = ServingInventorySnapshot.make(engine: [owned, thirdParty, bare], hosts: [], managedReceipts: managedReceipts,
                                                       capturedAt: Date(timeIntervalSince1970: 1_000))
-        let rows = ServingRows.build(slots: [slot], servers: [owned, bare], snapshot: snapshot)
-        let titles = rows.map { MenuBarPresentation.rowTitle($0) }
-        XCTAssertEqual(titles.count, 3)
-        XCTAssertEqual(titles[0], "Qwen3-8B-4bit · :8766")
-        XCTAssertEqual(titles[1], "bare · :9001")
-        XCTAssertEqual(titles[2], "ollama-model · MLX Agent · Available · unloaded")
+        let rows = ServingRows.build(slots: [slot], snapshot: snapshot)
+        XCTAssertEqual(rows.map { MenuBarPresentation.rowName($0) }, ["Qwen3-8B-4bit", "bare", "ollama-model"])
+        XCTAssertEqual(MenuBarPresentation.rowStatus(rows[2], states: [:]), "MLX Agent · :11434 · Ready on request")
+    }
+
+    func testMenuBarUsesRepoNameOrPortWhenPathEndsInDigest() {
+        let digest = String(repeating: "a", count: 40)
+        let snapshot = engineServer("/cache/models--org--vision/snapshots/" + digest,
+                                    port: 8766, pid: 10, managed: false, residency: "loaded")
+        XCTAssertEqual(MenuBarPresentation.rowName(.server(snapshot, service: nil)), "org/vision")
+        let unresolved = engineServer("/models/" + String(repeating: "b", count: 64),
+                                      port: 8767, pid: 11, managed: false, residency: "unloaded")
+        let row = ServingRow.server(unresolved, service: nil)
+        XCTAssertEqual(MenuBarPresentation.rowName(row), "Model name unavailable")
+        XCTAssertEqual(MenuBarPresentation.rowStatus(row, states: [:]), ":8767 · Ready on request")
     }
 
     func testToolbarLabelNamesLoadedCountOnlyWhenWideAndRead() {
@@ -145,5 +154,53 @@ final class MenuBarTests: XCTestCase {
         let stale = ServingInventorySnapshot.make(engine: [engineServer("/models/launched", port: 9002, pid: 50, managed: true, residency: "unloaded")],
                                                   hosts: [], managedReceipts: managedReceipts, capturedAt: Date(timeIntervalSince1970: 1_000))
         XCTAssertEqual(ResourceHeaderPresentation.serverActions(service: stale.services.first).map(\.title), ["Stop server…"])
+    }
+
+    func testStatusToneAndFleetToneReflectHealthyActiveAttentionAndIdleStates() {
+        let vision = EndpointSlot(enabled: true, port: 8093, modelPath: "/models/vision", role: .vision)
+        let coding = EndpointSlot(enabled: true, port: 8095, modelPath: "/models/coding", role: .coding)
+        let stopped = EndpointSlot(enabled: false, port: 8097, modelPath: "/models/image", role: .image)
+
+        let runningServer = engineServer(vision.modelPath, port: vision.port, pid: 10, managed: true, residency: "loaded")
+        let runningRow = ServingRow.endpoint(slot: vision, server: runningServer, service: nil)
+        XCTAssertEqual(MenuBarPresentation.statusTone(for: runningRow, states: [vision.id: .running(modelPath: vision.modelPath, port: vision.port)]), .healthy)
+
+        let startingRow = ServingRow.endpoint(slot: coding, server: nil, service: nil)
+        XCTAssertEqual(MenuBarPresentation.statusTone(for: startingRow, states: [coding.id: .starting]), .active)
+        XCTAssertEqual(MenuBarPresentation.statusTone(for: startingRow, states: [coding.id: .waitingForServer]), .active)
+        XCTAssertEqual(MenuBarPresentation.statusTone(for: startingRow, states: [coding.id: .statusUnavailable(reason: "Timeout")]), .warning)
+        XCTAssertEqual(MenuBarPresentation.statusTone(for: startingRow, states: [coding.id: .degraded(reason: "Failed")]), .attention)
+        XCTAssertEqual(MenuBarPresentation.statusTone(for: startingRow, states: [coding.id: .modelMismatch(servedModel: "other", port: coding.port)]), .attention)
+
+        let stoppedRow = ServingRow.endpoint(slot: stopped, server: nil, service: nil)
+        XCTAssertEqual(MenuBarPresentation.statusTone(for: stoppedRow, states: [stopped.id: .disabled]), .idle)
+
+        XCTAssertEqual(
+            MenuBarPresentation.fleetTone(
+                slots: [vision, coding, stopped],
+                states: [vision.id: .running(modelPath: vision.modelPath, port: vision.port), coding.id: .degraded(reason: "Failed"), stopped.id: .disabled]
+            ),
+            .attention
+        )
+        XCTAssertEqual(
+            MenuBarPresentation.fleetTone(
+                slots: [vision, coding, stopped],
+                states: [vision.id: .running(modelPath: vision.modelPath, port: vision.port), coding.id: .starting, stopped.id: .disabled]
+            ),
+            .active
+        )
+        XCTAssertEqual(
+            MenuBarPresentation.fleetTone(
+                slots: [vision, stopped],
+                states: [vision.id: .running(modelPath: vision.modelPath, port: vision.port), stopped.id: .disabled]
+            ),
+            .healthy
+        )
+        XCTAssertEqual(MenuBarPresentation.fleetTone(slots: [stopped], states: [stopped.id: .disabled]), .idle)
+
+        // Ensure every ServingRole maps cleanly to a role tone color.
+        for role in ServingRole.allCases {
+            _ = MenuBarPresentation.roleTone(role)
+        }
     }
 }

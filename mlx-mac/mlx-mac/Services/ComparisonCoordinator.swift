@@ -21,6 +21,7 @@ final class ComparisonCoordinator: ObservableObject {
     @Published private(set) var savingPromptSet = false
     @Published private(set) var isCancelling = false
     @Published private(set) var cleanupPending = false
+    @Published private(set) var recoveredSetupRunID: UUID?
     @Published private(set) var isLoadingHistory = false
     @Published private(set) var detailedRun: ComparisonRun?
     @Published private(set) var detailError: String?
@@ -36,9 +37,17 @@ final class ComparisonCoordinator: ObservableObject {
         let errorDescription: String?
     }
 
+    private func restoreHistorySelection() {
+        restorePendingCleanup()
+        if recoveredSetupRunID == nil, let latest = runs.first, latest.state == .interrupted {
+            recoveredSetupRunID = latest.id
+        }
+    }
+
     private func restorePendingCleanup() {
         guard let run = runs.first(where: { $0.pendingServerCleanup != nil }), let record = run.pendingServerCleanup else { return }
         activeRunID = run.id; cleanupPending = true; isCancelling = false
+        recoveredSetupRunID = run.id
         cleanupCompletionState = record.completionState
         let recover = recoverCleanup
         pendingCleanup = {
@@ -83,6 +92,7 @@ final class ComparisonCoordinator: ObservableObject {
     func retryCleanup() {
         guard let id = activeRunID, cleanupPending, !isCancelling, let cleanup = pendingCleanup else { return }
         isCancelling = true
+        lastError = nil
         progressMessage = "Retrying comparison server cleanup…"
         runTask = Task {
             do {
@@ -204,7 +214,7 @@ final class ComparisonCoordinator: ObservableObject {
             promptSets = Self.builtinSets
             persistenceError = "Saved prompt sets are unavailable: \(AppHost.render(error))"
         }
-        restorePendingCleanup()
+        restoreHistorySelection()
         if loadHistoryInBackground || indexedHistory {
             isLoadingHistory = true
             historyLoadTask = Task { [weak self] in await self?.loadHistory() }
@@ -230,7 +240,7 @@ final class ComparisonCoordinator: ObservableObject {
             }
             runs = loaded
             runsLoaded = true
-            restorePendingCleanup()
+            restoreHistorySelection()
             onBenchmarks?(aggregateBenchmarks())
         } catch { persistenceError = "Saved comparison runs are unavailable: \(AppHost.render(error))" }
     }
@@ -440,6 +450,13 @@ final class ComparisonCoordinator: ObservableObject {
                 guard original == visible || summary == visible else {
                     throw WorkflowEvidenceError.invalid("The saved comparison changed. Reopen its results before rating it.")
                 }
+                if score != nil, original.effectiveMode.outputKind != .text {
+                    guard let outputStore else { throw WorkflowEvidenceError.invalid("Comparison files are unavailable.") }
+                    let files = await ComparisonFiles.inspect(original, store: outputStore)
+                    if let issue = ComparisonViewLogic.qualityIssue(original, modelPath: modelPath, readable: {
+                        files.states[$0]?.available == true
+                    }) { throw WorkflowEvidenceError.invalid(issue) }
+                }
                 var updated = original
                 var reviews = updated.qualityReviews ?? [:]
                 let rubric = updated.effectiveMode == .musicGeneration
@@ -608,6 +625,7 @@ final class ComparisonCoordinator: ObservableObject {
             laneConfigurations: laneConfigurations,
             settingsSearchGoal: settingsSearchGoal
         )
+        recoveredSetupRunID = nil
         activeRunID = run.id
         progressMessage = "Saving comparison…"
         runTask = Task { [probe, now] in

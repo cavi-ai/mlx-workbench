@@ -4,6 +4,18 @@
 
 When the selected mode has no results, setup comes first, followed by compact history and empty-state guidance. Existing results remain above setup when a run is available.
 
+Use **Check files** to refresh saved inputs and outputs after moving or pruning files. While checks run, the grid keeps the recorded results. Missing, unreadable or changed outputs cannot receive a new rating. Reopen changed files to inspect them. Earlier ratings stay in the record.
+
+Workflow imports check the saved history again when you confirm. If another import has changed it, reopen the report and review it again. A report can contain up to 2,000 records and 4 MiB. Existing identical records are counted once.
+
+## Check regressions
+
+On a completed chat or classification run, choose **Check regressions**. Pick an earlier baseline and a lane in each run. Use the same model path, environment, settings and prompts. Matching weight signatures are required by default. Only enable **Allow a weight revision** when intentionally comparing a replacement at that path.
+
+Chat checks the full completed answer against the prompt's expected words. Classification checks recorded answers against the same typed questions and expected values. A failed criterion or exceeded slowdown limit fails the row. An omitted reply, changed prompt, missing measurement for an enabled limit or unsupported check leaves the row unknown. A pass requires every comparable row to pass. The optional slowdown limit compares total durations per prompt. Human ratings and recommendations remain independent.
+
+**Copy redacted JSON** copies row numbers, verdicts, timing differences, limits and explanations. Review the result before sharing. It contains no model paths, prompts or answer text.
+
 ## Hosted and mixed comparisons
 
 The **Compare source** picker keeps **Local models** and **Hosted & mixed** setups separate. Switching preserves the existing local setup and results. Finish or cancel an active comparison before changing source.
@@ -102,7 +114,7 @@ From **Library**, **Select for Compare** opens the model's supported mode with t
 
 **Activity** also shows the active comparison's prompt set, mode and progress, with the same **Cancel comparison** or **Retry cleanup** action. **Open Compare** returns to its setup and recorded results. Unavailable saved comparison state appears there with its storage error; settled comparisons leave no empty card.
 
-Confirmed chat-server ownership is saved before warm-up or measured prompts. Unresolved cleanup survives restart and blocks new comparisons until explicit **Retry cleanup** checks the original server's receipt and process identity. Changed ownership is not stopped; an already-exited original needs no signal. The cleanup record clears only after a successful durable save. Unreadable comparison state blocks new runs, and failed ownership saves stop before inference.
+Confirmed chat-server ownership is saved before warm-up or measured prompts. If a run is interrupted, the toolbar shows **Comparison cleanup needed** and opens Compare at the recovery action. Compare restores the recorded model selections and prompts when available. New runs wait until **Retry cleanup** checks the original server's receipt and process identity. Changed ownership is not stopped; an already-exited original needs no signal. The cleanup record clears only after a successful durable save. Unreadable comparison state blocks new runs, and failed ownership saves stop before inference.
 
 Cancelled runs and runs interrupted by an app restart remain explicit in history and do not supply completed-run recommendations, champions or winner promotion. An interrupted run with no recorded completion time keeps that time unavailable.
 
@@ -127,7 +139,7 @@ Prompts can carry an expected-words check (all must appear, case-insensitive; `a
 
 Chat results use a model-by-prompt outcome matrix beside a reading inspector. Each cell records **Finished**, **Token limit**, **Incomplete**, **Blocked**, **Unknown**, **Not recorded** or **Waiting** from the saved evidence. Missing finish reasons remain unknown even when text is available. Median decode speed stays secondary and includes recorded incomplete outputs; completion does not establish answer quality. A model’s information button retains runtime, startup, prefill estimates and profile actions.
 
-On wider windows, the matrix grows with the available space and recorded prompt count. Model names and prompt headings gain wider columns while the reading inspector keeps a minimum readable width. Large prompt sets scroll horizontally instead of shrinking their columns; narrow windows retain the collapsible matrix and single-output reader.
+On wider windows, recorded replies lead on the left and the outcome matrix stays on the right. Each reply groups the model, prompt outcome, run coverage and recorded text. Large prompt sets scroll horizontally in the matrix; narrow windows retain the collapsible matrix and single-output reader.
 
 Select a prompt heading or an outcome cell to inspect its recorded outputs. Selecting another model replaces the first inspected model; a model already in the pair keeps its position. Each output heading can change its model, swapping the pair when necessary to keep distinct identities. The inspector separates the current prompt outcome from whole-run coverage, in one line when both say the same thing (such as **Blocked · entire run**), and retains recorded lane letters, full text, original-output copying and bounded line differences. Previous/Next changes only the inspected prompt. Wide windows stack both outputs; narrow windows collapse the matrix behind **Models in this run** and offer **Read left** / **Read right** for one readable output. Quality ratings remain human judgments across the entire run.
 
@@ -204,13 +216,15 @@ winner; use Compare to judge models against matching prompts.
 
 ## Act on the result
 
-- **Use model A…** (using the eligible model’s lane letter) requires a completed chat run, a positive finite speed and a finished outcome for every recorded prompt in the selected model’s cohort. Legacy runs without recorded prompt coverage cannot qualify. The action saves the winner as the preferred model for its use case and can enable or swap the always-on endpoint, keeping verified gating. Wiring and reclaim keep their own previews.
+- **Use model A…** requires a completed chat run with an answer for every prompt and a current model signature. Save the preference alone or review a switch for a specific running chat role. The role keeps its port and API key. Workbench verifies the replacement receipt before saving. On failure, it restarts the previous model when the port is clear. **Test in Serving…** opens the changed role.
 - Measured chat speed feeds the recommendation engine as local benchmark evidence. Media runs do not.
 - Measurements count as current only when the selected prompt set still matches the recorded prompts exactly.
 
+The chat results matrix loads prompt columns as you scroll horizontally. Select a cell to read its recorded answer, or use **Previous prompt** and **Next prompt** in the inspector.
+
 ## Workflow evidence
 
-**Import workflow report…** reads `WorkflowReport` JSON files (schema 1) recorded by an external harness. Imports preview new and duplicate observations and model and environment status before you confirm. Charts above the setup show runtime, timing breakdown, task quality and recorded peak memory for comparable observations; a **Quality vs runtime** scatter pairs score and runtime from the same report. Missing timings show as **Breakdown unknown**, never inferred.
+Compare shows when it is reading a report and when it is saving the reviewed records. The history under **Workflow reports and agent evidence** shows ten records at a time, newest first. Use **Newer** and **Older** to turn pages or **Newest** and **Oldest** to jump to either end. Charts still include all comparable observations. **Import workflow report…** reads `WorkflowReport` JSON files (schema 1) recorded by an external harness. Imports preview new and duplicate observations and model and environment status before you confirm. Charts above the setup show runtime, timing breakdown, task quality and recorded peak memory for comparable observations; a **Quality vs runtime** scatter pairs score and runtime from the same report. Missing timings show as **Breakdown unknown**, never inferred.
 
 From the charts, **Compare these models** loads the cohort's ready models into the current mode without starting a run, and **Use model…** opens a review of the role preference and optional endpoint change. Exports carry the measurements and machine context for an agent; they are advisory.
 

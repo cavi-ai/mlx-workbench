@@ -1,11 +1,12 @@
-# Prepare and verify
+# Convert and verify
 
 **Convert** turns local source weights into an MLX model. Every conversion is previewed before it runs, and supported task types are verified before they are marked ready.
 
 ## Preview a conversion
 
-1. Choose a source: from Library (**Convert to MLX…** for weights that need converting, **Prepare to run** for other models that are not ready), LM Studio, the Add from Hugging Face window, or **Choose in Library**.
-2. Review any linked outputs and related ready models already in Library. These are suggestions for inspection, not automatic replacements; **Open in Library** shows the selected model. Choose **Output precision**. Supported MLX-LM and GGUF models offer FP16 or FP32 and 2, 3, 4, 5, 6 or 8-bit quantization. A model-specific converter can offer fewer choices; only reported formats are shown. Some optional converters offer **Unquantized** at source precision instead of FP32. If an older engine does not report capabilities, only its legacy 4 and 8-bit choices are shown; update it for current choices. Full precision changes storage format and does not restore information lost to prior quantization. The selected output summary shows size and fit when known.
+1. Choose a source: from Library (**Convert to MLX…** for weights that need converting, **Convert to MLX** for other models that are not ready), LM Studio, the Add from Hugging Face window, or **Choose in Library**.
+2. Review any linked outputs and related ready models already in Library. These are suggestions for inspection, not automatic replacements; **Open in Library** shows the selected model. Choose **Output precision**. Supported MLX-LM and GGUF models offer FP16 or FP32 and 2, 3, 4, 5, 6 or 8-bit quantization. A model-specific converter can offer fewer choices; only reported formats are shown. Some optional converters offer **Unquantized** at source precision instead of FP32. If an older engine does not report capabilities, only its legacy 4 and 8-bit choices are shown; update it for current choices.
+   - **Source precision limits and double-quantization guard:** When the source is already quantized (for example a `Q4_K_M` GGUF or a packed MLX/HF checkpoint), Convert displays the detected source precision and greys out output widths higher than the source bit width (converting a 4-bit GGUF cannot produce 8-bit or full-precision weights and is refused by both Workbench and the engine). Default selection clamps to the highest valid width for that source. Allowed widths show a **Re-quantize** warning card advising conversion from full-precision (`FP16`/`BF16`) weights or a published MLX build, with one-click buttons to switch to higher-precision local sources in your Library, open the upstream base repository or source GGUF repository in Intake, or search **Discover** for full-precision or MLX builds. Proceeding with double-quantization requires ticking the explicit confirmation checkbox before **Preview conversion** or **Confirm conversion** is enabled. The selected output summary shows size and fit when known.
 3. **Preview conversion** asks the engine for a plan: the exact command, output path and a preview hash. GGUF outputs use a same-directory name ending in `-MLX-<bits>bit`. A different precision uses a different destination; an occupied destination is never overwritten. Choose **Change precision** after previewing to clear the old preview before selecting another format.
 4. Choose whether to move the original source to the Trash after verification. The choice you see is the one recorded. A source outside the model folders in **Settings** cannot be moved, so the choice is off and says the original stays.
 5. **Confirm conversion** runs exactly the reviewed plan.
@@ -57,7 +58,7 @@ The engine owns the shared conversion queue. It is collapsed when empty; queued 
 
 ## Clean up the source
 
-A verified conversion can reclaim the files it was made from. Convert's **Preview source cleanup** and Disk space's **Original sources after verification** list eligible originals: receipt-owned GGUF files, or Hugging Face cache repositories with a single revision. Changed outputs, active or preferred models, other revisions and blobs shared with other models are protected. **Move originals to Trash** moves only what the preview showed. See [Reclaim](reclaim.md) for restore.
+A verified conversion can reclaim the files it was made from. Convert's **Preview source cleanup** and Disk space's **Original sources after verification** list eligible originals: receipt-owned GGUF files, or Hugging Face cache repositories with a single revision. Changed outputs, active or preferred models, other revisions and blobs shared with other models are protected. **Move originals to Trash** moves only what the preview showed. See [Disk space](reclaim.md) for restore.
 
 ## Run from Convert
 

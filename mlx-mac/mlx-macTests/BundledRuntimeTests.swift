@@ -126,4 +126,37 @@ final class BundledRuntimeTests: XCTestCase {
         XCTAssertNil(session.errorMessage)
         XCTAssertFalse(session.isPreparing)
     }
+
+    func testConfigDiscoverAgentPathFindsPreparedBundledRuntimeWhenSourceRootIsNil() throws {
+        let (source, parent) = try fixture()
+        let plan = try BundledRuntime(source: source, parent: parent)
+
+        let beforePrepare = Config.discoverAgentPath(
+            environment: [:],
+            sourceRoot: nil,
+            bundledAgentPath: { try? plan.existingAgentPath() }
+        )
+        XCTAssertEqual(beforePrepare, "")
+
+        _ = try plan.prepare()
+        let afterPrepare = Config.discoverAgentPath(
+            environment: [:],
+            sourceRoot: nil,
+            bundledAgentPath: { try? plan.existingAgentPath() }
+        )
+        XCTAssertEqual(afterPrepare, plan.agentPath)
+    }
+
+    func testMissingConfigLoadSeedsDiscoveredGgufRootsWhileDefaultsHonorsExplicitArgs() throws {
+        let explicit = Config.defaults(ggufRoots: ["/explicit/models"])
+        XCTAssertEqual(explicit.ggufRoots, ["/explicit/models"])
+
+        let home = WorkbenchStatePaths.userHome()
+        let models = home.appendingPathComponent("models", isDirectory: true)
+        try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
+
+        let missingConfig = home.appendingPathComponent("missing-config.json")
+        let loaded = ConfigModule(pathOverride: missingConfig.path).load()
+        XCTAssertEqual(loaded.ggufRoots, [models.path])
+    }
 }

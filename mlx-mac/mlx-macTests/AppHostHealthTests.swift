@@ -656,6 +656,84 @@ final class AppHostHealthTests: XCTestCase {
         )
     }
 
+    private final class ProbeCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+        func increment() { lock.lock(); count += 1; lock.unlock() }
+    }
+
+    @MainActor
+    func testSaveConfigSyncsAgentPathAndSplashProfilePreviewUsesSplashRuntime() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("apphost-sync-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let configURL = tempRoot.appendingPathComponent("config.json")
+        let recordedArgvs = LockedRoots()
+        let recordedAgentPaths = LockedRoots()
+        let probeCount = ProbeCounter()
+        let api = WorkbenchAPI(
+            cli: CLIProcess(),
+            agentPath: "/initial/agent",
+            receiptDirectory: tempRoot.path,
+            command: { agentPath, argv, _, _ in
+                recordedAgentPaths.value = [agentPath]
+                recordedArgvs.value = argv
+                return ["plan": ["runtime": "splash", "preview_hash": "hash-splash"]]
+            }
+        )
+        var initial = Config.defaults(ggufRoots: [])
+        initial.mlxAgentPath = "/initial/agent"
+        let host = AppHost(
+            configModule: ConfigModule(pathOverride: configURL.path),
+            config: initial,
+            discoveredRoots: [],
+            vendorAgentPath: "",
+            agentHealth: .notConfigured,
+            runtimeReport: .checking,
+            workbenchAPI: api,
+            runtimeProbe: {
+                probeCount.increment()
+                return .checking
+            }
+        )
+
+        var updated = initial
+        updated.mlxAgentPath = "/updated/agent"
+        _ = await host.saveConfig(updated)
+        for _ in 0..<50 {
+            _ = try? await host.api.serveStatus()
+            if recordedAgentPaths.value == ["/updated/agent"] { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(recordedAgentPaths.value, ["/updated/agent"])
+        let countAfterSave = probeCount.value
+        XCTAssertGreaterThanOrEqual(countAfterSave, 1)
+
+        _ = await host.setAgentPath("/third/agent")
+        _ = try? await host.api.serveStatus()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(recordedAgentPaths.value, ["/third/agent"])
+        XCTAssertGreaterThan(probeCount.value, countAfterSave)
+
+        let splashProfile = ServingProfile(
+            id: UUID(),
+            name: "Splash Fast",
+            modelPath: "/models/qwen",
+            options: StrataComparisonOptions(),
+            runtime: "splash"
+        )
+        _ = try await host.servingProfiles.memoryPreview?(splashProfile)
+        let argv = recordedArgvs.value ?? []
+        guard let runtimeIndex = argv.firstIndex(of: "--runtime"), runtimeIndex + 1 < argv.count else {
+            return XCTFail("Expected --runtime in servePreview argv: \(argv)")
+        }
+        XCTAssertEqual(argv[runtimeIndex + 1], "splash")
+        XCTAssertFalse(argv.contains("--strata-speculation"))
+    }
+
     private func makeSnapshot(fetchedAt: Date) -> CatalogSnapshot {
         CatalogSnapshot(
             provider: "fixture-provider",

@@ -57,8 +57,13 @@ struct DiscoveryWorkspace: View {
 
     @ViewBuilder private func modeView(_ mode: DiscoveryMode) -> some View {
         switch mode {
-        case .browse: ScoutView(appHost: appHost)
-        case .recommend: AdoptView(appHost: appHost, onRouteSelection: onRouteSelection)
+        case .browse:
+            ScoutView(appHost: appHost, onRouteSelection: onRouteSelection) {
+                self.mode = .recommend
+                visitedModes.insert(.recommend)
+            }
+        case .recommend:
+            AdoptView(appHost: appHost, onRouteSelection: onRouteSelection)
         }
     }
 }
@@ -69,21 +74,28 @@ struct DiscoveryWorkspace: View {
 struct ScoutView: View {
     let appHost: AppHost
     private let resources: SystemResourceMonitor
+    private let onRouteSelection: (AppRoute) -> Void
+    private let onOpenRecommend: (() -> Void)?
 
     @State private var role = ""
     @State private var limit = DiscoverLimit.initial
     @State private var fast = false
     @State private var sort = DiscoverSort.downloads
     @State private var search = ""
+    @AppStorage("discover.hideOwned") private var hideOwned = true
     @StateObject private var session: DiscoverySession
     @State private var showsCatalogDetails = false
     @State private var layout = DiscoverLayout()
     @Environment(\.isRouteActive) private var isRouteActive
 
     /// `resources` and `initialState` let a render hold the page at a fixed budget and result.
-    init(appHost: AppHost, resources: SystemResourceMonitor? = nil, initialState: DiscoveryState = .notRun) {
+    init(appHost: AppHost, resources: SystemResourceMonitor? = nil, initialState: DiscoveryState = .notRun,
+         onRouteSelection: @escaping (AppRoute) -> Void = { _ in },
+         onOpenRecommend: (() -> Void)? = nil) {
         self.appHost = appHost
         self.resources = resources ?? appHost.resources
+        self.onRouteSelection = onRouteSelection
+        self.onOpenRecommend = onOpenRecommend
         _session = StateObject(wrappedValue: DiscoverySession(initialState: initialState) { request in
             let response = try await appHost.api.discover(
                 role: request.role, limit: request.limit, fast: request.fast, new: false,
@@ -111,14 +123,23 @@ struct ScoutView: View {
                         reserveGB: appHost.config.fitReserveGB,
                         hardware: appHost.hardwareProfile,
                         library: appHost.librarySnapshot,
+                        managedInstalls: appHost.managedModelRecords,
+                        hideOwned: $hideOwned,
                         layout: layout,
                         fast: session.request?.fast ?? false,
                         snapshot: session.result,
                         isStopping: session.isStopping,
                         onStop: { session.stop() },
-                        onClear: { session.clear() }
+                        onClear: { session.clear() },
+                        onShowInLibrary: { path in
+                            appHost.handoffs.send(LibraryRevealRequest(modelPath: path), as: .revealModel)
+                            onRouteSelection(.library)
+                        },
+                        onOpenRecommend: onOpenRecommend
                     )
-                    catalogSection
+                    if appHost.catalog.snapshot != nil || appHost.catalogRefreshUnavailableReason == nil {
+                        catalogSection
+                    }
                 }
                 .frame(maxWidth: WorkbenchSize.Discover.contentMaxWidth, alignment: .leading)
                 .frame(maxWidth: .infinity)
@@ -132,6 +153,15 @@ struct ScoutView: View {
         .task(id: loadsCuratedList) {
             if loadsCuratedList, session.state == .notRun { discover() }
         }
+        .onAppear { applySearchHandoff() }
+        .onChange(of: appHost.handoffs[.discoverSearch]) { _, _ in applySearchHandoff() }
+    }
+
+    private func applySearchHandoff() {
+        guard let request = appHost.handoffs.take(.discoverSearch) else { return }
+        search = request.query
+        role = ""
+        discover()
     }
 
     private var catalogSection: some View {
@@ -145,7 +175,7 @@ struct ScoutView: View {
                 .font(WorkbenchTypography.secondary)
                 .foregroundStyle(WorkbenchColor.muted)
             if let reason = appHost.catalogRefreshUnavailableReason, !appHost.isRefreshingCatalog {
-                Text(reason + " You can still browse candidates above; this separate cache does not determine which models are installed.")
+                Text(reason)
                     .font(WorkbenchTypography.secondary)
                     .foregroundStyle(WorkbenchColor.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -178,10 +208,6 @@ struct ScoutView: View {
                 Text(message)
                     .font(WorkbenchTypography.secondary)
                     .foregroundStyle(WorkbenchColor.muted)
-            } else if case .missing = appHost.catalog {
-                Text("Catalog metadata has not been fetched yet. Refresh Metadata to fetch it.")
-                    .font(WorkbenchTypography.secondary)
-                    .foregroundStyle(WorkbenchColor.muted)
             }
             if let snapshot = appHost.catalog.snapshot, !snapshot.records.isEmpty {
                 catalogResults(snapshot)
@@ -193,12 +219,13 @@ struct ScoutView: View {
     private var catalogHeader: some View {
         Text("Catalog metadata").font(WorkbenchTypography.emphasis)
         Spacer()
-        Button(appHost.isRefreshingCatalog ? "Refreshing…" : "Refresh Metadata") {
-            Task { await appHost.refreshCatalog() }
+        if appHost.catalogRefreshUnavailableReason == nil {
+            Button(appHost.isRefreshingCatalog ? "Refreshing…" : "Refresh Metadata") {
+                Task { await appHost.refreshCatalog() }
+            }
+            .buttonStyle(.bordered)
+            .help("Fetch catalog metadata from the configured provider.")
         }
-        .buttonStyle(.bordered)
-        .disabled(appHost.catalogRefreshUnavailableReason != nil)
-        .help(appHost.catalogRefreshUnavailableReason ?? "Fetch catalog metadata from the configured provider.")
     }
 
     private var header: some View {
@@ -226,6 +253,7 @@ struct ScoutView: View {
                     roleControl
                     limitControl
                     fastControl
+                    hideOwnedControl
                     Spacer(minLength: WorkbenchSpacing.xs)
                     discoverButton
                 }
@@ -235,6 +263,7 @@ struct ScoutView: View {
                     HStack(alignment: .center, spacing: WorkbenchSpacing.sm) {
                         limitControl
                         fastControl
+                        hideOwnedControl
                         Spacer(minLength: WorkbenchSpacing.xs)
                         discoverButton
                     }
@@ -244,6 +273,7 @@ struct ScoutView: View {
                     roleControl
                     limitControl
                     fastControl
+                    hideOwnedControl
                     discoverButton
                 }
             }
@@ -312,6 +342,12 @@ struct ScoutView: View {
             .disabled(isScouting)
     }
 
+    private var hideOwnedControl: some View {
+        Toggle("Hide models in Library", isOn: $hideOwned)
+            .help("Hide candidates whose Hugging Face repository is already in your Library.")
+            .accessibilityIdentifier("discover-hide-owned")
+    }
+
     private var discoverButton: some View {
         Button("Discover") { discover() }
             .buttonStyle(.workbenchPrimary)
@@ -327,33 +363,39 @@ struct ScoutView: View {
                     .font(WorkbenchTypography.secondary)
                     .foregroundStyle(WorkbenchColor.muted)
             }
-            List(snapshot.records, id: \.self) { record in
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-                    Text(record.repoIdentity)
-                        .font(WorkbenchTypography.body)
-                    HStack(spacing: WorkbenchSpacing.xs) {
-                        if let roles = record.roles, !roles.isEmpty {
-                            Text(roles.map(\.title).joined(separator: ", "))
+            WorkbenchSurface {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                    ForEach(Array(snapshot.records.enumerated()), id: \.offset) { index, record in
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                            Text(record.repoIdentity)
+                                .font(WorkbenchTypography.body)
+                            HStack(spacing: WorkbenchSpacing.xs) {
+                                if let roles = record.roles, !roles.isEmpty {
+                                    Text(roles.map(\.title).joined(separator: ", "))
+                                        .font(WorkbenchTypography.secondary)
+                                        .foregroundStyle(WorkbenchColor.muted)
+                                }
+                                if !record.formats.isEmpty {
+                                    Text(record.formats.joined(separator: ", "))
+                                        .font(WorkbenchTypography.secondary)
+                                        .foregroundStyle(WorkbenchColor.muted)
+                                }
+                                Text(Self.timestampFormatter.string(from: record.updatedAt))
+                                    .font(WorkbenchTypography.secondary)
+                                    .foregroundStyle(WorkbenchColor.muted)
+                            }
+                            Text(record.sourceURL.absoluteString)
                                 .font(WorkbenchTypography.secondary)
                                 .foregroundStyle(WorkbenchColor.muted)
+                                .textSelection(.enabled)
                         }
-                        if !record.formats.isEmpty {
-                            Text(record.formats.joined(separator: ", "))
-                                .font(WorkbenchTypography.secondary)
-                                .foregroundStyle(WorkbenchColor.muted)
+                        .padding(.vertical, WorkbenchSpacing.xxxs)
+                        if index < snapshot.records.count - 1 {
+                            Divider()
                         }
-                        Text(Self.timestampFormatter.string(from: record.updatedAt))
-                            .font(WorkbenchTypography.secondary)
-                            .foregroundStyle(WorkbenchColor.muted)
                     }
-                    Text(record.sourceURL.absoluteString)
-                        .font(WorkbenchTypography.secondary)
-                        .foregroundStyle(WorkbenchColor.muted)
-                        .textSelection(.enabled)
                 }
-                .padding(.vertical, WorkbenchSpacing.xxxs)
             }
-            .frame(height: 240)
         }
     }
 

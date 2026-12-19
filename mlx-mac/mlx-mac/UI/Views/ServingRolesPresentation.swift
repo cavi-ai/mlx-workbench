@@ -2,6 +2,34 @@ import Foundation
 
 /// Grouping of the Serving list: endpoints, the role table, then other servers.
 enum ServingRolesPresentation {
+    struct Inventory {
+        let rows: [ServingRow]
+        let endpoints: [ServingRow]
+        let others: [ServingRow]
+        let total: Int
+        let filtering: Bool
+
+        init(rows: [ServingRow], models: [LibraryModel], query: String) {
+            let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            filtering = !term.isEmpty
+            total = rows.count
+            let matching = term.isEmpty ? rows : rows.filter {
+                (ServingWorkspacePresentation.name($0, models: models) + " " +
+                    ServingWorkspacePresentation.provider($0)).localizedCaseInsensitiveContains(term)
+            }
+            self.rows = matching
+            endpoints = endpointRows(matching)
+            others = otherRows(matching)
+        }
+
+        var message: String? {
+            if total == 0 { return "No servers found. Load a model to get an address." }
+            if rows.isEmpty { return "No servers match the filter." }
+            if endpoints.isEmpty && !filtering { return "Select a discovered server to inspect its address." }
+            return nil
+        }
+    }
+
     struct RoleRow: Identifiable, Equatable {
         let role: ServingRole
         let slot: EndpointSlot?
@@ -84,8 +112,18 @@ enum ServingRolesPresentation {
         ServedModelsSelection.candidates(models: models, slots: slots, query: "").filter { accepts(role, $0) }
     }
 
+    static func replacements(for slot: EndpointSlot, models: [LibraryModel], slots: [EndpointSlot], query: String) -> [LibraryModel] {
+        guard !slot.isTrainedAdapter, slot.removalStopPending != true else { return [] }
+        return ServedModelsSelection.candidates(models: models, slots: slots, query: query).filter { model in
+            model.item.signature?.isEmpty == false && (slot.role.map { accepts($0, model) } ?? true)
+        }
+    }
+
     /// Whether the role's task types include the model's task.
     static func accepts(_ role: ServingRole, _ model: LibraryModel) -> Bool {
-        role.eligibleTaskTypes.contains(model.item.task?.type ?? .textLLM)
+        if role.isChat && RoleRecommendationAdvisor.isNonChatAudioCodec(model) {
+            return false
+        }
+        return role.eligibleTaskTypes.contains(model.item.task?.type ?? .textLLM)
     }
 }

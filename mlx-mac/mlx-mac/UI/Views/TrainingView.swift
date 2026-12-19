@@ -296,13 +296,21 @@ struct TrainingView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
                     formSection(proxy)
-                    if let preview = session.preview { planSection(preview) }
+                    if let preview = session.preview {
+                        planSection(preview)
+                            .id("training-plan-section")
+                    }
                     trainingJobs
                     evaluationHistory
                 }
                 .frame(maxWidth: WorkbenchSize.contentMaxWidth, alignment: .leading)
                 .padding(WorkbenchSpacing.pageInset)
                 .frame(maxWidth: .infinity, alignment: .top)
+            }
+            .onChange(of: session.operation) { previous, current in
+                if previous == .previewing && current == nil && session.preview != nil {
+                    proxy.scrollTo("training-plan-section", anchor: .top)
+                }
             }
         }
         .sheet(item: $evaluationJob, onDismiss: { Task { await loader.refreshIfIdle() } }) { job in
@@ -365,7 +373,6 @@ struct TrainingView: View {
             Text("Requires a cached Hugging Face language-model base and the mlx-lm training runtime. Training does not download models.")
                 .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                 .fixedSize(horizontal: false, vertical: true)
-            requestSignature(repo: session.draft.repo, data: session.draft.data, output: session.draft.output)
             Divider()
             VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
                 if !baseModels.isEmpty {
@@ -523,8 +530,11 @@ struct TrainingView: View {
         }.id(TrainingField.batchSize)
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
             fieldLabel("Output (optional)")
-            TextField("Output (optional)", text: $session.draft.output)
-                .textFieldStyle(.roundedBorder).accessibilityLabel("Output directory")
+            HStack(spacing: WorkbenchSpacing.xs) {
+                TextField("Output (optional)", text: $session.draft.output)
+                    .textFieldStyle(.roundedBorder).accessibilityLabel("Output directory")
+                Button("Choose…") { chooseOutputDirectory() }.buttonStyle(.bordered).controlSize(.small)
+            }
             Text("Leave blank for a new adapter folder in Workbench’s application data.")
                 .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -596,8 +606,12 @@ struct TrainingView: View {
     private var operationFeedback: some View {
         ErrorBanner(text: session.errorMessage)
         if let notice = session.notice {
-            Label(notice, systemImage: "checkmark.circle")
-                .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.success)
+            HStack(spacing: WorkbenchSpacing.xs) {
+                Label(notice, systemImage: "checkmark.circle")
+                    .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.success)
+                Button("Open Activity") { onRouteSelection(.activity) }
+                    .controlSize(.small)
+            }
         }
     }
 
@@ -665,7 +679,13 @@ struct TrainingView: View {
                     cancel: { cancelTraining($0) }, cancelingPIDs: cancelingPIDs,
                     serve: { row in
                         if let job = loader.jobs.first(where: { $0.id == row.id }), trainedAdapters.select(job) { onRouteSelection(.run) }
-                    }, isServingBusy: trainedAdapters.isBusy
+                    },
+                    revealAdapter: { row in
+                        if let job = loader.jobs.first(where: { $0.id == row.id }) {
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: job.out)])
+                        }
+                    },
+                    isServingBusy: trainedAdapters.isBusy
                 )
             )
             if let cancelError {
@@ -732,6 +752,23 @@ struct TrainingView: View {
         panel.allowsMultipleSelection = false
         let trimmed = session.draft.data.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { panel.directoryURL = URL(fileURLWithPath: trimmed) }
-        if panel.runModal() == .OK, let url = panel.url { session.draft.data = url.path }
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            session.draft.data = url.path
+        }
+    }
+
+    private func chooseOutputDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        let trimmed = session.draft.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { panel.directoryURL = URL(fileURLWithPath: trimmed) }
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            session.draft.output = url.path
+        }
     }
 }

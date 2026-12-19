@@ -18,9 +18,13 @@ final class CompareRemodelTests: XCTestCase {
     }
 
     func testChatResultsReserveReadingSpaceAndScrollLargePromptSets() {
+        let single = ChatComparisonLayout(contentWidth: 1000, promptCount: 1)
+        XCTAssertLessThanOrEqual(single.modelColumn + single.promptColumn + single.metricColumn
+                                 + 2 * WorkbenchSpacing.xs + 2 * WorkbenchSpacing.md, single.matrixWidth)
         for width: CGFloat in [1000, 1200, 1800] {
             let layout = ChatComparisonLayout(contentWidth: width, promptCount: 12)
             XCTAssertGreaterThanOrEqual(width - layout.matrixWidth - WorkbenchSpacing.lg, 480)
+            XCTAssertLessThanOrEqual(layout.matrixWidth, width * WorkbenchSize.Compare.boardMatrixShare)
             XCTAssertGreaterThanOrEqual(layout.modelColumn, 220)
             XCTAssertGreaterThanOrEqual(layout.promptColumn, 132)
             XCTAssertGreaterThan(layout.modelColumn + 12 * layout.promptColumn, layout.matrixWidth)
@@ -80,7 +84,8 @@ final class CompareRemodelTests: XCTestCase {
         run.laneConfigurations = nil
         XCTAssertNotNil(run.winner)
         for samples in [[sample("length")], [sample(nil)], [], [sample("stop"), sample("stop")],
-                        [sample("stop", output: "")], [sample("stop", output: "<think>Still thinking")]] {
+                        [sample("stop", output: "")], [sample("stop", output: "<think>Still thinking")],
+                        [sample("stop", output: "\u{2003}\n<think>internal</think>\t")]] {
             run.results = [result(samples, speed: 200)]
             XCTAssertFalse(ChatComparisonPresentation.completion(run.results[0], in: run).isComplete)
             XCTAssertNil(run.winner)

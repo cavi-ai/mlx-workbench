@@ -4,6 +4,8 @@
 
 ## Browse candidates
 
+If the catalog cannot be reached, check your connection and choose **Discover** to retry. Open **Details** for the original network message.
+
 **Discover** runs the engine's `discover` command and lists ranked MLX candidates from remote catalog metadata. The first visit after launch loads **Most downloaded**, four per role, without selecting **Discover**.
 
 1. Choose an order: **Most downloaded**, **Trending**, or **Newest** (new uploads from trusted publishers such as mlx-community and lmstudio-community). Changing it searches again.
@@ -22,13 +24,13 @@ A successful search replaces them, including when it finds no candidates.
 **Clear** removes the displayed results when no search is running. Results are
 kept while switching modes or routes, but are not saved across app launches.
 
-Each candidate shows its license, a fit bar for this Mac and an **In Library** mark when it is already on disk. Actions: **Add from Hugging Face…**, **Open on Hugging Face**, **Copy repo id**.
+Each candidate shows its license, a fit bar for this Mac and an **In Library** mark when it is already on disk across Hugging Face cache snapshots, Workbench managed downloads, LM Studio folders or scanned repository paths (matched case-insensitively, excluding incomplete or quarantined entries). **Hide models in Library** hides already-owned candidates by default and shows how many were hidden, with **Show all** to reveal them. Selecting any candidate row opens its detail sheet with the full memory-fit breakdown, recommendation rationale, community counts, license, role tags, **Open on Hugging Face** and **Copy repo id**. Owned rows offer **Show in Library** instead of **Add from Hugging Face…**.
 
 Memory fit is an estimate, not a runtime check. **Add from Hugging Face…** opens
 a separate review before downloading; use **Recommend for a task** to check
 installed candidates through local runtimes.
 
-The separate **Catalog metadata** section shows cached metadata. **Refresh Metadata** is disabled when no metadata provider is configured; the reason appears beside the section. Role-based discovery and cached entries remain available. This cache does not determine which models are installed; Library scans do.
+When cached metadata exists or a catalog provider is configured, a separate **Catalog metadata** section shows it; otherwise Discover omits that panel. Role-based discovery remains available. This cache does not determine which models are installed; Library scans do.
 
 ## Recommend for a task
 

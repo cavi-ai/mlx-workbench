@@ -99,8 +99,8 @@
 		24BBLD000004 /* x in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF000004 /* x */; };
 		24BBLD022 /* LibraryDomain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF01C /* LibraryDomain.swift */; };
 		24BBLD023 /* CatalogModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF01D /* CatalogModels.swift */; };
-		24BBLD024 /* WorkspaceModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF01E /* WorkspaceModels.swift */; };
 		24BBLD036 /* WorkflowModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF030 /* WorkflowModels.swift */; };
+		CONVADV00000000000000001 /* ConversionQuantizationAdvisor.swift in Sources */ = {isa = PBXBuildFile; fileRef = CONVADV00000000000000002 /* ConversionQuantizationAdvisor.swift */; };
 		24BBLD038 /* ModelWorkflowResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF032 /* ModelWorkflowResolver.swift */; };
 		24BBLD039 /* ModelWorkflowStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF033 /* ModelWorkflowStore.swift */; };
 		24BBLD041 /* ModelWorkflowCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF035 /* ModelWorkflowCoordinator.swift */; };
@@ -114,6 +114,13 @@
 		24BBLD000008 /* x in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF000008 /* x */; };
 
 		24BBLD000009 /* x in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF000009 /* x */; };
+		24BBLD900017 /* TaskRecipePanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF900017 /* TaskRecipePanel.swift */; };
+		24BBLD900016 /* TaskRecipe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF900016 /* TaskRecipe.swift */; };
+		24BBLD900015 /* LocalTextSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF900015 /* LocalTextSource.swift */; };
+		24BBLD900014 /* RegressionReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF900014 /* RegressionReview.swift */; };
+		24BBLD900013 /* RegressionReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF900013 /* RegressionReport.swift */; };
+		24BBLD900012 /* ComparisonMediaIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF900012 /* ComparisonMediaIndex.swift */; };
+		24BBLD900011 /* VisibleTiming.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF900011 /* VisibleTiming.swift */; };
 
 		24BBLD00000A /* x in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF00000A /* x */; };
 
@@ -149,7 +156,6 @@
 		5A1E5E770000000000000002 /* InferenceSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E5E770000000000000001 /* InferenceSettings.swift */; };
 		29A710000000000000000012 /* TaskArtifactVerifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29A710000000000000000002 /* TaskArtifactVerifier.swift */; };
 		29A710000000000000000013 /* InferenceTaskTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29A710000000000000000003 /* InferenceTaskTests.swift */; };
-		A0D100000000000000000011 /* LocalAudioRouting.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0D100000000000000000001 /* LocalAudioRouting.swift */; };
 		C0DE00000000000000000011 /* InferenceTaskCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE00000000000000000001 /* InferenceTaskCoordinator.swift */; };
 		C0DE00000000000000000012 /* InferenceTaskPanels.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE00000000000000000002 /* InferenceTaskPanels.swift */; };
 		C0DE00000000000000000013 /* LibraryRecentTasks.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE00000000000000000003 /* LibraryRecentTasks.swift */; };
@@ -198,7 +204,6 @@
 		24BBLD030 /* LibraryViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF024 /* LibraryViewTests.swift */; };
 		PREPRMDB1 /* PrepareRemodelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PREPRMDF1 /* PrepareRemodelTests.swift */; };
 		RUNPRSB1 /* RunPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = RUNPRSF1 /* RunPresentation.swift */; };
-		RUNRWYB1 /* RunRunwayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = RUNRWYF1 /* RunRunwayView.swift */; };
 		RUNRMDB1 /* RunRemodelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = RUNRMDF1 /* RunRemodelTests.swift */; };
 		ACTPRSB1 /* ActivityPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACTPRSF1 /* ActivityPresentation.swift */; };
 		ACTJOBSB1 /* ActivityJobSections.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACTJOBSF1 /* ActivityJobSections.swift */; };
@@ -235,10 +240,15 @@
 		STGDET01 /* SettingsEngineDetection.swift in Sources */ = {isa = PBXBuildFile; fileRef = STGDET02 /* SettingsEngineDetection.swift */; };
 		STGRMDB1 /* SettingsRemodelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = STGRMDF1 /* SettingsRemodelTests.swift */; };
 		DSCRMDB1 /* DiscoverRemodelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DSCRMDF1 /* DiscoverRemodelTests.swift */; };
+		MMRMTB01 /* ModelManagementAndRolesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = MMRMTF01 /* ModelManagementAndRolesTests.swift */; };
 		LMSRMDB1 /* LMStudioRemodelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LMSRMDF1 /* LMStudioRemodelTests.swift */; };
 		RCLVWSB1 /* ReclaimViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = RCLVWSF1 /* ReclaimViews.swift */; };
 		DSKVWSB1 /* ReclaimDiskViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = DSKVWSF1 /* ReclaimDiskViews.swift */; };
 		DSKLDGB1 /* DiskLedger.swift in Sources */ = {isa = PBXBuildFile; fileRef = DSKLDGF1 /* DiskLedger.swift */; };
+		RRECAB01 /* RoleRecommendationAdvisor.swift in Sources */ = {isa = PBXBuildFile; fileRef = RRECAF01 /* RoleRecommendationAdvisor.swift */; };
+		MGDFAB01 /* ModelGenerationDefaults.swift in Sources */ = {isa = PBXBuildFile; fileRef = MGDFAF01 /* ModelGenerationDefaults.swift */; };
+		RRECSB01 /* RoleRecommendationsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = RRECSF01 /* RoleRecommendationsSheet.swift */; };
+		HFCFIB01 /* HFCacheFindingInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = HFCFIF01 /* HFCacheFindingInspector.swift */; };
 		DSKLDTB1 /* DiskLedgerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DSKLDTF1 /* DiskLedgerTests.swift */; };
 		24BBLD0LR /* LibraryRemodelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF0LR /* LibraryRemodelTests.swift */; };
 		24BBLD031 /* CatalogClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF025 /* CatalogClient.swift */; };
@@ -269,6 +279,7 @@
 		C0DE52000000000000000001 /* JSONRecordStream.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE52000000000000000002 /* JSONRecordStream.swift */; };
 		C0DE52000000000000000003 /* ComparisonHistoryWorker.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE52000000000000000004 /* ComparisonHistoryWorker.swift */; };
 		C0DE51000000000000000001 /* InlineReasoning.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE51000000000000000002 /* InlineReasoning.swift */; };
+		C0DE51000000000000000003 /* InlineReasoning.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE51000000000000000002 /* InlineReasoning.swift */; };
 		24BBLD043 /* ServeProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF041 /* ServeProbe.swift */; };
 		24BBLD044 /* VerificationStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF042 /* VerificationStore.swift */; };
 		24BBLD045 /* VerificationCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF043 /* VerificationCoordinator.swift */; };
@@ -354,6 +365,7 @@
 		E71200000000000000000F04 /* ServingInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = E71200000000000000000F03 /* ServingInspector.swift */; };
 
 		24ABLD001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 24AREF001 /* Assets.xcassets */; };
+		DE0B0C2D908B432FA3F95F67 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = AE4EED57B7F44E43AE265763 /* PrivacyInfo.xcprivacy */; };
 		5A1E5E770000000000000042 /* agent-worker.py in Resources */ = {isa = PBXBuildFile; fileRef = 5A1E5E770000000000000041 /* agent-worker.py */; };
 		5A1E5E770000000000000044 /* AgentWorker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E5E770000000000000043 /* AgentWorker.swift */; };
 		5A1E5E770000000000000046 /* AgentWorkerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E5E770000000000000045 /* AgentWorkerTests.swift */; };
@@ -399,10 +411,13 @@
 		E70600000000000000000202 /* UseSessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70600000000000000000201 /* UseSessionStore.swift */; };
 		E70600000000000000000302 /* UseWorkspaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70600000000000000000301 /* UseWorkspaceTests.swift */; };
 		E70600000000000000000402 /* UseChatClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70600000000000000000401 /* UseChatClient.swift */; };
+		E75000000000000000000202 /* ReplySchema.swift in Sources */ = {isa = PBXBuildFile; fileRef = E75000000000000000000201 /* ReplySchema.swift */; };
+		E75000000000000000000102 /* LocalChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = E75000000000000000000101 /* LocalChat.swift */; };
 		E70600000000000000000502 /* UseImageStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70600000000000000000501 /* UseImageStore.swift */; };
 		E70600000000000000000602 /* UseWorkspaceCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70600000000000000000601 /* UseWorkspaceCoordinator.swift */; };
 		E70600000000000000000702 /* UseWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70600000000000000000701 /* UseWorkspaceView.swift */; };
 		E70600000000000000000802 /* UseWorkViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70600000000000000000801 /* UseWorkViews.swift */; };
+		E75000000000000000000302 /* LocalChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E75000000000000000000301 /* LocalChatView.swift */; };
 		E70600000000000000000902 /* UseWorkspaceCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70600000000000000000901 /* UseWorkspaceCommands.swift */; };
 		E70600000000000000000A02 /* WorkbenchCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70600000000000000000A01 /* WorkbenchCommands.swift */; };
 		E71100000000000000000102 /* MediaReuseSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = E71100000000000000000101 /* MediaReuseSettings.swift */; };
@@ -463,11 +478,15 @@
 		B7C100000000000000000001 /* ClassificationSetHealth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models/ClassificationSetHealth.swift; sourceTree = "<group>"; };
 		B7C100000000000000000002 /* ClassificationSetHealth.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7C100000000000000000001 /* ClassificationSetHealth.swift */; };
 		B7C100000000000000000004 /* ClassificationSetHealthTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7C100000000000000000003 /* ClassificationSetHealthTests.swift */; };
+		EB2E00000000000000000002 /* CrossBoundaryE2ETests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB2E00000000000000000001 /* CrossBoundaryE2ETests.swift */; };
+		EB2E00000000000000000012 /* RealFunctionalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB2E00000000000000000011 /* RealFunctionalTests.swift */; };
 		FD0D00000000000000000004 /* FrontDoorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD0D00000000000000000003 /* FrontDoorTests.swift */; };
 		A31D00000000000000000003 /* DecisionComparison.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models/DecisionComparison.swift; sourceTree = "<group>"; };
 		A31D00000000000000000005 /* SystemOneHostAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/SystemOneHostAdapter.swift; sourceTree = "<group>"; };
 		A31D00000000000000000007 /* CompareDecisionViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/CompareDecisionViews.swift; sourceTree = "<group>"; };
 		B7C100000000000000000003 /* ClassificationSetHealthTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClassificationSetHealthTests.swift; sourceTree = "<group>"; };
+		EB2E00000000000000000001 /* CrossBoundaryE2ETests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrossBoundaryE2ETests.swift; sourceTree = "<group>"; };
+		EB2E00000000000000000011 /* RealFunctionalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RealFunctionalTests.swift; sourceTree = "<group>"; };
 		FD0D00000000000000000003 /* FrontDoorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrontDoorTests.swift; sourceTree = "<group>"; };
 		A31D00000000000000000009 /* DecisionComparisonTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecisionComparisonTests.swift; sourceTree = "<group>"; };
 		9B7ABB51C24BB0AFB1B972C9 /* EndpointTestTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EndpointTestTests.swift; sourceTree = "<group>"; };
@@ -515,8 +534,8 @@
 		24FREF000004 /* ModelItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ModelItem.swift; path = Models/ModelItem.swift; sourceTree = "<group>"; };
 		24FREF01C /* LibraryDomain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LibraryDomain.swift; path = Models/LibraryDomain.swift; sourceTree = "<group>"; };
 		24FREF01D /* CatalogModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CatalogModels.swift; path = Models/CatalogModels.swift; sourceTree = "<group>"; };
-		24FREF01E /* WorkspaceModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WorkspaceModels.swift; path = Models/WorkspaceModels.swift; sourceTree = "<group>"; };
 		24FREF030 /* WorkflowModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WorkflowModels.swift; path = Models/WorkflowModels.swift; sourceTree = "<group>"; };
+		CONVADV00000000000000002 /* ConversionQuantizationAdvisor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ConversionQuantizationAdvisor.swift; path = Models/ConversionQuantizationAdvisor.swift; sourceTree = "<group>"; };
 
 		24FREF000005 /* RuntimeChecker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RuntimeChecker.swift; path = Services/RuntimeChecker.swift; sourceTree = "<group>"; };
 
@@ -529,7 +548,6 @@
 		5A1E5E770000000000000001 /* InferenceSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = InferenceSettings.swift; path = Models/InferenceSettings.swift; sourceTree = "<group>"; };
 		29A710000000000000000002 /* TaskArtifactVerifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TaskArtifactVerifier.swift; path = Services/TaskArtifactVerifier.swift; sourceTree = "<group>"; };
 		29A710000000000000000003 /* InferenceTaskTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = InferenceTaskTests.swift; path = InferenceTaskTests.swift; sourceTree = "<group>"; };
-		A0D100000000000000000001 /* LocalAudioRouting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LocalAudioRouting.swift; path = Services/LocalAudioRouting.swift; sourceTree = "<group>"; };
 		C0DE00000000000000000001 /* InferenceTaskCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = InferenceTaskCoordinator.swift; path = Services/InferenceTaskCoordinator.swift; sourceTree = "<group>"; };
 		C0DE00000000000000000002 /* InferenceTaskPanels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = InferenceTaskPanels.swift; path = UI/Views/InferenceTaskPanels.swift; sourceTree = "<group>"; };
 		C0DE00000000000000000003 /* LibraryRecentTasks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LibraryRecentTasks.swift; path = UI/Views/LibraryRecentTasks.swift; sourceTree = "<group>"; };
@@ -540,6 +558,13 @@
 		24FREF000008 /* Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Components.swift; path = UI/Components.swift; sourceTree = "<group>"; };
 
 		24FREF000009 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ContentView.swift; path = UI/ContentView.swift; sourceTree = "<group>"; };
+		24FREF900017 /* TaskRecipePanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TaskRecipePanel.swift; path = UI/Views/TaskRecipePanel.swift; sourceTree = "<group>"; };
+		24FREF900016 /* TaskRecipe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TaskRecipe.swift; path = Models/TaskRecipe.swift; sourceTree = "<group>"; };
+		24FREF900015 /* LocalTextSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LocalTextSource.swift; path = UI/Views/LocalTextSource.swift; sourceTree = "<group>"; };
+		24FREF900014 /* RegressionReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RegressionReview.swift; path = UI/Views/RegressionReview.swift; sourceTree = "<group>"; };
+		24FREF900013 /* RegressionReport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RegressionReport.swift; path = Models/RegressionReport.swift; sourceTree = "<group>"; };
+		24FREF900012 /* ComparisonMediaIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ComparisonMediaIndex.swift; path = UI/Views/ComparisonMediaIndex.swift; sourceTree = "<group>"; };
+		24FREF900011 /* VisibleTiming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = VisibleTiming.swift; path = ../mlx-macUITests/VisibleTiming.swift; sourceTree = "<group>"; };
 
 		24FREF00000A /* AdoptView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AdoptView.swift; path = UI/Views/AdoptView.swift; sourceTree = "<group>"; };
 
@@ -592,7 +617,6 @@
 		24FREF024 /* LibraryViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LibraryViewTests.swift; path = LibraryViewTests.swift; sourceTree = "<group>"; };
 		PREPRMDF1 /* PrepareRemodelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PrepareRemodelTests.swift; path = PrepareRemodelTests.swift; sourceTree = "<group>"; };
 		RUNPRSF1 /* RunPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RunPresentation.swift; path = UI/Views/RunPresentation.swift; sourceTree = "<group>"; };
-		RUNRWYF1 /* RunRunwayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RunRunwayView.swift; path = UI/Views/RunRunwayView.swift; sourceTree = "<group>"; };
 		RUNRMDF1 /* RunRemodelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RunRemodelTests.swift; path = RunRemodelTests.swift; sourceTree = "<group>"; };
 		ACTPRSF1 /* ActivityPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ActivityPresentation.swift; path = UI/Views/ActivityPresentation.swift; sourceTree = "<group>"; };
 		ACTJOBSF1 /* ActivityJobSections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ActivityJobSections.swift; path = UI/Views/ActivityJobSections.swift; sourceTree = "<group>"; };
@@ -616,6 +640,7 @@
 		STGDET02 /* SettingsEngineDetection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SettingsEngineDetection.swift; path = Services/SettingsEngineDetection.swift; sourceTree = "<group>"; };
 		STGRMDF1 /* SettingsRemodelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SettingsRemodelTests.swift; path = SettingsRemodelTests.swift; sourceTree = "<group>"; };
 		DSCRMDF1 /* DiscoverRemodelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DiscoverRemodelTests.swift; path = DiscoverRemodelTests.swift; sourceTree = "<group>"; };
+		MMRMTF01 /* ModelManagementAndRolesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ModelManagementAndRolesTests.swift; path = ModelManagementAndRolesTests.swift; sourceTree = "<group>"; };
 		LMSRMDF1 /* LMStudioRemodelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LMStudioRemodelTests.swift; path = LMStudioRemodelTests.swift; sourceTree = "<group>"; };
 		LABPRSF1 /* LabPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LabPresentation.swift; path = UI/Views/LabPresentation.swift; sourceTree = "<group>"; };
 		LABRMDF1 /* LabRemodelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LabRemodelTests.swift; path = LabRemodelTests.swift; sourceTree = "<group>"; };
@@ -633,6 +658,10 @@
 		RCLVWSF1 /* ReclaimViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ReclaimViews.swift; path = UI/Views/ReclaimViews.swift; sourceTree = "<group>"; };
 		DSKVWSF1 /* ReclaimDiskViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ReclaimDiskViews.swift; path = UI/Views/ReclaimDiskViews.swift; sourceTree = "<group>"; };
 		DSKLDGF1 /* DiskLedger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DiskLedger.swift; path = Services/DiskLedger.swift; sourceTree = "<group>"; };
+		RRECAF01 /* RoleRecommendationAdvisor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RoleRecommendationAdvisor.swift; path = Services/RoleRecommendationAdvisor.swift; sourceTree = "<group>"; };
+		MGDFAF01 /* ModelGenerationDefaults.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ModelGenerationDefaults.swift; path = Services/ModelGenerationDefaults.swift; sourceTree = "<group>"; };
+		RRECSF01 /* RoleRecommendationsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RoleRecommendationsSheet.swift; path = UI/Views/RoleRecommendationsSheet.swift; sourceTree = "<group>"; };
+		HFCFIF01 /* HFCacheFindingInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = HFCacheFindingInspector.swift; path = Services/HFCacheFindingInspector.swift; sourceTree = "<group>"; };
 		DSKLDTF1 /* DiskLedgerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DiskLedgerTests.swift; path = DiskLedgerTests.swift; sourceTree = "<group>"; };
 		24FREF0LR /* LibraryRemodelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LibraryRemodelTests.swift; path = LibraryRemodelTests.swift; sourceTree = "<group>"; };
 		24FREF025 /* CatalogClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CatalogClient.swift; path = Services/CatalogClient.swift; sourceTree = "<group>"; };
@@ -780,6 +809,7 @@
 		24FREF01B /* XCTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = XCTest.framework; path = System/Library/Frameworks/XCTest.framework; sourceTree = SDKROOT; };
 
 		24AREF001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = Assets.xcassets; sourceTree = "<group>"; };
+		AE4EED57B7F44E43AE265763 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = PrivacyInfo.xcprivacy; path = Resources/PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		5A1E5E770000000000000041 /* agent-worker.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; name = "agent-worker.py"; path = "Resources/agent-worker.py"; sourceTree = "<group>"; };
 		5A1E5E770000000000000043 /* AgentWorker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentWorker.swift; path = Bridge/AgentWorker.swift; sourceTree = "<group>"; };
 		5A1E5E770000000000000045 /* AgentWorkerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentWorkerTests.swift; sourceTree = "<group>"; };
@@ -830,10 +860,13 @@
 		E70600000000000000000201 /* UseSessionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/UseSessionStore.swift; sourceTree = "<group>"; };
 		E70600000000000000000301 /* UseWorkspaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UseWorkspaceTests.swift; sourceTree = "<group>"; };
 		E70600000000000000000401 /* UseChatClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/UseChatClient.swift; sourceTree = "<group>"; };
+		E75000000000000000000201 /* ReplySchema.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models/ReplySchema.swift; sourceTree = "<group>"; };
+		E75000000000000000000101 /* LocalChat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/LocalChat.swift; sourceTree = "<group>"; };
 		E70600000000000000000501 /* UseImageStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/UseImageStore.swift; sourceTree = "<group>"; };
 		E70600000000000000000601 /* UseWorkspaceCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/UseWorkspaceCoordinator.swift; sourceTree = "<group>"; };
 		E70600000000000000000701 /* UseWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/UseWorkspaceView.swift; sourceTree = "<group>"; };
 		E70600000000000000000801 /* UseWorkViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/UseWorkViews.swift; sourceTree = "<group>"; };
+		E75000000000000000000301 /* LocalChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/LocalChatView.swift; sourceTree = "<group>"; };
 		E70600000000000000000901 /* UseWorkspaceCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/UseWorkspaceCommands.swift; sourceTree = "<group>"; };
 		E70600000000000000000A01 /* WorkbenchCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/WorkbenchCommands.swift; sourceTree = "<group>"; };
 		E71100000000000000000101 /* MediaReuseSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models/MediaReuseSettings.swift; sourceTree = "<group>"; };
@@ -929,15 +962,17 @@
 				29A710000000000000000001 /* InferenceTaskModels.swift */,
 				5A1E5E770000000000000001 /* InferenceSettings.swift */,
 				29A710000000000000000002 /* TaskArtifactVerifier.swift */,
-				A0D100000000000000000001 /* LocalAudioRouting.swift */,
 				C0DE00000000000000000001 /* InferenceTaskCoordinator.swift */,
 				E70600000000000000000901 /* UseWorkspaceCommands.swift */,
 				E70600000000000000000A01 /* WorkbenchCommands.swift */,
 				E70600000000000000000801 /* UseWorkViews.swift */,
+				E75000000000000000000301 /* LocalChatView.swift */,
 				E70600000000000000000701 /* UseWorkspaceView.swift */,
 				E70600000000000000000601 /* UseWorkspaceCoordinator.swift */,
 				E70600000000000000000501 /* UseImageStore.swift */,
 				E70600000000000000000401 /* UseChatClient.swift */,
+				E75000000000000000000201 /* ReplySchema.swift */,
+				E75000000000000000000101 /* LocalChat.swift */,
 				E70600000000000000000201 /* UseSessionStore.swift */,
 				E70600000000000000000101 /* UseSession.swift */,
 				E71100000000000000000301 /* MediaReuseViews.swift */,
@@ -959,8 +994,8 @@
 				C0DE00000000000000000004 /* SharedAudioClipPlayer.swift */,
 				24FREF01C /* LibraryDomain.swift */,
 				24FREF01D /* CatalogModels.swift */,
-				24FREF01E /* WorkspaceModels.swift */,
 				24FREF030 /* WorkflowModels.swift */,
+				CONVADV00000000000000002 /* ConversionQuantizationAdvisor.swift */,
 				24FREF000005 /* RuntimeChecker.swift */,
 				24FREF020 /* ModelLibraryBuilder.swift */,
 				B71000000000000000000002 /* WorkbenchIO.swift */,
@@ -1021,6 +1056,10 @@
 				D52F00000000000000000004 /* ModelFamilyReviewView.swift */,
 				24FREF058 /* ReclaimAdvisor.swift */,
 				DSKLDGF1 /* DiskLedger.swift */,
+				RRECAF01 /* RoleRecommendationAdvisor.swift */,
+				MGDFAF01 /* ModelGenerationDefaults.swift */,
+				RRECSF01 /* RoleRecommendationsSheet.swift */,
+				HFCFIF01 /* HFCacheFindingInspector.swift */,
 				24FREF059 /* ReclaimCoordinator.swift */,
 				24FREF05B /* LineageModels.swift */,
 				24FREF05C /* LineageIndexer.swift */,
@@ -1089,6 +1128,13 @@
 				5A1E5E770000000000000031 /* RouteHandoffs.swift */,
 				27ABCD100000000000000002 /* DesignSystem.swift */,
 				24FREF000009 /* ContentView.swift */,
+				24FREF900017 /* TaskRecipePanel.swift */,
+				24FREF900016 /* TaskRecipe.swift */,
+				24FREF900015 /* LocalTextSource.swift */,
+				24FREF900014 /* RegressionReview.swift */,
+				24FREF900013 /* RegressionReport.swift */,
+				24FREF900012 /* ComparisonMediaIndex.swift */,
+				24FREF900011 /* VisibleTiming.swift */,
 				24FREF00000A /* AdoptView.swift */,
 				24FREF00000B /* ConvertView.swift */,
 				24FREF00000C /* DoctorView.swift */,
@@ -1155,12 +1201,12 @@
 				24FREF000014 /* ScoutView.swift */,
 				24FREF000015 /* ServeView.swift */,
 				RUNPRSF1 /* RunPresentation.swift */,
-				RUNRWYF1 /* RunRunwayView.swift */,
 				24FREF000016 /* SettingsView.swift */,
 				24FREF000018 /* TrainingView.swift */,
 				24FREF000019 /* WireView.swift */,
 				CLSETF01 /* ClientSetupDoctorView.swift */,
 				24AREF001 /* Assets.xcassets */,
+				AE4EED57B7F44E43AE265763 /* PrivacyInfo.xcprivacy */,
 				5A1E5E770000000000000041 /* agent-worker.py */,
 				5A1E5E770000000000000043 /* AgentWorker.swift */,
 				24IREF001 /* Info.plist */,
@@ -1203,6 +1249,7 @@
 				CLNRMDF1 /* ClientsRemodelTests.swift */,
 				STGRMDF1 /* SettingsRemodelTests.swift */,
 				DSCRMDF1 /* DiscoverRemodelTests.swift */,
+				MMRMTF01 /* ModelManagementAndRolesTests.swift */,
 				LMSRMDF1 /* LMStudioRemodelTests.swift */,
 				TRNRMDF1 /* TrainingRemodelTests.swift */,
 				LABRMDF1 /* LabRemodelTests.swift */,
@@ -1220,6 +1267,8 @@
 				9B7ABB51C24BB0AFB1B972C9 /* EndpointTestTests.swift */,
 				A31D00000000000000000009 /* DecisionComparisonTests.swift */,
 				B7C100000000000000000003 /* ClassificationSetHealthTests.swift */,
+				EB2E00000000000000000001 /* CrossBoundaryE2ETests.swift */,
+				EB2E00000000000000000011 /* RealFunctionalTests.swift */,
 				FD0D00000000000000000003 /* FrontDoorTests.swift */,
 				24FREF046 /* VerificationCoordinatorTests.swift */,
 				24FREF069 /* HFRepoIDTests.swift */,
@@ -1452,6 +1501,7 @@
 
 
 				24ABLD001 /* Assets.xcassets in Resources */,
+				DE0B0C2D908B432FA3F95F67 /* PrivacyInfo.xcprivacy in Resources */,
 				5A1E5E770000000000000042 /* agent-worker.py in Resources */,
 
 			);
@@ -1481,6 +1531,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				26UIBLD001 /* GGUFToRunRealDataUITests.swift in Sources */,
+				C0DE51000000000000000003 /* InlineReasoning.swift in Sources */,
 				A91D00000000000000000001 /* StandaloneReclaimUITests.swift in Sources */,
 				26UIBLD101 /* NativeUITestEnvironment.swift in Sources */,
 				B62D00000000000000000001 /* ServingUXRealUITests.swift in Sources */,
@@ -1531,15 +1582,17 @@
 				29A710000000000000000011 /* InferenceTaskModels.swift in Sources */,
 				5A1E5E770000000000000002 /* InferenceSettings.swift in Sources */,
 				29A710000000000000000012 /* TaskArtifactVerifier.swift in Sources */,
-				A0D100000000000000000011 /* LocalAudioRouting.swift in Sources */,
 				C0DE00000000000000000011 /* InferenceTaskCoordinator.swift in Sources */,
 				E70600000000000000000902 /* UseWorkspaceCommands.swift in Sources */,
 				E70600000000000000000A02 /* WorkbenchCommands.swift in Sources */,
 				E70600000000000000000802 /* UseWorkViews.swift in Sources */,
+				E75000000000000000000302 /* LocalChatView.swift in Sources */,
 				E70600000000000000000702 /* UseWorkspaceView.swift in Sources */,
 				E70600000000000000000602 /* UseWorkspaceCoordinator.swift in Sources */,
 				E70600000000000000000502 /* UseImageStore.swift in Sources */,
 				E70600000000000000000402 /* UseChatClient.swift in Sources */,
+				E75000000000000000000202 /* ReplySchema.swift in Sources */,
+				E75000000000000000000102 /* LocalChat.swift in Sources */,
 				E70600000000000000000202 /* UseSessionStore.swift in Sources */,
 				E70600000000000000000102 /* UseSession.swift in Sources */,
 				E71100000000000000000302 /* MediaReuseViews.swift in Sources */,
@@ -1567,6 +1620,13 @@
 				24BBLD000007 /* x */,
 				24BBLD000008 /* x */,
 				24BBLD000009 /* x */,
+				24BBLD900017 /* TaskRecipePanel.swift */,
+				24BBLD900016 /* TaskRecipe.swift */,
+				24BBLD900015 /* LocalTextSource.swift */,
+				24BBLD900014 /* RegressionReview.swift */,
+				24BBLD900013 /* RegressionReport.swift */,
+				24BBLD900012 /* ComparisonMediaIndex.swift */,
+				24BBLD900011 /* VisibleTiming.swift */,
 				24BBLD00000A /* x */,
 				24BBLD00000B /* x */,
 				24BBLD00000C /* x */,
@@ -1626,7 +1686,6 @@
 				24BBLD000014 /* x */,
 				24BBLD000015 /* x */,
 				RUNPRSB1 /* RunPresentation.swift in Sources */,
-				RUNRWYB1 /* RunRunwayView.swift in Sources */,
 				24BBLD000016 /* x */,
 				24BBLD000017 /* x */,
 				24BBLD000018 /* x */,
@@ -1634,8 +1693,8 @@
 				CLSETB01 /* ClientSetupDoctorView.swift in Sources */,
 				24BBLD022 /* LibraryDomain.swift in Sources */,
 				24BBLD023 /* CatalogModels.swift in Sources */,
-				24BBLD024 /* WorkspaceModels.swift in Sources */,
 				24BBLD036 /* WorkflowModels.swift in Sources */,
+				CONVADV00000000000000001 /* ConversionQuantizationAdvisor.swift in Sources */,
 				24BBLD026 /* ModelLibraryBuilder.swift in Sources */,
 				B71000000000000000000001 /* WorkbenchIO.swift in Sources */,
 				LMSRESB1 /* LMStudioShelfResolver.swift in Sources */,
@@ -1707,6 +1766,10 @@
 				D52C00000000000000000004 /* ModelFamilyReviewView.swift in Sources */,
 				24BBLD05A /* ReclaimAdvisor.swift in Sources */,
 				DSKLDGB1 /* DiskLedger.swift in Sources */,
+				RRECAB01 /* RoleRecommendationAdvisor.swift in Sources */,
+				MGDFAB01 /* ModelGenerationDefaults.swift in Sources */,
+				RRECSB01 /* RoleRecommendationsSheet.swift in Sources */,
+				HFCFIB01 /* HFCacheFindingInspector.swift in Sources */,
 				24BBLD05B /* ReclaimCoordinator.swift in Sources */,
 				24BBLD05D /* LineageModels.swift in Sources */,
 				24BBLD05E /* LineageIndexer.swift in Sources */,
@@ -1790,6 +1853,7 @@
 				CLNRMDB1 /* ClientsRemodelTests.swift in Sources */,
 				STGRMDB1 /* SettingsRemodelTests.swift in Sources */,
 				DSCRMDB1 /* DiscoverRemodelTests.swift in Sources */,
+				MMRMTB01 /* ModelManagementAndRolesTests.swift in Sources */,
 				LMSRMDB1 /* LMStudioRemodelTests.swift in Sources */,
 				TRNRMDB1 /* TrainingRemodelTests.swift in Sources */,
 				LABRMDB1 /* LabRemodelTests.swift in Sources */,
@@ -1807,6 +1871,8 @@
 				97D1660B71549F256512BE7F /* EndpointTestTests.swift in Sources */,
 				A31D0000000000000000000A /* DecisionComparisonTests.swift in Sources */,
 				B7C100000000000000000004 /* ClassificationSetHealthTests.swift in Sources */,
+				EB2E00000000000000000002 /* CrossBoundaryE2ETests.swift in Sources */,
+				EB2E00000000000000000012 /* RealFunctionalTests.swift in Sources */,
 				FD0D00000000000000000004 /* FrontDoorTests.swift in Sources */,
 				24BBLD048 /* VerificationCoordinatorTests.swift in Sources */,
 				24BBLD06B /* HFRepoIDTests.swift in Sources */,
@@ -1942,7 +2008,7 @@
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = mlx-mac/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks");
-				MARKETING_VERSION = 0.13.0;
+				MARKETING_VERSION = 0.18.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.cavi.mlxworkbench;
 				MLX_WORKBENCH_RUNTIME_INPUTS = "$(SRCROOT)/RuntimeBundleInputs.xcfilelist";
 				PRODUCT_NAME = "mlx-workbench";
@@ -1969,7 +2035,7 @@
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = mlx-mac/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks");
-				MARKETING_VERSION = 0.13.0;
+				MARKETING_VERSION = 0.18.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.cavi.mlxworkbench;
 				MLX_WORKBENCH_RUNTIME_INPUTS = "$(SRCROOT)/RuntimeBundleInputs.xcfilelist";
 				PRODUCT_NAME = "mlx-workbench";

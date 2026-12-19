@@ -172,6 +172,8 @@ struct HealthHeroView: View {
     let installCommand: String
     @ObservedObject var installer: RuntimeInstaller
     @ObservedObject var verification: VerificationCoordinator
+    var isCheckingRuntime: Bool = false
+    var onRecheck: (() -> Void)? = nil
     let onRuntimeInstalled: () -> Void
     let onOpenSettings: () -> Void
     let onReviewOnOverview: () -> Void
@@ -271,7 +273,7 @@ struct HealthHeroView: View {
         } else if installer.state != .idle {
             RuntimeInstallStatusView(installer: installer)
         }
-        if chain.actions.showsInstallCommand || chain.actions.showsOpenSettings {
+        if chain.actions.showsInstallCommand || chain.actions.showsOpenSettings || onRecheck != nil {
             ReclaimFlowLayout {
                 if chain.actions.showsInstallCommand {
                     Button("Copy command") {
@@ -286,6 +288,12 @@ struct HealthHeroView: View {
                     Button("Open Settings", action: onOpenSettings)
                         .healthProminence(chain.actions.openSettingsIsProminent)
                         .controlSize(.small)
+                }
+                if let onRecheck {
+                    Button(isCheckingRuntime ? "Checking…" : "Recheck", action: onRecheck)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isCheckingRuntime)
                 }
             }
         }
@@ -383,22 +391,33 @@ struct ModelRuntimeRecoveryView: View {
                 HStack {
                     Text("Installation log · \(request.backendID)").font(WorkbenchTypography.cardTitle)
                     Spacer()
+                    if isCurrent, case .content(let text, _) = session.installationLog, !text.isEmpty {
+                        Button("Copy") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(text, forType: .string)
+                        }
+                    }
+                    if isCurrent, let path = session.backend?.logPath, !path.isEmpty {
+                        Button("Reveal log") {
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                        }
+                    }
                     Button("Done") { showingLog = false }.keyboardShortcut(.cancelAction)
                 }
                 Text("Recorded backend log. Reading it does not retry installation.")
                     .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                 if isCurrent, let path = session.backend?.logPath {
-                    Text(path).font(WorkbenchTypography.metadata).textSelection(.enabled)
+                    Text((path as NSString).abbreviatingWithTildeInPath).font(WorkbenchTypography.metadata).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if isCurrent, let startedAt = session.backend?.startedAt {
-                    Text("Recorded start: " + startedAt).font(WorkbenchTypography.metadata)
+                    Text("Recorded start: " + HealthLogSheetHelper.formattedTimestamp(startedAt)).font(WorkbenchTypography.metadata)
                         .foregroundStyle(WorkbenchColor.muted)
                 }
                 logContent
             }
             .padding(WorkbenchSpacing.lg)
-            .frame(width: 520, height: 380)
+            .frame(minWidth: 500, idealWidth: 580, minHeight: 380, idealHeight: 460)
         }
     }
 
@@ -477,6 +496,8 @@ struct HealthRuntimeScopeView: View {
     let onRefresh: () -> Void
     let onAddModel: () -> Void
     let onOpenRun: () -> Void
+    var onInstallBackend: ((String) -> Void)? = nil
+    var onViewBackendLog: ((HealthBackendRow) -> Void)? = nil
     @Environment(\.isRouteActive) private var isRouteActive
 
     var body: some View {
@@ -526,9 +547,28 @@ struct HealthRuntimeScopeView: View {
                             Text(row.tasks).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
+                        if (row.state == .absent || row.state == .failed) || (row.logPath?.isEmpty == false) {
+                            HStack(spacing: WorkbenchSpacing.xs) {
+                                if row.state == .absent || row.state == .failed, let onInstallBackend {
+                                    Button(row.state == .failed ? "Retry install…" : "Install…") {
+                                        onInstallBackend(row.id)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                                if row.logPath?.isEmpty == false, let onViewBackendLog {
+                                    Button("View log…") {
+                                        onViewBackendLog(row)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                            }
+                            .padding(.top, WorkbenchSpacing.xxxs)
+                        }
                     }
                 }
-                Text("For a missing backend, choose a model in Add from Hugging Face to review its installation. Strata is separate from this list. For serving-capable models, Run checks the selected runtime before confirmation.")
+                Text("For a missing backend, install it above or choose a model in Add from Hugging Face to review its installation. Strata is separate from this list. For serving-capable models, Serving checks the selected runtime before confirmation.")
                     .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                     .fixedSize(horizontal: false, vertical: true)
                 ViewThatFits(in: .horizontal) {
@@ -545,7 +585,7 @@ struct HealthRuntimeScopeView: View {
     @ViewBuilder private var actions: some View {
         Button("Add from Hugging Face…", action: onAddModel).buttonStyle(.bordered).disabled(intake.isBusy)
             .help(intake.isBusy ? "An intake is in progress" : "Choose a model and review its required backend before installing")
-        Button("Open Run", action: onOpenRun).buttonStyle(.bordered)
+        Button("Open Serving", action: onOpenRun).buttonStyle(.bordered)
     }
 }
 
@@ -617,8 +657,16 @@ struct HealthFindingGroupView: View {
     let isCompact: Bool
     let wrapsHeader: Bool
     let onOpenReclaim: () -> Void
+    var onReveal: ((String) -> Void)? = nil
+    var onShowInLibrary: ((String) -> Void)? = nil
+    var onRedownload: ((String) -> Void)? = nil
+    var onTrashItem: ((HFCacheFindingDiagnosis) -> Void)? = nil
+    var onTrashSafeBatch: (([HFCacheFindingDiagnosis]) -> Void)? = nil
+    var onOpenClients: (() -> Void)? = nil
+    var onOpenServing: (() -> Void)? = nil
 
     var body: some View {
+        let safeTrashCandidates = group.rows.compactMap(\.diagnosis).filter(\.isSafeBatchTrashCandidate)
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
             HStack(alignment: .firstTextBaseline, spacing: WorkbenchSpacing.sm) {
                 Image(systemName: group.symbol)
@@ -629,29 +677,58 @@ struct HealthFindingGroupView: View {
                 Text(group.heading)
                     .font(WorkbenchTypography.label)
             }
+            if let summary = group.summaryLine {
+                Text(summary)
+                    .font(WorkbenchTypography.secondary)
+                    .foregroundStyle(WorkbenchColor.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, WorkbenchSize.Health.findingSymbol + WorkbenchSpacing.sm)
+            }
             VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
                 ForEach(group.rows) { row in
-                    HealthFindingRowView(row: row, isCompact: isCompact)
+                    HealthFindingRowView(
+                        row: row,
+                        isCompact: isCompact,
+                        onReveal: onReveal,
+                        onShowInLibrary: onShowInLibrary,
+                        onRedownload: onRedownload,
+                        onTrashItem: onTrashItem,
+                        onOpenClients: onOpenClients,
+                        onOpenServing: onOpenServing
+                    )
+                    if row.id != group.rows.last?.id { Divider() }
                 }
-                if let line = group.prunableLine { prunable(line) }
+                if let line = group.prunableLine {
+                    prunable(line, safeTrashCandidates: safeTrashCandidates)
+                }
             }
             .padding(.leading, WorkbenchSize.Health.findingSymbol + WorkbenchSpacing.sm)
         }
     }
 
     @ViewBuilder
-    private func prunable(_ line: String) -> some View {
+    private func prunable(_ line: String, safeTrashCandidates: [HFCacheFindingDiagnosis]) -> some View {
+        let totalSafeBytes = safeTrashCandidates.reduce(Int64(0)) { $0 + $1.totalBytes }
         let text = Text(line)
             .font(WorkbenchTypography.secondary)
             .foregroundStyle(WorkbenchColor.warning)
             .fixedSize(horizontal: false, vertical: true)
-        let button = Button("Open Disk space", action: onOpenReclaim)
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+        let buttons = HStack(spacing: WorkbenchSpacing.sm) {
+            if !safeTrashCandidates.isEmpty, let onTrashSafeBatch {
+                Button("Move stale & partial to Trash… (\(safeTrashCandidates.count) · \(ReclaimFormat.byteCount(totalSafeBytes)))") {
+                    onTrashSafeBatch(safeTrashCandidates)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            Button("Open Disk space", action: onOpenReclaim)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
         if wrapsHeader {
-            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) { text; button }
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) { text; buttons }
         } else {
-            HStack(spacing: WorkbenchSpacing.sm) { text; Spacer(minLength: WorkbenchSpacing.sm); button }
+            HStack(spacing: WorkbenchSpacing.sm) { text; Spacer(minLength: WorkbenchSpacing.sm); buttons }
         }
     }
 }
@@ -659,6 +736,12 @@ struct HealthFindingGroupView: View {
 private struct HealthFindingRowView: View {
     let row: HealthFindingRow
     let isCompact: Bool
+    var onReveal: ((String) -> Void)? = nil
+    var onShowInLibrary: ((String) -> Void)? = nil
+    var onRedownload: ((String) -> Void)? = nil
+    var onTrashItem: ((HFCacheFindingDiagnosis) -> Void)? = nil
+    var onOpenClients: (() -> Void)? = nil
+    var onOpenServing: (() -> Void)? = nil
 
     private var remediationLine: String? {
         let parts = [row.remediation, isCompact ? row.size : nil].compactMap { $0 }
@@ -667,12 +750,17 @@ private struct HealthFindingRowView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: WorkbenchSpacing.sm) {
-            VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                Text(row.title)
-                    .font(WorkbenchTypography.emphasis)
-                    .lineLimit(2)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    Text(row.title)
+                        .font(WorkbenchTypography.emphasis)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                    if let diagnosis = row.diagnosis {
+                        badge(diagnosis)
+                    }
+                }
                 if let detail = row.detail {
                     Text(detail)
                         .font(WorkbenchTypography.compactValue)
@@ -688,6 +776,11 @@ private struct HealthFindingRowView: View {
                         .foregroundStyle(WorkbenchColor.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if let diagnosis = row.diagnosis {
+                    actionBar(diagnosis)
+                } else {
+                    driftActionBar(row)
+                }
             }
             .frame(minWidth: isCompact ? nil : WorkbenchSize.Health.findingNameMinimum, maxWidth: .infinity, alignment: .leading)
             if !isCompact, let size = row.size {
@@ -696,5 +789,95 @@ private struct HealthFindingRowView: View {
                     .frame(width: WorkbenchSize.Health.findingSizeColumn, alignment: .trailing)
             }
         }
+    }
+
+    @ViewBuilder
+    private func driftActionBar(_ row: HealthFindingRow) -> some View {
+        let showsClientFix = row.kind == "drift_missing_model" || row.kind == "drift_missing_file" || row.kind == "drift_hash_mismatch"
+        let showsServingFix = row.kind == "drift_endpoint_conflict"
+        let canReveal = row.detail.map { $0.hasPrefix("/") || $0.hasPrefix("~") } ?? false
+        if (showsClientFix && onOpenClients != nil) || (showsServingFix && onOpenServing != nil) || (canReveal && onReveal != nil) {
+            HStack(spacing: WorkbenchSpacing.sm) {
+                if showsClientFix, let onOpenClients {
+                    Button("Open Clients", action: onOpenClients)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+                if showsServingFix, let onOpenServing {
+                    Button("Open Serving", action: onOpenServing)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+                if canReveal, let path = row.detail, let onReveal {
+                    Button("Reveal") { onReveal(path) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+            }
+            .padding(.top, WorkbenchSpacing.xxxs)
+        }
+    }
+
+    private func badge(_ diagnosis: HFCacheFindingDiagnosis) -> some View {
+        let color: Color
+        switch diagnosis.status {
+        case .intactRevisionPinned: color = WorkbenchStatus.verified.color
+        case .staleWithCompleteCopy: color = WorkbenchStatus.warning.color
+        case .partialDownload, .brokenSnapshot, .metadataOnly: color = WorkbenchColor.warning
+        case .missingOnDisk: color = WorkbenchColor.muted
+        }
+        return Text(diagnosis.badgeTitle)
+            .font(WorkbenchTypography.metadata)
+            .foregroundStyle(color)
+            .padding(.horizontal, WorkbenchSpacing.xs)
+            .padding(.vertical, WorkbenchSpacing.xxxs)
+            .background(color.opacity(WorkbenchTint.fill), in: Capsule())
+    }
+
+    @ViewBuilder
+    private func actionBar(_ diagnosis: HFCacheFindingDiagnosis) -> some View {
+        HStack(spacing: WorkbenchSpacing.sm) {
+            if let path = diagnosis.cachePath, diagnosis.status != .missingOnDisk, let onReveal {
+                Button("Reveal") { onReveal(path) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            if let libraryPath = diagnosis.primaryLibraryPath, let onShowInLibrary {
+                Button("Show in Library") { onShowInLibrary(libraryPath) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            if diagnosis.canResumeOrRedownload, let onRedownload {
+                Button("Re-download…") { onRedownload(diagnosis.repo) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            if !diagnosis.isProtected, diagnosis.cachePath != nil, diagnosis.status != .missingOnDisk, let onTrashItem {
+                Button("Move to Trash…", role: .destructive) { onTrashItem(diagnosis) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            if diagnosis.isProtected {
+                Text("Protected (serving or preferred)")
+                    .font(WorkbenchTypography.metadata)
+                    .foregroundStyle(WorkbenchColor.muted)
+            }
+        }
+        .padding(.top, WorkbenchSpacing.xxxs)
+    }
+}
+
+enum HealthLogSheetHelper {
+    static func formattedTimestamp(_ raw: String) -> String {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = fractional.date(from: raw) {
+            return date.formatted(date: .abbreviated, time: .shortened)
+        }
+        let standard = ISO8601DateFormatter()
+        if let date = standard.date(from: raw) {
+            return date.formatted(date: .abbreviated, time: .shortened)
+        }
+        return raw
     }
 }

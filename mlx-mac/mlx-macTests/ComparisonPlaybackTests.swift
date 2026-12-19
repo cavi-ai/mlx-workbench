@@ -224,12 +224,26 @@ extension ComparisonMediaTests {
                                  error: nil, artifact: "a.png")],
                 aggregateTokensPerSecond: nil, aggregateTTFTSeconds: nil, error: nil)
         }
+        let files = await ComparisonFiles.inspect(run, store: store)
+        XCTAssertEqual(files.states.count, 2, "Repeated paths share one read")
+        XCTAssertEqual(files.states["pruned.png"], .missing)
+        XCTAssertEqual(files.clips["first"]?.map(\.modelPath), ["/a"])
+        XCTAssertEqual(files.clips["second"]?.count, 2)
         XCTAssertTrue(ComparisonViewLogic.showsImageInspection(run))
         XCTAssertEqual(ComparisonViewLogic.imageClips(for: run, store: store, promptID: "first").map(\.modelPath), ["/a"])
         XCTAssertEqual(ComparisonViewLogic.imageClips(for: run, store: store, promptID: "second").count, 2)
         XCTAssertTrue(ComparisonViewLogic.imageClips(for: run, store: store, promptID: "absent").isEmpty)
         run.state = .running
         XCTAssertFalse(ComparisonViewLogic.showsImageInspection(run))
+        let output = directory.appendingPathComponent("a.png")
+        try Data([1, 2]).write(to: output, options: .atomic)
+        let changed = await ComparisonFiles.inspect(run, store: store, previous: files)
+        XCTAssertEqual(changed.states["a.png"], .changed)
+        XCTAssertTrue(changed.clips.isEmpty)
+        try FileManager.default.removeItem(at: output)
+        try FileManager.default.createSymbolicLink(at: output, withDestinationURL: fixture)
+        let redirected = await ComparisonFiles.inspect(run, store: store)
+        XCTAssertEqual(redirected.states["a.png"], .unreadable)
         run.state = .completed; run.mode = .textToSpeech
         XCTAssertFalse(ComparisonViewLogic.showsImageInspection(run))
         XCTAssertTrue(ComparisonViewLogic.imageClips(for: run, store: store, promptID: "second").isEmpty)
@@ -302,5 +316,44 @@ extension ComparisonMediaTests {
         await loading.value
         XCTAssertTrue(transport.players.isEmpty, "A late load must not revive a closed transport")
         XCTAssertFalse(transport.isLoading)
+    }
+}
+
+extension ComparisonMediaTests {
+    func testFourLanesAndOneHundredPromptsUseFirstMatchingSamplePerLane() throws {
+        let keys = ["one", "two", "three", "four"]
+        var run = historyRun(.classification, "Labels", at: 100, models: keys)
+        let prompts = (0..<100).map { PromptEntry(id: "item-\($0)", text: "Label \($0)") }
+        run.promptEntries = prompts
+        func lane(_ key: String, _ rows: [PromptEntry]) -> VariantResult {
+            VariantResult(modelPath: "/same/path", modelSignature: nil, samples: rows.map {
+                ComparisonSample(promptID: $0.id, outputExcerpt: key + $0.id, tokensPerSecond: nil,
+                                 timeToFirstTokenSeconds: nil, error: nil)
+            }, aggregateTokensPerSecond: nil, aggregateTTFTSeconds: nil, error: nil, laneID: key)
+        }
+        run.results = keys.map { lane($0, prompts) }
+        var comparisons = 0
+        var original: [ComparisonSample] = []
+        for entry in prompts {
+            for result in run.results {
+                let sample = result.samples.first { item in
+                    comparisons += 1
+                    return item.promptID == entry.id
+                }
+                original.append(try XCTUnwrap(sample))
+            }
+        }
+        XCTAssertEqual(comparisons, 20_200)
+        let index = ComparisonMediaIndex(run)
+        let resolved = index.prompts.flatMap { prompt in keys.compactMap { index.sample(lane: $0, prompt: prompt.id) } }
+        XCTAssertEqual(resolved.count, 400)
+        XCTAssertEqual(resolved, original)
+        run.results = [lane("two", [prompts[0], prompts[0]]), lane("two", prompts)]
+        let progress = ComparisonMediaIndex(run)
+        XCTAssertNil(progress.sample(lane: "one", prompt: prompts[0].id))
+        XCTAssertNil(progress.sample(lane: "two", prompt: prompts[1].id))
+        XCTAssertEqual(progress.sample(lane: "two", prompt: prompts[0].id), run.results.first?.samples.first)
+        run.promptEntries = [prompts[1]]
+        XCTAssertEqual(ComparisonMediaIndex(run).prompts.map(\.id), [prompts[1].id])
     }
 }

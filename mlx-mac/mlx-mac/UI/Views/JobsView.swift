@@ -146,8 +146,20 @@ struct JobsView: View {
     @ObservedObject private var lab: LabCoordinator
     private let onRouteSelection: (AppRoute) -> Void
 
+    private enum CategoryFilter: String, CaseIterable, Identifiable {
+        case all = "All"
+        case conversions = "Conversions"
+        case inference = "Inference"
+        case studies = "Experiments"
+        case training = "Training"
+        case servers = "Servers"
+        case failures = "Needs attention"
+        var id: Self { self }
+    }
+
     @State private var isRefreshing = false
     @State private var statusError: String?
+    @State private var queueError: String?
     @State private var trainingRefreshing = false
     @State private var queueRefreshing = false
     @State private var serverRefreshing = false
@@ -156,7 +168,9 @@ struct JobsView: View {
     @State private var isCompact = false
     @State private var trainingState = ActivityTrainingState()
     @State private var showsEmptyQueue = false
-    @State private var showsConversionHistory = false
+    @State private var showsConversionHistory = true
+    @State private var activityFilter: CategoryFilter = .all
+    @State private var activityQuery = ""
     @State private var queueBusy = false
     @State private var queueImport: QueueImport?
     @State private var verificationStatuses: [UUID: VerificationStatus] = [:]
@@ -195,50 +209,121 @@ struct JobsView: View {
         return false
     }
 
+    private var trimmedActivityQuery: String {
+        activityQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var matchingCards: [ActivityWorkflowCardPresentation] {
+        let query = trimmedActivityQuery
+        guard !query.isEmpty else { return cards }
+        return cards.filter {
+            $0.workflow.outputPath.localizedCaseInsensitiveContains(query)
+                || $0.workflow.sourcePath.localizedCaseInsensitiveContains(query)
+                || ($0.workflow.sourceModelKey ?? "").localizedCaseInsensitiveContains(query)
+                || $0.stateTitle.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    private var filteredStudyJobs: [LabJob] {
+        let studyJobs = lab.snapshot.queue ?? []
+        let query = trimmedActivityQuery
+        guard !query.isEmpty else { return studyJobs }
+        return studyJobs.filter {
+            $0.id.localizedCaseInsensitiveContains(query)
+                || $0.experimentID.localizedCaseInsensitiveContains(query)
+                || $0.state.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    private var filteredTrainingJobs: [TrainingJob] {
+        let query = trimmedActivityQuery
+        guard !query.isEmpty else { return trainingState.jobs }
+        return trainingState.jobs.filter {
+            $0.id.localizedCaseInsensitiveContains(query)
+                || $0.repo.localizedCaseInsensitiveContains(query)
+                || $0.out.localizedCaseInsensitiveContains(query)
+                || $0.state.localizedCaseInsensitiveContains(query)
+        }
+    }
+
     var body: some View {
         let page = ActivityTimeline.page(
-            cards: cards, snapshot: appHost.librarySnapshot, verification: verificationStatuses, now: Date()
+            cards: matchingCards, snapshot: appHost.librarySnapshot, verification: verificationStatuses, now: Date()
         )
-        let settled = (page.needsAttention + page.groups.flatMap(\.rows))
-            .sorted { $0.workflow.createdAt > $1.workflow.createdAt }
-        let recent = Array(settled.filter { Date().timeIntervalSince($0.workflow.createdAt) < 7 * 24 * 60 * 60 }.prefix(3))
-        let recentIDs = Set(recent.map(\.id))
         let studyJobs = lab.snapshot.queue ?? []
-        let currentStudies = studyJobs.filter { ActivityJobPriority.study($0, runningJobID: lab.runningJobID) }
-        let earlierStudies = studyJobs.filter { !ActivityJobPriority.study($0, runningJobID: lab.runningJobID) }
-        let currentTraining = trainingState.jobs.filter(ActivityJobPriority.training)
-        let earlierTraining = trainingState.jobs.filter { !ActivityJobPriority.training($0) }
+        let studiesPool = filteredStudyJobs
+        let currentStudies = activityFilter == .failures
+            ? studiesPool.filter { $0.state.lowercased() == "failed" }
+            : studiesPool.filter { ActivityJobPriority.study($0, runningJobID: lab.runningJobID) }
+        let earlierStudies = studiesPool.filter { !ActivityJobPriority.study($0, runningJobID: lab.runningJobID) }
+        let studyError = ActivityJobPriority.statusError(lab.error, hasKnownWork: lab.runningJobID != nil || !studyJobs.isEmpty)
+        let trainingPool = filteredTrainingJobs
+        let currentTraining = activityFilter == .failures
+            ? trainingPool.filter { $0.state.lowercased() == "failed" }
+            : trainingPool.filter(ActivityJobPriority.training)
+        let earlierTraining = trainingPool.filter { !ActivityJobPriority.training($0) }
+        let trainingError = ActivityJobPriority.statusError(trainingState.error, hasKnownWork: !trainingState.jobs.isEmpty)
         GeometryReader { viewport in
-            ScrollView {
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
-                    if let error = statusError ?? appHost.conversionStatusError { statusRecovery(error, context: "activity") }
-                    ErrorBanner(text: modelWorkflow.persistenceError)
-                    ActivityComparisonSection(comparison: appHost.comparison) { onRouteSelection(.compare) }
-                    if !page.inFlight.isEmpty { rowSection("In flight", rows: page.inFlight) }
-                    ActivityStudySection(lab: lab, jobs: currentStudies, error: lab.error,
-                        isWorking: lab.runningJobID != nil, isRefreshing: isRefreshing,
-                        onRetry: retryStudies, onHealth: openHealth, onOpen: { onRouteSelection(.studies) })
-                    ActivityTrainingSection(jobs: currentTraining, error: trainingState.error,
-                        isRefreshing: isRefreshing, onRetry: retryTraining, onHealth: openHealth,
-                        onOpen: { onRouteSelection(.training) },
-                        onViewLog: { selectedLog = LogSelection(id: $0, path: $0) }, onCancel: cancelTraining)
-                    if !recent.isEmpty { rowSection("Recent conversions", rows: recent) }
-                    serversSection
-                    queueSection
-                    conversions(page, excluding: recentIDs)
-                    ActivityStudySection(lab: lab, jobs: earlierStudies, error: nil, historical: true,
-                        isRefreshing: isRefreshing, onRetry: retryStudies, onHealth: openHealth,
-                        onOpen: { onRouteSelection(.studies) })
-                    ActivityTrainingSection(jobs: earlierTraining, error: nil, historical: true,
-                        isRefreshing: isRefreshing, onRetry: retryTraining, onHealth: openHealth,
-                        onOpen: { onRouteSelection(.training) },
-                        onViewLog: { selectedLog = LogSelection(id: $0, path: $0) }, onCancel: cancelTraining)
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
+                        filterHeader
+                        if activityFilter == .all || activityFilter == .inference || activityFilter == .failures {
+                            ActivityInferenceSection(appHost: appHost, scroll: scroll, onRouteSelection: onRouteSelection)
+                        }
+                        if let error = statusError ?? appHost.conversionStatusError { statusRecovery(error, context: "activity") }
+                        ErrorBanner(text: modelWorkflow.persistenceError)
+                        if activityFilter == .all {
+                            ActivityComparisonSection(comparison: appHost.comparison) { onRouteSelection(.compare) }
+                        }
+                        if let verifyError = verification.lastError {
+                            HStack(spacing: WorkbenchSpacing.xs) {
+                                InlineMessage(kind: .warning, text: verifyError)
+                                Button("Dismiss") { verification.dismissError() }
+                                    .controlSize(.small)
+                            }
+                        }
+                        if !page.inFlight.isEmpty && (activityFilter == .all || activityFilter == .conversions) {
+                            rowSection("In flight", rows: page.inFlight)
+                        }
+                        if activityFilter == .all || activityFilter == .studies || activityFilter == .failures {
+                            ActivityStudySection(lab: lab, jobs: currentStudies, error: studyError,
+                                isWorking: lab.runningJobID != nil, isRefreshing: lab.isRefreshing,
+                                onRetry: retryStudies, onHealth: openHealth, onOpen: { onRouteSelection(.studies) })
+                        }
+                        if activityFilter == .all || activityFilter == .training || activityFilter == .failures {
+                            ActivityTrainingSection(jobs: currentTraining, error: trainingError,
+                                isRefreshing: trainingRefreshing, onRetry: retryTraining, onHealth: openHealth,
+                                onOpen: { onRouteSelection(.training) },
+                                onViewLog: { selectedLog = LogSelection(id: $0, path: $0) }, onCancel: cancelTraining)
+                        }
+                        if activityFilter == .all || activityFilter == .servers {
+                            serversSection
+                        }
+                        if activityFilter == .all || activityFilter == .conversions {
+                            queueSection
+                        }
+                        if activityFilter == .all || activityFilter == .conversions || activityFilter == .failures {
+                            conversions(page, failuresOnly: activityFilter == .failures)
+                        }
+                        if activityFilter == .all || activityFilter == .studies {
+                            ActivityStudySection(lab: lab, jobs: earlierStudies, error: nil, historical: true,
+                                isRefreshing: isRefreshing, onRetry: retryStudies, onHealth: openHealth,
+                                onOpen: { onRouteSelection(.studies) })
+                        }
+                        if activityFilter == .all || activityFilter == .training {
+                            ActivityTrainingSection(jobs: earlierTraining, error: nil, historical: true,
+                                isRefreshing: isRefreshing, onRetry: retryTraining, onHealth: openHealth,
+                                onOpen: { onRouteSelection(.training) },
+                                onViewLog: { selectedLog = LogSelection(id: $0, path: $0) }, onCancel: cancelTraining)
+                        }
+                    }
+                    .frame(maxWidth: WorkbenchSize.Run.contentMaxWidth, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                    .padding(WorkbenchSpacing.pageInset)
                 }
-                .frame(maxWidth: WorkbenchSize.Run.contentMaxWidth, alignment: .leading)
-                .frame(maxWidth: .infinity)
-                .padding(WorkbenchSpacing.pageInset)
+                .defaultScrollAnchor(.top)
             }
-            .defaultScrollAnchor(.top)
             .onChange(of: viewport.size.width, initial: true) { _, width in
                 isCompact = ActivityLayout.isCompact(rowWidth: ActivityLayout(viewportWidth: width).rowWidth, wasCompact: isCompact)
             }
@@ -269,7 +354,7 @@ struct JobsView: View {
                         Label("Refresh", systemImage: "arrow.clockwise")
                     }
                     .disabled(isRefreshing)
-                    .help("Refresh conversion and server status")
+                    .help("Refresh Activity status")
                 }
             }
         }
@@ -285,16 +370,80 @@ struct JobsView: View {
 
     // MARK: Conversions
 
+    private var filterHeader: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: WorkbenchSpacing.sm) {
+                filterChips
+                Spacer(minLength: WorkbenchSpacing.sm)
+                filterSearchField
+            }
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                filterChips
+                filterSearchField
+            }
+        }
+    }
+
+    private var filterChips: some View {
+        ReclaimFlowLayout(spacing: WorkbenchSpacing.xs, lineSpacing: WorkbenchSpacing.xs) {
+            ForEach(CategoryFilter.allCases) { option in
+                let selected = activityFilter == option
+                Button {
+                    activityFilter = option
+                } label: {
+                    Text(option.rawValue)
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(selected ? WorkbenchColor.onAccentFill : WorkbenchColor.ink)
+                        .padding(.horizontal, WorkbenchSpacing.sm)
+                        .padding(.vertical, WorkbenchSpacing.xxs)
+                        .background(
+                            selected ? WorkbenchColor.accent : WorkbenchColor.surface,
+                            in: Capsule()
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+    }
+
+    private var filterSearchField: some View {
+        HStack(spacing: WorkbenchSpacing.xs) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(WorkbenchColor.muted)
+            TextField("Filter activity", text: $activityQuery)
+                .textFieldStyle(.plain)
+                .frame(minWidth: 160, maxWidth: 240)
+            if !activityQuery.isEmpty {
+                Button { activityQuery = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(WorkbenchColor.muted)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear filter")
+            }
+        }
+        .padding(.horizontal, WorkbenchSpacing.sm)
+        .padding(.vertical, WorkbenchSpacing.xxs)
+        .background(WorkbenchColor.surface, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+        .overlay(RoundedRectangle(cornerRadius: WorkbenchRadius.control).stroke(WorkbenchColor.hairline))
+    }
+
     @ViewBuilder
-    private func conversions(_ page: ActivityPage, excluding recentIDs: Set<UUID>) -> some View {
+    private func conversions(_ page: ActivityPage, failuresOnly: Bool) -> some View {
         if page.isEmpty {
-            designedState(symbol: "clock.arrow.circlepath", text: "No conversions yet; the ones you start in Convert appear here.")
+            HStack {
+                designedState(symbol: "clock.arrow.circlepath", text: "No conversions yet; the ones you start in Convert appear here.")
+                Spacer()
+                Button("Open Convert") { onRouteSelection(.prepare) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
         } else {
-            let olderAttention = page.needsAttention.filter { !recentIDs.contains($0.id) }
-            let groups = page.groups.map { ActivityGroup(day: $0.day, title: $0.title, rows: $0.rows.filter { !recentIDs.contains($0.id) }) }.filter { !$0.rows.isEmpty }
-            if !olderAttention.isEmpty || !groups.isEmpty {
+            let attention = page.needsAttention
+            let groups = failuresOnly ? [] : page.groups
+            if !attention.isEmpty { rowSection("Needs attention", rows: attention) }
+            if !groups.isEmpty {
                 DisclosureGroup("Conversion history", isExpanded: $showsConversionHistory) {
-                    if !olderAttention.isEmpty { rowSection("Earlier attention", rows: olderAttention) }
                     ForEach(groups) { rowSection($0.title, rows: $0.rows) }
                 }
             }
@@ -345,7 +494,13 @@ struct JobsView: View {
             }
             if split.running.isEmpty && split.earlier.isEmpty {
                 if modelWorkflow.serversError == nil {
-                    designedState(symbol: "server.rack", text: "No server records yet; serving a model from Run adds one.")
+                    HStack {
+                        designedState(symbol: "server.rack", text: "No server records yet. Start a model from Serving.")
+                        Spacer()
+                        Button("Open Serving") { onRouteSelection(.run) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
                 }
             } else {
                 if split.running.isEmpty {
@@ -443,19 +598,35 @@ struct JobsView: View {
             }
             Text("Reviewed conversion plans are retained by mlx-agent. Run next starts one plan; refresh reconciles its receipt.")
                 .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-            if let problem = webQueue.problem { statusRecovery(problem, context: "queue") }
+            if let problem = queueError ?? webQueue.problem { statusRecovery(problem, context: "queue") }
             ForEach(webQueue.items) { item in
                 Divider()
                 HStack {
                     VStack(alignment: .leading) {
                         Text(item.label).font(WorkbenchTypography.cardTitle)
-                        Text("\(item.state.rawValue) · q\(item.qBits) · \(item.path ?? item.repo ?? "")").font(WorkbenchTypography.metadata)
+                        let rawLocation = item.path ?? item.repo ?? ""
+                        let displayLocation = rawLocation.hasPrefix("/") ? (rawLocation as NSString).abbreviatingWithTildeInPath : rawLocation
+                        Text("\(item.state.rawValue.capitalized) · \(item.qBits)-bit · \(displayLocation)")
+                            .font(WorkbenchTypography.metadata)
+                            .foregroundStyle(WorkbenchColor.muted)
                         if let failure = item.failure { Text(failure.message + " " + failure.remediation).foregroundStyle(WorkbenchColor.failure) }
                     }
                     Spacer()
                     if item.state == .queued {
-                        Button("↑") { queueAction(["operation": .string("move"), "id": .string(item.id), "direction": .string("up")]) }
-                        Button("↓") { queueAction(["operation": .string("move"), "id": .string(item.id), "direction": .string("down")]) }
+                        Button {
+                            queueAction(["operation": .string("move"), "id": .string(item.id), "direction": .string("up")])
+                        } label: {
+                            Image(systemName: "arrow.up")
+                        }
+                        .accessibilityLabel("Move \(item.label) up")
+                        .help("Move up")
+                        Button {
+                            queueAction(["operation": .string("move"), "id": .string(item.id), "direction": .string("down")])
+                        } label: {
+                            Image(systemName: "arrow.down")
+                        }
+                        .accessibilityLabel("Move \(item.label) down")
+                        .help("Move down")
                     }
                     if item.state == .failed {
                         Button("Retry") { queueAction(["operation": .string("retry"), "id": .string(item.id)]) }
@@ -476,7 +647,12 @@ struct JobsView: View {
             do {
                 webQueue = try await appHost.api.conversionQueue(.object(fields)).snapshot()
                 statusError = nil
-            } catch { statusError = AppHost.render(error) }
+                queueError = nil
+            } catch {
+                let message = AppHost.render(error)
+                statusError = message
+                queueError = message
+            }
         }
     }
 
@@ -495,7 +671,12 @@ struct JobsView: View {
                     throw WebConvertQueue.LoadError.invalidSchema("Queue import preview is incomplete.")
                 }
                 queueImport = QueueImport(source: source.path, hash: hash, digest: digest, count: count)
-            } catch { statusError = AppHost.render(error) }
+                queueError = nil
+            } catch {
+                let message = AppHost.render(error)
+                statusError = message
+                queueError = message
+            }
         }
     }
 
@@ -522,6 +703,13 @@ struct JobsView: View {
         serverRefreshing = true
         defer { serverRefreshing = false }
         await modelWorkflow.refreshServers()
+    }
+
+    private func refreshKnownStudies() async {
+        let database = lab.store.appendingPathComponent("experiments.sqlite3")
+        guard lab.runningJobID != nil || lab.snapshot.queue?.isEmpty == false
+            || FileManager.default.fileExists(atPath: database.path) else { return }
+        await lab.refresh()
     }
 
     private func refreshTraining() async {
@@ -564,12 +752,13 @@ struct JobsView: View {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
-        async let studies: Void = appHost.lab.refresh()
+        async let inference: Void = appHost.inferenceTasks.refreshRecent()
+        async let studies: Void = refreshKnownStudies()
         async let training: Void = refreshTraining()
         async let queue: Void = refreshQueue()
         async let conversion: Void = refreshConversion()
         async let servers: Void = refreshServers()
-        _ = await (studies, training, queue, conversion, servers)
+        _ = await (inference, studies, training, queue, conversion, servers)
     }
 
     private func cancelTraining(_ job: TrainingJob) {
@@ -613,22 +802,50 @@ struct LogSheet: View {
     @State private var text = "Loading..."
     @State private var truncated = false
 
+    private var resolvedPath: String {
+        URL(string: path).flatMap { $0.isFileURL ? $0.path : nil } ?? path
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-            HStack { Text(path).font(WorkbenchTypography.emphasis); Spacer(); Button("Close") { dismiss() } }
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                    Text(URL(fileURLWithPath: resolvedPath).lastPathComponent)
+                        .font(WorkbenchTypography.cardTitle)
+                    Text((resolvedPath as NSString).abbreviatingWithTildeInPath)
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.muted)
+                        .textSelection(.enabled)
+                }
+                Spacer()
+                Button("Refresh") { Task { await load() } }
+                Button("Copy") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
+                .disabled(text.isEmpty)
+                Button("Reveal in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: resolvedPath)])
+                }
+                Button("Close") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
             if truncated { Text("(truncated to the tail)").font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted) }
             ScrollView {
                 Text(text).font(WorkbenchTypography.value)
                     .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
             }
+            .defaultScrollAnchor(.bottom)
         }
-        .padding().frame(width: 720, height: 480).task(id: path) { await load() }
+        .padding(WorkbenchSpacing.lg)
+        .frame(minWidth: 560, idealWidth: 720, minHeight: 380, idealHeight: 500)
+        .task(id: path) { await load() }
     }
 
     @MainActor
     private func load() async {
         text = "Loading…"; truncated = false
-        let source = URL(string: path).flatMap { $0.isFileURL ? $0.path : nil } ?? path
+        let source = resolvedPath
         let result = await Task.detached(priority: .utility) { BackendInstallLog.read(path: source) }.value
         guard !Task.isCancelled else { return }
         switch result {

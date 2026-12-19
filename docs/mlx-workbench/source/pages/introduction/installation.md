@@ -1,13 +1,27 @@
 # Installation
 
-MLX Workbench uses the native app, local MLX Agent sources and a Python environment. Distribution builds include the engine sources; Python dependencies are installed separately.
+To try the installed app before setting up Python, open [Quick chat](../workflows/use.md) in Setup Assistant. The **On device** option needs macOS 26 or later with Apple Intelligence enabled and the system model ready. **Local server** uses a compatible server you already run on this Mac.
+
+To manage models, Workbench uses local MLX Agent sources and a Python environment. Distribution builds include the engine sources. Install the Python dependencies separately.
+
+## Folder access on macOS
+
+Library scans the model folders you add and the output folder you choose. If one is in Desktop, Documents, Downloads, on a network volume or on an external drive, macOS may ask for access. Choosing a file or folder in the system picker can already grant access.
+
+If a folder is missing after a scan, check that the drive is connected. In **System Settings → Privacy & Security → Files & Folders**, review access for **MLX Workbench**, then refresh Library. You can also choose another location in **Settings → Model locations**.
+
+## Reuse an existing environment
+
+In setup, keep a working engine and choose **Use a model**, **Convert files** or **Both**. Workbench checks the existing tools for that goal. If they pass, continue to the Library scan. The review still lists any missing tools for other tasks. Individual models can require additional backends.
+
+When tools are missing, review Python and installer prerequisites before confirming a download. The installer prepares the shared conversion and serving environment. It may download Python 3.12 and packages. It does not fetch models.
 
 ## Requirements
 
 - macOS 14 or newer on Apple Silicon
 - Apple's Command Line Tools (`xcode-select --install`) for the runtime installer
 - Git with submodule support, when using a source checkout
-- Python 3.12; [uv](https://docs.astral.sh/uv/getting-started/installation/) is recommended. If Homebrew is already installed, `brew install python@3.12` is another option.
+- Python 3.12 for model management. [uv](https://docs.astral.sh/uv/getting-started/installation/) is recommended. If Homebrew is already installed, `brew install python@3.12` is another option.
 - Xcode, for source builds only
 - Disk space for source weights, converted outputs, comparison outputs and quarantine
 
@@ -58,7 +72,7 @@ make start
 
 `make start`, `make run` and `make open` build the app with Xcode and open it. `make build-swift` builds the Release app without opening it. A source build finds its own `vendor/mlx-agent` without configuration.
 
-`make dmg` packages a distribution build as `MLX Workbench.app` on a disk image under `.release/`. It is ad-hoc signed by default. Set `DEVELOPER_TEAM=<team id>` and `DEVELOPER_ID_IDENTITY=<certificate SHA-1>` to archive with an installed Developer ID identity, notarize and staple.
+`make dmg` packages a distribution build as `MLX Workbench.app` on a disk image under `.release/`. It is ad-hoc signed by default. The [Developer ID build](../guides/development.md#signed-release-candidates) signs and notarizes the app and the disk image separately.
 
 ## Optional runtimes
 

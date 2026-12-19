@@ -5,13 +5,14 @@ import SwiftUI
 // First-launch guided setup. Each step renders state the app already probes
 // (agent health, runtime report, discovered roots); the only mutations are
 // the guided runtime install (RuntimeInstaller) and saving confirmed roots
-// through AppHost.saveConfig. Never blocks: every step can be skipped, and
+// through AppHost.saveSetupRoots. Never blocks: every step can be skipped, and
 // dismissing without finishing returns the assistant next launch.
 
 struct SetupAssistantView: View {
     let appHost: AppHost
     @ObservedObject var coordinator: SetupCoordinator
     @ObservedObject private var runtimeInstaller: RuntimeInstaller
+    @State private var purpose: SetupPurpose = .both
     @StateObject private var runtimePreparation = BundledRuntimePreparation()
 
     init(appHost: AppHost, coordinator: SetupCoordinator) {
@@ -39,7 +40,7 @@ struct SetupAssistantView: View {
         }
         .padding(WorkbenchSpacing.pageInset)
         .frame(width: WorkbenchSize.SetupAssistant.sheetWidth, height: WorkbenchSize.SetupAssistant.sheetHeight)
-        .interactiveDismissDisabled(runtimePreparation.isPreparing)
+        .interactiveDismissDisabled(runtimePreparation.isPreparing || coordinator.saving)
     }
 
     private var header: some View {
@@ -71,7 +72,19 @@ struct SetupAssistantView: View {
 
     private var agentStep: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-            Text("MLX Workbench uses the mlx-agent engine for model operations. Prepare the bundled engine or keep a configured checkout; runtime packages are installed in its separate Python environment.")
+            WorkbenchSurface(padding: WorkbenchSpacing.md) {
+                HStack(spacing: WorkbenchSpacing.md) {
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                        Text("Try a first message").font(WorkbenchTypography.emphasis)
+                        Text("Use Apple’s on-device model where available or a running local server. No Python setup needed.")
+                            .font(WorkbenchTypography.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                    LocalChatButton()
+                }
+            }
+            Text("For model management, connect an engine. You can keep your existing Python environment.")
                 .font(WorkbenchTypography.body)
                 .foregroundStyle(WorkbenchColor.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -88,68 +101,107 @@ struct SetupAssistantView: View {
             case .notUsable(_, _, let reason):
                 guidance("The agent at the configured path is not usable.", detail: reason)
             }
-            BundledRuntimeSetupView(appHost: appHost, session: runtimePreparation)
+            if readiness.agentReady && !runtimePreparation.isPreparing {
+                DisclosureGroup("Choose a different engine") {
+                    BundledRuntimeSetupView(appHost: appHost, session: runtimePreparation)
+                }
+            } else {
+                BundledRuntimeSetupView(appHost: appHost, session: runtimePreparation)
+            }
         }
     }
 
     private var runtimeStep: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-            Text("Converting and serving models uses the selected engine's Python 3.12 environment. Check the prerequisites below, then confirm installation to download its runtime packages.")
-                .font(WorkbenchTypography.body)
-                .foregroundStyle(WorkbenchColor.muted)
-                .fixedSize(horizontal: false, vertical: true)
-            if appHost.isCheckingRuntime {
+            Picker("Goal", selection: $purpose) {
+                ForEach(SetupPurpose.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented)
+            if requirements != .checking {
+                Text(readiness.runtimeMessage)
+                    .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+            }
+            switch requirements {
+            case .checking:
                 RuntimeCheckStatusView()
-            } else if appHost.runtimeReport.ok {
-                StatusBadge(status: .ready)
-                Text("Convert and serve runtimes are ready.").font(WorkbenchTypography.body)
-                if appHost.runtimeInstaller.state != .idle {
-                    RuntimeInstallStatusView(installer: appHost.runtimeInstaller)
-                }
-            } else {
-                guidance("The runtime is not installed yet.", detail: appHost.runtimeReport.install, isLiteral: true)
-                RuntimeInstallView(installer: appHost.runtimeInstaller) {
+            case .engine:
+                guidance("Connect the engine first.", detail: "Go back to select a working engine, then check its runtime.")
+            case .reusable:
+                Label("Reuse this environment", systemImage: "checkmark.circle")
+                    .font(WorkbenchTypography.emphasis)
+                Text("The base tools for this goal are available. Check individual model requirements in Library.")
+                if runtimeInstaller.state != .idle { RuntimeInstallStatusView(installer: runtimeInstaller) }
+            case .incomplete(let issue):
+                Text(issue).font(WorkbenchTypography.emphasis)
+                Text("The installer prepares Python 3.12 and runtime packages for conversion and serving. It may download Python and packages after confirmation. Models are acquired separately.")
+                    .font(WorkbenchTypography.secondary).fixedSize(horizontal: false, vertical: true)
+                RuntimeInstallView(installer: runtimeInstaller) {
                     appHost.refreshRuntimeReport(appHost.runtimeInstaller.runtimeReport)
                 }
             }
         }
     }
 
+    private var requirements: SetupRequirements {
+        SetupRequirements.resolve(readiness, purpose: purpose, checking: appHost.isCheckingRuntime)
+    }
+
     private var rootsStep: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-            Text("The library scans these folders for models. Discovered roots on this Mac:")
+            Text("The library scans these folders for models. Model folders on this Mac")
                 .font(WorkbenchTypography.body)
                 .foregroundStyle(WorkbenchColor.muted)
                 .fixedSize(horizontal: false, vertical: true)
-            if appHost.discoveredRoots.isEmpty {
+            let folders = selectedFolders
+            if folders.isEmpty {
                 guidance("No model folders were discovered.", detail: "You can add roots later in Settings.")
             } else {
-                ForEach(appHost.discoveredRoots, id: \.self) { root in
+                ForEach(folders, id: \.self) { root in
                     Text(root).font(WorkbenchTypography.value)
                         .foregroundStyle(WorkbenchColor.ink)
                         .textSelection(.enabled)
                 }
-                if appHost.config.ggufRoots.isEmpty {
-                    Button("Use these roots") {
-                        var next = appHost.config
-                        next.ggufRoots = appHost.discoveredRoots
-                        _ = appHost.saveConfig(next)
+                switch coordinator.roots {
+                case .saving:
+                    ProgressView("Saving folders…").controlSize(.small)
+                case .saved:
+                    Label("Folders saved", systemImage: "checkmark.circle")
+                case .failed(_, let reason):
+                    Text(reason).foregroundStyle(WorkbenchColor.warning).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Retry") { save(folders) }
+                        Button("Skip these folders") { coordinator.skipFolders() }
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                } else {
-                    Text("Roots are already configured; edit them in Settings.")
-                        .font(WorkbenchTypography.body)
-                        .foregroundStyle(WorkbenchColor.muted)
+                case .idle:
+                    if appHost.config.ggufRoots.isEmpty {
+                        Button("Use these roots") { save(folders) }
+                            .buttonStyle(.bordered).controlSize(.small)
+                    } else {
+                        Text("Edit configured folders in Settings.").foregroundStyle(WorkbenchColor.muted)
+                    }
                 }
             }
         }
+    }
+
+    private var selectedFolders: [String] {
+        switch coordinator.roots {
+        case .idle: return appHost.config.ggufRoots.isEmpty ? appHost.discoveredRoots : appHost.config.ggufRoots
+        case .failed(let paths, _), .saving(let paths), .saved(let paths): return paths
+        }
+    }
+
+    private func save(_ folders: [String]) {
+        Task { await coordinator.chooseRoots(folders, save: appHost.saveSetupRoots) }
     }
 
     private var doneStep: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             Text(readiness.title).font(WorkbenchTypography.emphasis)
                 .accessibilityIdentifier("setup-readiness-title")
+            if !readiness.isReady && requirements == .reusable {
+                Text("Your chosen goal can continue. The other tools can be set up later.")
+                    .font(WorkbenchTypography.emphasis)
+            }
             Text(readiness.summary)
                 .font(WorkbenchTypography.body)
                 .foregroundStyle(WorkbenchColor.muted)
@@ -187,18 +239,19 @@ struct SetupAssistantView: View {
                 Button("Back") { coordinator.retreat() }
             }
             if coordinator.isLast {
-                Button(readiness.finishTitle) {
+                Button(requirements == .reusable ? "Scan my library" : "Finish for now") {
                     coordinator.finish()
-                    if readiness.isReady { appHost.requestRescan() }
+                    if requirements == .reusable { appHost.scanAfterSetup() }
                 }
                 .buttonStyle(.workbenchPrimary)
             } else {
                 Button("Continue") { coordinator.advance() }
+                    .disabled(coordinator.needsRetry && coordinator.step == .roots)
                     .buttonStyle(.workbenchPrimary)
             }
         }
         .buttonStyle(.bordered)
-        .disabled(runtimePreparation.isPreparing)
+        .disabled(runtimePreparation.isPreparing || coordinator.saving)
     }
 
     /// `isLiteral` details are paths or commands and stay monospaced; prose reads in the secondary face.

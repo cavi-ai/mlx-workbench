@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // MARK: - DoctorView
@@ -47,11 +48,23 @@ enum DoctorCheckState: Equatable {
 struct DoctorView: View {
     let appHost: AppHost
     @Environment(\.isRouteActive) private var isRouteActive
+    @Environment(\.scenePhase) private var scenePhase
     private let onRouteSelection: (AppRoute) -> Void
 
     @State private var checkState: DoctorCheckState = .notRun
     @State private var lastCheckedAt: Date?
+    @State private var diagnoses: [String: HFCacheFindingDiagnosis] = [:]
+    @State private var pendingTrashTargets: [HFCacheFindingDiagnosis]?
+    @State private var isTrashing = false
+    @State private var trashError: String?
     @State private var layout = HealthLayout()
+    @State private var backendInstallID: String?
+    @State private var backendInstallPlan: ModelRuntimeRecoverySession.InstallPlan?
+    @State private var backendInstallBusy = false
+    @State private var backendInstallError: String?
+    @State private var viewingBackendLogRow: HealthBackendRow?
+    @State private var viewingBackendLog: BackendInstallLog?
+    @State private var isReadingBackendLog = false
     @StateObject private var backends: HealthBackendSession
     @StateObject private var recovery: ModelRuntimeRecoverySession
     @Environment(\.openWindow) private var openWindow
@@ -96,6 +109,8 @@ struct DoctorView: View {
                             installCommand: appHost.runtimeReport.install,
                             installer: appHost.runtimeInstaller,
                             verification: appHost.verification,
+                            isCheckingRuntime: appHost.isCheckingRuntime,
+                            onRecheck: { appHost.refreshRuntimeReport() },
                             onRuntimeInstalled: { appHost.refreshRuntimeReport(appHost.runtimeInstaller.runtimeReport) },
                             onOpenSettings: { onRouteSelection(.settings) },
                             onReviewOnOverview: { onRouteSelection(.overview) }
@@ -111,7 +126,13 @@ struct DoctorView: View {
                             appHost.intake.open(with: "")
                             openWindow(id: IntakeWindow.id)
                         },
-                        onOpenRun: { onRouteSelection(.run) }
+                        onOpenRun: { onRouteSelection(.run) },
+                        onInstallBackend: { backendID in
+                            openBackendInstallSheet(for: backendID)
+                        },
+                        onViewBackendLog: { row in
+                            openBackendLogSheet(for: row)
+                        }
                     )
                     findingsSection
                     WorkbenchSurface {
@@ -158,16 +179,73 @@ struct DoctorView: View {
                     HealthDoctor.groups(
                         findings: checkState.findings,
                         prunableCount: checkState.pruneCount,
-                        models: appHost.librarySnapshot?.models ?? []
+                        models: appHost.librarySnapshot?.models ?? [],
+                        diagnoses: diagnoses
                     )
                 ) { group in
                     HealthFindingGroupView(
                         group: group,
                         isCompact: layout.compactFindings,
                         wrapsHeader: layout.wrapsHeader,
-                        onOpenReclaim: { onRouteSelection(.reclaim) }
+                        onOpenReclaim: {
+                            appHost.handoffs.send(
+                                ReclaimFocusRequest(tab: .cleanup, doctorFindings: checkState.findings, diagnoses: diagnoses),
+                                as: .openReclaim
+                            )
+                            onRouteSelection(.reclaim)
+                        },
+                        onReveal: { HFCacheFindingInspector.revealInFinder($0) },
+                        onShowInLibrary: { modelPath in
+                            appHost.handoffs.send(LibraryRevealRequest(modelPath: modelPath), as: .revealModel)
+                            onRouteSelection(.library)
+                        },
+                        onRedownload: { repo in
+                            guard !appHost.intake.isBusy else { return }
+                            appHost.intake.open(with: repo)
+                            openWindow(id: IntakeWindow.id)
+                        },
+                        onTrashItem: { diagnosis in
+                            trashError = nil
+                            pendingTrashTargets = [diagnosis]
+                        },
+                        onTrashSafeBatch: { items in
+                            trashError = nil
+                            pendingTrashTargets = items
+                        },
+                        onOpenClients: {
+                            appHost.handoffs.send(ClientSetupRequest(), as: .clientSetup)
+                            onRouteSelection(.clientSetup)
+                        },
+                        onOpenServing: { onRouteSelection(.run) }
                     )
                 }
+                if let trashError {
+                    InlineMessage(kind: .warning, text: trashError)
+                }
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { isRouteActive && pendingTrashTargets != nil },
+            set: { if !$0 && !isTrashing { pendingTrashTargets = nil } }
+        )) {
+            if let targets = pendingTrashTargets {
+                trashConfirmationSheet(targets)
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { isRouteActive && backendInstallID != nil },
+            set: { if !$0 && !backendInstallBusy { clearBackendInstallSheet() } }
+        )) {
+            if let backendID = backendInstallID {
+                backendInstallSheet(for: backendID)
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { isRouteActive && viewingBackendLogRow != nil },
+            set: { if !$0 { viewingBackendLogRow = nil; viewingBackendLog = nil } }
+        )) {
+            if let row = viewingBackendLogRow {
+                backendLogSheet(for: row)
             }
         }
     }
@@ -194,6 +272,8 @@ struct DoctorView: View {
             Button("Clear") {
                 checkState = .notRun
                 lastCheckedAt = nil
+                diagnoses = [:]
+                trashError = nil
             }
             .buttonStyle(.borderless)
             .controlSize(.small)
@@ -229,8 +309,14 @@ struct DoctorView: View {
                         }
                     }
                     if let checkedAt = lastCheckedAt {
-                        TimelineView(.everyMinute) { context in
-                            Text(HealthDoctor.checkedText(checkedAt, now: context.date))
+                        if isRouteActive && scenePhase == .active {
+                            TimelineView(.everyMinute) { context in
+                                Text(HealthDoctor.checkedText(checkedAt, now: context.date))
+                                    .font(WorkbenchTypography.secondary)
+                                    .foregroundStyle(WorkbenchColor.muted)
+                            }
+                        } else {
+                            Text(HealthDoctor.checkedText(checkedAt, now: .now))
                                 .font(WorkbenchTypography.secondary)
                                 .foregroundStyle(WorkbenchColor.muted)
                         }
@@ -243,16 +329,300 @@ struct DoctorView: View {
     private func runDoctor() {
         guard !isRunning else { return }
         checkState = .running
+        trashError = nil
         Task {
             do {
                 let result = try await appHost.runDoctor()
                 lastCheckedAt = Date()
                 checkState = .completed(result)
+                await inspectFindings(result.findings ?? [])
             } catch let error as BridgeError {
                 checkState = .failed(error.errorDescription ?? error.localizedDescription)
             } catch {
                 checkState = .failed(error.localizedDescription)
             }
         }
+    }
+
+    private func inspectFindings(_ findings: [DoctorFinding]) async {
+        let cacheRoot = appHost.selectedHFCache
+        let models = appHost.librarySnapshot?.models ?? []
+        let installs = (try? await appHost.managedModels.records()) ?? []
+        let protected = appHost.reclaimOwnership().paths
+        let inspected = await WorkbenchIO.perform {
+            HFCacheFindingInspector.inspect(
+                findings: findings,
+                hfCacheRoot: cacheRoot,
+                models: models,
+                managedInstalls: installs,
+                protectedPaths: protected
+            )
+        }
+        diagnoses = inspected
+    }
+
+    private func trashConfirmationSheet(_ targets: [HFCacheFindingDiagnosis]) -> some View {
+        let totalBytes = targets.reduce(Int64(0)) { $0 + $1.totalBytes }
+        return VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+            Text(targets.count == 1 ? "Move incomplete cache to Trash?" : "Move \(targets.count) cache folders to Trash?")
+                .font(WorkbenchTypography.cardTitle)
+            Text("These Hugging Face cache folders move to the macOS Trash (recoverable in Finder). Intact Library models elsewhere are not touched.")
+                .font(WorkbenchTypography.secondary)
+                .foregroundStyle(WorkbenchColor.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                    ForEach(targets, id: \.repo) { item in
+                        HStack(alignment: .top) {
+                            VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                                Text(item.repo).font(WorkbenchTypography.emphasis)
+                                if let path = item.cachePath {
+                                    Text((path as NSString).abbreviatingWithTildeInPath)
+                                        .font(WorkbenchTypography.compactValue).foregroundStyle(WorkbenchColor.muted).textSelection(.enabled)
+                                }
+                            }
+                            Spacer()
+                            Text(ReclaimFormat.byteCount(item.totalBytes)).font(WorkbenchTypography.tabular)
+                        }
+                        .padding(WorkbenchSpacing.xs)
+                        .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+                    }
+                }
+            }
+            .frame(maxHeight: 240)
+            HStack {
+                Text("Total: \(ReclaimFormat.byteCount(totalBytes))")
+                    .font(WorkbenchTypography.secondary)
+                    .foregroundStyle(WorkbenchColor.muted)
+                Spacer()
+                if isTrashing {
+                    ProgressView().controlSize(.small)
+                }
+                Button("Cancel") { pendingTrashTargets = nil }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(isTrashing)
+                Button("Move to Trash", role: .destructive) {
+                    Task { await confirmTrash(targets) }
+                }
+                .buttonStyle(.workbenchPrimary)
+                .disabled(isTrashing)
+            }
+        }
+        .padding(WorkbenchSpacing.lg)
+        .frame(width: 520)
+        .interactiveDismissDisabled(isTrashing)
+    }
+
+    private func confirmTrash(_ targets: [HFCacheFindingDiagnosis]) async {
+        guard let cacheRoot = appHost.selectedHFCache else {
+            trashError = "Hugging Face cache root is not configured."
+            pendingTrashTargets = nil
+            return
+        }
+        let ownership = appHost.reclaimOwnership()
+        if let refusal = ownership.refusal {
+            trashError = refusal
+            pendingTrashTargets = nil
+            return
+        }
+        isTrashing = true
+        defer { isTrashing = false }
+        let protected = Array(ownership.paths)
+        var errors: [String] = []
+        var removedRepos = Set<String>()
+        for target in targets {
+            guard let cachePath = target.cachePath else { continue }
+            do {
+                _ = try await WorkbenchIO.perform {
+                    Result { try Quarantine.trashCacheRepository(at: cachePath, hfCacheRoot: cacheRoot, protected: protected) }
+                }.get()
+                removedRepos.insert(target.repo.lowercased())
+            } catch {
+                errors.append("\(target.repo): \(AppHost.render(error))")
+            }
+        }
+        pendingTrashTargets = nil
+        if !errors.isEmpty {
+            trashError = errors.joined(separator: "\n")
+        }
+        if !removedRepos.isEmpty {
+            if case .completed(let previous) = checkState {
+                let remaining = (previous.findings ?? []).filter { finding in
+                    let key = (finding.model ?? HFRepoID.forPath(finding.path) ?? finding.path).lowercased()
+                    return !removedRepos.contains(key)
+                }
+                let updated = DoctorResult(
+                    findings: remaining,
+                    prune_count: remaining.filter { $0.kind == DoctorFinding.incompleteDownloadCode }.count,
+                    preview_hash: previous.preview_hash,
+                    reclaimedBytes: previous.reclaimedBytes,
+                    removed: previous.removed,
+                    summary: previous.summary
+                )
+                checkState = .completed(updated)
+                await inspectFindings(remaining)
+            }
+            appHost.requestRescan()
+        }
+    }
+
+    // MARK: - Optional Backend Actions
+
+    private func clearBackendInstallSheet() {
+        backendInstallID = nil
+        backendInstallPlan = nil
+        backendInstallError = nil
+    }
+
+    private func openBackendInstallSheet(for backendID: String) {
+        backendInstallID = backendID
+        backendInstallPlan = nil
+        backendInstallError = nil
+        backendInstallBusy = true
+        Task {
+            defer { backendInstallBusy = false }
+            do {
+                let raw = try await appHost.api.backendInstallPreview(id: backendID)
+                guard backendInstallID == backendID else { return }
+                guard let hash = raw["preview_hash"] as? String, !hash.isEmpty,
+                      let version = raw["version"] as? String, !version.isEmpty,
+                      let target = raw["target"] as? String, !target.isEmpty,
+                      let package = raw["package"] as? String, !package.isEmpty else {
+                    backendInstallError = "The backend installation preview was incomplete."
+                    return
+                }
+                let network = (raw["network"] as? [String]) ?? []
+                backendInstallPlan = ModelRuntimeRecoverySession.InstallPlan(
+                    version: version, target: target, package: package, network: network, hash: hash
+                )
+            } catch {
+                if backendInstallID == backendID {
+                    backendInstallError = AppHost.render(error)
+                }
+            }
+        }
+    }
+
+    private func confirmBackendInstall(id: String, plan: ModelRuntimeRecoverySession.InstallPlan) {
+        backendInstallBusy = true
+        backendInstallError = nil
+        Task {
+            defer { backendInstallBusy = false }
+            do {
+                _ = try await appHost.api.backendInstallStart(id: id, previewHash: plan.hash)
+                clearBackendInstallSheet()
+                await backends.refresh(source: appHost.config.mlxAgentPath)
+            } catch {
+                backendInstallError = AppHost.render(error)
+            }
+        }
+    }
+
+    private func openBackendLogSheet(for row: HealthBackendRow) {
+        viewingBackendLogRow = row
+        viewingBackendLog = nil
+        guard let path = row.logPath, !path.isEmpty else { return }
+        isReadingBackendLog = true
+        Task {
+            let loaded = await Task.detached(priority: .utility) {
+                BackendInstallLog.read(path: path)
+            }.value
+            if viewingBackendLogRow?.id == row.id {
+                viewingBackendLog = loaded
+                isReadingBackendLog = false
+            }
+        }
+    }
+
+    private func backendInstallSheet(for backendID: String) -> some View {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+            Text("Install backend · \(backendID)")
+                .font(WorkbenchTypography.cardTitle)
+            if backendInstallBusy && backendInstallPlan == nil {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    ProgressView().controlSize(.small)
+                    Text("Preparing installation preview…").font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+                }
+            } else if let plan = backendInstallPlan {
+                Text("Package: \(plan.package) · \(plan.version)").font(WorkbenchTypography.emphasis)
+                Text("Destination: \((plan.target as NSString).abbreviatingWithTildeInPath)")
+                    .font(WorkbenchTypography.compactValue).foregroundStyle(WorkbenchColor.muted).textSelection(.enabled)
+                if !plan.network.isEmpty {
+                    Text("Downloads dependencies from \(plan.network.joined(separator: ", ")). No model files are downloaded.")
+                        .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+                }
+            }
+            ErrorBanner(text: backendInstallError) { backendInstallError = nil }
+            Spacer(minLength: 0)
+            HStack {
+                if backendInstallBusy { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Cancel") { clearBackendInstallSheet() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(backendInstallBusy)
+                if let plan = backendInstallPlan {
+                    Button("Install") { confirmBackendInstall(id: backendID, plan: plan) }
+                        .buttonStyle(.workbenchPrimary)
+                        .disabled(backendInstallBusy)
+                }
+            }
+        }
+        .padding(WorkbenchSpacing.lg)
+        .frame(minWidth: 460, idealWidth: 520, minHeight: 240, idealHeight: 280)
+        .interactiveDismissDisabled(backendInstallBusy)
+    }
+
+    private func backendLogSheet(for row: HealthBackendRow) -> some View {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+            HStack {
+                Text("Installation log · \(row.id)").font(WorkbenchTypography.cardTitle)
+                Spacer()
+                if case .content(let text, _) = viewingBackendLog, !text.isEmpty {
+                    Button("Copy") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(text, forType: .string)
+                    }
+                }
+                if let path = row.logPath, !path.isEmpty {
+                    Button("Reveal log") {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                    }
+                }
+                Button("Done") { viewingBackendLogRow = nil; viewingBackendLog = nil }
+                    .keyboardShortcut(.cancelAction)
+            }
+            if let path = row.logPath {
+                Text((path as NSString).abbreviatingWithTildeInPath)
+                    .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted).textSelection(.enabled)
+            }
+            if isReadingBackendLog {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    ProgressView().controlSize(.small)
+                    Text("Reading installation log…").font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+                }
+                Spacer()
+            } else {
+                switch viewingBackendLog {
+                case .content(let text, let truncated):
+                    if truncated {
+                        Text("Showing recent output: up to 80 lines from the last 64 KiB.")
+                            .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+                    }
+                    ScrollView {
+                        Text(text).font(WorkbenchTypography.value).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                case .empty:
+                    Text("The recorded installation log is empty.").font(WorkbenchTypography.secondary)
+                    Spacer()
+                case .unavailable, nil:
+                    Text("The recorded installation log could not be read. It may have moved or been removed.")
+                        .font(WorkbenchTypography.secondary)
+                    Spacer()
+                }
+            }
+        }
+        .padding(WorkbenchSpacing.lg)
+        .frame(minWidth: 500, idealWidth: 580, minHeight: 360, idealHeight: 440)
     }
 }

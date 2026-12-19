@@ -4,11 +4,20 @@ struct StudyRecipeFields: View {
     @ObservedObject var session: StudyRecipeSession
 
     var body: some View {
+        let activeOption = session.options.first { $0.modelID == session.selectedModelID } ?? session.options.first
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-            Text(session.options.first?.displayName ?? "Wan 2.1 T2V 1.3B (MPS)").font(WorkbenchTypography.emphasis)
+            if session.options.count > 1 {
+                Picker("Model", selection: $session.selectedModelID) {
+                    ForEach(session.options, id: \.modelID) { option in
+                        Text(option.displayName).tag(option.modelID)
+                    }
+                }
+            } else {
+                Text(activeOption?.displayName ?? "Wan 2.1 T2V 1.3B (MPS)").font(WorkbenchTypography.emphasis)
+            }
             Text("Capture a recipe from existing Diffusers weights. No model is downloaded or loaded; generation stays a separate action.")
                 .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
-            if let option = session.options.first, !option.revisions.isEmpty {
+            if let option = activeOption, !option.revisions.isEmpty {
                 Picker("Cached revision", selection: $session.draft.revision) {
                     ForEach(option.revisions, id: \.self) { revision in Text(revision).tag(revision) }
                 }

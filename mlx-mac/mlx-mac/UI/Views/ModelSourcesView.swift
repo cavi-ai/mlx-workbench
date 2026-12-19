@@ -99,9 +99,9 @@ enum ModelSourcesPresentation {
         return uses.map { ModelSourceFolder(path: $0.key, uses: $0.value.sorted()) }.sorted { $0.path < $1.path }
     }
 
-    static func rows(slots: [EndpointSlot], servers: [ServerInfo], snapshot: ServingInventorySnapshot,
+    static func rows(slots: [EndpointSlot], snapshot: ServingInventorySnapshot,
                      sourceID: String?, query: String) -> [ServingRow] {
-        ServingRows.build(slots: slots, servers: servers, snapshot: snapshot).filter { row in
+        ServingRows.build(slots: slots, snapshot: snapshot).filter { row in
             let service = ServingWorkspacePresentation.service(row)
             guard service?.modelID != "__inventory__" else { return false }
             if let sourceID {
@@ -182,6 +182,7 @@ struct ModelSourceKeyEntry: Identifiable, Equatable {
 private struct ModelSourceKeyItem: View {
     let category: ModelCategory?
     let count: Int
+    var selected: Bool = false
     var body: some View {
         let tone = category?.color ?? WorkbenchColor.muted
         HStack(spacing: WorkbenchSpacing.xxs) {
@@ -190,9 +191,11 @@ private struct ModelSourceKeyItem: View {
             Text("\(count)").monospacedDigit().foregroundStyle(WorkbenchColor.muted)
         }.font(WorkbenchTypography.metadata)
             .padding(.horizontal, WorkbenchSpacing.xs).padding(.vertical, WorkbenchSpacing.xxxs)
-            .background(tone.opacity(.fill), in: Capsule())
+            .background(tone.opacity(selected ? .stroke : .fill), in: Capsule())
+            .overlay(Capsule().stroke(selected ? tone : .clear))
             .fixedSize()
             .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -204,9 +207,9 @@ struct ModelSourcesView: View {
     @ObservedObject private var hosts: ModelHostsCoordinator
     @ObservedObject private var inventory: ServingInventoryCoordinator
     @ObservedObject private var endpoint: EndpointSupervisor
-    @ObservedObject private var workflow: ModelWorkflowCoordinator
     @State private var foldersSelected = false
     @State private var sourceID: String?
+    @State private var selectedCategoryID: String?
     @State private var selectedID: String?
     @State private var query = ""
     @State private var sortOrder = ModelSourceRow.defaultSortOrder
@@ -215,20 +218,32 @@ struct ModelSourcesView: View {
     @State private var pendingEditor: ModelHost?
     @State private var showingIssues = false
     @State private var sortField = "Model"
+    @State private var folderError: String?
+    @State private var isUpdatingFolders = false
+
+    private enum RootKind {
+        case mlx
+        case gguf
+    }
 
     init(appHost: AppHost, onRouteSelection: @escaping (AppRoute) -> Void = { _ in }) {
         self.appHost = appHost; self.onRouteSelection = onRouteSelection
         _hosts = ObservedObject(wrappedValue: appHost.modelHosts)
         _inventory = ObservedObject(wrappedValue: appHost.servingInventory)
         _endpoint = ObservedObject(wrappedValue: appHost.endpoint)
-        _workflow = ObservedObject(wrappedValue: appHost.modelWorkflow)
     }
 
     private var rows: [ServingRow] {
-        ModelSourcesPresentation.rows(slots: endpoint.fleet.slots, servers: workflow.servers,
+        ModelSourcesPresentation.rows(slots: endpoint.fleet.slots,
                                       snapshot: inventory.snapshot, sourceID: sourceID, query: query)
     }
-    private var catalog: [ModelSourceRow] { ModelSourceRow.rows(rows, models: appHost.librarySnapshot?.models ?? [], sortOrder: sortOrder) }
+    private var allCatalog: [ModelSourceRow] {
+        ModelSourceRow.rows(rows, models: appHost.librarySnapshot?.models ?? [], sortOrder: sortOrder)
+    }
+    private var catalog: [ModelSourceRow] {
+        guard let selectedCategoryID else { return allCatalog }
+        return allCatalog.filter { ($0.type.map(ModelCategory.of)?.rawValue ?? "unreported") == selectedCategoryID }
+    }
     private var sourceChoices: [(id: String, title: String)] {
         var titles: [String: String] = [:]
         for service in inventory.snapshot.services {
@@ -254,6 +269,7 @@ struct ModelSourcesView: View {
             }
             Divider()
             Spacer().frame(height: WorkbenchSpacing.md)
+            ErrorBanner(text: hosts.storageError)
             if foldersSelected { folders }
             else { serverModels(catalog) }
         }
@@ -276,6 +292,12 @@ struct ModelSourcesView: View {
             ModelHostEditor(host: host, coordinator: hosts, onSaved: { _ in
                 Task { await inventory.refresh(refreshHosts: true) }
             })
+        }
+        .onChange(of: allCatalog.map(\.id)) { _, _ in
+            if let selectedCategoryID,
+               !ModelSourcesPresentation.key(allCatalog).contains(where: { $0.id == selectedCategoryID }) {
+                self.selectedCategoryID = nil
+            }
         }
         .onChange(of: catalog.map(\.id), initial: true) { _, ids in
             if selectedID == nil || !ids.contains(selectedID ?? "") { selectedID = ids.first }
@@ -307,9 +329,11 @@ struct ModelSourcesView: View {
                     Button(host.name + " · " + host.baseURL) { editor = host }
                 }
                 if hosts.knownHosts.isEmpty { Text("No provider connections") }
-            } label: { Image(systemName: "point.3.connected.trianglepath.dotted") }
+            } label: {
+                Label("Connections (\(hosts.knownHosts.count))", systemImage: "point.3.connected.trianglepath.dotted")
+            }
                 .menuStyle(.borderlessButton).fixedSize()
-                .help("Connections").accessibilityLabel("Connections")
+                .help("Edit saved provider connections").accessibilityLabel("Connections")
                 .disabled(hosts.knownHosts.isEmpty || hosts.resourceBusy)
             Button {
                 editor = ModelHost(name: ModelHostProvider.ollama.title, provider: .ollama,
@@ -369,25 +393,50 @@ struct ModelSourcesView: View {
     }
     private var refresh: some View {
         Button {
-            Task { await workflow.refreshServers(); await inventory.refresh(refreshHosts: true, fresh: true) }
-        } label: { Image(systemName: "arrow.clockwise") }
+            Task { await inventory.refresh(refreshHosts: true, fresh: true) }
+        } label: {
+            if inventory.isRefreshing {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: "arrow.clockwise")
+            }
+        }
             .help(inventory.isRefreshing ? "Refreshing…" : "Refresh")
             .accessibilityLabel("Refresh").disabled(inventory.isRefreshing).accessibilityIdentifier("sources-refresh")
     }
     @ViewBuilder private var issues: some View {
         if !inventory.snapshot.sourceErrors.isEmpty {
-            Button { showingIssues.toggle() } label: { Image(systemName: "exclamationmark.triangle") }
-                .help("Connection issues").accessibilityLabel("Connection issues")
+            Button { showingIssues.toggle() } label: {
+                Label("\(inventory.snapshot.sourceErrors.count)", systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(WorkbenchColor.warning)
+                    .monospacedDigit()
+            }
+                .buttonStyle(.bordered)
+                .help("Connection issues (\(inventory.snapshot.sourceErrors.count))")
+                .accessibilityLabel("Connection issues (\(inventory.snapshot.sourceErrors.count))")
                 .popover(isPresented: $showingIssues) {
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
                         Text("Connection issues").font(WorkbenchTypography.emphasis)
                         ForEach(inventory.snapshot.sourceErrors.keys.sorted(), id: \.self) { key in
-                            Text((inventory.snapshot.services.first { $0.sourceID == key }.map { $0.providerName + ($0.host.map { " · " + $0.baseURL } ?? "") } ?? "Local discovery") + ": " + (inventory.snapshot.sourceErrors[key] ?? ""))
+                            let message = inventory.snapshot.sourceErrors[key] ?? ""
+                            Text("\(issueSourceLabel(for: key)): \(message)")
                                 .font(WorkbenchTypography.secondary).textSelection(.enabled)
                         }
                     }.padding(WorkbenchSpacing.md).frame(minWidth: 280, maxWidth: 420)
                 }
         }
+    }
+    private func issueSourceLabel(for key: String) -> String {
+        if let service = inventory.snapshot.services.first(where: { $0.sourceID == key }) {
+            if let host = service.host {
+                return "\(service.providerName) · \(host.baseURL)"
+            }
+            return service.providerName
+        }
+        if let host = hosts.hosts.first(where: { "host:" + $0.id.uuidString == key }) {
+            return "\(host.name) · \(host.baseURL)"
+        }
+        return "Local discovery"
     }
     private func catalogList(_ catalog: [ModelSourceRow], narrow: Bool) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
@@ -400,9 +449,21 @@ struct ModelSourcesView: View {
                         .accessibilityIdentifier("sources-show-details")
                 }
             }
-            let key = ModelSourcesPresentation.key(catalog)
+            let key = ModelSourcesPresentation.key(allCatalog)
             if !key.isEmpty {
-                let items = ForEach(key) { entry in ModelSourceKeyItem(category: entry.category, count: entry.count) }
+                let items = ForEach(key) { entry in
+                    Button {
+                        selectedCategoryID = selectedCategoryID == entry.id ? nil : entry.id
+                    } label: {
+                        ModelSourceKeyItem(
+                            category: entry.category,
+                            count: entry.count,
+                            selected: selectedCategoryID == entry.id
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help(selectedCategoryID == entry.id ? "Show all categories" : "Filter by \(entry.category?.title ?? "Unreported")")
+                }
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: WorkbenchSpacing.xs) { items }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: WorkbenchSize.tileMinimum), spacing: WorkbenchSpacing.xs, alignment: .leading)],
@@ -415,13 +476,14 @@ struct ModelSourcesView: View {
             }.listStyle(.plain).accessibilityIdentifier("sources-model-list")
                 .overlay {
                     if catalog.isEmpty {
+                        let hasFilters = !query.isEmpty || sourceID != nil || selectedCategoryID != nil
                         ContentUnavailableView {
-                            Label(query.isEmpty && sourceID == nil ? "No models reported" : "No matching models", systemImage: "server.rack")
+                            Label(hasFilters ? "No matching models" : "No models reported", systemImage: "server.rack")
                         } description: {
-                            Text(query.isEmpty && sourceID == nil ? "Refresh or add a provider to browse its models." : "Try a different search or provider.")
+                            Text(hasFilters ? "Try a different search, category, or provider." : "Refresh or add a provider to browse its models.")
                         } actions: {
-                            if !query.isEmpty || sourceID != nil {
-                                Button("Clear filters") { query = ""; sourceID = nil }
+                            if hasFilters {
+                                Button("Clear filters") { query = ""; sourceID = nil; selectedCategoryID = nil }
                             } else { refresh }
                         }
                     }
@@ -494,7 +556,37 @@ struct ModelSourcesView: View {
                 }
             }
             if let path = ServingWorkspacePresentation.service(row)?.modelPath ?? server?.path {
-                Text("Model files: " + path).font(WorkbenchTypography.secondary).textSelection(.enabled)
+                Text("Model files: " + (path as NSString).abbreviatingWithTildeInPath)
+                    .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted).textSelection(.enabled)
+            }
+            if host != nil || server != nil {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    if server != nil {
+                        Button("Open in Serving") {
+                            showingDetails = false
+                            appHost.handoffs.send(ServingFocusRequest(rowID: row.id), as: .openServing)
+                            onRouteSelection(.run)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    } else if let host, hosts.hosts.contains(host) {
+                        Button("Open in Library") {
+                            showingDetails = false
+                            appHost.handoffs.send(HostedModelsRequest(host: host), as: .openHostedModels)
+                            onRouteSelection(.library)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    if let host {
+                        Button("Edit connection…") {
+                            if showingDetails { pendingEditor = host; showingDetails = false }
+                            else { editor = host }
+                        }
+                        .controlSize(.small)
+                        .disabled(hosts.resourceBusy)
+                    }
+                }
             }
             Divider()
         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -502,16 +594,38 @@ struct ModelSourcesView: View {
     private var folders: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
-                HStack {
+                HStack(spacing: WorkbenchSpacing.sm) {
+                    Menu {
+                        Button("Add MLX folder…") { pickFolder(for: .mlx) }
+                        Button("Add GGUF folder…") { pickFolder(for: .gguf) }
+                    } label: {
+                        Label("Add folder…", systemImage: "folder.badge.plus")
+                    }
+                    .buttonStyle(.workbenchPrimary)
+                    .disabled(isUpdatingFolders)
+                    Button {
+                        appHost.requestRescan()
+                    } label: {
+                        if appHost.isScanning {
+                            HStack(spacing: WorkbenchSpacing.xs) {
+                                ProgressView().controlSize(.small)
+                                Text("Scanning…")
+                            }
+                        } else {
+                            Text("Scan now")
+                        }
+                    }
+                    .disabled(appHost.isScanning || isUpdatingFolders)
                     Spacer()
-                    Button("Manage folders…") { onRouteSelection(.settings) }.buttonStyle(.workbenchPrimary)
+                    Button("Folder settings…") { onRouteSelection(.settings) }
                 }
+                ErrorBanner(text: folderError) { folderError = nil }
                 let folders = ModelSourcesPresentation.folders(appHost.config)
                 let managedPath = URL(fileURLWithPath: appHost.config.outputDir).standardizedFileURL.path
                 if let managed = folders.first(where: { $0.path == managedPath }) {
-                    folderSection("Managed", folders: [managed])
+                    folderSection("Managed", folders: [managed], removable: false)
                 }
-                folderSection("Registered", folders: folders.filter { $0.path != managedPath })
+                folderSection("Registered", folders: folders.filter { $0.path != managedPath }, removable: true)
                 HStack(spacing: WorkbenchSpacing.md) {
                     Button("Browse local files") { onRouteSelection(.library) }
                     Button("Review duplicates") { onRouteSelection(.reclaim) }
@@ -519,19 +633,87 @@ struct ModelSourcesView: View {
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
     }
-    private func folderSection(_ title: String, folders: [ModelSourceFolder]) -> some View {
+    private func folderSection(_ title: String, folders: [ModelSourceFolder], removable: Bool) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             Text(title).font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-            ForEach(folders) { folder in
-                HStack(alignment: .top, spacing: WorkbenchSpacing.md) {
-                    Image(systemName: "folder").foregroundStyle(WorkbenchColor.muted)
-                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                        Text(folder.uses.joined(separator: " · ")).font(WorkbenchTypography.emphasis)
-                        Text(folder.path).font(WorkbenchTypography.compactValue).textSelection(.enabled)
-                    }
-                    Spacer()
-                }.padding(.vertical, WorkbenchSpacing.sm)
-                Divider()
+            if folders.isEmpty {
+                Text("No custom folders registered yet. Use Add folder… above to scan an MLX or GGUF folder into your library.")
+                    .font(WorkbenchTypography.secondary)
+                    .foregroundStyle(WorkbenchColor.muted)
+                    .padding(.vertical, WorkbenchSpacing.xs)
+            } else {
+                ForEach(folders) { folder in
+                    HStack(alignment: .top, spacing: WorkbenchSpacing.md) {
+                        Image(systemName: "folder").foregroundStyle(WorkbenchColor.muted)
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                            Text(folder.uses.joined(separator: " · ")).font(WorkbenchTypography.emphasis)
+                            Text((folder.path as NSString).abbreviatingWithTildeInPath)
+                                .font(WorkbenchTypography.compactValue).textSelection(.enabled)
+                        }
+                        Spacer()
+                        HStack(spacing: WorkbenchSpacing.xs) {
+                            Button("Reveal") {
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder.path)])
+                            }
+                            .controlSize(.small)
+                            if removable {
+                                Button("Remove", role: .destructive) {
+                                    removeFolder(path: folder.path)
+                                }
+                                .controlSize(.small)
+                                .disabled(isUpdatingFolders)
+                            }
+                        }
+                    }.padding(.vertical, WorkbenchSpacing.sm)
+                    Divider()
+                }
+            }
+        }
+    }
+
+    private func pickFolder(for kind: RootKind) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.canCreateDirectories = true
+        panel.begin { response in
+            guard response == .OK else { return }
+            let chosen = panel.urls.map { $0.standardizedFileURL.path }.filter { !$0.isEmpty }
+            guard !chosen.isEmpty else { return }
+            Task { @MainActor in
+                isUpdatingFolders = true
+                defer { isUpdatingFolders = false }
+                var updated = appHost.config
+                switch kind {
+                case .mlx:
+                    for path in chosen where !updated.mlxRoots.contains(path) { updated.mlxRoots.append(path) }
+                case .gguf:
+                    for path in chosen where !updated.ggufRoots.contains(path) { updated.ggufRoots.append(path) }
+                }
+                if await appHost.saveSettingsConfig(updated) {
+                    folderError = nil
+                    appHost.requestRescan()
+                } else {
+                    folderError = appHost.lastError ?? "Folder could not be added."
+                }
+            }
+        }
+    }
+
+    private func removeFolder(path: String) {
+        let normalizedTarget = URL(fileURLWithPath: path).standardizedFileURL.path
+        Task { @MainActor in
+            isUpdatingFolders = true
+            defer { isUpdatingFolders = false }
+            var updated = appHost.config
+            updated.mlxRoots.removeAll { URL(fileURLWithPath: $0).standardizedFileURL.path == normalizedTarget }
+            updated.ggufRoots.removeAll { URL(fileURLWithPath: $0).standardizedFileURL.path == normalizedTarget }
+            if await appHost.saveSettingsConfig(updated) {
+                folderError = nil
+                appHost.requestRescan()
+            } else {
+                folderError = appHost.lastError ?? "Folder could not be removed."
             }
         }
     }

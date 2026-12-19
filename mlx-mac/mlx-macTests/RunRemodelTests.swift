@@ -107,13 +107,136 @@ private enum Fixture {
 
 @MainActor
 final class RunRemodelTests: XCTestCase {
+    func testReadyModelSearchNavigatesDuplicatesAndClearsAStaleMatch() {
+        let first = ServingWorld.model("Same", path: "/models/one")
+        let second = ServingWorld.model("Same", path: "/archive/two")
+        let catalog = LibraryModelIndex(models: [first, second]).readyEndpoints
+        var search = ReadyModelSearch(catalog: catalog, selectedPath: second.item.path)
+        XCTAssertEqual(search.highlighted?.id, second.item.path)
+        search.filter("  SAME  ")
+        XCTAssertEqual(search.matches.map(\.id), [first.item.path, second.item.path])
+        search.move(by: -1)
+        XCTAssertEqual(search.highlighted?.id, first.item.path)
+        search.move(by: 1)
+        search.move(by: 1)
+        search.filter("  SAME  ")
+        XCTAssertEqual(search.highlighted?.id, second.item.path)
+
+        search.filter("one")
+        XCTAssertEqual(search.highlighted?.id, first.item.path)
+        search.filter("absent")
+        search.move(by: 1)
+        XCTAssertNil(search.highlighted)
+        search.filter("ARCHIVE")
+        XCTAssertEqual(search.matches.map(\.id), [second.item.path])
+        search.filter("4-bit")
+        XCTAssertEqual(search.matches.map(\.id), [first.item.path, second.item.path])
+        search.filter("")
+        XCTAssertEqual(search.matches.count, 2)
+    }
+
+    func testRefiningEditingAndClearingSearchPreserveLocalizedMatches() {
+        let first = ServingWorld.model("Sample 10", path: "/group/a")
+        let second = ServingWorld.model("Sample 20", path: "/group/b")
+        let third = ServingWorld.model("Straße", path: "/résumé")
+        for models in [[first, second], [first, second, third]] {
+            let catalog = LibraryModelIndex(models: models).readyEndpoints
+            var search = ReadyModelSearch(catalog: catalog, selectedPath: nil)
+            for term in ["Sample 1", "Sample 10", "Sample", "Sample 2", "/group", "4-bi", "4-bit",
+                         "stras", "strass", "resume", ""] {
+                search.filter(term)
+                let expected = models.filter {
+                    term.isEmpty || $0.displayName.localizedStandardContains(term)
+                        || $0.item.path.localizedStandardContains(term)
+                        || $0.item.quantization?.localizedStandardContains(term) == true
+                }
+                XCTAssertEqual(search.matches.map(\.id), expected.map(\.item.path), term)
+            }
+        }
+    }
+
+    func testReadyEndpointSkipsIneligibleRowsAndOutputAliases() {
+        let ready = ServingWorld.model("Result", path: "/models/ready")
+        let source = LibraryModel(item: Fixture.model(path: "/models/input", status: "pending").item,
+                                  outputPaths: [ready.item.path])
+        let draft = Fixture.model(path: ready.item.path, type: .speculativeDraft)
+        let index = LibraryModelIndex(models: [source, draft, ready])
+        XCTAssertEqual(index.model(at: ready.item.path), source)
+        XCTAssertNil(index.readyEndpoint(at: source.item.path))
+        XCTAssertEqual(index.readyEndpoints.choices.map(\.name), [ready.displayName])
+        XCTAssertEqual(index.readyEndpoint(at: ready.item.path), ready)
+    }
+
+    func testReadyModelSearchReopensAtExactPathAfterFilteringALargeCatalog() {
+        var models = (0..<1_000).map { number in
+            ServingWorld.model("Variant \(number)", path: "/models/group/\(number)")
+        }
+        let last = "/models/group/999"
+        models.append(ServingWorld.model("Duplicate path", path: last))
+        let index = LibraryModelIndex(models: models)
+        let catalog = index.readyEndpoints
+        var first = ReadyModelSearch(catalog: catalog, selectedPath: last)
+        XCTAssertEqual(first.index, 999)
+        XCTAssertEqual(first.highlighted?.name, "Variant 999")
+        XCTAssertEqual(index.readyEndpoint(at: last)?.displayName, first.highlighted?.name)
+        first.filter("group/998")
+        XCTAssertEqual(first.highlighted?.id, "/models/group/998")
+
+        let reopened = ReadyModelSearch(catalog: catalog, selectedPath: last)
+        XCTAssertEqual(reopened.matches.count, 1_000)
+        XCTAssertEqual(reopened.highlighted?.id, last)
+        XCTAssertEqual(first.matches.count, 1)
+    }
+
+    func testModelMenuDefersChoicesAndInvalidatesPathsOnSameSizeRescan() throws {
+        let first = ServingWorld.model("Same", path: "/models/a")
+        let second = ServingWorld.model("Same", path: "/other/a")
+        let replacement = ServingWorld.model("New", path: "/models/b")
+        var choices: [String] = []
+        let coordinator = ServingModelPicker.Coordinator()
+        let button = coordinator.button
+        func update(_ models: [LibraryModel], _ version: UInt64, _ selection: String?) {
+            let catalog = LibraryModelIndex(models: models).readyEndpoints
+            coordinator.update(ServingModelPicker(catalog: catalog, version: version, selectedPath: selection) {
+                choices.append($0)
+            })
+        }
+        func openMenu() {
+            NotificationCenter.default.post(name: NSPopUpButton.willPopUpNotification, object: button)
+        }
+
+        update([first, second], 1, first.item.path)
+        XCTAssertEqual(button.numberOfItems, 1)
+        XCTAssertEqual(button.selectedItem?.representedObject as? String, first.item.path)
+        openMenu()
+        openMenu()
+        XCTAssertEqual(button.numberOfItems, 3)
+        XCTAssertEqual(button.item(at: 2)?.toolTip, second.item.path)
+        XCTAssertEqual(button.indexOfSelectedItem, 1)
+        button.selectItem(at: 2)
+        XCTAssertTrue(button.sendAction(try XCTUnwrap(button.action), to: button.target))
+        XCTAssertEqual(choices, [second.item.path])
+
+        update([first, second], 1, second.item.path)
+        update([first, second], 1, first.item.path)
+        XCTAssertEqual(button.indexOfSelectedItem, 1)
+        update([replacement, second], 2, first.item.path)
+        XCTAssertEqual(button.numberOfItems, 1)
+        XCTAssertNil(button.selectedItem?.representedObject)
+        openMenu()
+        XCTAssertEqual(button.indexOfSelectedItem, 0)
+        XCTAssertFalse(try XCTUnwrap(button.selectedItem).isEnabled)
+        XCTAssertEqual(button.itemArray.compactMap { $0.representedObject as? String }, [replacement.item.path, second.item.path])
+        XCTAssertEqual(choices, [second.item.path])
+    }
+
     func testDiscoveredEndpointUsesLibraryModelName() throws {
         let path = "/cache/models--mlx-community--Qwen3-4B-4bit/snapshots/abc123"
         let model = LibraryModel(item: Fixture.model(path: path).item, displayName: "mlx-community/Qwen3-4B-4bit")
         let server = ServerInfo(path: path, runtime: "mlx_lm", port: 19081, pid: 42, state: "running",
                                 receiptsDirectory: "/other", processStartedAt: "start")
         let snapshot = ServingInventorySnapshot.make(engine: [server], hosts: [], managedReceipts: "/owned", capturedAt: Date())
-        let row = try XCTUnwrap(ServingRows.build(slots: [], servers: [], snapshot: snapshot).first)
+        let row = try XCTUnwrap(ServingRows.build(slots: [], snapshot: snapshot).first)
         XCTAssertEqual(ServingWorkspacePresentation.name(row, models: [model]), "mlx-community/Qwen3-4B-4bit")
     }
 
@@ -640,10 +763,8 @@ extension RunRemodelTests {
 
     func testSubtitleNamesTheModelThePageShows() {
         let completed = Fixture.workflow(state: .verified, completedModelPath: "/models/atlas-mlx")
-        XCTAssertEqual(ContentView.subtitle(route: .run, workflow: completed, selectedModelPath: "/models/other"), "atlas-mlx")
-        XCTAssertEqual(ContentView.subtitle(route: .run, workflow: Fixture.workflow(), selectedModelPath: "/models/other"), "other")
-        XCTAssertEqual(ContentView.subtitle(route: .run, workflow: Fixture.workflow(), selectedModelPath: nil), "")
-        XCTAssertEqual(ContentView.subtitle(route: .run, workflow: Fixture.workflow(), selectedModelPath: ""), "")
+        XCTAssertEqual(ContentView.subtitle(route: .run, workflow: completed, servingName: "Other endpoint"), "Other endpoint")
+        XCTAssertEqual(ContentView.subtitle(route: .run, workflow: completed, servingName: nil), "")
     }
 }
 
@@ -1012,6 +1133,20 @@ extension RunRemodelTests {
         return (host, gate)
     }
 
+    func testSetupColumnsFitOnlyAfterBothInsetsAndTheColumnGap() {
+        let required = WorkbenchSpacing.pageInset * 2 + WorkbenchSize.Run.surfaceChrome
+            + RunLayout.loadColumnWidth + WorkbenchSpacing.lg + RunLayout.inferenceColumnMinimum
+        XCTAssertFalse(RunLayout(viewportWidth: required - 1).fitsSetupColumns)
+        XCTAssertTrue(RunLayout(viewportWidth: required).fitsSetupColumns)
+        let summary = WorkbenchSpacing.pageInset * 2 + WorkbenchSize.Run.surfaceChrome
+            + RunLayout.loadColumnWidth + WorkbenchSpacing.md + RunLayout.summaryColumnMinimum
+        XCTAssertFalse(RunLayout(viewportWidth: summary - 1).fitsSummaryColumns)
+        XCTAssertTrue(RunLayout(viewportWidth: summary).fitsSummaryColumns)
+        XCTAssertFalse(RunLayout(viewportWidth: summary).fitsSetupColumns)
+        XCTAssertFalse(RunLayout(viewportWidth: 1150 - WorkbenchSize.sidebarIdeal
+                                 - WorkbenchSize.Serving.sidebar).fitsSetupColumns)
+    }
+
     func testLayoutThresholdsFollowTheOfferedViewportWidth() {
         let narrow = RunLayout(viewportWidth: 540)
         XCTAssertEqual(narrow.innerWidth, 452)
@@ -1161,6 +1296,7 @@ enum ServingWorld {
     static func host(populated: Bool = true, serversError: Bool = false, accelerated: Bool = false,
                      verification: VerificationCoordinator? = nil, extraModels: [(String, Int64)] = [],
                      discoveredServers: [ServerInfo] = [], initialSlots: [EndpointSlot]? = nil,
+                     resources: SystemResourceMonitor? = nil,
                      onEngineFetch: @escaping @Sendable () -> Void = {}) async throws -> AppHost {
         let root = WorkbenchStatePaths.hostedTestRoot
         var slot = EndpointSlot(enabled: true, port: 8766, modelPath: "/models/Alder")
@@ -1197,7 +1333,7 @@ enum ServingWorld {
         let app = AppHost(config: .defaults(ggufRoots: []), discoveredRoots: [], vendorAgentPath: "", agentHealth: .notConfigured,
             runtimeReport: .checking, modelWorkflowAPI: api,
             modelWorkflowPersistence: ModelWorkflowPersistence(load: { [] }, upsert: { _ in }),
-            verification: verification, servingInventory: inventory, endpoint: supervisor, setup: setup)
+            verification: verification, servingInventory: inventory, endpoint: supervisor, setup: setup, resources: resources)
         await supervisor.reconcile()
         let library = ([("Dune", selectedModel, 4_000_000_000), ("Alder", "/models/Alder", 4_000_000_000)]
             + extraModels.map { ($0.0, "/models/\($0.0)", $0.1) }).map { name, path, bytes in
@@ -1212,6 +1348,39 @@ enum ServingWorld {
 }
 
 extension RunRemodelTests {
+    func testMonitorKeepsThreeEndpointsVisibleAndBoundsExtraSpaceOnResize() async throws {
+        let app = try await ServingWorld.host()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1800, height: 1200),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: ServingMonitorView(appHost: app).environment(\.isRouteActive, false))
+        host.sizingOptions = []
+        try XCTUnwrap(window.contentView).addSubview(host)
+        func findTable(_ view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            for child in view.subviews {
+                if let table = findTable(child) { return table }
+            }
+            return nil
+        }
+
+        // The narrow pane used to allocate all available height to Memory.
+        let narrow = CGSize(width: 512, height: 560)
+        for pane in [narrow, CGSize(width: 1780, height: 1180), narrow] {
+            host.frame = CGRect(origin: .zero, size: pane)
+            window.layoutIfNeeded()
+            let table = try XCTUnwrap(findTable(host))
+            XCTAssertEqual(table.numberOfRows, 3)
+            let rows = table.rect(ofRow: 0).union(table.rect(ofRow: 2))
+            let visible = host.convert(rows, from: table)
+            XCTAssertTrue(host.bounds.contains(visible), "Rows \(visible) outside \(pane)")
+            XCTAssertTrue(table.visibleRect.contains(rows), "Rows \(rows) clipped by \(table.visibleRect)")
+            XCTAssertLessThan(table.visibleRect.height, rows.height + table.rect(ofRow: 0).height,
+                              "A short inventory must not leave a window-sized blank table")
+        }
+    }
+
     func testNewEndpointPortsStayInRangeAndUnclaimed() {
         let slot = EndpointSlot(enabled: true, port: 8766, modelPath: "/models/Alder")
         let server = ServingWorld.server("Cedar", port: 9001, pid: 103, managedByWorkbench: true)
@@ -1288,6 +1457,25 @@ extension RunRemodelTests {
         let result = await changes.confirm(review, overrideMemory: true)
         XCTAssertEqual(result, .completed)
         XCTAssertEqual(try persistedSlots(app).map(\.modelPath), [path])
+    }
+
+    func testChangingModelOnStoppedEndpointSavesWithoutStartingIt() async throws {
+        let stopped = EndpointSlot(enabled: false, port: 9200, modelPath: "/models/Alder", role: .coding)
+        let app = try await ServingWorld.host(populated: false, initialSlots: [stopped])
+        let target = try libraryModel(app, ServingWorld.selectedModel)
+        let changes = EndpointChanges(appHost: app)
+        let review = changes.reviewSwap(slot: stopped, to: target)
+        XCTAssertEqual(try persistedSlots(app), [stopped])
+
+        let result = await changes.confirm(review)
+        XCTAssertEqual(result, .completed)
+        let saved = try XCTUnwrap(persistedSlots(app).first)
+        XCTAssertEqual(saved.id, stopped.id)
+        XCTAssertEqual(saved.port, stopped.port)
+        XCTAssertEqual(saved.role, stopped.role)
+        XCTAssertEqual(saved.modelPath, target.item.path)
+        XCTAssertFalse(saved.enabled)
+        XCTAssertEqual(app.endpoint.slotStates[stopped.id], .disabled)
     }
 
     private func persistedSlots(_ app: AppHost) throws -> [EndpointSlot] {

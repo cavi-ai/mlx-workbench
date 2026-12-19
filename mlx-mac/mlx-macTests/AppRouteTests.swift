@@ -22,11 +22,17 @@ final class AppRouteTests: XCTestCase {
 
     func testCollapsedSidebarSectionShowsItsPagesCount() {
         let badges: [AppRoute: String] = [.activity: "3", .health: "2", .reclaim: "12 GB"]
-        XCTAssertEqual(AppSidebar.headerBadge(for: .system, expanded: false, badges: badges), "5")
+        XCTAssertEqual(AppSidebar.headerBadge(for: .system, expanded: false, badges: badges), "2")
         XCTAssertNil(AppSidebar.headerBadge(for: .system, expanded: true, badges: badges))
         XCTAssertNil(AppSidebar.headerBadge(for: .studio, expanded: false, badges: badges))
     }
 
+    func testPrimaryWorkspacesLeadTheSidebarAndKeyboardShortcuts() {
+        let primary: [AppRoute] = [.library, .run, .compare, .activity]
+        XCTAssertEqual(AppRoute.grouped.first?.routes, primary)
+        XCTAssertEqual(Array(ContentView.shortcutRoutes.prefix(primary.count)), primary)
+        XCTAssertEqual(Set(AppRoute.grouped.flatMap(\.routes)).count, AppRoute.allCases.count - 2)
+    }
 
     func testUnknownOrMissingSelectionOpensLibraryAndValidIDsWin() {
         XCTAssertEqual(AppRoute(rawID: nil), .library)
@@ -44,7 +50,7 @@ final class AppRouteTests: XCTestCase {
             createdAt: timestamp, updatedAt: timestamp, lastKnownAgentState: nil
         )
         for route in AppRoute.allCases {
-            let subtitle = ContentView.subtitle(route: route, workflow: workflow, selectedModelPath: "/models/other-model")
+            let subtitle = ContentView.subtitle(route: route, workflow: workflow, servingName: "Other endpoint")
             if route == .prepare || route == .run {
                 XCTAssertFalse(subtitle.isEmpty, "\(route.label) names its model")
             } else {
@@ -58,7 +64,7 @@ final class AppRouteTests: XCTestCase {
         XCTAssertEqual(AppRoute.adopt.navigationDestination, .discover)
         XCTAssertEqual(AppRoute.discover.navigationDestination, .discover)
         XCTAssertFalse(AppRoute.grouped.flatMap(\.routes).contains(.adopt))
-        XCTAssertEqual(ContentView.mountedRoutes(for: [.adopt, .discover, .library]), [.library, .discover])
+        XCTAssertEqual(ContentView.mountedRoutes(for: [.discover, .library], selecting: .adopt), [.discover])
         for route in AppRoute.allCases where route != .adopt && route != .lmStudio {
             XCTAssertEqual(route.navigationDestination, route)
         }
@@ -68,7 +74,74 @@ final class AppRouteTests: XCTestCase {
         XCTAssertEqual(AppRoute(rawID: "lmstudio"), .lmStudio)
         XCTAssertEqual(AppRoute.lmStudio.navigationDestination, .library)
         XCTAssertFalse(AppRoute.grouped.flatMap(\.routes).contains(.lmStudio))
-        XCTAssertEqual(ContentView.mountedRoutes(for: [.lmStudio, .library, .discover]), [.library, .discover])
+        XCTAssertEqual(ContentView.mountedRoutes(for: [.library, .discover], selecting: .lmStudio), [.library])
+    }
+
+    func testLibraryServingRoundTripKeepsVisitedPagesAndReleasesThemOnExit() {
+        XCTAssertEqual(ContentView.mountedRoutes(for: [], selecting: .library), [.library])
+        XCTAssertEqual(ContentView.mountedRoutes(for: [.terminal], selecting: .run), [.run, .terminal])
+        let both = ContentView.mountedRoutes(for: [.library, .terminal], selecting: .run)
+        XCTAssertEqual(both, [.library, .run, .terminal])
+        XCTAssertEqual(ContentView.mountedRoutes(for: Set(both), selecting: .library), both)
+        let away = ContentView.mountedRoutes(for: Set(both), selecting: .compare)
+        XCTAssertEqual(away, [.compare, .terminal])
+        XCTAssertEqual(ContentView.mountedRoutes(for: Set(away), selecting: .lmStudio), [.library, .terminal])
+    }
+
+    @MainActor
+    func testRetainedPageReleasesOnlyItsOwnEditor() throws {
+        let size = CGSize(width: 360, height: 120)
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        let field = NSTextField(string: "draft")
+        func page(_ active: Bool) -> some View {
+            DestinationViewport(isActive: active, size: size, windowSize: size, retained: true) {
+                RouteField(field: field)
+            }
+        }
+        let host = NSHostingView(rootView: page(true))
+        host.frame = CGRect(origin: .zero, size: size)
+        let content = try XCTUnwrap(window.contentView)
+        content.addSubview(host)
+        let other = NSTextField(string: "outside")
+        content.addSubview(other)
+        window.layoutIfNeeded()
+        XCTAssertTrue(field.window === window)
+        XCTAssertFalse(field.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue(window.makeFirstResponder(field))
+        XCTAssertNotNil(field.currentEditor())
+
+        host.rootView = page(false)
+        window.layoutIfNeeded()
+        XCTAssertTrue(field.window === window)
+        XCTAssertTrue(field.isHiddenOrHasHiddenAncestor)
+        XCTAssertNil(field.currentEditor())
+        XCTAssertTrue(field.isEnabled)
+        XCTAssertEqual(field.placeholderString, "inactive")
+
+        XCTAssertTrue(window.makeFirstResponder(other))
+        host.rootView = page(true)
+        window.layoutIfNeeded()
+        XCTAssertFalse(field.isHiddenOrHasHiddenAncestor)
+        XCTAssertEqual(field.stringValue, "draft")
+        XCTAssertEqual(field.placeholderString, "active")
+        host.rootView = page(false)
+        window.layoutIfNeeded()
+        XCTAssertNotNil(other.currentEditor())
+    }
+
+    private struct RouteField: NSViewRepresentable {
+        let field: NSTextField
+
+        func makeNSView(context: Context) -> NSTextField { field }
+
+        func updateNSView(_ view: NSTextField, context: Context) {
+            view.isEnabled = context.environment.isEnabled
+            view.placeholderString = context.environment.isRouteActive ? "active" : "inactive"
+        }
     }
 
     func testLegacyIDInitializerFallsBackToLibraryForUnknownValues() {

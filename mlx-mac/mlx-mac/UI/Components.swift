@@ -3,9 +3,67 @@ import AppKit
 
 // MARK: - Shared UI helpers for the workbench views
 
+/// Parsed, structured representation of an inline notice, warning, or error.
+struct UserNotice: Equatable {
+    let kind: InlineMessage.Kind
+    let title: String
+    var detail: String? = nil
+    var remediation: String? = nil
+    var path: String? = nil
+    var code: String? = nil
+
+    static func from(_ error: Error, kind: InlineMessage.Kind = .error) -> UserNotice {
+        if let bridge = error as? BridgeError {
+            return fromParts(
+                kind: kind,
+                primary: bridge.message,
+                secondary: bridge.remediation,
+                code: bridge.code
+            )
+        }
+        return fromMessage(error.localizedDescription, kind: kind)
+    }
+
+    static func fromMessage(_ raw: String, kind: InlineMessage.Kind = .error, code: String? = nil) -> UserNotice {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return UserNotice(kind: kind, title: "Operation failed.")
+        }
+        let lines = trimmed
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let primary = lines.first ?? trimmed
+        let secondary = lines.dropFirst().joined(separator: " ")
+        return fromParts(kind: kind, primary: primary, secondary: secondary.isEmpty ? nil : secondary, code: code)
+    }
+
+    private static func fromParts(kind: InlineMessage.Kind, primary: String, secondary: String?, code: String?) -> UserNotice {
+        let extractedPath = extractPath(from: primary) ?? secondary.flatMap(extractPath(from:))
+        return UserNotice(
+            kind: kind,
+            title: primary,
+            detail: nil,
+            remediation: secondary,
+            path: extractedPath,
+            code: code
+        )
+    }
+
+    static func extractPath(from text: String) -> String? {
+        let pattern = #"/(?:Users|Volumes|private|tmp|opt|Library)/[^\s,;)"']+"#
+        guard let range = text.range(of: pattern, options: .regularExpression) else { return nil }
+        var candidate = String(text[range])
+        while candidate.hasSuffix(".") || candidate.hasSuffix(":") {
+            candidate.removeLast()
+        }
+        return candidate.isEmpty ? nil : candidate
+    }
+}
+
 /// One inline message surface for errors, warnings, and confirmations.
 struct InlineMessage: View {
-    enum Kind {
+    enum Kind: Equatable {
         case error, warning, success, info
 
         var color: Color {
@@ -27,45 +85,127 @@ struct InlineMessage: View {
         }
     }
 
-    let kind: Kind
-    let text: String
-    /// Optional trailing, non-prominent action.
+    let notice: UserNotice
     var action: (title: String, perform: () -> Void)? = nil
+    var onDismiss: (() -> Void)? = nil
+
+    init(kind: Kind, text: String, action: (title: String, perform: () -> Void)? = nil, onDismiss: (() -> Void)? = nil) {
+        self.notice = UserNotice.fromMessage(text, kind: kind)
+        self.action = action
+        self.onDismiss = onDismiss
+    }
+
+    init(notice: UserNotice, action: (title: String, perform: () -> Void)? = nil, onDismiss: (() -> Void)? = nil) {
+        self.notice = notice
+        self.action = action
+        self.onDismiss = onDismiss
+    }
 
     var body: some View {
-        HStack(alignment: .center, spacing: WorkbenchSpacing.sm) {
-            Label {
-                Text(text)
-                    .font(WorkbenchTypography.body)
+        HStack(alignment: .top, spacing: WorkbenchSpacing.sm) {
+            Image(systemName: notice.kind.symbol)
+                .font(WorkbenchTypography.label)
+                .foregroundStyle(notice.kind.color)
+                .frame(width: WorkbenchSize.MenuBar.smallIconChip, height: WorkbenchSize.MenuBar.smallIconChip)
+                .background(notice.kind.color.opacity(.fill), in: RoundedRectangle(cornerRadius: WorkbenchRadius.chip, style: .continuous))
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                Text(notice.title)
+                    .font(WorkbenchTypography.emphasis)
                     .foregroundStyle(WorkbenchColor.ink)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
-            } icon: {
-                Image(systemName: kind.symbol)
-                    .foregroundStyle(kind.color)
+                if let detail = notice.detail, !detail.isEmpty {
+                    Text(detail)
+                        .font(WorkbenchTypography.secondary)
+                        .foregroundStyle(WorkbenchColor.ink)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let remediation = notice.remediation, !remediation.isEmpty {
+                    Text(remediation)
+                        .font(WorkbenchTypography.secondary)
+                        .foregroundStyle(WorkbenchColor.muted)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let path = notice.path {
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        Text(path)
+                            .font(WorkbenchTypography.compactValue)
+                            .foregroundStyle(WorkbenchColor.muted)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                        Spacer(minLength: WorkbenchSpacing.xxs)
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(path, forType: .string)
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                                .font(WorkbenchTypography.metadata)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Copy path")
+                        .accessibilityLabel("Copy path")
+                        Button {
+                            let url = URL(fileURLWithPath: path)
+                            if FileManager.default.fileExists(atPath: path) {
+                                NSWorkspace.shared.activateFileViewerSelecting([url])
+                            } else {
+                                NSWorkspace.shared.open(url.deletingLastPathComponent())
+                            }
+                        } label: {
+                            Image(systemName: "folder")
+                                .font(WorkbenchTypography.metadata)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Reveal in Finder")
+                        .accessibilityLabel("Reveal in Finder")
+                    }
+                    .padding(.horizontal, WorkbenchSpacing.xs)
+                    .padding(.vertical, WorkbenchSpacing.xxs)
+                    .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.chip, style: .continuous))
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+
             if let action {
                 Button(action.title, action: action.perform)
                     .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            if let onDismiss {
+                Button {
+                    onDismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.muted)
+                }
+                .buttonStyle(.borderless)
+                .help("Dismiss")
+                .accessibilityLabel("Dismiss")
             }
         }
         .padding(WorkbenchSpacing.sm)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(kind.color.opacity(.wash), in: RoundedRectangle(cornerRadius: WorkbenchRadius.control, style: .continuous))
+        .background(notice.kind.color.opacity(.wash), in: RoundedRectangle(cornerRadius: WorkbenchRadius.control, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: WorkbenchRadius.control, style: .continuous)
-                .strokeBorder(kind.color.opacity(.stroke), lineWidth: WorkbenchSpacing.hairline)
+                .strokeBorder(notice.kind.color.opacity(.stroke), lineWidth: WorkbenchSpacing.hairline)
         }
     }
 }
 
 struct ErrorBanner: View {
     let text: String?
+    var onDismiss: (() -> Void)? = nil
 
     var body: some View {
         if let text, !text.isEmpty {
-            InlineMessage(kind: .error, text: text)
+            InlineMessage(kind: .error, text: text, onDismiss: onDismiss)
         }
     }
 }
@@ -170,7 +310,7 @@ struct WorkbenchStatus: Equatable {
         WorkbenchStatus(label: raw, tone: .neutral)
     }
 
-    private init(label: String, tone: Tone, isLive: Bool = false) {
+    init(label: String, tone: Tone, isLive: Bool = false) {
         self.label = label
         self.tone = tone
         self.isLive = isLive

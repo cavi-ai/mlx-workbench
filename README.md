@@ -26,9 +26,11 @@ The native Library keeps model readiness and memory fit beside the selected mode
 
 ## Install
 
-Requires macOS 14 or newer on Apple Silicon, Python 3.12 ([uv](https://github.com/astral-sh/uv) recommended) and Apple's Command Line Tools (`xcode-select --install`). Git is needed when using a source checkout.
+MLX Workbench requires macOS 14 or newer on Apple Silicon. Download `mlx-workbench-<version>.dmg` from the [latest release](https://github.com/cavi-ai/mlx-workbench/releases/latest) and drag **MLX Workbench** into **Applications**.
 
-Download `mlx-workbench-<version>.dmg` from the [latest release](https://github.com/cavi-ai/mlx-workbench/releases/latest) and drag **MLX Workbench** into **Applications**. In Setup Assistant, choose **Use bundled engine…**, confirm **Prepare engine**, then use **Install Runtime…** to install its Python dependencies. Preparing the engine copies the packaged sources; it does not install packages or download models.
+For a first reply, open **Quick chat** in Setup Assistant. On macOS 26 or later with Apple’s on-device model ready, type a message and choose **Send**. Quick chat also works with an existing local server. Neither option requires a Python installation.
+
+For model management, use Python 3.12 ([uv](https://github.com/astral-sh/uv) recommended) and Apple's Command Line Tools (`xcode-select --install`). In Setup Assistant, choose **Use bundled engine…**, confirm **Prepare engine**, then use **Install Runtime…** to install its Python dependencies. Preparing the engine copies the packaged sources without downloading packages or models. Git is needed for a source checkout.
 
 You can also use a source checkout:
 
@@ -60,7 +62,7 @@ See [Your first model](docs/mlx-workbench/source/pages/introduction/quickstart.m
 
 ## Serve securely. Load just in time.
 
-Keep model endpoints on your Mac with loopback binding. Enable **Require API key** to control client access; keys are stored in Keychain. Manage the address, authentication and inference settings together in the **Serving** inspector.
+Keep model endpoints on your Mac with loopback binding. Enable **Require API key** to control client access. In **Serving**, open **Workbench key…** to have MLX Agent create the shared key or choose **Use key file…** to reuse a private CLI key. Workbench saves a copy in Keychain.
 
 Saved endpoints support JIT loading through **Load on request**: the endpoint stays available while weights load for the first inference request. Concurrent cold requests share one load. Unload idle models to free memory, keep frequently used models resident, and let active streams finish before unloading.
 
@@ -87,11 +89,12 @@ Strata and Splash are optional installations. Splash requires an M3 or newer Mac
 
 | Area | Screens | Highlights |
 |---|---|---|
+| Workspaces | Library, Serving, Compare, Activity | Model readiness, live and saved endpoints, measured comparisons and role switches, job history and recovery |
 | Home | Overview, Use | Model budget, persistent conversations |
-| Models | Library, Model sources, Discover, Convert, Disk space | One row per model with fit and state, filters by kind, an inspector led by Chat, Serve and Compare, lineage and evidence, provider inventories and cache folders, Hub candidates and task recommendations, previewed conversion from FP32 to 2-bit with quality gate canaries, disk by model with suggested removals and duplicate-file checks, quarantine and Trash with restore |
-| Serving | Serving, Clients, Monitor | Always-on endpoints with load on request, API keys and memory policy, opt-in video and mesh reuse, guided client setup with connection tests and undo, live token, throughput and memory-owner monitoring |
-| Studio | Compare, Experiments, Training, Terminal | Measured comparisons in ten modes, controlled studies, text LoRA training with evaluation, OpenCode or a shell in a chosen folder |
-| System | Activity, Health, Settings | Job timeline, runtime readiness |
+| Models | Library filters, Model sources, Discover, Convert, Disk space | Provider inventory, Hub catalog, conversion, quarantine and restore |
+| Serving | Clients, Monitor | Client setup, connection tests, live request and memory metrics |
+| Studio | Experiments, Training, Terminal | Controlled studies, LoRA evaluation, OpenCode or a shell |
+| System | Health, Settings | Engine health and app configuration |
 
 Served music models also generate sound effects and ambience.
 

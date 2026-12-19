@@ -329,6 +329,49 @@ final class WorkbenchAPISubprocessTests: XCTestCase {
         XCTAssertFalse(recorder.values.contains { $0.argv.prefix(2) == ["convert", "start"] })
     }
 
+    func testServingPreviewFromAnEarlierEngineGenerationIsRefused() async throws {
+        let entered = expectation(description: "preview started")
+        let release = DispatchSemaphore(value: 0)
+        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/reviewed", command: { _, _, _, _ in
+            entered.fulfill()
+            _ = release.wait(timeout: .now() + 5)
+            return ["plan": ["runtime": "mlx_lm", "preview_hash": "old"]]
+        })
+        let preview = Task { try await api.servePreview(repo: "/models/one", runtime: "auto", port: 8766) }
+        await fulfillment(of: [entered], timeout: 2)
+        await api.setAgentPath("/other")
+        await api.setAgentPath("/reviewed")
+        release.signal()
+        do { _ = try await preview.value; XCTFail("Expected the old preview to be refused") }
+        catch let error as BridgeError { XCTAssertEqual(error.code, "engine_changed") }
+    }
+
+    func testHeavySubmissionsShareALimitAndDoNotBlockDiscovery() async throws {
+        let entered = expectation(description: "two heavy submissions started")
+        entered.expectedFulfillmentCount = 2
+        let release = DispatchSemaphore(value: 0)
+        let recorder = AgentCallRecorder()
+        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/fixture", command: { path, argv, scout, timeout in
+            recorder.record(path: path, argv: argv, isScout: scout, timeout: timeout)
+            if argv.starts(with: ["serve", "discover"]) { return ["schema_version": 1, "services": []] }
+            entered.fulfill()
+            _ = release.wait(timeout: .now() + 5)
+            return [:]
+        })
+        let serve = Task { try await api.raw(["serve", "start", "--confirm"]) }
+        let convert = Task { try await api.raw(["convert", "start", "--confirm"]) }
+        defer { release.signal(); release.signal() }
+        await fulfillment(of: [entered], timeout: 2)
+        let waiting = Task { try await api.raw(["lora", "start", "--confirm"], cancellable: true) }
+        _ = try await api.discoverServingServices()
+        waiting.cancel()
+        do { _ = try await waiting.value; XCTFail("Cancellation must remove a waiting launch") } catch is CancellationError {}
+        XCTAssertEqual(recorder.values.count, 3)
+        release.signal(); release.signal()
+        _ = try await serve.value
+        _ = try await convert.value
+    }
+
     func testCompanionFetchPreviewAndConfirmationUseTheSamePinnedSelection() async throws {
         let recorder = AgentCallRecorder()
         let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/fixture", receiptDirectory: "/state/workbench", command: { path, argv, scout, timeout in
@@ -733,16 +776,19 @@ final class WorkbenchAPISubprocessTests: XCTestCase {
         let receipt = root.appendingPathComponent(".mlx-agent-receipts/serve/9997.json")
         try FileManager.default.createDirectory(at: receipt.deletingLastPathComponent(), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let expected = ComparisonServerReceipt(port: 9997, pid: 131071, modelIdentity: "/Models/a", previewHash: "owned", startedAt: "original")
+        let expected = ComparisonServerReceipt(port: 9997, pid: 131071, modelIdentity: "/Models/a", previewHash: "owned",
+                                               startedAt: "original", processStartedAt: "original-birth")
         let original: [String: Any] = ["port": 9997, "pid": 131071, "path": "/Models/a", "preview_hash": "owned", "started_at": "original"]
         let base: [String: Any] = ["port": 9997, "pid": 131071, "path": "/Models/a", "started_at": "original",
-            "receipt": receipt.path, "alive": true, "argv_match": true]
-        for scenario in 0..<9 {
+            "receipt": receipt.path, "alive": true, "argv_match": true, "process_started_at": "original-birth"]
+        for scenario in 0..<11 {
             var row = base, file = original
             if scenario == 1 { file["preview_hash"] = "different" }
             if scenario == 2 { row["started_at"] = "replacement" }
             if scenario == 6 { row["pid"] = 131072 }
             if scenario == 8 { file["started_at"] = "replacement" }
+            if scenario == 9 { row["process_started_at"] = "replacement-birth" }
+            if scenario == 10 { row.removeValue(forKey: "process_started_at") }
             try JSONSerialization.data(withJSONObject: file).write(to: receipt)
             let recorder = AgentCallRecorder()
             let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/fixture", receiptDirectory: root.path, command: { path, argv, scout, timeout in
@@ -754,12 +800,18 @@ final class WorkbenchAPISubprocessTests: XCTestCase {
                 if scenario == 4 { throw BridgeError.skillOutputUnreadable }
                 return ["status": "stopped"]
             })
-            let expectFailure = [1, 2, 5, 7, 8].contains(scenario)
+            let expectFailure = [1, 2, 5, 7, 8, 9, 10].contains(scenario)
             do {
                 try await api.recoverComparisonServer(expected, mayBeAlive: { _ in ![3, 4, 5, 6].contains(scenario) })
                 XCTAssertFalse(expectFailure, "scenario \(scenario)")
             } catch { XCTAssertTrue(expectFailure, "scenario \(scenario): \(error)") }
             XCTAssertEqual(recorder.values.filter { $0.argv.contains("stop") }.count, [0, 4].contains(scenario) ? 1 : 0)
+            XCTAssertEqual(recorder.values.first?.timeout, 5)
+            if let stop = recorder.values.first(where: { $0.argv.contains("stop") }) {
+                XCTAssertEqual(stop.argv, ["serve", "stop", "--port", "9997", "--receipts-dir", root.path,
+                                           "--expected-pid", "131071", "--expected-start", "original-birth"])
+                XCTAssertEqual(stop.timeout, 14)
+            }
         }
     }
     func testCancelledInvocationDoesNotLaunchAndCleanupIgnoresTaskCancellation() async throws {
@@ -791,6 +843,11 @@ final class WorkbenchAPISubprocessTests: XCTestCase {
     func testCancelDiscoveryStopsItsAgentAndBackendWithoutStoppingAnotherProcess() async throws {
         try await assertCancellationStopsOwnedProcesses { api, _ in
             _ = try await api.discover(role: "coding", limit: 3, fast: true, new: false)
+        }
+    }
+    func testCancelTaskEnvelopeStopsItsAgentAndBackendWithoutStoppingAnotherProcess() async throws {
+        try await assertCancellationStopsOwnedProcesses { api, _ in
+            _ = try await api.taskStatus(id: "11111111-1111-4111-8111-111111111111")
         }
     }
     private func assertCancellationStopsOwnedProcesses(
@@ -1407,6 +1464,141 @@ final class WorkbenchAPISubprocessTests: XCTestCase {
             }
         }
         XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - started, 2.0, "oversized stdout must drain without hitting the timeout")
+    }
+
+    func testNonZeroExitAfterStartupJSONFailsWithStderrDiagnostics() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mlx-workbench-nonzero-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let scripts = root.appendingPathComponent("scripts", isDirectory: true)
+        try FileManager.default.createDirectory(at: scripts, withIntermediateDirectories: true)
+        let script = """
+        import json, sys
+        print(json.dumps({"status": "ok", "data": {"state": "listening"}}), flush=True)
+        sys.stderr.write("Sharing stopped: api_key=sk-frontdoor-secret\\n")
+        sys.stderr.flush()
+        sys.exit(2)
+        """
+        try Data(script.utf8).write(to: scripts.appendingPathComponent("mlx-agent"))
+
+        let cli = CLIProcess()
+        for preserve in [false, true] {
+            XCTAssertThrowsError(try cli.run(agentPath: root.path, argv: ["serve", "front-door"], timeout: 10, preserveEnvelope: preserve)) { error in
+                guard case let BridgeError.remote(code, message, _) = error else {
+                    return XCTFail("Expected BridgeError.remote, got \(error)")
+                }
+                XCTAssertEqual(code, "skill_failed")
+                XCTAssertTrue(message.contains("Sharing stopped:"), "Expected stderr diagnostics, got: \(message)")
+                XCTAssertFalse(message.contains("sk-frontdoor-secret"))
+            }
+        }
+    }
+
+    func testNoisyStdoutWithLeadingWarningLinesParsesValidEnvelope() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mlx-workbench-noisy-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let scripts = root.appendingPathComponent("scripts", isDirectory: true)
+        try FileManager.default.createDirectory(at: scripts, withIntermediateDirectories: true)
+
+        let singleLineScript = """
+        import json
+        print("WARNING: noisy deprecation {braces}")
+        print(json.dumps({"event": "loading"}))
+        print(json.dumps({"status": "ok", "data": {"mode": "single-line", "count": 3}}))
+        print("trailing non-json log")
+        """
+        try Data(singleLineScript.utf8).write(to: scripts.appendingPathComponent("mlx-agent"))
+        let cli = CLIProcess()
+        let single = try cli.run(agentPath: root.path, argv: ["convert", "scan"], timeout: 10)
+        XCTAssertEqual(single["mode"] as? String, "single-line")
+        XCTAssertEqual(single["count"] as? Int, 3)
+
+        let multiLineScript = """
+        import json
+        print("UserWarning: tokenizer fallback")
+        print(json.dumps({"status": "ok", "data": {"mode": "multi-line", "count": 7}}, indent=2))
+        """
+        try Data(multiLineScript.utf8).write(to: scripts.appendingPathComponent("mlx-agent"))
+        let multi = try cli.run(agentPath: root.path, argv: ["convert", "scan"], timeout: 10)
+        XCTAssertEqual(multi["mode"] as? String, "multi-line")
+        XCTAssertEqual(multi["count"] as? Int, 7)
+    }
+
+    func testAgentEnvironmentScrubsPythonPathAndForwardsAllowlist() throws {
+        let constructed = CLIProcess.agentEnvironment(
+            from: [
+                "PATH": "/usr/bin:/bin",
+                "HOME": "/Users/tester",
+                "PYTHONPATH": "/evil/site-packages",
+                "PYTHONHOME": "/evil/python",
+                "VIRTUAL_ENV": "/evil/venv",
+                "UNRELATED_SECRET": "must-not-leak",
+                "HF_HOME": "/cache/hf",
+                "HUGGINGFACE_HUB_CACHE": "/cache/hub",
+                "XDG_STATE_HOME": "/state/xdg",
+                "MLX_ENABLE_TF32": "0",
+                "MLX_AGENT_HOME": "/agent/home",
+                "SSL_CERT_FILE": "/etc/ssl/cert.pem",
+                "REQUESTS_CA_BUNDLE": "/etc/ssl/ca.pem",
+                "HTTP_PROXY": "http://127.0.0.1:8888",
+                "HTTPS_PROXY": "http://127.0.0.1:8889",
+                "NO_PROXY": "localhost,127.0.0.1",
+                "ALL_PROXY": "socks5://127.0.0.1:1080",
+                "LC_ALL": "en_US.UTF-8",
+                "NO_COLOR": "1",
+            ],
+            pythonDirectory: "/app/.venv/bin"
+        )
+        XCTAssertNil(constructed["PYTHONPATH"])
+        XCTAssertNil(constructed["PYTHONHOME"])
+        XCTAssertNil(constructed["VIRTUAL_ENV"])
+        XCTAssertNil(constructed["UNRELATED_SECRET"])
+        XCTAssertEqual(constructed["PATH"], "/app/.venv/bin:/usr/bin:/bin")
+        XCTAssertEqual(constructed["HOME"], "/Users/tester")
+        XCTAssertEqual(constructed["HF_HOME"], "/cache/hf")
+        XCTAssertEqual(constructed["HUGGINGFACE_HUB_CACHE"], "/cache/hub")
+        XCTAssertEqual(constructed["XDG_STATE_HOME"], "/state/xdg")
+        XCTAssertEqual(constructed["MLX_ENABLE_TF32"], "0")
+        XCTAssertEqual(constructed["MLX_AGENT_HOME"], "/agent/home")
+        XCTAssertEqual(constructed["SSL_CERT_FILE"], "/etc/ssl/cert.pem")
+        XCTAssertEqual(constructed["REQUESTS_CA_BUNDLE"], "/etc/ssl/ca.pem")
+        XCTAssertEqual(constructed["HTTP_PROXY"], "http://127.0.0.1:8888")
+        XCTAssertEqual(constructed["HTTPS_PROXY"], "http://127.0.0.1:8889")
+        XCTAssertEqual(constructed["NO_PROXY"], "localhost,127.0.0.1")
+        XCTAssertEqual(constructed["ALL_PROXY"], "socks5://127.0.0.1:1080")
+        XCTAssertEqual(constructed["LC_ALL"], "en_US.UTF-8")
+        XCTAssertEqual(constructed["NO_COLOR"], "1")
+
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mlx-workbench-env-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let scripts = root.appendingPathComponent("scripts", isDirectory: true)
+        try FileManager.default.createDirectory(at: scripts, withIntermediateDirectories: true)
+        let script = """
+        import json, os
+        print(json.dumps({"status": "ok", "data": {"keys": sorted(os.environ.keys())}}))
+        """
+        try Data(script.utf8).write(to: scripts.appendingPathComponent("mlx-agent"))
+
+        let previousPythonPath = ProcessInfo.processInfo.environment["PYTHONPATH"]
+        let previousVirtualEnv = ProcessInfo.processInfo.environment["VIRTUAL_ENV"]
+        let previousSecret = ProcessInfo.processInfo.environment["UNLISTED_PARENT_SECRET"]
+        setenv("PYTHONPATH", "/tmp/poisoned-pythonpath", 1)
+        setenv("VIRTUAL_ENV", "/tmp/poisoned-venv", 1)
+        setenv("UNLISTED_PARENT_SECRET", "do-not-forward", 1)
+        defer {
+            if let previousPythonPath { setenv("PYTHONPATH", previousPythonPath, 1) } else { unsetenv("PYTHONPATH") }
+            if let previousVirtualEnv { setenv("VIRTUAL_ENV", previousVirtualEnv, 1) } else { unsetenv("VIRTUAL_ENV") }
+            if let previousSecret { setenv("UNLISTED_PARENT_SECRET", previousSecret, 1) } else { unsetenv("UNLISTED_PARENT_SECRET") }
+        }
+
+        let data = try CLIProcess().run(agentPath: root.path, argv: ["probe"], timeout: 10)
+        let keys = try XCTUnwrap(data["keys"] as? [String])
+        XCTAssertFalse(keys.contains("PYTHONPATH"))
+        XCTAssertFalse(keys.contains("PYTHONHOME"))
+        XCTAssertFalse(keys.contains("VIRTUAL_ENV"))
+        XCTAssertFalse(keys.contains("UNLISTED_PARENT_SECRET"))
     }
 
     /// True once `pid` no longer exists (exited and reaped), polling up to `seconds`.

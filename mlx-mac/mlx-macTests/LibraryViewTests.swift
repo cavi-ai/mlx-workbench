@@ -6,6 +6,155 @@ import XCTest
 @testable import mlx_workbench
 
 final class LibraryViewTests: XCTestCase {
+    func testProjectionWorkerDropsCancelledQueriesAndReindexesSameSizeScans() async {
+        let worker = LibraryProjectionWorker()
+        let original = makeSnapshot()
+        let updated = makeMultiVariantSnapshot()
+        let query = LibraryProjectionWorker.ProjectionKey(snapshotVersion: 1, search: "assistant",
+            readiness: nil, quantization: "Q8_0", sidebarFilter: .all, groupMode: .list,
+            sortOrder: [], contextTokens: 512)
+        let first = await worker.projection(for: query, snapshot: original)
+        XCTAssertEqual(first?.visiblePaths, [])
+        let next = LibraryProjectionWorker.ProjectionKey(snapshotVersion: 2, search: query.search,
+            readiness: nil, quantization: query.quantization, sidebarFilter: .all, groupMode: .list,
+            sortOrder: [], contextTokens: 512)
+        let cancelled = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await worker.projection(for: next, snapshot: updated)
+        }.value
+        XCTAssertNil(cancelled)
+        let refreshed = await worker.projection(for: next, snapshot: updated)
+        XCTAssertEqual(refreshed?.visiblePaths, ["/models/assistant-runtime.gguf"])
+        // A filtered table still describes the complete inventory for this version.
+        XCTAssertEqual(refreshed?.summary, LibraryPresentation.summary(for: updated,
+            familyCount: Set(updated.models.map(ComparePresentation.familyLabel)).count))
+    }
+
+    func testRecentResultsRequireTheSameScanAndDisplaySettingsAndEvictOldEdits() async {
+        let snapshot = makeMultiVariantSnapshot()
+        let worker = LibraryProjectionWorker()
+        var recent = LibraryRecentProjections()
+        func key(_ search: String, version: UInt64 = 1, filter: String? = nil,
+                 group: LibraryGroupMode = .list, context: Int = 512) -> LibraryProjectionWorker.ProjectionKey {
+            .init(snapshotVersion: version, search: search, readiness: nil, quantization: filter,
+                  sidebarFilter: .all, groupMode: group, sortOrder: [], contextTokens: context)
+        }
+        for text in ["a", "as", "ass", "assi", "assis", "assist", "assista"] {
+            guard let result = await worker.projection(for: key(text), snapshot: snapshot) else {
+                return XCTFail("Missing result for \(text)")
+            }
+            recent.remember(result, for: key(text))
+        }
+        XCTAssertNil(recent.result(for: key("a")))
+        XCTAssertEqual(recent.result(for: key("assist"))?.visiblePaths.count, 2)
+        XCTAssertNil(recent.result(for: key("assist", filter: "Q8_0")))
+        XCTAssertNil(recent.result(for: key("assist", group: .family)))
+        XCTAssertNil(recent.result(for: key("assist", context: 2048)))
+        let next = key("assist", version: 2)
+        XCTAssertNil(recent.result(for: next))
+        if let refreshed = await worker.projection(for: next, snapshot: makeSnapshot()) {
+            recent.remember(refreshed, for: next)
+        }
+        XCTAssertNotNil(recent.result(for: next))
+        XCTAssertNil(recent.result(for: key("assist")))
+    }
+
+    func testFlatSearchReusesRowsWithoutChangingSortSelectionOrFilterScope() async throws {
+        let worker = LibraryProjectionWorker()
+        let snapshot = makeMultiVariantSnapshot()
+        let order = [KeyPathComparator(\LibraryRow.bytes, order: .reverse)]
+        func key(_ search: String, version: UInt64 = 1, readiness: ModelReadiness? = nil,
+                 sidebar: LibrarySidebarFilter = .all, sorted: Bool = true) -> LibraryProjectionWorker.ProjectionKey {
+            .init(snapshotVersion: version, search: search, readiness: readiness, quantization: nil,
+                  sidebarFilter: sidebar, groupMode: .list, sortOrder: sorted ? order : [], contextTokens: 512)
+        }
+
+        let original = await worker.projection(for: key(""), snapshot: snapshot)
+        var recent = LibraryRecentProjections()
+        recent.remember(try XCTUnwrap(original), for: key(""))
+        for text in ["a", "as", "ass", "assi", "assis", "assist", "  ASSISTANT  ", "Q8_0", "missing!", "/vault/"] {
+            let result = try XCTUnwrap(recent.result(for: key(text)), text)
+            let expected = await worker.projection(for: key(text), snapshot: snapshot)
+            XCTAssertEqual(result.rows.map(\.id), expected?.rows.map(\.id), text)
+            XCTAssertEqual(result.visiblePaths, expected?.visiblePaths, text)
+            for path in snapshot.models.map(\.item.path) {
+                XCTAssertEqual(result.contextModel(for: path)?.item.path, expected?.contextModel(for: path)?.item.path, text)
+            }
+            recent.remember(result, for: key(text))
+        }
+        XCTAssertNil(recent.result(for: key("bravo", version: 2)))
+        XCTAssertNil(recent.result(for: key("assistant", readiness: .ready)))
+        XCTAssertNil(recent.result(for: key("bravo", sidebar: .needsConversion)))
+        XCTAssertNil(recent.result(for: key("a", sorted: false)))
+        XCTAssertNil(recent.result(for: key("Bravo\nbravo")))
+        XCTAssertNil(recent.result(for: key(String(repeating: "a", count: 129))))
+    }
+
+    func testExpandableGroupsAndOversizedOrAmbiguousIndexesRequireWorkerSearch() {
+        func rows(_ snapshot: LibrarySnapshot, _ mode: LibraryGroupMode) -> LibraryBrowseProjection {
+            .init(snapshot: snapshot, search: "", readiness: nil, quantization: nil, sidebarFilter: .all,
+                  groupMode: mode, sortOrder: [], contextTokens: 512)
+        }
+        let singletons = rows(makeSnapshot(), .family)
+        XCTAssertFalse(singletons.hasDisclosureRows)
+        XCTAssertEqual(singletons.filteringRows(for: "bravo")?.visiblePaths, ["/vault/bravo-ready.gguf"])
+        for mode in [LibraryGroupMode.family, .type] {
+            let grouped = rows(makeMultiVariantSnapshot(), mode)
+            XCTAssertTrue(grouped.hasDisclosureRows)
+            XCTAssertNil(grouped.filteringRows(for: "assistant"))
+        }
+        let model = makeSnapshot().models[0]
+        let large = makeLibraryModel(path: "/models/large", name: "Large", modelKey: "large",
+                                     quantization: nil, status: "ready", signature: String(repeating: "x", count: 65_537))
+        for variants in [[model, model], [large]] {
+            let snapshot = LibrarySnapshot(models: variants,
+                groups: [ModelGroup(variants: variants, normalizedModelKey: "sample")],
+                hardware: makeSnapshot().hardware, generatedAt: Date())
+            XCTAssertNil(rows(snapshot, .list).filteringRows(for: "a"))
+        }
+    }
+
+    func testIndexedSearchRespectsFieldBoundariesAndHiddenModels() {
+        let snapshot = makeMultiVariantSnapshot()
+        let index = LibraryPresentation.SearchIndex(snapshot)
+        for query in ["  aSsIsTanT  ", "Q8_0", "Bravo\nbravo", "gguf\nassistant", "/vault/"] {
+            let actual = index.groupsMatching(search: query, readiness: nil, quantization: nil)
+                .flatMap(\.variants).map(\.item.path)
+            let expected = snapshot.models.filter { LibraryPresentation.matchesSearch($0, query: query) }
+            XCTAssertEqual(actual.sorted(), expected.map(\.item.path).sorted(), query)
+        }
+        let filtered = LibraryBrowseProjection(snapshot: snapshot, search: "assistant", readiness: .ready,
+            quantization: nil, sidebarFilter: .all, groupMode: .type, sortOrder: [], contextTokens: 512,
+            searchIndex: index)
+        XCTAssertFalse(filtered.contains(path: "/models/assistant-runtime.gguf"))
+        XCTAssertNil(filtered.contextModel(for: "/models/assistant-runtime.gguf"))
+        XCTAssertEqual(filtered.contextModel(for: "/models/assistant-ready.gguf")?.item.name, "Assistant")
+    }
+
+    func testSearchAndSelectionInFiveThousandModels() {
+        let models = (0..<5_000).map { index in
+            let name = "sample-\(index)"
+            return LibraryModel(item: ModelItem(path: "/models/\(name)", name: name, bytes: 1, modifiedAt: nil,
+                shard: nil, modelKey: name, architecture: nil, quantization: "q4", parameters: nil, structure: nil,
+                signature: name, companion: nil, readable: true, status: "ready", outputs: [], tensorCount: nil, error: nil))
+        }
+        let snapshot = LibrarySnapshot(models: models, groups: models.map { ModelGroup(variants: [$0], normalizedModelKey: $0.item.name) },
+            hardware: HardwareProfile(chip: nil, model: nil, memoryBytes: nil, macOSVersion: nil),
+            totalBytes: Int64(models.count), reclaimableBytes: 0, generatedAt: Date())
+        let searchIndex = LibraryPresentation.SearchIndex(snapshot)
+        XCTAssertNil(searchIndex.smallSearchTerms())
+        let milliseconds = (4_980..<5_000).map { index in
+            let start = ProcessInfo.processInfo.systemUptime
+            let projection = LibraryBrowseProjection(snapshot: snapshot, search: "sample-\(index)", readiness: .ready,
+                quantization: "q4", sidebarFilter: .all, groupMode: .list, sortOrder: [], contextTokens: 512,
+                searchIndex: searchIndex)
+            XCTAssertEqual(projection.visiblePaths, ["/models/sample-\(index)"])
+            XCTAssertEqual(projection.contextModel(for: projection.rows.first?.id)?.item.path, "/models/sample-\(index)")
+            return (ProcessInfo.processInfo.systemUptime - start) * 1_000
+        }.sorted()
+        print("Library 5,000-model warm search and selection p95: \(milliseconds[18]) ms")
+    }
+
     func testInferenceOptionsOfferSplashOnlyToScannedFamiliesAndMarkExperimentalPaths() {
         func model(_ type: ModelTaskType, quantization: String?, runtime: String? = nil, splash: String? = nil) -> LibraryModel {
             LibraryModel(item: ModelItem(
@@ -34,6 +183,22 @@ final class LibraryViewTests: XCTestCase {
         XCTAssertEqual(ids(model(.videoGeneration, quantization: "q4")), ["reuse"])
         XCTAssertEqual(ids(model(.textToSpeech, quantization: "q8")), [])
     }
+    func testServingAddressUsesOnlyAdvertisedWorkbenchRoutes() {
+        var slot = EndpointSlot(enabled: true, port: 49152, modelPath: "/Models/example", loadOnRequest: false)
+        let listener = FrontDoorListener(port: 8090, models: ["example"])
+        func address(_ listener: FrontDoorListener?) -> String? {
+            ServingWorkspacePresentation.baseURL(.endpoint(slot: slot, server: nil, service: nil), listener: listener)
+        }
+
+        XCTAssertEqual(address(listener), "http://127.0.0.1:49152/v1")
+        slot.loadOnRequest = true
+        XCTAssertEqual(address(nil), "http://127.0.0.1:49152/v1")
+        XCTAssertEqual(address(FrontDoorListener(port: 8090, models: ["other"])), "http://127.0.0.1:49152/v1")
+        XCTAssertEqual(address(listener), "http://127.0.0.1:8090/v1")
+        slot.apiKeySHA256 = String(repeating: "a", count: 64)
+        XCTAssertEqual(address(listener), "http://127.0.0.1:49152/v1")
+    }
+
     func testModelSourceFoldersCombineFormatsAndManagedStorageAtOnePath() {
         var config = Config.defaults(ggufRoots: ["/Models/shared", "/Models/shared/"])
         config.mlxRoots = ["/Models/shared", "/Models/managed"]
@@ -269,13 +434,13 @@ final class LibraryViewTests: XCTestCase {
         XCTAssertFalse(readyRows.contains { $0.label == "Source" })
         XCTAssertEqual(readyRows.first { $0.label == "Outputs" }?.value, "/mlx/Assistant")
         XCTAssertFalse(readyRows.contains { $0.label == "Duplicate status" })
-        XCTAssertFalse(readyRows.contains { $0.label == "Prepare destination" })
+        XCTAssertFalse(readyRows.contains { $0.label == "Convert destination" })
         XCTAssertTrue(readyRows.first { $0.label == "Readiness" }?.value.hasPrefix("Ready — ") == true)
         XCTAssertFalse(readyRows.contains { $0.label == "Signature" })
 
         let source = makeLibraryModel(path: "/models/source.gguf", name: "Source", modelKey: "source", quantization: "Q4_K_M", status: "needs_conversion")
         let sourceRows = ModelDetailsPresentation.identityRows(for: source, prepareDestination: "/models/source-mlx")
-        XCTAssertEqual(sourceRows.first { $0.label == "Prepare destination" }?.value, "/models/source-mlx")
+        XCTAssertEqual(sourceRows.first { $0.label == "Convert destination" }?.value, "/models/source-mlx")
         XCTAssertFalse(sourceRows.contains { $0.label == "Outputs" })
 
         let duplicate = makeLibraryModel(path: "/models/dup.gguf", name: "Dup", modelKey: "dup", quantization: nil, status: "duplicate")
@@ -481,6 +646,43 @@ final class LibraryViewTests: XCTestCase {
                 "/vault/bravo-ready.gguf",
             ]
         )
+    }
+
+    func testOrderedGroupsBreaksNameAndKeyTiesUsingMinimumVariantPath() {
+        let modelAHigh = makeLibraryModel(path: "/models/z-second.gguf", name: "Same", modelKey: "same-key", quantization: "Q4_K_M", status: "ready")
+        let modelALow = makeLibraryModel(path: "/models/b-first.gguf", name: "Same", modelKey: "same-key", quantization: "Q8_0", status: "ready")
+        let modelB = makeLibraryModel(path: "/models/a-earliest.gguf", name: "Same", modelKey: "same-key", quantization: "Q4_K_M", status: "ready")
+
+        let groupA = ModelGroup(variants: [modelAHigh, modelALow], normalizedModelKey: "same-key", primaryDisplayName: "Same")
+        let groupB = ModelGroup(variants: [modelB], normalizedModelKey: "same-key", primaryDisplayName: "Same")
+
+        let ordered = LibraryPresentation.orderedGroups([groupA, groupB])
+        XCTAssertEqual(ordered.map { $0.variants.map(\.item.path) }, [
+            ["/models/a-earliest.gguf"],
+            ["/models/z-second.gguf", "/models/b-first.gguf"],
+        ])
+
+        let snapshot = LibrarySnapshot(
+            models: [modelAHigh, modelALow, modelB],
+            groups: [groupA, groupB],
+            hardware: HardwareProfile(chip: "M4", model: "Mac16,1", memoryBytes: 32_000_000_000, macOSVersion: "14.0"),
+            generatedAt: Date(timeIntervalSince1970: 1_726_500_000)
+        )
+        let projection = LibraryBrowseProjection(
+            snapshot: snapshot,
+            search: "",
+            readiness: nil,
+            quantization: nil,
+            sidebarFilter: .all,
+            groupMode: .family,
+            sortOrder: [],
+            contextTokens: FitAdvisor.defaultContextTokens
+        )
+        XCTAssertEqual(projection.visiblePaths, [
+            "/models/a-earliest.gguf",
+            "/models/b-first.gguf",
+            "/models/z-second.gguf",
+        ])
     }
 
     func testPreparePresentationShowsSourceAndSameDirectoryDestination() {

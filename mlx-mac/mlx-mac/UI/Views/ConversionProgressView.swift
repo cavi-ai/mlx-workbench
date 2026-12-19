@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // MARK: - ConversionProgressSnapshot
@@ -10,6 +11,7 @@ struct ConversionProgressSnapshot: Equatable {
     let writtenBytes: Int64
     let estimatedBytes: Int64?
     let logLines: [String]
+    var isQueued: Bool = false
 
     var fraction: Double? {
         guard writtenBytes > 0, let estimatedBytes, estimatedBytes > 0 else { return nil }
@@ -17,7 +19,10 @@ struct ConversionProgressSnapshot: Equatable {
     }
 
     var phaseTitle: String {
-        writtenBytes == 0 ? "Loading and quantizing weights" : "Writing MLX weights"
+        if isQueued && writtenBytes == 0 {
+            return "Waiting in conversion queue"
+        }
+        return writtenBytes == 0 ? "Loading and quantizing weights" : "Writing MLX weights"
     }
 
     var sizeText: String? {
@@ -128,6 +133,8 @@ struct ProgressRing: View {
 struct ConversionProgressCard: View {
     let snapshot: ConversionProgressSnapshot
     let startedAt: Date?
+    @Environment(\.isRouteActive) private var isRouteActive
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         HStack(alignment: .center, spacing: WorkbenchSpacing.md) {
@@ -142,16 +149,24 @@ struct ConversionProgressCard: View {
                         .foregroundStyle(WorkbenchColor.muted)
                 }
                 if let startedAt {
-                    TimelineView(.periodic(from: startedAt, by: 1)) { context in
-                        Text("Elapsed \(ConversionProgressReader.elapsedText(seconds: max(0, Int(context.date.timeIntervalSince(startedAt)))))")
-                            .font(WorkbenchTypography.secondary)
-                            .foregroundStyle(WorkbenchColor.muted)
-                            .monospacedDigit()
+                    if isRouteActive && scenePhase == .active {
+                        TimelineView(.periodic(from: startedAt, by: 1)) { context in
+                            elapsedText(startedAt: startedAt, now: context.date)
+                        }
+                    } else {
+                        elapsedText(startedAt: startedAt, now: .now)
                     }
                 }
             }
             Spacer(minLength: 0)
         }
+    }
+
+    private func elapsedText(startedAt: Date, now: Date) -> some View {
+        Text("Elapsed \(ConversionProgressReader.elapsedText(seconds: max(0, Int(now.timeIntervalSince(startedAt)))))")
+            .font(WorkbenchTypography.secondary)
+            .foregroundStyle(WorkbenchColor.muted)
+            .monospacedDigit()
     }
 }
 
@@ -160,20 +175,41 @@ struct ConversionProgressCard: View {
 struct ConversionLogAccordion: View {
     let lines: [String]
     @Binding var isExpanded: Bool
+    var logPath: String? = nil
 
     var body: some View {
         DisclosureGroup(isExpanded: $isExpanded) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    Text(lines.isEmpty ? "No log output yet." : lines.joined(separator: "\n"))
-                        .font(WorkbenchTypography.value)
-                        .foregroundStyle(WorkbenchColor.muted)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .id("log-end")
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    Spacer()
+                    if !lines.isEmpty {
+                        Button("Copy") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    if let logPath, !logPath.isEmpty {
+                        Button("Open full log") {
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: logPath)])
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
                 }
-                .frame(maxHeight: WorkbenchSize.Prepare.logMaximumHeight)
-                .onChange(of: lines) { _, _ in proxy.scrollTo("log-end", anchor: .bottom) }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        Text(lines.isEmpty ? "No log output yet." : lines.joined(separator: "\n"))
+                            .font(WorkbenchTypography.value)
+                            .foregroundStyle(WorkbenchColor.muted)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .id("log-end")
+                    }
+                    .frame(maxHeight: WorkbenchSize.Prepare.logMaximumHeight)
+                    .onChange(of: lines) { _, _ in proxy.scrollTo("log-end", anchor: .bottom) }
+                }
             }
         } label: {
             Text("Log")

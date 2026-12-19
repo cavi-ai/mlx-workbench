@@ -8,37 +8,41 @@ struct SystemResourceHeader: View {
     @ObservedObject var endpoint: EndpointSupervisor
     var hosts: ModelHostsCoordinator? = nil
     var servingInventory: ServingInventoryCoordinator? = nil
-    /// Running engine servers, as the workflow reports them.
-    var servers: [ServerInfo] = []
-    var libraryModels: [LibraryModel] = []
-    /// False until saved histories have loaded; stopping an endpoint waits for them.
-    var historyLoaded = true
+    let appHost: AppHost
     /// Selects Run, scrolling to the row when one is given.
     var onManageServing: (String?) -> Void = { _ in }
     var onRefreshServers: () async -> Void = {}
     var onOpenHost: (ModelHost?) -> Void = { _ in }
-    var occupancy = ModelOccupancy()
     let onUnload: (ServerInfo) async -> Bool
     @State private var expanded = false
     @State private var inspectingProcesses = false
     @State private var unloadError: String?
+    @State private var editingCustomContext = false
+    @State private var customContextText = ""
 
     private func gb(_ bytes: Int64) -> String { ResourceHeaderPresentation.gigabytes(bytes) }
 
+    private func applyCustomContext() {
+        guard let tokens = SystemResourceMonitor.parseCustomContext(customContextText) else { return }
+        resources.contextTokens = tokens
+        editingCustomContext = false
+    }
+
     var body: some View {
-        Group {
-            if let servingInventory {
-                ObservedInventorySnapshot(inventory: servingInventory) { snapshot in
-                    // The same running rows Monitor lists, so both screens count alike.
-                    toggleButton(tally: snapshot.capturedAt == nil ? nil : ServingWorkspacePresentation.tally(
-                        ServingRows.build(slots: endpoint.fleet.slots, servers: servers, snapshot: snapshot)))
-                }
-            } else {
-                toggleButton(tally: nil)
-            }
+        // Process-memory samples do not change which services are running.
+        let snapshot = servingInventory?.structural.snapshot
+        let tally: ServingTally? = snapshot.flatMap { snapshot in
+            snapshot.capturedAt == nil ? nil : ServingWorkspacePresentation.tally(
+                ServingRows.build(slots: endpoint.fleet.slots, snapshot: snapshot))
         }
-        .popover(isPresented: $expanded, arrowEdge: .bottom) { panel }
-        .sheet(isPresented: $inspectingProcesses) { ProcessMemorySheet(resources: resources) }
+        return toggleButton(tally: tally)
+            .popover(isPresented: $expanded, arrowEdge: .bottom) {
+                if expanded {
+                    ResourcePanelContent(appHost: appHost, comparison: appHost.comparison,
+                                         workflow: appHost.modelWorkflow, content: panel)
+                }
+            }
+            .sheet(isPresented: $inspectingProcesses) { ProcessMemorySheet(resources: resources) }
     }
 
     private func toggleButton(tally: ServingTally?) -> some View {
@@ -60,8 +64,7 @@ struct SystemResourceHeader: View {
         .accessibilityIdentifier("system-memory-header")
     }
 
-    var panel: some View {
-        ScrollView {
+    private func panel(libraryModels: [LibraryModel], occupancy: ModelOccupancy, historyLoaded: Bool) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             CardHeader("Memory & serving", systemImage: "memorychip") {
                 Button { Task {
@@ -95,7 +98,7 @@ struct SystemResourceHeader: View {
             Divider()
             if let servingInventory {
                 ServingInventoryResourceSection(
-                    inventory: servingInventory, endpoint: endpoint, servers: servers, models: libraryModels,
+                     inventory: servingInventory, endpoint: endpoint, models: libraryModels,
                     occupancy: occupancy, historyLoaded: historyLoaded, hostMemoryBusy: hosts?.resourceBusy == true,
                     onManage: { rowID in
                         expanded = false
@@ -160,12 +163,36 @@ struct SystemResourceHeader: View {
                 expanded = false
                 inspectingProcesses = true
             }
-            Picker("Context for model fit", selection: $resources.contextTokens) {
-                ForEach(SystemResourceMonitor.contextOptions, id: \.self) { tokens in
-                    Text(RunContext.title(tokens)).tag(tokens)
+            let contextChoices = Array(Set(SystemResourceMonitor.contextOptions + [resources.contextTokens])).sorted()
+            HStack(spacing: WorkbenchSpacing.xs) {
+                Picker("Context for model fit", selection: $resources.contextTokens) {
+                    ForEach(contextChoices, id: \.self) { tokens in
+                        Text(RunContext.title(tokens)).tag(tokens)
+                    }
+                }
+                .font(WorkbenchTypography.metadata)
+                Button(editingCustomContext ? "Done" : "Custom…") {
+                    if editingCustomContext {
+                        applyCustomContext()
+                    } else {
+                        customContextText = String(resources.contextTokens)
+                        editingCustomContext = true
+                    }
+                }
+                .buttonStyle(.borderless)
+                .font(WorkbenchTypography.metadata)
+                .disabled(editingCustomContext && SystemResourceMonitor.parseCustomContext(customContextText) == nil)
+            }
+            if editingCustomContext {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    TextField("Tokens (\(LocalInferenceBounds.text(SystemResourceMonitor.customContextBounds)))", text: $customContextText)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { applyCustomContext() }
+                    Button("Apply") { applyCustomContext() }
+                    .controlSize(.small)
+                    .disabled(SystemResourceMonitor.parseCustomContext(customContextText) == nil)
                 }
             }
-            .font(WorkbenchTypography.metadata)
             Text("Used for model-fit reviews; does not change a running server’s context limit.")
                 .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
             if servingInventory != nil, hosts != nil {
@@ -181,9 +208,6 @@ struct SystemResourceHeader: View {
             }
         }
         .padding(WorkbenchSpacing.md)
-        }
-        .frame(width: WorkbenchSize.ResourceHeader.popoverWidth)
-        .frame(maxHeight: WorkbenchSize.ResourceHeader.popoverMaxHeight)
         .task {
             guard servingInventory == nil else { return }
             await resources.refreshServers()
@@ -209,7 +233,7 @@ enum ResourceHeaderPresentation {
     static func attentionState(slots: [EndpointSlot], state: EndpointState) -> EndpointState? {
         guard !slots.isEmpty else { return nil }
         switch state {
-        case .starting, .waitingForServer, .modelMismatch, .degraded: return state
+        case .starting, .waitingForServer, .modelMismatch, .degraded, .statusUnavailable: return state
         case .running, .disabled: return nil
         }
     }
@@ -219,7 +243,7 @@ enum ResourceHeaderPresentation {
         case .disabled: return .disabled
         case .starting, .waitingForServer: return .pending
         case .running: return .running
-        case .modelMismatch: return .warning
+        case .modelMismatch, .statusUnavailable: return .warning
         case .degraded: return .failure
         }
     }
@@ -337,18 +361,33 @@ extension ResourceHeaderPresentation {
     }
 }
 
-/// Re-renders its content when the inventory snapshot changes.
-private struct ObservedInventorySnapshot<Content: View>: View {
-    @ObservedObject var inventory: ServingInventoryCoordinator
-    let content: (ServingInventorySnapshot) -> Content
+/// Only an open popover needs model names and current stop/unload eligibility.
+/// Observe comparison history and active work here, away from the toolbar label.
+private struct ResourcePanelContent<Content: View>: View {
+    let appHost: AppHost
+    @ObservedObject var comparison: ComparisonCoordinator
+    @ObservedObject var workflow: ModelWorkflowCoordinator
+    let content: ([LibraryModel], ModelOccupancy, Bool) -> Content
+    @State private var height = WorkbenchSize.ResourceHeader.popoverMaxHeight
 
-    var body: some View { content(inventory.snapshot) }
+    var body: some View {
+        // A scroll view with only a maximum can give AppKit an empty fitting size.
+        // Start with a usable viewport and fit it to the unscrolled content.
+        ScrollView {
+            content(appHost.librarySnapshot?.models ?? [], appHost.occupancy, comparison.hasLoadedHistory)
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    min(proxy.size.height.rounded(.up), WorkbenchSize.ResourceHeader.popoverMaxHeight)
+                } action: { measured in
+                    if measured > 0 { height = measured }
+                }
+        }
+        .frame(width: WorkbenchSize.ResourceHeader.popoverWidth, height: height)
+    }
 }
 
 private struct ServingInventoryResourceSection: View {
     @ObservedObject var inventory: ServingInventoryCoordinator
     @ObservedObject var endpoint: EndpointSupervisor
-    let servers: [ServerInfo]
     let models: [LibraryModel]
     let occupancy: ModelOccupancy
     let historyLoaded: Bool
@@ -358,7 +397,7 @@ private struct ServingInventoryResourceSection: View {
 
     var body: some View {
         let rows = ServingWorkspacePresentation.attentionFirst(ServingWorkspacePresentation.rows(
-            ServingRows.build(slots: endpoint.fleet.slots, servers: servers, snapshot: inventory.snapshot), includeAvailable: false))
+             ServingRows.build(slots: endpoint.fleet.slots, snapshot: inventory.snapshot), includeAvailable: false))
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             HStack {
                 Text("Local serving models").font(WorkbenchTypography.label)
@@ -372,7 +411,7 @@ private struct ServingInventoryResourceSection: View {
                     .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             }
             ForEach(rows) { row in
-                ServingPopoverRow(row: row, inventory: inventory, endpoint: endpoint, servers: servers, models: models,
+                ServingPopoverRow(row: row, inventory: inventory, endpoint: endpoint, models: models,
                                   occupancy: occupancy, historyLoaded: historyLoaded, hostMemoryBusy: hostMemoryBusy, onManage: onManage, onReview: onReview)
                 if row.id != rows.last?.id { Divider() }
             }
@@ -391,7 +430,6 @@ private struct ServingPopoverRow: View {
     let row: ServingRow
     @ObservedObject var inventory: ServingInventoryCoordinator
     @ObservedObject var endpoint: EndpointSupervisor
-    let servers: [ServerInfo]
     let models: [LibraryModel]
     let occupancy: ModelOccupancy
     let historyLoaded: Bool
@@ -435,7 +473,7 @@ private struct ServingPopoverRow: View {
         switch row {
         case .endpoint(let slot, _, _):
             "MLX Workbench · :\(slot.port) · "
-                + MenuBarPresentation.availability(slot, state: endpoint.slotStates[slot.id], residency: endpoint.slotResidencies[slot.id])
+                 + ServingWorkspacePresentation.status(row, states: endpoint.slotStates)
         case .server(let server, _):
             [server.port.map { ":\($0)" }, server.residencySummary + ((server.activeRequests ?? 0) > 0 ? " · \(server.activeRequests ?? 0) active" : "")]
                 .compactMap { $0 }.joined(separator: " · ")
@@ -454,7 +492,8 @@ private struct ServingPopoverRow: View {
     private var modelID: String? {
         switch row {
         case .endpoint(let slot, _, _):
-            ServedModelsSelection.connection(slot: slot, state: endpoint.slotStates[slot.id], servers: servers)?.modelName
+             ServedModelsSelection.connection(slot: slot, state: endpoint.slotStates[slot.id],
+                                               server: ServingWorkspacePresentation.server(row))?.modelName
         case .server(let server, _): server.modelIdentity
         case .service(let service): service.server != nil || service.hostedModel != nil ? service.modelID : nil
         }

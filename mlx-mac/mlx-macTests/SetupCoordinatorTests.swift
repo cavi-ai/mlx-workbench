@@ -114,3 +114,111 @@ final class SetupCoordinatorTests: XCTestCase {
     }
 
 }
+
+extension SetupCoordinatorTests {
+    func testFolderSelectionWaitsForReadbackAndRecoversAfterFailure() async throws {
+        let c = SetupCoordinator(defaults: defaults)
+        c.advance()
+        c.advance()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("config.json")
+        let module = ConfigModule(pathOverride: file.path)
+        let folders = ["/models/chosen"]
+        let config = Config.defaults(ggufRoots: folders)
+        try Data().write(to: dir)
+        await c.chooseRoots(folders) { _ in
+            c.advance()
+            c.retreat()
+            c.finish()
+            c.dismiss()
+            XCTAssertEqual(c.step, .roots)
+            XCTAssertTrue(c.isPresented)
+            XCTAssertTrue(c.saving)
+            return try module.saveSetupRoots(config).ggufRoots
+        }
+        c.advance()
+        XCTAssertEqual(c.step, .roots)
+        guard case .failed(let retained, _) = c.roots else { return XCTFail("Expected a failed save") }
+        XCTAssertEqual(retained, folders)
+        try FileManager.default.removeItem(at: dir)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        try Data(#"{"extra":"preserved","gguf_roots":[]}"#.utf8).write(to: file)
+        await c.chooseRoots(retained) { _ in try module.saveSetupRoots(config).ggufRoots }
+        XCTAssertEqual(c.roots, .saved(folders))
+        XCTAssertEqual(ConfigModule(pathOverride: file.path).load().ggufRoots, folders)
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("preserved"))
+        XCTAssertThrowsError(try module.saveSetupRoots(Config.defaults(ggufRoots: ["/different"])))
+        XCTAssertEqual(module.load().ggufRoots, folders)
+        c.advance()
+        XCTAssertEqual(c.step, .done)
+    }
+
+    func testFailedSelectionCanBeExplicitlySkipped() async {
+        let c = SetupCoordinator(defaults: defaults)
+        c.advance()
+        c.advance()
+        await c.chooseRoots(["/models"]) { _ in [] }
+        XCTAssertTrue(c.needsRetry)
+        c.skipFolders()
+        XCTAssertEqual(c.step, .done)
+        XCTAssertEqual(c.roots, .idle)
+    }
+}
+
+extension SetupCoordinatorTests {
+    func testNextStepUsesOnlyCommittedEligibleModelsAndExactActiveEndpoint() {
+        let path = "/Models/chat"
+        func makeItem(task: ModelTask) -> ModelItem {
+            ModelItem(path: path, name: "Chat", bytes: 10, modifiedAt: nil, shard: nil, modelKey: "chat",
+                architecture: nil, quantization: nil, parameters: nil, structure: nil, signature: "test",
+                companion: nil, readable: true, status: "ready", outputs: [], tensorCount: nil, error: nil, task: task)
+        }
+        let item = makeItem(task: ModelTask(type: .textLLM, useCases: [], source: "test", confidence: "test"))
+        let model = LibraryModel(item: item, readiness: .ready, capabilities: nil)
+        let runtime = LibraryModel(item: item, readiness: .needsRuntime, capabilities: nil)
+        let vision = LibraryModel(
+            item: makeItem(task: ModelTask(type: .visionLanguage, useCases: [], source: "test", confidence: "test")),
+            readiness: .ready, capabilities: nil)
+        let endpoint = ServerInfo(path: path, runtime: "mlx_lm", port: 8085, pid: 45, state: "running",
+            startedAt: "2026-11-10T12:00:00Z", receipt: "/state/.mlx-agent-receipts/serve/8085.json",
+            receiptsDirectory: "/state", processStartedAt: "Tue Nov 10 07:00:00 2026")
+        let taskEndpoint = ServerInfo(path: path, runtime: "tasks", port: 8085, pid: 46, state: "running",
+            startedAt: "2026-11-10T12:00:00Z", receipt: "/state/.mlx-agent-receipts/serve/8085.json",
+            receiptsDirectory: "/state", processStartedAt: "Tue Nov 10 07:00:00 2026", taskKinds: ["image_understanding"])
+        let slot = EndpointSlot(enabled: true, port: 8085, modelPath: path)
+        func select(_ models: [LibraryModel]?, _ servers: [ServerInfo] = [], scanning: Bool = false,
+                    failed: Bool = false, partial: Bool = false) -> SetupNextStep {
+            SetupNextStep.select(scanning: scanning, failed: failed, partial: partial, models: models,
+                                 slots: [slot], servers: servers) { _ in .unverified }
+        }
+        XCTAssertEqual(select([model], [endpoint]).server, endpoint)
+        XCTAssertEqual(select([model], [endpoint]).action, .use)
+        XCTAssertEqual(select([vision], [taskEndpoint]).server, taskEndpoint)
+        XCTAssertEqual(select([vision], [taskEndpoint]).action, .use)
+        XCTAssertEqual(select([model], [taskEndpoint]).action, .check)
+        XCTAssertEqual(select([model], [endpoint, endpoint]).action, .check)
+        XCTAssertEqual(select([model]).action, .check)
+        XCTAssertEqual(select([runtime], [endpoint]).action, .repair)
+        XCTAssertEqual(select([]).action, .sources)
+        XCTAssertEqual(select(nil).action, .pending)
+        XCTAssertEqual(select([model], [endpoint], scanning: true).action, .pending)
+        XCTAssertEqual(select([model], [endpoint], failed: true).action, .retry)
+        XCTAssertEqual(select([model], [endpoint], partial: true).action, .partial)
+    }
+}
+
+extension SetupCoordinatorTests {
+    func testPurposeReusesOnlyConfirmedTools() {
+        let serving = SetupReadiness(agentReady: true, convertReady: false, serveReady: true)
+        XCTAssertEqual(SetupRequirements.resolve(serving, purpose: .use, checking: false), .reusable)
+        XCTAssertEqual(SetupRequirements.resolve(serving, purpose: .use, checking: true), .checking)
+        XCTAssertNotEqual(SetupRequirements.resolve(serving, purpose: .both, checking: false), .reusable)
+        let missing = SetupReadiness(agentReady: false, convertReady: true, serveReady: true)
+        XCTAssertEqual(SetupRequirements.resolve(missing, purpose: .both, checking: false), .engine)
+        let tools = SetupReadiness(agentReady: true, convertReady: false, serveReady: false)
+        for purpose in SetupPurpose.allCases {
+            XCTAssertNotEqual(SetupRequirements.resolve(tools, purpose: purpose, checking: false), .reusable)
+        }
+    }
+}

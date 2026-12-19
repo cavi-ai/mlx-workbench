@@ -30,6 +30,8 @@ final class LiveStateClockTests: XCTestCase {
         let clock = LiveStateClock(
             fetch: { fetches.bump(); return ServingEngineSnapshot(servers: []) },
             sleep: { delay in
+                let expectedReads = fetches.count * consumers
+                for _ in 0..<1000 where reads.count < expectedReads { await Task.yield() }
                 time.elapsed += Double(delay.components.seconds)
                 if time.elapsed >= limit { throw CancellationError() }
             },
@@ -74,6 +76,26 @@ final class LiveStateClockTests: XCTestCase {
             await withCheckedContinuation { waiter = $0 }
         }
         func release() { open = true; waiter?.resume(); waiter = nil }
+    }
+
+    func testNavigationBurstJoinsPendingReadAndPublishesOnce() async throws {
+        let fetches = Counter(), reads = Counter()
+        let gate = Gate()
+        let clock = LiveStateClock(fetch: {
+            fetches.bump()
+            await gate.wait()
+            return ServingEngineSnapshot(servers: [])
+        })
+        clock.addConsumer { reads.bump() }
+        let original = Task { try await clock.snapshot() }
+        await waitUntil("pending discovery") { fetches.count == 1 }
+        let navigations = (0..<12).map { _ in Task { await clock.activate() } }
+        for _ in 0..<30 { await Task.yield() }
+        await gate.release()
+        _ = try await original.value
+        for navigation in navigations { await navigation.value }
+        XCTAssertEqual(fetches.count, 1)
+        XCTAssertEqual(reads.count, 1)
     }
 
     func testForcedTickDuringFetchDeliversANewerFetchToConsumers() async throws {
@@ -123,8 +145,10 @@ final class LiveStateClockTests: XCTestCase {
         await waitUntil("the first sleep") { sleeps.values.count >= 1 }
         XCTAssertEqual(fetches.count, 1)
         XCTAssertEqual(sleeps.values, ["60"])
+        XCTAssertFalse(clock.visibilityChanged())
         visible.value = true
-        clock.visibilityChanged()
+        XCTAssertTrue(clock.visibilityChanged())
+        XCTAssertFalse(clock.visibilityChanged())
         await waitUntil("the second sleep") { sleeps.values.count >= 2 }
         XCTAssertEqual(fetches.count, 2)
         XCTAssertEqual(sleeps.values, ["60", "10"])
@@ -134,6 +158,20 @@ final class LiveStateClockTests: XCTestCase {
         XCTAssertEqual(fetches.count, 2)
         XCTAssertEqual(sleeps.values, ["60", "10", "60"])
         clock.stop()
+        await loop.value
+    }
+
+    func testStalledConsumerDoesNotDelayDiscoveryOrOtherConsumers() async {
+        let gate = Gate(), fetches = Counter(), quick = Counter(), slow = Counter()
+        let clock = LiveStateClock(fetch: { fetches.bump(); return ServingEngineSnapshot(servers: []) },
+            sleep: { _ in try await Task.sleep(for: .milliseconds(10)) }, isVisible: { true })
+        clock.addConsumer { slow.bump(); await gate.wait() }
+        clock.addConsumer { quick.bump() }
+        let loop = clock.start()
+        await waitUntil("independent consumers and discovery") { fetches.count >= 3 && quick.count >= 3 }
+        XCTAssertEqual(slow.count, 1, "No overlapping work for the stalled consumer")
+        clock.stop()
+        await gate.release()
         await loop.value
     }
 
@@ -157,6 +195,20 @@ final class LiveStateClockTests: XCTestCase {
         } catch {
             XCTAssertTrue(error is LiveStateClockError)
         }
+    }
+
+    func testServersReturnHealthyServersWhenAnUnrelatedDiscoverySourceErrors() async throws {
+        let healthy = ServerInfo(
+            repo: nil, path: "/Models/qwen", runtime: "mlx_lm",
+            port: 8766, pid: 42, state: "running", startedAt: "2026-12-10T12:00:00Z",
+            receipt: "/state/.mlx-agent-receipts/serve/8766.json",
+            receiptsDirectory: "/state", processStartedAt: "Thu Dec 10 12:00:00 2026"
+        )
+        let clock = LiveStateClock(
+            fetch: { ServingEngineSnapshot(servers: [healthy], errors: ["engine:/missing/root": "unreadable"]) },
+            sleep: { _ in throw CancellationError() }, isVisible: { true })
+        let servers = try await clock.servers()
+        XCTAssertEqual(servers.map(\.port), [8766])
     }
 
     private final class VisibilityBox: @unchecked Sendable { var value = false }

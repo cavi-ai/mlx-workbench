@@ -1,5 +1,9 @@
 # Your first model
 
+Choose **Quick chat** in the first setup step to [send a message](../workflows/use.md) before installing Python. When Apple’s on-device model is ready on macOS 26 or later, **On device** opens with the message field ready. Write a question or choose **Use example**, then press **Send**. You don’t need to start a server or download a model in Workbench.
+
+If **Local server** opens instead, select **On device** to check availability or use an existing OpenAI-compatible server that accepts requests without a key. Close Quick chat to resume setup.
+
 This walkthrough takes one model from Hugging Face Hub to a verified loopback endpoint that your coding tools use. It assumes [Installation](installation.md) is done.
 
 ## 1. Check Settings
@@ -11,6 +15,10 @@ Open **Settings** and confirm:
 - **Storage** sets the output directory for converted models and the quarantine directory.
 
 ## 2. Look at what you have
+
+In setup, **Use these roots** waits for the chosen folders to be saved and read back. If saving fails, use **Retry** or **Skip these folders**. The scan uses the saved folders.
+
+After **Scan my library**, Library suggests one next step. Open an eligible running model in **Use**, review an unchecked file, repair a missing runtime or visit **Model sources**. A failed or partial scan offers another scan. You can dismiss the suggestion. It starts no model, download or installation.
 
 **Library** lists every model under your roots with its quantization, size, readiness and whether it fits in memory now (**Fits**, **Tight** or **Won't fit**). Select a model for its details and lineage. If a model you want is already here, skip to step 4.
 
@@ -54,5 +62,5 @@ Open **Clients** → **Connect app…**, choose your app and running model, then
 ## Next
 
 - [Compare](../workflows/compare.md) the model against another quantization on your own prompts before settling on it.
-- [Reclaim](../workflows/reclaim.md) the source weights once the converted model is verified.
-- Quit through the app menu. Endpoints keep their own Stop and Unload controls in Run and the menu bar.
+- [Disk space](../workflows/reclaim.md) the source weights once the converted model is verified.
+- Quit through the app menu. Endpoints keep their own Stop and Unload controls in Serving and the menu bar.

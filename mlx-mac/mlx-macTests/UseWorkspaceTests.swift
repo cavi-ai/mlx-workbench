@@ -1,4 +1,6 @@
 import AppKit
+import Combine
+import CoreText
 import Foundation
 import XCTest
 @testable import mlx_workbench
@@ -233,6 +235,20 @@ final class UseWorkspaceTests: XCTestCase {
         func append(_ value: String) { values.append(value) }
     }
 
+    private actor StreamGate {
+        private var isOpen = false
+        private var continuation: CheckedContinuation<Void, Never>?
+        func wait() async {
+            if isOpen { return }
+            await withCheckedContinuation { continuation = $0 }
+        }
+        func release() {
+            isOpen = true
+            continuation?.resume()
+            continuation = nil
+        }
+    }
+
     @MainActor
     func testFullHistoryRefusesAnotherTurnWithoutPoisoningSavedWork() async throws {
         let fixture = Fixture(); defer { fixture.remove() }
@@ -354,6 +370,136 @@ final class UseWorkspaceTests: XCTestCase {
         XCTAssertEqual(connected?.endpoint?.port, Self.server().port)
     }
 
+    @MainActor
+    func testDraftTypingIsolatesCoordinatorInvalidationsAndPersistsOnFlush() async throws {
+        let fixture = Fixture(); defer { fixture.remove() }
+        let recorder = Recorder(store: fixture.store)
+        let coordinator = fixture.coordinator(recorder)
+        try await coordinator.create(modelPath: "/Models/chat", modelName: "Local chat", mode: .chat, endpoint: Self.server())
+
+        var coordinatorChanges = 0
+        var composerChanges = 0
+        var cancellables: Set<AnyCancellable> = []
+        coordinator.objectWillChange.sink { coordinatorChanges += 1 }.store(in: &cancellables)
+        coordinator.composer.objectWillChange.sink { composerChanges += 1 }.store(in: &cancellables)
+
+        coordinator.updateDraft("H")
+        XCTAssertEqual(coordinatorChanges, 1, "Empty-to-non-empty transition updates canSend once")
+        XCTAssertEqual(composerChanges, 1)
+
+        for text in ["He", "Hel", "Hell", "Hello"] {
+            coordinator.updateDraft(text)
+        }
+        XCTAssertEqual(coordinatorChanges, 1, "Typing subsequent characters must not invalidate UseWorkspaceCoordinator")
+        XCTAssertEqual(composerChanges, 5)
+        XCTAssertEqual(coordinator.composer.text, "Hello")
+        XCTAssertEqual(coordinator.selected?.draft, "Hello")
+
+        try await coordinator.flushDraft()
+        let reopened = fixture.coordinator(recorder)
+        await reopened.load()
+        XCTAssertEqual(reopened.selected?.draft, "Hello")
+        XCTAssertEqual(reopened.composer.text, "Hello")
+    }
+
+    @MainActor
+    func testStreamingThrottlesUIUpdatesDebouncesSavesAndFlushesOnCompletionAndQuit() async throws {
+        let fixture = Fixture(); defer { fixture.remove() }
+        let midStreamReached = expectation(description: "mid-stream chunks emitted")
+        let releaseStream = StreamGate()
+        let streamClient = UseChatClient(
+            prepare: { _ in "fixture-key" },
+            assertCurrent: { _ in },
+            stream: { _, _, _, _, update in
+                for index in 1...25 {
+                    try await update("chunk-\(index)", "reason-\(index)")
+                }
+                midStreamReached.fulfill()
+                await releaseStream.wait()
+                return ProbeSample(
+                    text: "final answer",
+                    completionTokens: 25,
+                    timeToFirstTokenSeconds: 0.01,
+                    durationSeconds: 0.1,
+                    metricsEstimated: false,
+                    finishReason: "stop"
+                )
+            }
+        )
+        let coordinator = UseWorkspaceCoordinator(
+            store: fixture.store,
+            images: fixture.images,
+            client: streamClient,
+            streamUIThrottleInterval: 0.05,
+            streamSaveInterval: 5.0
+        )
+        try await coordinator.create(modelPath: "/Models/chat", modelName: "Local chat", mode: .chat, endpoint: Self.server())
+        coordinator.updateDraft("Stream test")
+
+        var coordinatorChanges = 0
+        var streamChanges = 0
+        var cancellables: Set<AnyCancellable> = []
+        coordinator.objectWillChange.sink { coordinatorChanges += 1 }.store(in: &cancellables)
+        coordinator.stream.objectWillChange.sink { streamChanges += 1 }.store(in: &cancellables)
+
+        let sendTask = try XCTUnwrap(coordinator.send())
+        await fulfillment(of: [midStreamReached], timeout: 5)
+        let coordinatorChangesMidStream = coordinatorChanges
+        // Wait long enough for the 50ms trailing UI throttle flush to deliver chunk-25.
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(coordinator.stream.answer, "chunk-25")
+        XCTAssertEqual(coordinator.stream.reasoning, "reason-25")
+        XCTAssertLessThan(streamChanges, 25, "Rapid streamed tokens must be throttled rather than publishing every chunk")
+        XCTAssertEqual(coordinatorChanges, coordinatorChangesMidStream, "Throttle flush must only invalidate StreamState, not UseWorkspaceCoordinator")
+
+        // Verify the 5s save debounce did not write intermediate chunks to disk yet.
+        let sessionID = try XCTUnwrap(coordinator.selected?.id)
+        let onDiskMidStream = try await fixture.store.record(id: sessionID)
+        XCTAssertEqual(onDiskMidStream?.turns.last?.answer, "")
+
+        await releaseStream.release()
+        await sendTask.value
+        XCTAssertEqual(coordinator.selected?.turns.last?.state, .complete)
+        XCTAssertEqual(coordinator.selected?.turns.last?.answer, "final answer")
+        let persisted = try await fixture.store.record(id: sessionID)
+        XCTAssertEqual(persisted?.turns.last?.answer, "final answer")
+
+        // Verify prepareForQuit flushes buffered stream output immediately.
+        let quitStreamStarted = expectation(description: "quit stream emitted partial")
+        let quitGate = StreamGate()
+        let quitClient = UseChatClient(
+            prepare: { _ in "fixture-key" },
+            assertCurrent: { _ in },
+            stream: { _, _, _, _, update in
+                try await update("partial streamed", "")
+                quitStreamStarted.fulfill()
+                await quitGate.wait()
+                return ProbeSample(text: "partial streamed", completionTokens: 2, timeToFirstTokenSeconds: 0.01, durationSeconds: 0.1, metricsEstimated: false, finishReason: "stop")
+            }
+        )
+        let quitCoordinator = UseWorkspaceCoordinator(
+            store: fixture.store,
+            images: fixture.images,
+            client: quitClient,
+            streamUIThrottleInterval: 0.033,
+            streamSaveInterval: 5.0
+        )
+        await quitCoordinator.load()
+        quitCoordinator.updateDraft("Interrupted by quit")
+        let quitTask = try XCTUnwrap(quitCoordinator.send())
+        await fulfillment(of: [quitStreamStarted], timeout: 5)
+        let saved = await quitCoordinator.prepareForQuit()
+        await quitGate.release()
+        await quitTask.value
+        XCTAssertTrue(saved)
+
+        let reopenedStore = UseSessionStore(url: fixture.url)
+        let restored = try await reopenedStore.record(id: sessionID)
+        XCTAssertEqual(restored?.turns.last?.state, .interrupted)
+        XCTAssertEqual(restored?.turns.last?.answer, "partial streamed")
+        XCTAssertFalse(restored?.wasSending ?? true)
+    }
+
     static func readyChatModel(path: String, storedName: String, displayName: String) -> LibraryModel {
         let item = ModelItem(path: path, name: storedName, bytes: 1, modifiedAt: nil, shard: nil, modelKey: nil,
             architecture: nil, quantization: nil, parameters: nil, structure: nil, signature: nil, companion: nil,
@@ -462,6 +608,315 @@ final class UseWorkspaceTests: XCTestCase {
         XCTAssertEqual(review.port, 8766)
     }
 
+    // MARK: - UseChatClient repo, symlinked receipts, and eager local servers
+
+    func testUseChatClientSupportsRepoAndSymlinkedReceiptPaths() {
+        let repoServer = ServerInfo(
+            repo: "mlx-community/Qwen3-0.6B-4bit",
+            path: nil,
+            runtime: "mlx_lm",
+            port: 8085,
+            pid: 77,
+            state: "running",
+            startedAt: "2026-11-10T12:00:00Z",
+            receipt: "/var/tmp/use-receipts/.mlx-agent-receipts/serve/8085.json",
+            receiptsDirectory: "/private/var/tmp/use-receipts",
+            processStartedAt: "Tue Nov 10 07:00:00 2026"
+        )
+        XCTAssertTrue(UseChatClient.supports(repoServer))
+        XCTAssertTrue(UseChatClient.matches(repoServer, modelPath: "mlx-community/Qwen3-0.6B-4bit"))
+        XCTAssertTrue(UseChatClient.matches(
+            repoServer,
+            modelPath: "/Users/tester/.cache/huggingface/hub/models--mlx-community--Qwen3-0.6B-4bit/snapshots/abc123"
+        ))
+        XCTAssertFalse(UseChatClient.matches(repoServer, modelPath: "/Models/unrelated"))
+
+        let missingTarget = ServerInfo(
+            repo: nil,
+            path: nil,
+            runtime: "mlx_lm",
+            port: 8085,
+            pid: 77,
+            state: "running",
+            startedAt: "2026-11-10T12:00:00Z",
+            receipt: "/state/.mlx-agent-receipts/serve/8085.json",
+            receiptsDirectory: "/state",
+            processStartedAt: "Tue Nov 10 07:00:00 2026"
+        )
+        XCTAssertFalse(UseChatClient.supports(missingTarget))
+        XCTAssertFalse(UseChatClient.matches(missingTarget, modelPath: "/Models/chat"))
+
+        let wrongPortReceipt = ServerInfo(
+            repo: nil,
+            path: "/Models/chat",
+            runtime: "mlx_lm",
+            port: 8085,
+            pid: 77,
+            state: "running",
+            startedAt: "2026-11-10T12:00:00Z",
+            receipt: "/state/.mlx-agent-receipts/serve/8086.json",
+            receiptsDirectory: "/state",
+            processStartedAt: "Tue Nov 10 07:00:00 2026"
+        )
+        XCTAssertFalse(UseChatClient.supports(wrongPortReceipt))
+
+        let symlinkedLocalServer = ServerInfo(
+            repo: nil,
+            path: "/var/tmp/use-local-model",
+            runtime: "mlx_lm",
+            port: 8085,
+            pid: 77,
+            state: "running",
+            startedAt: "2026-11-10T12:00:00Z",
+            receipt: "/state/.mlx-agent-receipts/serve/8085.json",
+            receiptsDirectory: "/state",
+            processStartedAt: "Tue Nov 10 07:00:00 2026"
+        )
+        XCTAssertTrue(UseChatClient.matches(symlinkedLocalServer, modelPath: "/private/var/tmp/use-local-model"))
+    }
+
+    func testLiveClientPreparesAndStreamsEagerLocalServerWithUnrelatedHFCacheModels() async throws {
+        let port = 18081
+        let server = ServerInfo(
+            repo: nil,
+            path: "/Models/local-qwen",
+            runtime: "mlx_lm",
+            port: port,
+            pid: 101,
+            state: "running",
+            startedAt: "2026-11-10T12:00:00Z",
+            receipt: "/state/.mlx-agent-receipts/serve/\(port).json",
+            jit: false,
+            receiptsDirectory: "/state",
+            processStartedAt: "Tue Nov 10 07:00:00 2026"
+        )
+        let api = Self.serveStatusAPI(returning: server)
+        let recordedModel = Box<String?>(nil)
+        UseChatLiveHTTPStub.register(port: port) { request in
+            if request.url?.path == "/v1/models" {
+                let json = #"{"data":[{"id":"mlx-community/some-other-hf-cache-model"}]}"#
+                return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(json.utf8))
+            }
+            let body = try UseChatLiveHTTPStub.jsonBody(from: request)
+            recordedModel.value = body["model"] as? String
+            let sse = #"data: {"choices":[{"delta":{"content":"Hi"}}]}"# + "\n\n"
+                + #"data: {"choices":[{"delta":{"content":" there"},"finish_reason":"stop"}]}"# + "\n\ndata: [DONE]\n\n"
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, Data(sse.utf8))
+        }
+        defer { UseChatLiveHTTPStub.unregister(port: port) }
+
+        let client = Self.liveClient(api: api)
+        let token = try await client.prepare(server)
+        XCTAssertNil(token)
+
+        let updates = Updates()
+        let sample = try await client.stream(
+            server,
+            [["role": .string("user"), "content": .string("Hello")]],
+            UseRequestDefaults(),
+            token
+        ) { text, _ in await updates.append(text) }
+
+        XCTAssertEqual(recordedModel.value, "/Models/local-qwen")
+        XCTAssertEqual(sample.text, "Hi there")
+        XCTAssertEqual(sample.finishReason, "stop")
+    }
+
+    func testLiveClientPreparesAndStreamsRepoServerWithoutLocalPath() async throws {
+        let port = 18082
+        let server = ServerInfo(
+            repo: "mlx-community/Qwen3-0.6B-4bit",
+            path: nil,
+            runtime: "mlx_lm",
+            port: port,
+            pid: 102,
+            state: "running",
+            startedAt: "2026-11-10T12:00:00Z",
+            receipt: "/state/.mlx-agent-receipts/serve/\(port).json",
+            jit: false,
+            receiptsDirectory: "/state",
+            processStartedAt: "Tue Nov 10 07:00:00 2026"
+        )
+        let api = Self.serveStatusAPI(returning: server)
+        let recordedModel = Box<String?>(nil)
+        UseChatLiveHTTPStub.register(port: port) { request in
+            if request.url?.path == "/v1/models" {
+                let json = #"{"data":[{"id":"mlx-community/Qwen3-0.6B-4bit"}]}"#
+                return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(json.utf8))
+            }
+            let body = try UseChatLiveHTTPStub.jsonBody(from: request)
+            recordedModel.value = body["model"] as? String
+            let sse = #"data: {"choices":[{"delta":{"content":"Repo ok"},"finish_reason":"stop"}]}"# + "\n\ndata: [DONE]\n\n"
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, Data(sse.utf8))
+        }
+        defer { UseChatLiveHTTPStub.unregister(port: port) }
+
+        let client = Self.liveClient(api: api)
+        let token = try await client.prepare(server)
+        XCTAssertNil(token)
+
+        let sample = try await client.stream(
+            server,
+            [["role": .string("user"), "content": .string("Ping")]],
+            UseRequestDefaults(),
+            token
+        ) { _, _ in }
+
+        XCTAssertEqual(recordedModel.value, "mlx-community/Qwen3-0.6B-4bit")
+        XCTAssertEqual(sample.text, "Repo ok")
+    }
+
+    func testLiveClientPrepareStillRequiresIdentityMatchForRepoAndJITServers() async throws {
+        let port = 18083
+        let jitServer = ServerInfo(
+            repo: nil,
+            path: "/Models/jit-model",
+            runtime: "mlx_lm",
+            port: port,
+            pid: 103,
+            state: "running",
+            startedAt: "2026-11-10T12:00:00Z",
+            receipt: "/state/.mlx-agent-receipts/serve/\(port).json",
+            jit: true,
+            receiptsDirectory: "/state",
+            processStartedAt: "Tue Nov 10 07:00:00 2026"
+        )
+        let api = Self.serveStatusAPI(returning: jitServer)
+        UseChatLiveHTTPStub.register(port: port) { request in
+            let json = #"{"data":[{"id":"mlx-community/different-model"}]}"#
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(json.utf8))
+        }
+        defer { UseChatLiveHTTPStub.unregister(port: port) }
+
+        let client = Self.liveClient(api: api)
+        do {
+            _ = try await client.prepare(jitServer)
+            XCTFail("Expected JIT server missing its model identity from /v1/models to throw UseSessionError.changed")
+        } catch UseSessionError.changed {}
+    }
+
+    private static func liveClient(api: WorkbenchAPI) -> UseChatClient {
+        let makeSession: @Sendable () -> URLSession = {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [UseChatLiveHTTPStub.self]
+            return URLSession(configuration: configuration)
+        }
+        return UseChatClient.live(
+            api: api,
+            httpClient: HostHTTPClient(session: makeSession()),
+            sessionFactory: makeSession
+        )
+    }
+
+    private static func serveStatusAPI(returning server: ServerInfo) -> WorkbenchAPI {
+        WorkbenchAPI(cli: CLIProcess(), agentPath: "/fixture", command: { _, _, _, _ in
+            var row: [String: Any] = [:]
+            if let repo = server.repo { row["repo"] = repo }
+            if let path = server.path { row["path"] = path }
+            if let runtime = server.runtime { row["runtime"] = runtime }
+            if let port = server.port { row["port"] = port }
+            if let pid = server.pid { row["pid"] = pid }
+            if let state = server.state { row["state"] = state }
+            if let startedAt = server.startedAt { row["started_at"] = startedAt }
+            if let receipt = server.receipt { row["receipt"] = receipt }
+            if let jit = server.jit { row["jit"] = jit }
+            if let receiptsDirectory = server.receiptsDirectory { row["receipts_dir"] = receiptsDirectory }
+            if let processStartedAt = server.processStartedAt { row["process_started_at"] = processStartedAt }
+            if let apiKeySHA256 = server.apiKeySHA256 { row["api_key_sha256"] = apiKeySHA256 }
+            return ["servers": [row]]
+        })
+    }
+
+    private final class Box<T>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: T
+        init(_ value: T) { storage = value }
+        var value: T {
+            get { lock.lock(); defer { lock.unlock() }; return storage }
+            set { lock.lock(); defer { lock.unlock() }; storage = newValue }
+        }
+    }
+
+    func testFirstVisitGivesTheModelChooserTheEntireContentWidth() {
+        for width: CGFloat in [500, 1200, 2000] {
+            let initial = UseWorkspaceLayout.columns(forWidth: width, mode: nil, hasSessions: false)
+            XCTAssertFalse(initial.showHistory)
+            XCTAssertFalse(initial.showHistoryButton)
+            XCTAssertFalse(initial.showContext)
+        }
+    }
+
+    func testWideUseWorkspaceKeepsHistoryVisibleEvenInChatMode() {
+        let compact = UseWorkspaceLayout.columns(forWidth: WorkbenchSize.Use.historyBreakpoint - 1, mode: .chat)
+        XCTAssertFalse(compact.showHistory)
+        XCTAssertFalse(compact.showContext)
+        XCTAssertTrue(compact.showHistoryButton)
+
+        let mediumWide = UseWorkspaceLayout.columns(forWidth: WorkbenchSize.Use.historyBreakpoint, mode: .chat)
+        XCTAssertTrue(mediumWide.showHistory)
+        XCTAssertFalse(mediumWide.showContext)
+        XCTAssertFalse(mediumWide.showHistoryButton)
+
+        let roomyWide = UseWorkspaceLayout.columns(forWidth: WorkbenchSize.Use.historyBreakpoint + 280, mode: .chat)
+        XCTAssertTrue(roomyWide.showHistory)
+        XCTAssertTrue(roomyWide.showContext)
+        XCTAssertFalse(roomyWide.showHistoryButton)
+
+        let roomyTasks = UseWorkspaceLayout.columns(forWidth: WorkbenchSize.Use.historyBreakpoint + 280, mode: .tasks)
+        XCTAssertTrue(roomyTasks.showHistory)
+        XCTAssertFalse(roomyTasks.showContext)
+        XCTAssertFalse(roomyTasks.showHistoryButton)
+    }
+
+    @MainActor
+    func testInlineDirectReviewStartsWithoutSheetOnlyWhenSavedVerifiedAndFit() async throws {
+        let (app, model) = try await roleHost()
+        if case .ready = UseChatServerSetup.inlineDirectReview(model: model, appHost: app) {
+            return XCTFail("An unserved model requiring role choice must open the confirmation sheet")
+        }
+
+        let store = VerificationStore(fileURL: WorkbenchStatePaths.hostedTestRoot.appendingPathComponent("use-inline-verify-\(UUID().uuidString).json"))
+        try store.upsert(VerificationReport(
+            id: UUID(),
+            modelPath: ServingWorld.selectedModel,
+            modelSignature: "weights-Dune",
+            workflowRecordID: nil,
+            suiteVersion: CanarySuite.version,
+            canaries: [],
+            tokensPerSecond: nil,
+            timeToFirstTokenSeconds: nil,
+            metricsEstimated: false,
+            startedAt: Date(),
+            finishedAt: Date(),
+            outcome: .passed
+        ))
+        let probe = ServeProbe(
+            lifecycle: ServeLifecycle(preview: { _, _ in "hash" }, start: { _, _, _ in }, stop: { _ in }),
+            prober: OpenAIEndpointProber(),
+            readyPollIntervalNanoseconds: 1_000_000,
+            pickPort: { 9999 }
+        )
+        let verification = VerificationCoordinator(probe: probe, store: store)
+        await verification.waitForHistory()
+
+        let slot = EndpointSlot(enabled: false, port: 8768, modelPath: ServingWorld.selectedModel, role: .coding)
+        let resources = SystemResourceMonitor(probe: {
+            MemorySnapshot(totalBytes: 32_000_000_000, availableBytes: 24_000_000_000)
+        })
+        let verifiedHost = try await ServingWorld.host(populated: false, verification: verification, initialSlots: [slot],
+                                                       resources: resources)
+        let savedModel = try XCTUnwrap(verifiedHost.librarySnapshot?.models.first { $0.item.path == ServingWorld.selectedModel })
+        if case .ready = UseChatServerSetup.inlineDirectReview(model: savedModel, appHost: verifiedHost) {
+            return XCTFail("Without a live memory reading, Start & Chat must open the review sheet")
+        }
+        await resources.refreshMemory()
+        guard case .ready(let review) = UseChatServerSetup.inlineDirectReview(model: savedModel, appHost: verifiedHost) else {
+            return XCTFail("A single verified stopped slot fitting in memory should be ready for one-click Start & Chat")
+        }
+        XCTAssertEqual(review.port, 8768)
+        XCTAssertEqual(review.slot?.id, slot.id)
+    }
+
 }
 
 private final class UseChatHTTPFixture: URLProtocol {
@@ -497,4 +952,445 @@ private final class UseChatHTTPFixture: URLProtocol {
         } catch { client?.urlProtocol(self, didFailWithError: error) }
     }
     override func stopLoading() {}
+}
+
+private final class UseChatLiveHTTPStub: URLProtocol {
+    typealias Handler = @Sendable (URLRequest) throws -> (HTTPURLResponse, Data)
+    private static let lock = NSLock()
+    private static var handlers: [Int: Handler] = [:]
+
+    static func register(port: Int, handler: @escaping Handler) {
+        lock.lock(); defer { lock.unlock() }
+        handlers[port] = handler
+    }
+
+    static func unregister(port: Int) {
+        lock.lock(); defer { lock.unlock() }
+        handlers.removeValue(forKey: port)
+    }
+
+    static func jsonBody(from request: URLRequest) throws -> [String: Any] {
+        var bytes = request.httpBody
+        if bytes == nil, let stream = request.httpBodyStream {
+            stream.open(); defer { stream.close() }
+            var body = Data(); var buffer = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                if count <= 0 { break }
+                body.append(contentsOf: buffer.prefix(count))
+            }
+            bytes = body
+        }
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(bytes)) as? [String: Any])
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        do {
+            let port = request.url?.port ?? 0
+            let handler: Handler? = Self.lock.withLock { Self.handlers[port] }
+            let resolved = try XCTUnwrap(handler, "No stub handler registered for port \(port)")
+            let (response, data) = try resolved(request)
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
+}
+
+extension UseWorkspaceTests {
+    func testLocalReplyContractDistinguishesIncompleteMissingInvalidAndUnsupported() {
+        var turn = UseTurn(prompt: "Record", images: [], endpoint: Self.server(), settings: UseRequestDefaults())
+        let fields: [ReplyContract.Field] = [.init(key: "ok", type: "boolean"), .init(key: "count", type: "number")]
+        turn.answer = #"{"ok":true,"count":1,"extra":[]}"#
+        turn.state = .limited
+        XCTAssertEqual(ReplyContract.check(turn, fields: fields), .incomplete)
+        turn.state = .complete
+        XCTAssertEqual(ReplyContract.check(turn, fields: fields), .valid)
+        turn.answer = #"{"ok":1}"#
+        guard case .invalid(let issues) = ReplyContract.check(turn, fields: fields) else { return XCTFail() }
+        XCTAssertEqual(issues.count, 2)
+        XCTAssertTrue(issues.last?.contains(#"$["count"]"#) == true)
+        turn.answer = "bad"
+        guard case .invalid = ReplyContract.check(turn, fields: fields) else { return XCTFail() }
+        guard case .unsupported = ReplyContract.check(turn, fields: [.init(key: "price", type: "currency")]) else { return XCTFail() }
+        guard case .unsupported = ReplyContract.check(turn, fields: fields + fields) else { return XCTFail() }
+    }
+}
+
+extension UseWorkspaceTests {
+    @MainActor
+    func testSourceChecksDriftBeforeSendingAndKeepsOneTurnAfterRestart() async throws {
+        let fixture = Fixture()
+        defer { fixture.remove() }
+        let recorder = Recorder(store: fixture.store)
+        let coordinator = fixture.coordinator(recorder)
+        let server = Self.server()
+        try await coordinator.create(modelPath: "/Models/chat", modelName: "Local chat", mode: .chat, endpoint: server)
+        let id = try XCTUnwrap(coordinator.selected?.id)
+        let url = fixture.folder.appendingPathComponent("notes.md")
+        let bytes = Data("Hidden\r\nCafé 🌿\r\nAlso hidden".utf8)
+        try bytes.write(to: url)
+        let document = try await LocalTextDocument.open(url)
+        let source = try document.select(first: 2, last: 2, server: server)
+        XCTAssertEqual(source.startByte, 8)
+        XCTAssertEqual(source.text, "Café 🌿\r\n")
+        XCTAssertEqual(Data(bytes[source.startByte..<source.endByte]), Data(source.text.utf8))
+        coordinator.updateDraft("Explain")
+        try await coordinator.setSource(source, sessionID: id)
+        XCTAssertNil(coordinator.selected?.summary.draftSource)
+        try Data("Edited\r\nCafé 🌿\r\nAlso hidden".utf8).write(to: url)
+        let restored = fixture.coordinator(recorder)
+        await restored.load()
+        XCTAssertEqual(restored.selected?.draftSource, source)
+        let blocked = try XCTUnwrap(restored.send())
+        await blocked.value
+        XCTAssertTrue(restored.error?.contains("changed") == true)
+        XCTAssertEqual(restored.selected?.draftSource, source)
+        let count = await recorder.requests.count
+        XCTAssertEqual(count, 0)
+        try bytes.write(to: url)
+        let first = try XCTUnwrap(restored.send())
+        await first.value
+        XCTAssertNil(restored.selected?.draftSource)
+        XCTAssertEqual(restored.selected?.turns.first?.source, source)
+        restored.updateDraft("Continue")
+        let second = try XCTUnwrap(restored.send())
+        await second.value
+        let requests = await recorder.requests
+        XCTAssertEqual(requests.first?.last?["content"], .string("Explain\n\n" + source.context))
+        XCTAssertEqual(requests.last?.first?["content"], .string("Explain"))
+        let json = fixture.folder.appendingPathComponent("export.json")
+        try await restored.export(to: json, json: true)
+        let exported = try JSONDecoder().decode(UseSession.self, from: Data(contentsOf: json))
+        XCTAssertNil(exported.turns.first?.source?.path)
+        XCTAssertEqual(exported.turns.first?.source?.text, source.text)
+        try FileManager.default.removeItem(at: url)
+        let offline = fixture.coordinator(recorder)
+        await offline.load()
+        XCTAssertEqual(offline.selected?.turns.first?.source, source)
+        do { try await source.check(server: server); XCTFail("Missing file accepted") } catch LocalTextError.changed {}
+    }
+
+    func testSourceRejectsCrossServerReuseSymlinksExcessAndCancellation() async throws {
+        let fixture = Fixture()
+        defer { fixture.remove() }
+        try FileManager.default.createDirectory(at: fixture.folder, withIntermediateDirectories: true)
+        let url = fixture.folder.appendingPathComponent("notes.txt")
+        try Data(("ok\n" + String(repeating: "x", count: 8193)).utf8).write(to: url)
+        let document = try await LocalTextDocument.open(url)
+        XCTAssertThrowsError(try document.select(first: 1, last: 2, server: Self.server()))
+        XCTAssertThrowsError(try document.select(first: 2, last: 1, server: Self.server()))
+        let source = try document.select(first: 1, last: 1, server: Self.server())
+        do {
+            try await source.check(server: Self.server(runtime: "different"))
+            XCTFail("Reused approval with a different runtime")
+        } catch LocalTextError.destination {}
+        let link = fixture.folder.appendingPathComponent("other.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: url)
+        do { _ = try await LocalTextDocument.open(link); XCTFail("Followed link") } catch LocalTextError.invalid {}
+        try Data(repeating: 65, count: LocalTextDocument.limit + 1).write(to: url)
+        do { _ = try await LocalTextDocument.open(url); XCTFail("Unbounded file") } catch LocalTextError.oversized {}
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await LocalTextDocument.open(url)
+        }
+        do { _ = try await cancelled.value; XCTFail("Read after cancellation") } catch is CancellationError {}
+    }
+}
+
+extension UseWorkspaceTests {
+    @MainActor
+    func testRetryRequiresOriginalSourceAndPreservesTheNewDraft() async throws {
+        let fixture = Fixture()
+        defer { fixture.remove() }
+        let started = expectation(description: "First request started")
+        let recorder = Recorder(store: fixture.store, started: started)
+        await recorder.setHold(true)
+        let coordinator = fixture.coordinator(recorder)
+        try await coordinator.create(modelPath: "/Models/chat", modelName: "Local chat", mode: .chat, endpoint: Self.server())
+        let id = try XCTUnwrap(coordinator.selected?.id)
+        let url = fixture.folder.appendingPathComponent("notes.txt")
+        try Data("First line".utf8).write(to: url)
+        let doc = try await LocalTextDocument.open(url)
+        let source = try doc.select(first: 1, last: 1, server: Self.server())
+        do { try await coordinator.setSource(source, sessionID: UUID()); XCTFail("Changed session") }
+        catch LocalTextError.destination {}
+        try await coordinator.setSource(source, sessionID: id)
+        try await coordinator.setSource(nil, sessionID: id)
+        XCTAssertNil(coordinator.selected?.draftSource)
+        try await coordinator.setSource(source, sessionID: id)
+        coordinator.updateDraft("Describe")
+        let first = try XCTUnwrap(coordinator.send())
+        await fulfillment(of: [started], timeout: 5)
+        coordinator.stop()
+        await first.value
+        await recorder.setHold(false)
+        coordinator.updateDraft("A different message")
+        try Data("Changed".utf8).write(to: url)
+        let retry = try XCTUnwrap(coordinator.retryLastTurn())
+        await retry.value
+        let count = await recorder.requests.count
+        XCTAssertEqual(count, 1)
+        XCTAssertEqual(coordinator.selected?.turns.count, 1)
+        XCTAssertEqual(coordinator.selected?.draft, "A different message")
+        XCTAssertNil(coordinator.selected?.draftSource)
+        XCTAssertTrue(coordinator.error?.contains("changed") == true)
+    }
+}
+
+extension UseWorkspaceTests {
+    @MainActor
+    func testEditingAfterDispatchDoesNotInvalidateTheRecordedAnswer() async throws {
+        let fixture = Fixture()
+        defer { fixture.remove() }
+        let recorder = Recorder(store: fixture.store)
+        let url = fixture.folder.appendingPathComponent("request.txt")
+        let coordinator = UseWorkspaceCoordinator(store: fixture.store, images: fixture.images, client: UseChatClient(
+            prepare: { try await recorder.prepare($0) }, assertCurrent: { try await recorder.check($0) },
+            stream: { server, messages, settings, _, update in
+                let sample = try await recorder.stream(server, messages, settings, update)
+                try Data("Edited while waiting".utf8).write(to: url)
+                return sample
+            }))
+        try await coordinator.create(modelPath: "/Models/chat", modelName: "Local chat", mode: .chat, endpoint: Self.server())
+        try Data("Selected before sending".utf8).write(to: url)
+        let doc = try await LocalTextDocument.open(url)
+        let source = try doc.select(first: 1, last: 1, server: Self.server())
+        try await coordinator.setSource(source, sessionID: XCTUnwrap(coordinator.selected?.id))
+        coordinator.updateDraft("Summarize")
+        let sent = try XCTUnwrap(coordinator.send())
+        await sent.value
+        let turn = try XCTUnwrap(coordinator.selected?.turns.last)
+        XCTAssertEqual(turn.state, .complete)
+        XCTAssertEqual(turn.source?.text, "Selected before sending")
+        XCTAssertEqual(turn.answer, "A saved answer")
+    }
+}
+
+extension UseWorkspaceTests {
+    func testStrictReplyChecksTheSameFieldsItRequests() throws {
+        let schema = try ReplySchema("title: string\nscore: number\ncount: integer\nready: boolean")
+        XCTAssertEqual(try ReplySchema(schema.definition), schema)
+        XCTAssertThrowsError(try ReplySchema("name: string\nname: boolean"))
+        XCTAssertThrowsError(try ReplySchema(" items: array"))
+        let envelope = try XCTUnwrap(try schema.responseFormat()["json_schema"] as? [String: Any])
+        XCTAssertEqual(envelope["strict"] as? Bool, true)
+        let object = try XCTUnwrap(envelope["schema"] as? [String: Any])
+        XCTAssertEqual(object["required"] as? [String], ["count", "ready", "score", "title"])
+        XCTAssertEqual(object["additionalProperties"] as? Bool, false)
+        let valid = #"{"title":"A","score":0.25,"count":3,"ready":true}"#
+        XCTAssertTrue(schema.accepts(valid))
+        XCTAssertTrue(schema.accepts(#"{"title":"\"count\": 3.1","score":0.25,"c\u006funt":1.2e1,"ready":true}"#))
+        XCTAssertTrue(schema.accepts(valid.replacingOccurrences(of: "3", with: "9007199254740993")))
+        let longTitle = String(repeating: "🧪", count: 200_000)
+        XCTAssertTrue(schema.accepts(valid.replacingOccurrences(of: "\"A\"", with: "\"\(longTitle)\"")))
+        for wrong in [valid.replacingOccurrences(of: "true", with: "1"),
+                      valid.replacingOccurrences(of: "0.25", with: "false"),
+                      valid.replacingOccurrences(of: "3", with: "3.1"),
+                      valid.replacingOccurrences(of: "3", with: "9007199254740993.5"),
+                      valid.replacingOccurrences(of: "3", with: "1e-200"),
+                      valid.replacingOccurrences(of: #""count":3"#, with: #""count":3,"count":4"#),
+                      valid.replacingOccurrences(of: "}", with: ",}"),
+                      valid.replacingOccurrences(of: "}", with: ",\"extra\":1}"),
+                      "~~~\(valid)~~~", "{}"] {
+            XCTAssertFalse(schema.accepts(wrong))
+        }
+    }
+
+    @MainActor
+    func testIgnoredSchemaIsRecordedAsFailureAndExcludedFromHistory() async throws {
+        let fixture = Fixture()
+        defer { fixture.remove() }
+        let recorder = Recorder(store: fixture.store)
+        let coordinator = fixture.coordinator(recorder)
+        try await coordinator.create(modelPath: "/Models/chat", modelName: "Local chat", mode: .chat, endpoint: Self.server())
+        let schema = try ReplySchema("status: string")
+        try await coordinator.setSettings(UseRequestDefaults(schema: schema), saveDefaults: false)
+        coordinator.updateDraft("Status")
+        let first = try XCTUnwrap(coordinator.send()); await first.value
+        XCTAssertEqual(coordinator.selected?.turns.last?.state, .failed)
+        XCTAssertEqual(coordinator.selected?.turns.last?.settings.schema, schema)
+        XCTAssertEqual(coordinator.selected?.turns.last?.notice, ReplySchema.Issue.mismatch.localizedDescription)
+        let restored = fixture.coordinator(recorder)
+        await restored.load()
+        XCTAssertEqual(restored.selected?.settings.schema, schema)
+        try await restored.setSettings(UseRequestDefaults(), saveDefaults: false)
+        restored.updateDraft("Second question")
+        let next = try XCTUnwrap(restored.send()); await next.value
+        let requests = await recorder.requests
+        XCTAssertEqual(requests.last?.count, 1)
+        XCTAssertEqual(requests.last?.first?["content"], .string("Second question"))
+    }
+
+    @MainActor
+    func testQuickChatUsesReadinessOnlyForTheInitialDestination() {
+        for status in [OnDeviceChat.Availability.olderSystem, .unsupported, .disabled, .preparing, .unavailable] {
+            let chat = QuickChatSession()
+            chat.updateAvailability(status)
+            XCTAssertEqual(chat.destination, .server)
+            chat.select(.device)
+            chat.prompt = "Private draft"
+            XCTAssertNil(chat.submit())
+            chat.updateAvailability(.ready)
+            XCTAssertTrue(chat.canSend)
+            chat.updateAvailability(status)
+            XCTAssertEqual(chat.destination, .device)
+            XCTAssertFalse(chat.canSend)
+            XCTAssertEqual(chat.prompt, "Private draft")
+            chat.select(.server)
+            chat.updateAvailability(.ready)
+            XCTAssertEqual(chat.destination, .server)
+            XCTAssertFalse(chat.busy)
+        }
+    }
+
+    @MainActor
+    func testQuickChatKeepsDraftsSeparateAndRequiresServerModelSelection() async throws {
+        let chat = QuickChatSession()
+        chat.updateAvailability(.ready)
+        XCTAssertEqual(chat.destination, .device)
+        chat.prompt = "On-device question"
+        XCTAssertTrue(chat.canSend)
+        XCTAssertNil(chat.submit(checkOnly: true))
+        chat.select(.server)
+        XCTAssertEqual(chat.prompt, "")
+        chat.prompt = "Server question"
+        chat.address = "https://example.invalid"
+        chat.structured = true
+        chat.definition = "value: integer"
+        XCTAssertNil(chat.submit())
+        let check = try XCTUnwrap(chat.submit(checkOnly: true))
+        await check.value
+        XCTAssertNotNil(chat.issue)
+        chat.select(.device)
+        XCTAssertNil(chat.issue)
+        XCTAssertEqual(chat.prompt, "On-device question")
+        XCTAssertTrue(chat.canSend)
+        chat.select(.server)
+        XCTAssertEqual(chat.prompt, "Server question")
+        XCTAssertTrue(chat.structured)
+        XCTAssertEqual(chat.definition, "value: integer")
+        XCTAssertFalse(chat.canSend)
+    }
+
+    @MainActor
+    func testQuickChatStopDiscardsPendingWorkBeforeItCanSend() async throws {
+        let chat = QuickChatSession()
+        chat.updateAvailability(.ready)
+        chat.prompt = "Draft"
+        let attempt = try XCTUnwrap(chat.submit())
+        XCTAssertNil(chat.submit())
+        chat.select(.server)
+        XCTAssertEqual(chat.destination, .device)
+        chat.stop()
+        chat.select(.server)
+        await attempt.value
+        XCTAssertFalse(chat.busy)
+        XCTAssertTrue(attempt.isCancelled)
+        XCTAssertNil(chat.issue)
+        XCTAssertTrue(chat.reply.isEmpty)
+        XCTAssertTrue(chat.prompt.isEmpty)
+    }
+
+    func testQuickChatChecksUTF8SizeBeforeModelAccess() async {
+        XCTAssertThrowsError(try LocalChat.validatePrompt("  \n"))
+        let limit = String(repeating: "é", count: 4096)
+        XCTAssertNoThrow(try LocalChat.validatePrompt(limit))
+        do {
+            _ = try await OnDeviceChat.reply(to: limit + "!") { _ in XCTFail("Unexpected reply") }
+            XCTFail("Expected an input error")
+        } catch LocalChat.Issue.prompt {
+            // The same input limit applies before any on-device or server request.
+        } catch {
+            XCTFail("Expected a prompt error, got \(error)")
+        }
+    }
+
+    func testQuickChatLimitsInventoryToUnambiguousModelIDsAndRequiresCompleteResponses() throws {
+        XCTAssertThrowsError(try LocalChat(address: "https://example.invalid/v1"))
+        XCTAssertThrowsError(try LocalChat(address: "http://user@localhost/v1"))
+        XCTAssertThrowsError(try LocalChat(address: "http://localhost/v1/other"))
+        XCTAssertThrowsError(try LocalChat.modelIDs(Data(#"{"data":[{"id":"a"},{"id":"a"}]}"#.utf8)))
+        XCTAssertEqual(try LocalChat.modelIDs(Data(#"{"data":[{"id":"first"},{"id":"second"}]}"#.utf8)), ["first", "second"])
+        let complete = #"{"choices":[{"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}"#
+        XCTAssertEqual(try LocalChat.answer(Data(complete.utf8), schema: nil), "OK")
+        XCTAssertThrowsError(try LocalChat.answer(Data(complete.utf8), schema: ReplySchema("answer: string")))
+        let limited = complete.replacingOccurrences(of: "stop", with: "length")
+        XCTAssertThrowsError(try LocalChat.answer(Data(limited.utf8), schema: nil))
+    }
+
+    func testPDFExcerptTracksOriginalPagesAndRejectsChangesAnywhereInTheFile() async throws {
+        let fixture = Fixture()
+        defer { fixture.remove() }
+        try FileManager.default.createDirectory(at: fixture.folder, withIntermediateDirectories: true)
+        let url = fixture.folder.appendingPathComponent("notes.pdf")
+        func write(_ pages: [String]) throws {
+            var rect = CGRect(x: 0, y: 0, width: 300, height: 200)
+            let data = NSMutableData()
+            let context = try XCTUnwrap(CGContext(consumer: try XCTUnwrap(CGDataConsumer(data: data)), mediaBox: &rect, nil))
+            for page in pages {
+                context.beginPDFPage(nil)
+                context.textPosition = CGPoint(x: 10, y: 100)
+                let line = CTLineCreateWithAttributedString(NSAttributedString(string: page))
+                CTLineDraw(line, context)
+                context.endPDFPage()
+            }
+            context.closePDF()
+            try (data as Data).write(to: url, options: .atomic)
+        }
+        try write(["Private", "", "Selected text"])
+        let document = try await LocalTextDocument.open(url)
+        let source = try document.select(first: 2, last: 2, server: Self.server())
+        XCTAssertTrue(source.location.contains("page 3"))
+        XCTAssertTrue(source.context.contains("Selected text"))
+        XCTAssertFalse(source.context.contains("Private"))
+        try await source.check(server: Self.server())
+        try write(["Changed", "", "Selected text"])
+        do {
+            try await source.check(server: Self.server())
+            XCTFail("A change outside the selection must still require review")
+        } catch LocalTextError.changed {}
+        try write([""])
+        do {
+            _ = try await LocalTextDocument.open(url)
+            XCTFail("A PDF with no text must not create an excerpt")
+        } catch LocalTextError.pdf {}
+    }
+
+    @MainActor
+    func testSwitchModelPreservesDraftOnEmptySessionAndAllowsHighTokenLimit() async throws {
+        let fixture = Fixture(); defer { fixture.remove() }
+        let recorder = Recorder(store: fixture.store)
+        let coordinator = fixture.coordinator(recorder)
+        let first = LibraryModel(item: ModelItem(path: "/Models/first", name: "First", bytes: 1, modifiedAt: nil, shard: nil,
+            modelKey: "first", architecture: "llama", quantization: "4bit", parameters: "7B", structure: nil, signature: "s1",
+            companion: nil, readable: true, status: "ready", outputs: [], tensorCount: nil, error: nil,
+            task: ModelTask(type: .textLLM, useCases: ["general_chat"], source: "scan", confidence: "reported")), readiness: .ready)
+        let second = LibraryModel(item: ModelItem(path: "/Models/second", name: "Second", bytes: 1, modifiedAt: nil, shard: nil,
+            modelKey: "second", architecture: "llama", quantization: "4bit", parameters: "8B", structure: nil, signature: "s2",
+            companion: nil, readable: true, status: "ready", outputs: [], tensorCount: nil, error: nil,
+            task: ModelTask(type: .textLLM, useCases: ["general_chat"], source: "scan", confidence: "reported")), readiness: .ready)
+
+        let secondEndpoint = ServerInfo(
+            path: second.item.path, runtime: "mlx_lm", port: 8086, pid: 52, state: "running",
+            startedAt: "2026-11-10T12:00:00Z", receipt: "/state/.mlx-agent-receipts/serve/8086.json",
+            receiptsDirectory: "/state", processStartedAt: "Tue Nov 10 07:00:00 2026"
+        )
+        try await coordinator.create(modelPath: first.item.path, modelName: first.displayName, mode: .chat, endpoint: nil)
+        coordinator.updateDraft("Keep my unsent prompt")
+        try await coordinator.switchModel(to: second, mode: .chat, endpoint: secondEndpoint)
+
+        XCTAssertEqual(coordinator.selected?.modelPath, second.item.path)
+        XCTAssertEqual(coordinator.selected?.draft, "Keep my unsent prompt")
+        XCTAssertEqual(coordinator.composer.text, "Keep my unsent prompt")
+        XCTAssertNoThrow(try UseRequestDefaults(maximumTokens: 1_048_576).validate())
+        XCTAssertThrowsError(try UseRequestDefaults(maximumTokens: 1_048_577).validate())
+    }
 }

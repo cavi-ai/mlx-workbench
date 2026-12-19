@@ -60,6 +60,24 @@ struct ModelReplacementChainCard: View {
     }
 }
 
+/// Keep the expanded disclosure bounded even when the enclosing scroll
+/// view proposes enough space for the entire report.
+struct WorkflowHistoryPage {
+    static let size = 10
+    let index: Int
+    let lastIndex: Int
+    let count: Int
+    let rows: ArraySlice<WorkflowEvidence>
+
+    init(_ records: [WorkflowEvidence], page: Int) {
+        count = records.count
+        lastIndex = max(0, count - 1) / Self.size
+        index = min(max(page, 0), lastIndex)
+        let start = index * Self.size
+        rows = records.sorted { $0.measuredAt > $1.measuredAt }[start..<min(start + Self.size, count)]
+    }
+}
+
 struct ComparisonInsightsView: View {
     let appHost: AppHost
     @ObservedObject var comparison: ComparisonCoordinator
@@ -72,6 +90,7 @@ struct ComparisonInsightsView: View {
     let onWire: (String) -> Void
     let onImport: () -> Void
     let isReadingReport: Bool
+    @State private var historyPage = 0
     @State private var contextTokens = 8192
     @State private var memory: MemorySnapshot?
     @State private var capturedAt: Date?
@@ -124,9 +143,8 @@ struct ComparisonInsightsView: View {
                     if workflow.records.isEmpty {
                         Text("No workflow measurements imported. Get a capture request for your agent, then review and import its report.")
                             .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
-                    }
-                    ForEach(workflow.records.sorted { $0.measuredAt > $1.measuredAt }) { record in
-                        workflowRow(record)
+                    } else {
+                        workflowHistory
                     }
                     if let message { Text(message).font(WorkbenchTypography.secondary) }
                     ErrorBanner(text: error ?? workflow.lastError)
@@ -151,7 +169,7 @@ struct ComparisonInsightsView: View {
 
     @ViewBuilder private var memoryControls: some View {
         Picker("Context", selection: $contextTokens) {
-            ForEach([2048, 8192, 32768, 65536], id: \.self) { Text("\($0) tokens").tag($0) }
+            ForEach(SystemResourceMonitor.contextOptions, id: \.self) { Text("\($0.formatted()) tokens").tag($0) }
         }.frame(width: 220)
         Button("Refresh headroom") { Task { await refreshMemory() } }
         Text(capturedAt.map { "Captured \($0.formatted(date: .omitted, time: .standard)) · available \(bytes(memory?.availableBytes)) · reserve \(String(format: "%.1f", appHost.config.fitReserveGB)) GB" } ?? "Memory capture pending")
@@ -201,8 +219,8 @@ struct ComparisonInsightsView: View {
 
     @ViewBuilder private var reportControls: some View {
         Button("Import workflow report…", action: onImport)
+            .accessibilityIdentifier("workflow-import-report")
             .disabled(isReadingReport)
-        if isReadingReport { ProgressView().controlSize(.small) }
         Button("Get capture request…") { showCaptureRequest = true }
         Button("Model guidance…") {
             Task { @MainActor in
@@ -220,6 +238,37 @@ struct ComparisonInsightsView: View {
     }
     private var modelsForEvidence: [LibraryModel] { appHost.librarySnapshot?.models ?? [] }
     private var captureModels: [WorkflowCaptureModel] { modelsForEvidence.filter { $0.readiness == .ready }.map { WorkflowCaptureModel(path: $0.item.path, name: $0.displayName, signature: $0.item.signature) } }
+
+    private var workflowHistory: some View {
+        let page = WorkflowHistoryPage(workflow.records, page: historyPage)
+        return VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+            if page.lastIndex > 0 { pageControls(page, position: "top") }
+            ForEach(page.rows) { record in workflowRow(record) }
+            if page.lastIndex > 0 { pageControls(page, position: "bottom") }
+        }
+        .onChange(of: workflow.records.count) { _, _ in historyPage = 0 }
+    }
+
+    private func pageControls(_ page: WorkflowHistoryPage, position: String) -> some View {
+        HStack {
+            Button("Newer") { historyPage = page.index - 1 }
+                .disabled(page.index == 0)
+                .accessibilityIdentifier("workflow-newer-\(position)")
+            Text("\(page.rows.startIndex + 1)–\(page.rows.endIndex) of \(page.count)")
+                .font(WorkbenchTypography.secondary).monospacedDigit()
+            Button("Older") { historyPage = page.index + 1 }
+                .disabled(page.index == page.lastIndex)
+                .accessibilityIdentifier("workflow-older-\(position)")
+            Spacer()
+            Button("Newest") { historyPage = 0 }
+                .disabled(page.index == 0)
+                .accessibilityIdentifier("workflow-newest-\(position)")
+            Button("Oldest") { historyPage = page.lastIndex }
+                .disabled(page.index == page.lastIndex)
+                .accessibilityIdentifier("workflow-oldest-\(position)")
+        }
+        .controlSize(.small)
+    }
 
     private func workflowRow(_ record: WorkflowEvidence) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {

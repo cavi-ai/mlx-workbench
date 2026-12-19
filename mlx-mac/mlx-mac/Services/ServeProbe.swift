@@ -343,12 +343,15 @@ struct ServeLifecycle: Sendable {
     var stop: @Sendable (_ port: Int) async throws -> Void
     var stopObserved: (@Sendable (ServerInfo) async throws -> Void)? = nil
     var stopObservedIfIdle: (@Sendable (ServerInfo) async throws -> Void)? = nil
+    var stopStaleReceipt: (@Sendable (ServerInfo) async throws -> Void)? = nil
     var jitPreview: (@Sendable (_ modelPath: String, _ port: Int, _ policy: EndpointMemoryPolicy?) async throws -> String)? = nil
     var jitStart: (@Sendable (_ modelPath: String, _ port: Int, _ previewHash: String, _ policy: EndpointMemoryPolicy?) async throws -> Void)? = nil
     var unload: (@Sendable (_ port: Int, _ expectedPID: Int) async throws -> Void)? = nil
     var configureMemory: (@Sendable (_ port: Int, _ expectedPID: Int, _ policy: EndpointMemoryPolicy) async throws -> Void)? = nil
     var reviewedPreview: (@Sendable (_ modelPath: String, _ port: Int) async throws -> ProbeServePreview)? = nil
     var startWithReceipt: (@Sendable (_ modelPath: String, _ port: Int, _ previewHash: String) async throws -> ComparisonServerReceipt?)? = nil
+    var jitStartWithReceipt: (@Sendable (String, Int, String, EndpointMemoryPolicy?) async throws -> ComparisonServerReceipt?)? = nil
+    var stopWithReceipt: (@Sendable (ComparisonServerReceipt) async throws -> Void)? = nil
     var authenticated: (@Sendable (_ keySHA256: String) -> ServeLifecycle)? = nil
     var configured: (@Sendable (LocalInferenceOptions) -> ServeLifecycle)? = nil
     var jitPreviewWithKeyFile: (@Sendable (String, Int, EndpointMemoryPolicy?, String) async throws -> String)? = nil
@@ -359,30 +362,35 @@ extension ServeLifecycle {
     /// `thinkingOff` serves with the chat template's reasoning switched off (canary verification).
     static func live(api: WorkbenchAPI, runtime: String = "auto", strataOptions: StrataComparisonOptions? = nil,
                      thinkingOff: Bool = false, acceleration: LocalInferenceOptions = .init(), apiKeySHA256: String? = nil, profileName: String? = nil) -> ServeLifecycle {
-        ServeLifecycle(
+        let start: @Sendable (String, Int, String, Bool, EndpointMemoryPolicy?) async throws -> [String: Any] = { path, port, hash, jit, policy in
+            try await api.serveStart(repo: path, runtime: runtime, port: port, previewHash: hash, jit: jit, memoryPolicy: policy,
+                timeout: WorkbenchAPI.serveStartTimeout(runtime: runtime), strataOptions: strataOptions,
+                thinkingOff: thinkingOff || acceleration.thinkingOff, maximumTokens: acceleration.maximumTokens, m5Prefill: acceleration.m5Prefill,
+                promptLookup: acceleration.promptLookup, visionCache: acceleration.visionCache, apiKeySHA256: apiKeySHA256,
+                requestDefaults: acceleration, profileName: profileName)
+        }
+        return ServeLifecycle(
             preview: { modelPath, port in
                 let response = try await api.servePreview(repo: modelPath, runtime: runtime, port: port, strataOptions: strataOptions,
                     thinkingOff: thinkingOff || acceleration.thinkingOff, maximumTokens: acceleration.maximumTokens, m5Prefill: acceleration.m5Prefill, promptLookup: acceleration.promptLookup, visionCache: acceleration.visionCache, apiKeySHA256: apiKeySHA256, requestDefaults: acceleration, profileName: profileName)
                 return response.string("preview_hash") ?? ""
             },
             start: { modelPath, port, previewHash in
-                _ = try await api.serveStart(repo: modelPath, runtime: runtime, port: port, previewHash: previewHash,
-                    timeout: WorkbenchAPI.serveStartTimeout(runtime: runtime), strataOptions: strataOptions,
-                    thinkingOff: thinkingOff || acceleration.thinkingOff, maximumTokens: acceleration.maximumTokens, m5Prefill: acceleration.m5Prefill, promptLookup: acceleration.promptLookup, visionCache: acceleration.visionCache, apiKeySHA256: apiKeySHA256, requestDefaults: acceleration, profileName: profileName)
+                _ = try await start(modelPath, port, previewHash, false, nil)
             },
             stop: { port in
                 _ = try await api.serveStop(port: port)
             },
             stopObserved: { server in try await api.changeDiscoveredService(server, action: "stop") },
             stopObservedIfIdle: { server in try await api.changeDiscoveredService(server, action: "stop", onlyWhenIdle: true) },
+            stopStaleReceipt: { server in try await api.stopStaleServeReceipt(server) },
             jitPreview: { modelPath, port, policy in
                 let response = try await api.servePreview(repo: modelPath, runtime: runtime, port: port, jit: true, memoryPolicy: policy, strataOptions: strataOptions,
                     thinkingOff: thinkingOff || acceleration.thinkingOff, maximumTokens: acceleration.maximumTokens, m5Prefill: acceleration.m5Prefill, promptLookup: acceleration.promptLookup, visionCache: acceleration.visionCache, apiKeySHA256: apiKeySHA256, requestDefaults: acceleration, profileName: profileName)
                 return response.string("preview_hash") ?? ""
             },
             jitStart: { modelPath, port, hash, policy in
-                _ = try await api.serveStart(repo: modelPath, runtime: runtime, port: port, previewHash: hash, jit: true, memoryPolicy: policy, strataOptions: strataOptions,
-                    thinkingOff: thinkingOff || acceleration.thinkingOff, maximumTokens: acceleration.maximumTokens, m5Prefill: acceleration.m5Prefill, promptLookup: acceleration.promptLookup, visionCache: acceleration.visionCache, apiKeySHA256: apiKeySHA256, requestDefaults: acceleration, profileName: profileName)
+                _ = try await start(modelPath, port, hash, true, policy)
             },
             unload: { port, pid in
                 _ = try await api.serveUnload(port: port, expectedPID: pid)
@@ -396,11 +404,14 @@ extension ServeLifecycle {
                 return ProbeServePreview(hash: plan.string("preview_hash") ?? "", evidence: ProbeServingEvidence(plan: plan))
             },
             startWithReceipt: { path, port, hash in
-                let response = try await api.serveStart(repo: path, runtime: runtime, port: port, previewHash: hash,
-                    timeout: WorkbenchAPI.serveStartTimeout(runtime: runtime), strataOptions: strataOptions,
-                    thinkingOff: thinkingOff || acceleration.thinkingOff, maximumTokens: acceleration.maximumTokens, m5Prefill: acceleration.m5Prefill, promptLookup: acceleration.promptLookup, visionCache: acceleration.visionCache, apiKeySHA256: apiKeySHA256, requestDefaults: acceleration, profileName: profileName)
+                let response = try await start(path, port, hash, false, nil)
                 return try? ComparisonServerReceipt(response: response, modelPath: path, port: port, previewHash: hash)
             },
+            jitStartWithReceipt: { path, port, hash, policy in
+                let response = try await start(path, port, hash, true, policy)
+                return try? ComparisonServerReceipt(response: response, modelPath: path, port: port, previewHash: hash)
+            },
+            stopWithReceipt: { try await api.recoverComparisonServer($0) },
             authenticated: { digest in .live(api: api, runtime: runtime, strataOptions: strataOptions,
                 thinkingOff: thinkingOff, acceleration: acceleration, apiKeySHA256: digest, profileName: profileName) },
             configured: { options in .live(api: api, runtime: runtime, strataOptions: strataOptions,
@@ -471,10 +482,9 @@ struct ServeProbe: Sendable {
         }
         let startup = Date()
         var ownedServer: ComparisonServerReceipt?
-        let requiresReceipt = onServerStarted != nil && lifecycle.startWithReceipt != nil
         do {
             try Task.checkCancellation()
-            if onServerStarted != nil, let start = lifecycle.startWithReceipt {
+            if let start = lifecycle.startWithReceipt {
                 ownedServer = try await start(modelPath, port, preview.hash)
             } else { try await lifecycle.start(modelPath, port, preview.hash) }
         }
@@ -492,8 +502,8 @@ struct ServeProbe: Sendable {
                 startupSeconds: startupSeconds, systemMemory: systemMemory, ownedServer: ownedServer)
         }
         do {
-            if requiresReceipt && ownedServer == nil {
-                throw WorkflowEvidenceError.invalid("The confirmed comparison server did not return valid ownership evidence.")
+            if lifecycle.startWithReceipt != nil && ownedServer == nil {
+                throw ServeProbeError.stopFailed("The confirmed server did not return valid ownership evidence", port: port, partial: snapshot())
             }
             if let ownedServer { try await onServerStarted?(ownedServer) }
             try Task.checkCancellation()
@@ -504,33 +514,41 @@ struct ServeProbe: Sendable {
             // Each lane starts its own server with this exact model. MLX-LM's
             // model list enumerates the HF cache, not the model loaded here.
             let modelID = NSString(string: modelPath).expandingTildeInPath
+            let loadingDeadline = Date().addingTimeInterval(readyTimeout)
+            func sendWithPreloadWait(_ prompt: ProbePrompt, overrideMaxTokens: Int? = nil) async throws -> ProbeSample {
+                while true {
+                    try Task.checkCancellation()
+                    do {
+                        return try await prober.chat(
+                            baseURL: baseURL,
+                            model: modelID,
+                            prompt: prompt.prompt,
+                            maxTokens: overrideMaxTokens ?? prompt.maxTokens,
+                            tool: prompt.tool
+                        )
+                    } catch ProbeHTTPError.httpStatus(503, _) where Date() < loadingDeadline {
+                        try? await Task.sleep(nanoseconds: readyPollIntervalNanoseconds)
+                    }
+                }
+            }
             // Warm the same loaded model that will produce the measurements.
             // Warm-up responses never enter the returned samples.
             for prompt in warmup {
-                try Task.checkCancellation()
-                _ = try await prober.chat(baseURL: baseURL, model: modelID,
-                    prompt: prompt.prompt, maxTokens: prompt.maxTokens, tool: prompt.tool)
+                _ = try await sendWithPreloadWait(prompt)
             }
             for prompt in prompts {
                 try Task.checkCancellation()
                 if warmEachPrompt {
-                    _ = try await prober.chat(baseURL: baseURL, model: modelID,
-                        prompt: prompt.prompt, maxTokens: 1, tool: prompt.tool)
+                    _ = try await sendWithPreloadWait(prompt, overrideMaxTokens: 1)
                     try Task.checkCancellation()
                 }
-                let sample = try await prober.chat(
-                    baseURL: baseURL,
-                    model: modelID,
-                    prompt: prompt.prompt,
-                    maxTokens: prompt.maxTokens,
-                    tool: prompt.tool
-                )
+                let sample = try await sendWithPreloadWait(prompt)
                 try Task.checkCancellation()
                 samples[prompt.id] = sample
             }
             sampling?.cancel(); await sampling?.value
             systemMemory = await memory?.finish()
-            do { try await lifecycle.stop(port) }
+            do { try await stopProbeDetached(port: port, receipt: ownedServer) }
             catch { throw ServeProbeError.stopFailed(error.localizedDescription, port: port, partial: snapshot()) }
             if Task.isCancelled { throw ServeProbeCancelled(partial: snapshot()) }
             return snapshot()
@@ -539,10 +557,26 @@ struct ServeProbe: Sendable {
             if case ServeProbeError.stopFailed = error { throw error }
             if error is ServeProbeCancelled { throw error }
             systemMemory = await memory?.finish()
-            do { try await lifecycle.stop(port) }
+            do { try await stopProbeDetached(port: port, receipt: ownedServer) }
             catch { throw ServeProbeError.stopFailed(error.localizedDescription, port: port, partial: snapshot()) }
             if Task.isCancelled || error is CancellationError { throw ServeProbeCancelled(partial: snapshot()) }
             throw error
+        }
+    }
+
+    /// Runs probe teardown in an uncancelled task so user or timeout cancellation never leaks the child server.
+    private func stopProbeDetached(port: Int, receipt: ComparisonServerReceipt?) async throws {
+        try await Task {
+            try await stopProbe(port: port, receipt: receipt)
+        }.value
+    }
+
+    private func stopProbe(port: Int, receipt: ComparisonServerReceipt?) async throws {
+        if let stop = lifecycle.stopWithReceipt {
+            guard let receipt else { throw WorkflowEvidenceError.invalid("The probe server's ownership could not be confirmed.") }
+            try await stop(receipt)
+        } else {
+            try await lifecycle.stop(port)
         }
     }
 
@@ -566,17 +600,26 @@ struct ServeProbe: Sendable {
         let hash = try await jitPreview(modelPath, port, nil)
         guard !hash.isEmpty else { throw ServeProbeError.servePreviewMissingHash }
         try Task.checkCancellation()
-        try await jitStart(modelPath, port, hash, nil)
+        let receipt: ComparisonServerReceipt?
+        if let start = lifecycle.jitStartWithReceipt {
+            receipt = try await start(modelPath, port, hash, nil)
+            guard receipt != nil else {
+                throw ServeProbeError.stopFailed("The confirmed server did not return valid ownership evidence", port: port)
+            }
+        } else {
+            try await jitStart(modelPath, port, hash, nil)
+            receipt = nil
+        }
         let baseURL = URL(string: "http://127.0.0.1:\(port)")!
         do {
             guard await waitUntilReady(baseURL: baseURL) else { throw ServeProbeError.serverNeverReady(timeout: readyTimeout) }
             let readiness = try await Self.agentChecks(baseURL: baseURL, agent: agent)
-            do { try await lifecycle.stop(port) }
+            do { try await stopProbeDetached(port: port, receipt: receipt) }
             catch { throw ServeProbeError.stopFailed(error.localizedDescription, port: port) }
             return readiness
         } catch {
             if case ServeProbeError.stopFailed = error { throw error }
-            do { try await lifecycle.stop(port) }
+            do { try await stopProbeDetached(port: port, receipt: receipt) }
             catch { throw ServeProbeError.stopFailed(error.localizedDescription, port: port) }
             throw error
         }
@@ -722,13 +765,16 @@ enum EphemeralPort {
 // MARK: - OpenAIEndpointProber
 
 enum ProbeHTTPError: LocalizedError, Equatable {
-    case httpStatus(Int)
+    case httpStatus(Int, detail: String? = nil)
     case invalidResponse
     case responseTooLarge
 
     var errorDescription: String? {
         switch self {
-        case .httpStatus(let code):
+        case .httpStatus(let code, let detail):
+            if let detail, !detail.isEmpty {
+                return "The model server returned HTTP \(code): \(detail)"
+            }
             return "The model server returned HTTP \(code)."
         case .invalidResponse:
             return "The model server returned an unreadable response."
@@ -859,9 +905,20 @@ struct OpenAIEndpointProber: EndpointProbing {
         request.timeoutInterval = requestTimeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let bearerToken { request.setValue("Bearer " + bearerToken, forHTTPHeaderField: "Authorization") }
-        let body: [String: JSONValue] = ["model": .string(model), "messages": .array(messages.map(JSONValue.object)),
+        var body: [String: JSONValue] = ["model": .string(model), "messages": .array(messages.map(JSONValue.object)),
             "max_tokens": .number(Double(settings.maximumTokens)), "temperature": .number(settings.temperature),
             "stream": .bool(true), "stream_options": .object(["include_usage": .bool(true)])]
+        if let topP = settings.topP { body["top_p"] = .number(topP) }
+        if let topK = settings.topK { body["top_k"] = .number(Double(topK)) }
+        if let minP = settings.minP { body["min_p"] = .number(minP) }
+        if let repetitionPenalty = settings.repetitionPenalty { body["repetition_penalty"] = .number(repetitionPenalty) }
+        if let presencePenalty = settings.presencePenalty { body["presence_penalty"] = .number(presencePenalty) }
+        if let frequencyPenalty = settings.frequencyPenalty { body["frequency_penalty"] = .number(frequencyPenalty) }
+        if let seed = settings.seed { body["seed"] = .number(Double(seed)) }
+        if let schema = settings.schema {
+            let format = try JSONSerialization.data(withJSONObject: schema.responseFormat())
+            body["response_format"] = try JSONDecoder().decode(JSONValue.self, from: format)
+        }
         request.httpBody = try JSONEncoder().encode(body)
         guard request.httpBody!.count <= 16_777_216 else { throw UseSessionError.requestTooLarge }
         return try await streamCompletion(request: request, tool: nil, onUpdate: onUpdate)
@@ -873,7 +930,10 @@ struct OpenAIEndpointProber: EndpointProbing {
         let (bytes, response) = try await session.bytes(for: request)
         defer { bytes.task.cancel() }
         guard let http = response as? HTTPURLResponse else { throw ProbeHTTPError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else { throw ProbeHTTPError.httpStatus(http.statusCode) }
+        guard (200..<300).contains(http.statusCode) else {
+            let detail = await Self.extractErrorDetail(from: bytes, response: http)
+            throw ProbeHTTPError.httpStatus(http.statusCode, detail: detail)
+        }
 
         var text = ""
         var reasoning = ""
@@ -1025,5 +1085,60 @@ struct OpenAIEndpointProber: EndpointProbing {
         sample.streamedDeltas = streamedDeltas
         if let firstTokenAt, let lastTokenAt { sample.deltaWindowSeconds = lastTokenAt.timeIntervalSince(firstTokenAt) }
         return sample
+    }
+
+    private static func extractErrorDetail(from bytes: URLSession.AsyncBytes, response: HTTPURLResponse, maximumBytes: Int = 4096) async -> String? {
+        if response.value(forHTTPHeaderField: "Content-Type")?.lowercased().contains("text/event-stream") == true {
+            return nil
+        }
+        if response.expectedContentLength == 0 {
+            return nil
+        }
+        let expectedLength = response.expectedContentLength
+        let limit = expectedLength > 0 ? min(maximumBytes, Int(expectedLength)) : maximumBytes
+        let collected = await withTaskGroup(of: Data?.self) { group -> Data? in
+            group.addTask {
+                var data = Data()
+                var iterator = bytes.makeAsyncIterator()
+                do {
+                    while !Task.isCancelled, let byte = try await iterator.next() {
+                        data.append(byte)
+                        if data.count >= limit { break }
+                        if expectedLength < 0, byte == 125,
+                           (try? JSONSerialization.jsonObject(with: data)) != nil {
+                            break
+                        }
+                    }
+                } catch {}
+                return data
+            }
+            group.addTask {
+                try? await Task.sleep(for: .milliseconds(250))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            if first == nil {
+                bytes.task.cancel()
+            }
+            return first
+        }
+        guard let collected, !collected.isEmpty,
+              let raw = String(data: collected, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              !raw.hasPrefix(":") else { return nil }
+        if let object = try? JSONSerialization.jsonObject(with: collected) as? [String: Any] {
+            let message = (object["detail"] as? String)
+                ?? ((object["error"] as? [String: Any])?["message"] as? String)
+                ?? (object["message"] as? String)
+            if let cleaned = message?.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !cleaned.isEmpty {
+                return cleaned.count > 240 ? String(cleaned.prefix(237)) + "…" : cleaned
+            }
+        }
+        let collapsed = raw.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        return collapsed.count > 240 ? String(collapsed.prefix(237)) + "…" : collapsed
     }
 }

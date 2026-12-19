@@ -12,6 +12,116 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-17
+### Added
+
+- Saved endpoints now support explicit **Runtime** selection (`Automatic`, `Splash`, `MLX-LM`, `MLX-VLM`, `Strata`), unblocking **Splash presets…** for Splash endpoints while keeping **Text · Strata** available in **Start now**.
+- Degraded Serving and Monitor banners add a one-click **Switch to Splash & restart** recovery action when the automatic backend lacks support for a model architecture.
+- Custom numeric token entry and presets up to `1,048,576` tokens for Serving max response tokens, Monitor headroom context, and Compare pickers.
+- Model verification now records cold-load time, median latency/duration, and verified runtime on `VerificationReport`, displaying them in Library Inspector’s **Measured** section.
+- Library and Monitor Inspector show a separate copyable/Finder-revealable **Model files** row beneath the portable **Model ID** (`org/model`).
+- **Fleet router…** highlights the currently selected endpoint's status, separates `fleet-router.yaml` routes from direct loopback audio/media routes and skipped endpoints, and shows Copy/Reveal controls for the target file.
+
+### Changed
+
+- **Use** workspace uses resizable `HSplitView` panes, a collapsible sidebar toggle, a compact mode badge, clean destination status labels without raw ISO-8601 timestamps, and a responsive wide two-column task layout.
+- Serving Inspector balances body sections across two columns at ≥ 960 pt (`Load` + `Server` opposite `Inference`), keeping inference controls and save actions reachable without scrolling.
+- Review model update auto-populates the selected installation from Library/Inspector rows and shows an **Already up to date** confirmation card with **Done** when local files match the latest revision.
+- Inline error and status banners parse `BridgeError` headlines, remediation steps, optional dismiss/action controls, and copy/Finder-reveal file path chips.
+
+### Fixed
+
+- Endpoint supervisor preserves explicit user action errors across periodic healthy reconcile ticks and filters out trained-adapter endpoints during base-model update checks.
+- Verification `keepAnyway` routes persistence errors per model and drains queued verifications, while update verification cancels cleanly via canonical path matching.
+- Hugging Face doctor cache inspection resolves symlinks and honors explicit finding paths; intake incomplete cleanup checks that targets live inside `managed/`.
+- Column customization sync in Library uses an async generation guard so narrow layout transitions no longer overwrite user-selected columns, and revealing a model clears hidden sidebar filters.
+
+## [0.17.0] - 2026-12-15
+### Added
+
+- **Quick chat** in Setup and Use can answer a first question without Python or a server when Apple’s on-device model is ready on macOS 26 or later. You can also connect to an existing local server. Each destination keeps its own draft until you close Quick chat.
+- In **Use**, review and attach selected lines from a text file, Markdown file or PDF with selectable text. Workbench rechecks the source and destination before sending.
+- Request a JSON object with required fields from a compatible server, or check a saved reply locally without sending another request.
+- **Compare** can check completed chat and classification runs against an earlier baseline and copy a redacted JSON report.
+- Save reviews of classification and music outputs and reuse their inputs in a new task draft.
+
+### Changed
+
+- macOS folder prompts explain why Workbench needs access to selected model folders and external drives. The app includes a privacy manifest for file metadata, disk space, elapsed time and preferences.
+- Setup checks which tools you can reuse, confirms your saved model folders and suggests a next step after scanning. Client setup shows which configuration, connection and tool checks passed.
+- Library keeps the last scan visible during refresh and marks unchecked models. Switching directly between Library and Serving preserves your search and filters.
+- Serving separates discovered servers from saved endpoints. Search ready models by name or path and reopen the picker at your selection.
+- Saved comparisons load results as needed. File checks run in the background, and Compare rechecks saved history before importing a workflow report.
+- MLX Agent reuses inventory checks during model discovery. Workbench closes idle engine processes after 90 seconds. Running scans, conversions and model servers continue uninterrupted.
+
+### Fixed
+
+- Completed MLX-LM replies hide the paired control markers that can appear when reasoning is off.
+- Monitor and the sidebar stay within the window. Full-screen toolbar controls remain readable, and the memory popover fits its contents.
+- The model picker keeps the first keystroke when it opens. Serving preserves exact model paths when matching endpoints.
+- Serving now lists Qwen3-VL as the model family that supports image feature reuse.
+
+### Security
+
+- Developer ID builds now sign and notarize the disk image as well as the app inside it. Release checks verify both before distribution.
+- MLX Agent now creates serving keys for Workbench. During first setup, you can also select an existing private key file for the engine to verify. Previously saved keys continue to work.
+
+## [0.16.0] - 2026-12-11
+### Changed
+
+- Library, Serving, Compare and Activity lead navigation.
+- Compare reviews and confirms a switch for a specific chat role before saving its preference.
+- Library search and recommendations run off the UI thread; overlapping rescans coalesce.
+- Stable release uploads require candidate-bound pinned-engine and real-model acceptance evidence.
+
+### Fixed
+
+- Removed unused `orjson` from the optional ACE-Step backend lock.
+- An incomplete discovery cannot restart an endpoint from an affected receipt location. Serving, Monitor and the menu bar share one observation.
+- Probe cleanup verifies process identity, including when a port has been reused.
+- Login startup uses inherited model defaults. Monitor distinguishes saved and reported settings.
+- Same-size model file edits invalidate prior evidence on rescan.
+
+## [0.15.0] - 2026-12-10
+### Added
+
+- Use adds a one-click **Start & Chat** inline flow for verified saved endpoints that fit in memory, falling back to confirmation when role choice, verification, or memory holds require review.
+- Serving supports inline **Save & restart** editing for running endpoint inference settings, API key authentication, and ports with occupancy, idle-request, and destination-port checks.
+
+### Changed
+
+- Standardized user-facing route and action terminology across the app and operator guide (**Serving**, **Convert**, **Disk space**, **Convert to MLX**, **Open Serving**, **Use in Serving**), kept the session history column visible on wide Use windows, and omitted the unconfigured Catalog metadata panel on Discover.
+- Replaced root `@ObservedObject` invalidations in `ContentView`, moved `RecordArchive` to persistent SQLite WAL with summary projection, isolated `UseWorkspace` composer and streaming state (30 Hz UI throttle and debounced saves), replaced `ServingInspector`'s double-pass `ViewThatFits` form wrapper with a viewport width check, split `AgentWorker` status and general lanes, batched model library builds, indexed verification reports, cached quarantine ledger reads, and gated inactive `TimelineView` animations.
+- Eliminated Serving page 3-second polling and layout lag by keeping steady-state `EndpointSupervisor` background reconcile and unchanged `ModelWorkflowCoordinator` server polls free of spurious publications, isolating `ServingInventoryCoordinator` RSS memory updates from its `@Observable` structural state, removing root `@ObservedObject` / `GeometryReader` / nested `ViewThatFits` / `.id(...)` resets in `ServeView` via localized leaf subviews and a cached model index, and lazily mounting collapsed Serving disclosure sections.
+- Pruned dead UI/model code (`RunRunwayView`, `WorkspaceModels`) and deduplicated `project.pbxproj` test build entries, while documenting Forgejo development setup.
+- Library groups the selected model’s readiness, runtime or backend, and next action. Serving keeps endpoint state visible beside connection controls at smaller widths and groups advanced settings below. Compare gives recorded replies the primary reading area.
+- Use gives new conversations a centered message field and puts server setup beside the draft when a connection is needed. In the transcript, your prompts are distinct from model replies.
+- Activity puts the latest finished inference above its history and lets you open verified results directly. Study and Training status warnings appear when there are known jobs to check.
+
+### Fixed
+
+- Hardened Python `>= 3.11` and bundled runtime/GGUF root discovery, switched `RuntimeInstaller` output draining to non-blocking POSIX `read()`, and hardened `CLIProcess` / `AgentWorker` non-zero exit handling, noisy stdout JSON envelope extraction, and allowlisted child environments.
+- Fixed `UseChatClient` local repo/symlinked-receipt/eager-server matching, `EndpointCredentialStore` Keychain duplicate-update handling and ACL recovery messaging, Splash serving profile runtime propagation, `Config` agent-path synchronization, `ModelWorkflowCoordinator` output overrides, `ClientSetupSession` Front Door gating, and awaitable staggered startup in `AppHost.startLiveServices()`.
+- Serving clears previous execution-wait and release-after-request settings when they are turned off. Workbench API setup offers chat-capable routes, and classification endpoints get a System One connection example.
+- One-off runs check the engine’s task records independently of the window’s rendering, so short jobs can settle even when live status updates are delayed.
+- Compare identifies interrupted runs that need cleanup, restores their saved models and prompts, and checks ownership before stopping the original server.
+
+## [0.14.0] - 2026-12-04
+### Added
+
+- Activity shows one-off inference and endpoint prompt runs across the app. Open it from the toolbar for elapsed time, step progress and estimated time remaining when reported, and token counts and throughput for prompts when available.
+- Serving offers **Remove Server…** from the selected endpoint and its contextual menu. Removal stops the managed server and keeps its model files.
+
+### Changed
+
+- Serving uses side-by-side sections in wide windows and stacks them on narrow ones. Discovered servers show reported launch settings and open client setup with the selected endpoint filled in.
+- Library filters and groups the model catalog with less repeated work.
+
+### Fixed
+
+- One-off submissions guard against duplicate starts and reconcile delayed and terminal records from task history.
+- Prompt cancellation closes its request. Saved server removal can be retried after an interrupted stop.
+
 ## [0.13.0] - 2026-11-26
 ### Added
 
@@ -116,7 +226,7 @@ and is versioned independently; its pin follows mlx-agent `main`.
 - Clients: guided setup for OpenCode, OpenClaw, Hermes, Codex and Claude Code with endpoint-bound credentials, backups, **Test connection** over Chat Completions, Responses or Messages, and **Undo setup**.
 - Monitor: live serving status, reported token usage and response throughput for active endpoints.
 - Serving: **Model sources** for provider inventories, connections and registered folders, and reviewed opt-in video and mesh reuse with cache budgets.
-- Serving: music models generate sound effects and ambience; **Settings → Serving** applies a shared agent memory limit, and local audio can route to a served music endpoint.
+- Serving: music models generate sound effects and ambience. **Settings → Serving** applies a shared agent memory limit.
 
 ### Changed
 
@@ -638,7 +748,12 @@ the same agent boundary.
 - Quarantine operations are constrained to configured model roots and
   `.gguf` files; nothing is deleted.
 
-[Unreleased]: https://github.com/cavi-ai/mlx-workbench/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/cavi-ai/mlx-workbench/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.18.0
+[0.17.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.17.0
+[0.16.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.16.0
+[0.15.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.15.0
+[0.14.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.14.0
 [0.13.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.13.0
 [0.12.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.12.0
 [0.11.0]: https://github.com/cavi-ai/mlx-workbench/releases/tag/v0.11.0

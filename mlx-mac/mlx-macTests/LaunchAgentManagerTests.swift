@@ -86,6 +86,47 @@ final class LaunchAgentManagerTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: marker, encoding: .utf8), "x")
     }
 
+    @MainActor
+    func testLoginPlanUsesInheritedRequestDefaultsAndRefusesToExecuteAfterDrift() async throws {
+        let home = try makeHome(), agent = home.appendingPathComponent("agent")
+        let scripts = agent.appendingPathComponent("scripts")
+        try FileManager.default.createDirectory(at: scripts, withIntermediateDirectories: true)
+        try "import sys; sys.exit(0 if '--jit' in sys.argv and '0.4' in sys.argv else 6)"
+            .write(to: scripts.appendingPathComponent("mlx-agent"), atomically: true, encoding: .utf8)
+        let fleet = JSONStore<EndpointFleetConfig>(fileURL: home.appendingPathComponent("fleet.json"))
+        var slot = EndpointSlot(enabled: true, port: 8766, modelPath: "/models/local")
+        slot.overrides = [.promptLookup, .visionCache]
+        try fleet.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: true)])
+        let defaults = ModelDefaultsStore(store: JSONStore(fileURL: home.appendingPathComponent("model-defaults.json")))
+        try defaults.save(.init(inference: .init(temperature: 0.4), loadOnRequest: true), for: slot.modelPath)
+        let supervisor = EndpointSupervisor(lifecycle: FakeServeWorld().lifecycle, statusProvider: { [] },
+            store: JSONStore(fileURL: home.appendingPathComponent("endpoint.json")), fleetStore: fleet)
+        supervisor.modelDefaultsStore = defaults
+        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: agent.path, receiptDirectory: home.path, command: { _, argv, _, _ in
+            XCTAssertTrue(argv.contains("--jit"))
+            XCTAssertTrue(argv.contains("--default-temperature"))
+            return ["plan": ["preview_hash": "reviewed", "runtime": "mlx_lm", "request_defaults": ["temperature": 0.4]]]
+        })
+        let plans = try await supervisor.loginItemPlans(api: api)
+        let plan = try XCTUnwrap(plans.first)
+        XCTAssertEqual(plan.slot, slot)
+        XCTAssertEqual(plan.effectiveSlot, supervisor.effectiveSlot(slot))
+        let text = try LaunchAgentManager(home: home, run: recordingRunner().run).plistPreview(plan: plan)
+        let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(text.utf8), format: nil) as? [String: Any])
+        let args = try XCTUnwrap(plist["ProgramArguments"] as? [String])
+        func execute() throws -> Int32 {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: args[0])
+            process.arguments = Array(args.dropFirst())
+            process.standardError = FileHandle.nullDevice
+            try process.run(); process.waitUntilExit()
+            return process.terminationStatus
+        }
+        XCTAssertEqual(try execute(), 0)
+        try defaults.save(.init(inference: .init(temperature: 0.5), loadOnRequest: true), for: slot.modelPath)
+        XCTAssertEqual(try execute(), 1)
+    }
+
     func testPreviewPlistIsWellFormedAndDeliberate() throws {
         let manager = LaunchAgentManager(home: try makeHome(), run: recordingRunner().run, uid: 501)
         let text = try manager.plistPreview(plan: plan())
@@ -270,6 +311,24 @@ final class LaunchAgentManagerTests: XCTestCase {
         XCTAssertNil(LoginFleetInstall.refusal(verdict: .tight(headroomGB: 0.4), overridden: false))
         XCTAssertNil(LoginFleetInstall.refusal(verdict: .unknown(reason: "size unknown"), overridden: false))
         XCTAssertNil(LoginFleetInstall.refusal(verdict: nil, overridden: false))
+    }
+
+    func testPlistPreviewUsesWorkbenchPythonDefaultAndRejectsMissingInterpreter() throws {
+        let home = try makeHome()
+        let defaultManager = LaunchAgentManager(home: home, run: recordingRunner().run, uid: 501)
+        let preview = try defaultManager.plistPreview(plan: plan())
+        let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(preview.utf8), format: nil) as? [String: Any])
+        let arguments = try XCTUnwrap(plist["ProgramArguments"] as? [String])
+        let expectedPython = try XCTUnwrap(WorkbenchPython.preferredExecutable(repoRoot: WorkbenchPython.repoRoot(agentPath: plan().agentPath))).path
+        XCTAssertEqual(arguments.first, expectedPython)
+
+        let unavailableManager = LaunchAgentManager(home: home, run: recordingRunner().run, uid: 501, interpreter: { _ in nil })
+        XCTAssertThrowsError(try unavailableManager.plistPreview(plan: plan())) { error in
+            guard case LaunchAgentError.invalidPlan(let message) = error else {
+                return XCTFail("Expected LaunchAgentError.invalidPlan, got \(error)")
+            }
+            XCTAssertTrue(message.contains("No Python interpreter"), message)
+        }
     }
 
     private func parsedPlist(_ url: URL) throws -> [String: Any] {

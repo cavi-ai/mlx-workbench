@@ -306,12 +306,23 @@ enum WorkbenchSize {
     enum Use {
         static let historyBreakpoint: CGFloat = 900
         static let historyWidth: CGFloat = 210
+        static let historyMinWidth: CGFloat = 180
+        static let historyIdealWidth: CGFloat = 230
+        static let historyMaxWidth: CGFloat = 340
+        static let contextMinWidth: CGFloat = 240
+        static let contextIdealWidth: CGFloat = 280
+        static let contextMaxWidth: CGFloat = 360
+        static let taskComposerMinWidth: CGFloat = 340
+        static let taskRecentMinWidth: CGFloat = 320
+        static let destinationPickerMaxWidth: CGFloat = 320
         static let readingWidth: CGFloat = 780
         static let composerMinimum: CGFloat = 56
-        static let composerMaximum: CGFloat = 112
         static let settingsWidth: CGFloat = 440
         static let settingsHeight: CGFloat = 380
         static let historyHeight: CGFloat = 480
+        static let reviewWidth: CGFloat = 560
+        static let reviewHeight: CGFloat = 500
+        static let previewHeight: CGFloat = 148
     }
 
     enum SetupAssistant {
@@ -370,6 +381,7 @@ extension WorkbenchSize {
         static let sizeBarWidth: CGFloat = 32
         static let sizeBarHeight: CGFloat = 4
         static let rowSymbol: CGFloat = 18
+        static let servingDot: CGFloat = 7
 
         static let inspectorMinimum: CGFloat = 320
         static let inspectorIdeal: CGFloat = 440
@@ -400,9 +412,18 @@ extension WorkbenchSize {
         static let sizeMinimum: CGFloat = 72
         static let sizeIdeal: CGFloat = 104
         static let sizeMaximum: CGFloat = 120
-        static let statusMinimum: CGFloat = 140
-        static let statusIdeal: CGFloat = 154
-        static let statusMaximum: CGFloat = 180
+        static let statusMinimum: CGFloat = 110
+        static let statusIdeal: CGFloat = 132
+        static let statusMaximum: CGFloat = 160
+        static let roleMinimum: CGFloat = 76
+        static let roleIdeal: CGFloat = 96
+        static let roleMaximum: CGFloat = 128
+        static let updateMinimum: CGFloat = 82
+        static let updateIdeal: CGFloat = 96
+        static let updateMaximum: CGFloat = 124
+        static let sourceMinimum: CGFloat = 72
+        static let sourceIdeal: CGFloat = 86
+        static let sourceMaximum: CGFloat = 112
         static let modifiedMinimum: CGFloat = 90
         static let modifiedIdeal: CGFloat = 96
         static let modifiedMaximum: CGFloat = 120
@@ -539,6 +560,7 @@ extension WorkbenchSize {
         static let reservePickerMaximum: CGFloat = 270
         static let loginSheetWidth: CGFloat = 640
         static let loginSheetHeight: CGFloat = 420
+        static let inspectorTwoColumnWidth: CGFloat = 960
     }
 }
 
@@ -741,7 +763,7 @@ extension WorkbenchSize {
         static let symbolColumn: CGFloat = Health.symbolColumn
         static let fitColumn: CGFloat = Discover.barWidth
         static let figuresWidth: CGFloat = Discover.figuresWidth
-        static let actionWidth: CGFloat = 96
+        static let actionWidth: CGFloat = 130
         static let nameMinimum: CGFloat = 300
         static let columnGap: CGFloat = WorkbenchSpacing.sm
         /// The symbol, name, fit, figures and action columns with the gaps between them, inside the lane surface.
@@ -766,15 +788,22 @@ enum WorkbenchRadius {
 /// A branded primary action with an explicit text contrast contract. A
 /// native prominent button otherwise puts white text on the yellow tint.
 struct WorkbenchPrimaryButtonStyle: PrimitiveButtonStyle {
+    @Environment(\.appearsActive) private var appearsActive
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         if configuration.role == .destructive {
-            Button(configuration).buttonStyle(.bordered)
+            Button(role: .destructive, action: configuration.trigger) {
+                configuration.label
+                    .foregroundStyle(isEnabled ? (appearsActive ? WorkbenchColor.onAccentFill : WorkbenchColor.ink) : WorkbenchColor.muted)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(WorkbenchColor.failure)
         } else {
             Button(role: configuration.role, action: configuration.trigger) {
                 configuration.label
-                    .foregroundStyle(isEnabled ? WorkbenchColor.onAccent : WorkbenchColor.muted)
+                    // AppKit substitutes a neutral fill when the window is inactive.
+                    .foregroundStyle(isEnabled ? (appearsActive ? WorkbenchColor.onAccent : WorkbenchColor.ink) : WorkbenchColor.muted)
             }
             .buttonStyle(.borderedProminent)
             .tint(WorkbenchColor.action)
@@ -848,13 +877,17 @@ extension View {
         modifier(LivePulse(isActive: isActive))
     }
 
-    /// On macOS 26 the toolbar floats over scrolled content; a hard edge keeps
-    /// the window title legible above dense text instead of overlapping it.
+    /// Clip scrolled rows below the window controls. The opaque window canvas
+    /// and sidebar can then back the toolbar without a floating scroll edge.
     @ViewBuilder
-    func workbenchScrollEdge() -> some View {
+    func workbenchScrollBoundary() -> some View {
 #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
-            scrollEdgeEffectStyle(.hard, for: .top)
+            clipped()
+                .scrollEdgeEffectHidden(true, for: .top)
+                // AppKit can detach the title bar from the canvas in full screen.
+                .toolbarBackground(WorkbenchColor.canvas, for: .windowToolbar)
+                .toolbarBackground(.visible, for: .windowToolbar)
         } else {
             self
         }
@@ -893,5 +926,23 @@ extension WorkbenchSize {
     enum ResourceHeader {
         static let popoverWidth: CGFloat = 420
         static let popoverMaxHeight: CGFloat = 620
+    }
+
+    /// Menu bar popout dimensions.
+    enum MenuBar {
+        static let width: CGFloat = 404
+        static let iconChip: CGFloat = 28
+        static let smallIconChip: CGFloat = 24
+        static let statusDot: CGFloat = 7
+        static let maxRolesHeight: CGFloat = 340
+        static let otherServersHeight: CGFloat = 178
+    }
+
+    /// Fleet router sheet dimensions.
+    enum Router {
+        static let sheetWidth: CGFloat = 660
+        static let sheetMinHeight: CGFloat = 420
+        static let sheetMaxHeight: CGFloat = 640
+        static let previewMaxHeight: CGFloat = 240
     }
 }

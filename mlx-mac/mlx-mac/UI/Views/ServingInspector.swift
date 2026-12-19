@@ -12,16 +12,16 @@ enum ServingInspectorPresentation {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .acceleration: return "Experimental"
+            case .acceleration: return "Runtime options"
             case .access: return "Server"
             default: return rawValue.capitalized
             }
         }
     }
 
-    /// One case per `LocalInferenceOptions` field.
+    /// One case per `LocalInferenceOptions` field surfaced in Serving controls.
     enum Field: String, CaseIterable {
-        case m5Prefill, promptLookup, visionCache, thinkingOff, maximumTokens, systemPrompt, temperature, topP, sharedPrefixCacheMiB
+        case m5Prefill, promptLookup, visionCache, thinkingOff, maximumTokens, systemPrompt, temperature, topP, topK, minP, repetitionPenalty, presencePenalty, frequencyPenalty, seed, sharedPrefixCacheMiB, sharedPrefixScheduling, ssdMoEExpertMemoryGB, visionPrefixCacheGiB, splashMaxMemoryGB, splashMaxContextTokens, splashTuning
     }
 
     enum Control: String, CaseIterable {
@@ -46,7 +46,19 @@ enum ServingInspectorPresentation {
         case .systemPrompt: return "System prompt: standing instructions the model reads before every conversation, used when a client sends none. Up to \(Bounds.systemPromptBytesText) UTF-8 bytes."
         case .temperature: return "Temperature: how adventurous word choice is. Lower gives focused, repeatable answers; higher gives more varied ones. Used when a client sends none; range \(Bounds.text(Bounds.temperature))."
         case .topP: return "Top-p: keeps only the most likely next words whose chances add up to this share. Lower is safer; 1 keeps every option. Used when a client sends none; range \(Bounds.text(Bounds.topP))."
+        case .topK: return "Top-k: limits candidate tokens at each step to the k highest-scoring choices. 0 disables top-k filtering. Range \(Bounds.text(Bounds.topK))."
+        case .minP: return "Min-p: drops unlikely tokens whose probability falls below this fraction of the top token's probability. Helps keep high-temperature sampling coherent. Range \(Bounds.text(Bounds.minP))."
+        case .repetitionPenalty: return "Repetition penalty: penalizes tokens that already appeared in the prompt or reply. 1 disables penalty; higher values discourage loops. Range \(Bounds.text(Bounds.repetitionPenalty))."
+        case .presencePenalty: return "Presence penalty: subtracts a flat score from any token that has already appeared at least once, encouraging new topics. Range \(Bounds.text(Bounds.presencePenalty))."
+        case .frequencyPenalty: return "Frequency penalty: penalizes tokens proportionally to how often they have already appeared, curbing verbatim repetition. Range \(Bounds.text(Bounds.frequencyPenalty))."
+        case .seed: return "Seed: fixes pseudo-random sampling when supported by the runtime for repeatable outputs. Range \(Bounds.text(Bounds.seed))."
         case .sharedPrefixCacheMiB: return "Shared prefix cache: remembers the start of prompts that repeat, such as one long system prompt, so keyed MLX-LM endpoints answer sooner. Budget \(Bounds.text(Bounds.sharedPrefixCacheMiB)) MiB."
+        case .sharedPrefixScheduling: return ServingRuntimeHelp.prefixScheduling
+        case .ssdMoEExpertMemoryGB: return ServingRuntimeHelp.ssdMoEExpertMemory
+        case .visionPrefixCacheGiB: return ServingRuntimeHelp.visionPrefixCache
+        case .splashMaxMemoryGB: return ServingRuntimeHelp.memoryCeiling
+        case .splashMaxContextTokens: return ServingRuntimeHelp.contextLimit
+        case .splashTuning: return ServingRuntimeHelp.splash
         }
     }
 
@@ -57,7 +69,7 @@ enum ServingInspectorPresentation {
 
     static func caption(_ control: Control) -> String {
         switch control {
-        case .runtime: return "Engine that serves this model; set when the endpoint is created."
+        case .runtime: return "Engine that serves this model; changing it restarts the endpoint."
         case .splashPreset: return "Splash launch and memory settings; review a preset to change them."
         case .loadOnRequest: return "Keeps the endpoint reachable without resident weights; changing it restarts the endpoint."
         case .memoryPolicy: return "Checks free memory before loading; estimates can differ from actual use."
@@ -67,6 +79,46 @@ enum ServingInspectorPresentation {
         case .port: return "Loopback port from \(ServingPortBounds.range.lowerBound) to \(ServingPortBounds.range.upperBound); stop the server to change it."
         case .requireKey: return "Requires an API key on every request; stop the server to change it."
         }
+    }
+
+    struct ColumnPlan: Equatable {
+        let leading: [Section]
+        let trailing: [Section]
+    }
+
+    /// Packs body sections greedily across two columns using approximate heights
+    /// so heavy sections (`Load` and `Inference`) sit side-by-side instead of
+    /// leaving a void below a lone `Server` card.
+    static func balancedColumns(for sections: [Section], isRunning: Bool) -> ColumnPlan {
+        let body = sections.filter { $0 != .status && $0 != .acceleration }
+        guard !body.isEmpty else { return ColumnPlan(leading: [], trailing: []) }
+        func weight(_ section: Section) -> Int {
+            switch section {
+            case .load: return 6
+            case .inference: return 6
+            case .tasks: return 6
+            case .access: return isRunning ? 4 : 2
+            case .status, .acceleration: return 2
+            }
+        }
+        var leading: [Section] = []
+        var trailing: [Section] = []
+        var leadingWeight = 0
+        var trailingWeight = 0
+        let ordered = body.enumerated().sorted { lhs, rhs in
+            let wl = weight(lhs.element), wr = weight(rhs.element)
+            return wl == wr ? lhs.offset < rhs.offset : wl > wr
+        }.map(\.element)
+        for section in ordered {
+            if leadingWeight <= trailingWeight {
+                leading.append(section)
+                leadingWeight += weight(section)
+            } else {
+                trailing.append(section)
+                trailingWeight += weight(section)
+            }
+        }
+        return ColumnPlan(leading: leading, trailing: trailing)
     }
 }
 
@@ -156,6 +208,88 @@ struct ServingCaption: View {
     }
 }
 
+/// A discovery response describes what the endpoint advertises. Only the runtime status
+/// can report the effective context of the loaded worker.
+struct AdvertisedModelContext: Decodable {
+    struct Model: Decodable {
+        let id: String
+        let contextLength: Int?
+        let maximumModelLength: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case id
+            case contextLength = "context_length"
+            case maximumModelLength = "max_model_len"
+        }
+    }
+
+    let data: [Model]
+
+    func tokens(for identity: String) -> Int? {
+        let matches = data.filter { $0.id == identity }
+        guard matches.count == 1, let model = matches.first,
+              let tokens = model.contextLength ?? model.maximumModelLength, tokens > 0,
+              model.maximumModelLength == nil || model.maximumModelLength == tokens else { return nil }
+        return tokens
+    }
+}
+
+struct SplashContextRows: View {
+    let server: ServerInfo
+    let isActive: Bool
+    @State private var latest: AdvertisedContext?
+
+    private struct Probe: Equatable {
+        let port: Int
+        let identity: String
+        let pid: Int?
+        let processStartedAt: String?
+    }
+
+    private struct AdvertisedContext {
+        let probe: Probe
+        let tokens: Int
+    }
+
+    private var probe: Probe? {
+        guard isActive, server.state == "running", server.apiKeySHA256 == nil,
+              server.splashEffectiveContextTokens == nil,
+              let port = server.port, ServingPortBounds.range.contains(port) else { return nil }
+        return Probe(port: port, identity: server.modelIdentity, pid: server.pid, processStartedAt: server.processStartedAt)
+    }
+
+    var body: some View {
+        let observed = probe
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+            if let effective = server.splashEffectiveContextTokens {
+                LabeledContent("Effective context", value: "\(effective.formatted()) tokens")
+            } else if let latest, latest.probe == observed {
+                LabeledContent("Advertised context", value: "\(latest.tokens.formatted()) tokens")
+            }
+            if let configured = server.splashConfiguredContextTokens {
+                LabeledContent("Configured context", value: "\(configured.formatted()) tokens")
+            }
+            if let memory = server.splashLaunchMemoryGB {
+                LabeledContent("Launch memory limit", value: "\(memory.formatted()) GB")
+            }
+            if let draft = server.splashLaunchDraftPath {
+                LabeledContent("Draft model", value: URL(fileURLWithPath: draft).lastPathComponent)
+                    .help(draft)
+            }
+        }
+        .task(id: observed) {
+            guard let observed else { return }
+            if latest?.probe == observed { return }
+            let host = ModelHost(name: "Splash", provider: .openAICompatible, baseURL: "http://127.0.0.1:\(observed.port)")
+            guard let data = try? await HostHTTPClient().request(host: host, path: "v1/models", token: nil,
+                      maximumBytes: 1_048_576, timeout: 3), !Task.isCancelled,
+                  let inventory = try? JSONDecoder().decode(AdvertisedModelContext.self, from: data),
+                  let tokens = inventory.tokens(for: observed.identity) else { return }
+            latest = AdvertisedContext(probe: observed, tokens: tokens)
+        }
+    }
+}
+
 /// The selected row's settings as grouped sections. Inference edits keep the preview, recheck and confirm path.
 struct ServingInspector<Content: View>: View {
     typealias Section = ServingInspectorPresentation.Section
@@ -166,56 +300,134 @@ struct ServingInspector<Content: View>: View {
     let slot: EndpointSlot?
     let context: ServingInferenceContext
     var onManageProfile: ((ServingProfile) -> Void)? = nil
+    var onEditSplashPreset: (() -> Void)? = nil
+    var onManageStrataProfiles: (() -> Void)? = nil
     @ViewBuilder let content: (Section) -> Content
 
+    @Environment(\.workbenchViewport) private var viewport
     @State private var options: LocalInferenceOptions
     @State private var preview: EndpointInferencePreview?
     @State private var defaultsPreview: ModelDefaultsChangePreview?
     @State private var busy = false
     @State private var error: String?
+    @State private var showsPresets = false
+    @State private var editingProfile: ServingSettingsProfile? = nil
+    @State private var profileError: String? = nil
 
     init(sections: [Section], endpoint: EndpointSupervisor, slot: EndpointSlot?, context: ServingInferenceContext,
-         onManageProfile: ((ServingProfile) -> Void)? = nil, @ViewBuilder content: @escaping (Section) -> Content) {
+         onManageProfile: ((ServingProfile) -> Void)? = nil,
+         onEditSplashPreset: (() -> Void)? = nil,
+         onManageStrataProfiles: (() -> Void)? = nil,
+         @ViewBuilder content: @escaping (Section) -> Content) {
         self.sections = sections
         self.endpoint = endpoint
         self.slot = slot
         self.context = context
         self.onManageProfile = onManageProfile
+        self.onEditSplashPreset = onEditSplashPreset
+        self.onManageStrataProfiles = onManageStrataProfiles
         self.content = content
-        _options = State(initialValue: slot.map { endpoint.effectiveSlot($0).inferenceOptions } ?? .init())
+        _options = State(initialValue: slot.map { endpoint.displayedSlot($0).inferenceOptions } ?? .init())
     }
 
-    /// Wide: endpoint, load and server on the left; inference, experimental and presets on the right.
-    /// Narrow: one column with presets after Status.
     var body: some View {
-        Group {
-            if let slot {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: WorkbenchSpacing.lg) {
-                        sectionStack(configuration: nil, only: [.status, .load, .access, .tasks])
-                            .frame(minWidth: 480, idealWidth: 560, maxWidth: 640, alignment: .leading)
-                        VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
-                            sectionStack(configuration: nil, only: [.inference, .acceleration])
-                            ServingConfigurationPanel(endpoint: endpoint, slot: slot)
-                        }
-                        .frame(minWidth: 420, idealWidth: 520, maxWidth: 640, alignment: .topLeading)
+        let twoColumn = viewport.width >= WorkbenchSize.Run.inspectorTwoColumnWidth
+        let effectiveSlot = slot.map { endpoint.displayedSlot($0) }
+        let edited = effectiveSlot.map { ServingInspectorPresentation.hasUnsavedEdits(options, effective: $0) } ?? false
+        let isRunning = slot.map {
+            if case .running = endpoint.slotStates[$0.id] { return true }
+            return false
+        } ?? false
+        let columnPlan = ServingInspectorPresentation.balancedColumns(for: sections, isRunning: isRunning)
+        let showInferenceReview = slot != nil && effectiveSlot != nil && (sections.contains(.inference) || sections.contains(.acceleration))
+            && (!(slot?.enabled ?? true) || error != nil || preview != nil || edited || options.validationError != nil)
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
+            sectionStack([.status])
+            if twoColumn {
+                HStack(alignment: .top, spacing: WorkbenchSpacing.lg) {
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
+                        sectionStack(columnPlan.leading)
                     }
-                    sectionStack(configuration: slot).frame(maxWidth: 640, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
+                        sectionStack(columnPlan.trailing)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
             } else {
-                sectionStack(configuration: nil).frame(maxWidth: 640, alignment: .leading)
+                sectionStack([.load, .inference, .access, .tasks])
+            }
+            if sections.contains(.acceleration) {
+                sectionStack([.acceleration])
+            }
+            if showInferenceReview, let slot, let effectiveSlot {
+                inferenceReview(slot, effective: effectiveSlot, edited: edited)
+            }
+            if let slot {
+                let savedCount = endpoint.settingsProfiles(for: slot.modelPath).count
+                DisclosureGroup(isExpanded: $showsPresets) {
+                    if showsPresets {
+                        let manageProfiles = onManageStrataProfiles ?? slot.servingProfile.flatMap { profile in
+                            onManageProfile.map { callback in { callback(profile) } }
+                        }
+                        ServingConfigurationPanel(
+                            endpoint: endpoint,
+                            slot: slot,
+                            currentOptions: options,
+                            editingProfile: editingProfile,
+                            onEditProfile: { profile in
+                                profileError = nil
+                                editingProfile = profile
+                                options = profile.settings.inference
+                            },
+                            onFinishEditingProfile: { editingProfile = nil },
+                            onEditSplashPreset: onEditSplashPreset,
+                            onManageStrataProfiles: manageProfiles
+                        )
+                        .padding(.top, WorkbenchSpacing.sm)
+                    }
+                } label: {
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        Text("Saved profiles & JSON").font(WorkbenchTypography.emphasis)
+                        if savedCount > 0 {
+                            Text("\(savedCount)")
+                                .font(WorkbenchTypography.metadata)
+                                .monospacedDigit()
+                                .foregroundStyle(WorkbenchColor.ink)
+                                .padding(.horizontal, WorkbenchSpacing.xs)
+                                .padding(.vertical, WorkbenchSpacing.xxxs)
+                                .background(WorkbenchColor.surface, in: Capsule())
+                        }
+                        if let editingProfile {
+                            Text("Editing \(editingProfile.name)")
+                                .font(WorkbenchTypography.metadata)
+                                .foregroundStyle(WorkbenchColor.accent)
+                        }
+                    }
+                }
+                .accessibilityIdentifier("serving-advanced-settings")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onChange(of: options) { _, _ in preview = nil; error = nil }
-        .onChange(of: slot) { _, value in options = value.map { endpoint.effectiveSlot($0).inferenceOptions } ?? .init(); preview = nil; defaultsPreview = nil }
+        .onChange(of: options) { _, _ in preview = nil; error = nil; profileError = nil }
+        .task(id: slot?.modelPath) { await endpoint.refreshDefaultsForDisplay() }
+        .onChange(of: slot) { _, value in
+            options = value.map { endpoint.displayedSlot($0).inferenceOptions } ?? .init()
+            preview = nil
+            defaultsPreview = nil
+            editingProfile = nil
+            profileError = nil
+        }
+        .onChange(of: effectiveSlot?.inferenceOptions) { old, new in
+            if options == old ?? .init() { options = new ?? .init() }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("serving-inspector")
     }
 
-    private func sectionStack(configuration slot: EndpointSlot?, only: [Section]? = nil) -> some View {
+    private func sectionStack(_ includedSections: [Section]) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
-            ForEach(sections.filter { only?.contains($0) ?? true }) { section in
+            ForEach(includedSections.filter { sections.contains($0) }) { section in
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
                     Text(section.title).font(WorkbenchTypography.cardTitle)
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.md) { rows(section) }
@@ -223,7 +435,6 @@ struct ServingInspector<Content: View>: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
                 }.id(section)
-                if section == .status, let slot { ServingConfigurationPanel(endpoint: endpoint, slot: slot) }
             }
         }
         .labeledContentStyle(ServingRowStyle())
@@ -250,7 +461,8 @@ struct ServingInspector<Content: View>: View {
     /// "Model default" / "This endpoint" under a field; Reset previews returning it to the model default.
     @ViewBuilder
     private func marker(_ key: ServingSettingKey, label: String? = nil) -> some View {
-        if let slot, slot.overrides != nil {
+        if let slot, slot.overrides != nil,
+           endpoint.displayedModelDefaults(for: slot.modelPath) != nil || slot.overrides?.contains(key) == true {
             HStack {
                 if let label { Text(label).font(WorkbenchTypography.label) }
                 Text(ServingInspectorPresentation.sourceLabel(key, slot: slot))
@@ -260,11 +472,14 @@ struct ServingInspector<Content: View>: View {
                     Button("Reset") {
                         busy = true; error = nil
                         Task {
-                            do { preview = try await endpoint.previewResettingOverrides(id: slot.id, keys: [key]) }
-                            catch { self.error = AppHost.render(error) }
+                            do {
+                                preview = slot.enabled
+                                    ? try await endpoint.previewResettingOverridesRestart(id: slot.id, keys: [key])
+                                    : try await endpoint.previewResettingOverrides(id: slot.id, keys: [key])
+                            } catch { self.error = AppHost.render(error) }
                             busy = false
                         }
-                    }.buttonStyle(.borderless).disabled(slot.enabled || busy)
+                    }.buttonStyle(.borderless).disabled(busy)
                 }
             }
         }
@@ -276,10 +491,13 @@ struct ServingInspector<Content: View>: View {
             HStack {
                 Text("Reset reviewed: launch plan \(preview.hash)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
                 Spacer()
-                Button("Confirm and save") {
+                Button(preview.restartsRunningEndpoint ? "Save & restart" : "Confirm and save") {
                     busy = true
                     Task {
-                        if await endpoint.confirmSlotInference(preview) { self.preview = nil } else { error = endpoint.lastError; self.preview = nil }
+                        let saved = preview.restartsRunningEndpoint
+                            ? await endpoint.confirmSlotInferenceRestart(preview)
+                            : await endpoint.confirmSlotInference(preview)
+                        if saved { self.preview = nil } else { error = endpoint.lastError; self.preview = nil }
                         busy = false
                     }
                 }.buttonStyle(.workbenchPrimary).disabled(busy || endpoint.isChanging)
@@ -289,10 +507,34 @@ struct ServingInspector<Content: View>: View {
 
     private func inferenceRows(_ slot: EndpointSlot) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-            if slot.enabled { InlineMessage(kind: .info, text: "Stop this endpoint to change its inference settings.") }
+            if let editingProfile {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    Label("Editing profile “\(editingProfile.name)”", systemImage: "pencil")
+                        .font(WorkbenchTypography.secondary)
+                        .foregroundStyle(WorkbenchColor.accent)
+                    Spacer(minLength: WorkbenchSpacing.xs)
+                    Button("Update profile") {
+                        profileError = nil
+                        do {
+                            _ = try endpoint.updateSettingsProfile(editingProfile, inference: options, modelPath: slot.modelPath)
+                            self.editingProfile = nil
+                        } catch {
+                            profileError = AppHost.render(error)
+                        }
+                    }
+                    .buttonStyle(.workbenchPrimary)
+                    .controlSize(.small)
+                    Button("Cancel") { self.editingProfile = nil; profileError = nil }
+                        .controlSize(.small)
+                }
+                .padding(WorkbenchSpacing.xs)
+                .background(WorkbenchColor.accent.opacity(.fill), in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+            }
+            if let profileError { InlineMessage(kind: .error, text: profileError) }
+            if slot.enabled { InlineMessage(kind: .info, text: "Changes require restarting this endpoint.") }
             ServingInferenceRows(options: $options, context: context, allowRequestDefaults: slot.usesJIT,
+                                 modelPath: slot.modelPath,
                                  accessory: { marker($0.settingKey) })
-                .disabled(slot.enabled)
             resetConfirm
             if let defaultsPreview {
                 ModelDefaultsConfirmation(endpoint: endpoint, preview: defaultsPreview, confirmTitle: "Confirm model default") { failure in
@@ -309,44 +551,75 @@ struct ServingInspector<Content: View>: View {
                     }
                 }.accessibilityIdentifier("serve-save-model-default")
             }
-            if let error { InlineMessage(kind: .error, text: error) }
         }.disabled(busy)
     }
 
     private func accelerationRows(_ slot: EndpointSlot) -> some View {
-        VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+        let manageProfiles = onManageStrataProfiles ?? slot.servingProfile.flatMap { profile in
+            onManageProfile.map { callback in { callback(profile) } }
+        }
+        return VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             Group {
-                ServingAccelerationRows(options: $options, context: context, accessory: { marker($0.settingKey) })
-                if slot.usesJIT && slot.apiKeySHA256 != nil && slot.splashPresetName == nil && slot.servingProfile == nil && !slot.isTrainedAdapter {
+                ServingAccelerationRows(
+                    options: $options,
+                    context: context,
+                    jitEnabled: slot.usesJIT,
+                    activeSplashPresetName: slot.splashPresetName,
+                    activeStrataProfileName: slot.servingProfile?.name,
+                    onEditSplashPreset: onEditSplashPreset,
+                    onManageStrataProfiles: manageProfiles,
+                    accessory: { marker($0.settingKey) }
+                )
+                if context.isSplash {
+                    marker(.splashDraftModel)
+                    marker(.splashChatTemplate)
+                    marker(.splashMaxMemoryGB)
+                    marker(.splashMaxContextTokens)
+                    marker(.splashTuning)
+                }
+                if context.isText && slot.usesJIT && slot.apiKeySHA256 != nil && slot.splashPresetName == nil && slot.servingProfile == nil && !slot.isTrainedAdapter {
                     sharedPrefixCache
                     marker(.sharedPrefixCacheMiB)
-                }
-            }.disabled(slot.enabled)
-            if let profile = slot.servingProfile {
-                LabeledContent("Strata profile", value: "\(profile.name) · \(profile.options.decodingTitle)")
-                if let onManageProfile {
-                    Button("Manage profile in Run") { onManageProfile(profile) }.disabled(slot.enabled)
+                    if options.sharedPrefixCacheMiB != nil {
+                        marker(.sharedPrefixScheduling)
+                    }
                 }
             }
-            if let message = options.validationError { InlineMessage(kind: .warning, text: message) }
-            if let error { InlineMessage(kind: .error, text: error) }
-            if busy { ProgressView("Checking launch configuration…") }
-            if let preview {
-                Text("Launch preview: \(preview.hash)").font(WorkbenchTypography.metadata)
-                    .foregroundStyle(WorkbenchColor.muted).textSelection(.enabled)
-            }
-            actions(slot)
-                .help("After saving, start the endpoint. Reinstall an existing login item to capture the changed settings.")
         }.disabled(busy)
+    }
+
+    private func inferenceReview(_ slot: EndpointSlot, effective: EndpointSlot, edited: Bool) -> some View {
+        WorkbenchSurface {
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+                if let message = options.validationError { InlineMessage(kind: .warning, text: message) }
+                if let error { InlineMessage(kind: .error, text: error) }
+                if busy { ProgressView("Checking launch configuration…") }
+                if let preview {
+                    Text("Launch preview: \(preview.hash)").font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.muted).textSelection(.enabled)
+                }
+                actions(slot, effective: effective, edited: edited)
+                    .help(slot.enabled
+                        ? "Preview the launch configuration, then Save & restart to apply changes."
+                        : "After saving, start the endpoint. Reinstall an existing login item to capture the changed settings.")
+            }
+            .disabled(busy)
+        }
     }
 
     private var sharedPrefixCache: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-            Toggle("Shared prefix cache", isOn: Binding(
-                get: { options.sharedPrefixCacheMiB != nil },
-                set: { enabled in options.sharedPrefixCacheMiB = enabled ? LocalInferenceBounds.choices(LocalInferenceBounds.sharedPrefixCacheMiB)[4] : nil }))
-                .toggleStyle(.checkbox)
-                .disabled(options.accelerationRequested || !options.systemPrompt.isEmpty)
+            HStack(spacing: WorkbenchSpacing.xxs) {
+                Toggle("Shared prefix cache", isOn: Binding(
+                    get: { options.sharedPrefixCacheMiB != nil },
+                    set: { enabled in
+                        options.sharedPrefixCacheMiB = enabled ? LocalInferenceBounds.choices(LocalInferenceBounds.sharedPrefixCacheMiB)[4] : nil
+                        if !enabled { options.sharedPrefixScheduling = nil }
+                    }))
+                    .toggleStyle(.checkbox)
+                    .disabled(options.accelerationRequested || !options.systemPrompt.isEmpty || options.ssdMoEExpertMemoryGB != nil)
+                SettingInfoButton(title: "Shared prefix cache", detail: ServingInspectorPresentation.caption(Field.sharedPrefixCacheMiB))
+            }
             if let mib = options.sharedPrefixCacheMiB {
                 LabeledContent("Budget") {
                     Picker("Budget", selection: Binding(get: { mib }, set: { options.sharedPrefixCacheMiB = $0 })) {
@@ -355,32 +628,47 @@ struct ServingInspector<Content: View>: View {
                         }
                     }.labelsHidden().fixedSize()
                 }
+                LabeledContent {
+                    Picker("Scheduling", selection: $options.sharedPrefixScheduling) {
+                        Text("Default").tag(String?.none)
+                        ForEach(LocalInferenceBounds.prefixSchedulingModes, id: \.value) { mode in
+                            Text(mode.title).tag(String?.some(mode.value))
+                        }
+                    }.labelsHidden().fixedSize().accessibilityIdentifier("serve-prefix-scheduling")
+                } label: {
+                    HStack(spacing: WorkbenchSpacing.xxs) {
+                        Text("Scheduling")
+                        SettingInfoButton(title: "Prefix cache scheduling", detail: ServingInspectorPresentation.caption(Field.sharedPrefixScheduling))
+                    }
+                }
             }
         }
         .help(ServingInspectorPresentation.caption(Field.sharedPrefixCacheMiB))
     }
 
     /// Preview and Discard are enabled only while the edits differ from the endpoint's effective options.
-    private func actions(_ slot: EndpointSlot) -> some View {
-        let edited = ServingInspectorPresentation.hasUnsavedEdits(options, effective: endpoint.effectiveSlot(slot))
+    private func actions(_ slot: EndpointSlot, effective: EndpointSlot, edited: Bool) -> some View {
         return HStack {
             if options.requested {
-                Button("Reset") { options = .init() }.buttonStyle(.borderless).disabled(slot.enabled)
+                Button("Reset") { options = .init() }.buttonStyle(.borderless)
                     .accessibilityIdentifier("serve-inference-reset")
             }
-            Button("Discard changes") { options = endpoint.effectiveSlot(slot).inferenceOptions; preview = nil; error = nil }
+            Button("Discard changes") { options = effective.inferenceOptions; preview = nil; error = nil }
                 .disabled(!edited && preview == nil)
                 .accessibilityIdentifier("serve-inference-discard")
             Spacer()
             if let preview {
-                Button("Confirm and save") {
+                Button(preview.restartsRunningEndpoint ? "Save & restart" : "Confirm and save") {
                     busy = true
                     Task {
-                        if await endpoint.confirmSlotInference(preview) { self.preview = nil }
+                        let saved = preview.restartsRunningEndpoint
+                            ? await endpoint.confirmSlotInferenceRestart(preview)
+                            : await endpoint.confirmSlotInference(preview)
+                        if saved { self.preview = nil }
                         else { error = endpoint.lastError; self.preview = nil }
                         busy = false
                     }
-                }.buttonStyle(.workbenchPrimary).disabled(slot.enabled || busy || endpoint.isChanging || options.validationError != nil)
+                }.buttonStyle(.workbenchPrimary).disabled(busy || endpoint.isChanging || options.validationError != nil)
             } else {
                 Button("Preview settings") {
                     busy = true; error = nil
@@ -389,11 +677,13 @@ struct ServingInspector<Content: View>: View {
                             guard endpoint.fleet.slots.contains(slot) else {
                                 throw WorkflowEvidenceError.invalid("Endpoint settings changed. Select the endpoint again.")
                             }
-                            preview = try await endpoint.previewSlotInference(id: slot.id, options: options)
+                            preview = slot.enabled
+                                ? try await endpoint.previewSlotInferenceRestart(id: slot.id, options: options)
+                                : try await endpoint.previewSlotInference(id: slot.id, options: options)
                         } catch { self.error = AppHost.render(error) }
                         busy = false
                     }
-                }.buttonStyle(.workbenchPrimary).disabled(!edited || slot.enabled || busy || endpoint.isChanging || options.validationError != nil)
+                }.buttonStyle(.workbenchPrimary).disabled(!edited || busy || endpoint.isChanging || options.validationError != nil)
                     .accessibilityIdentifier("serve-inference-preview")
             }
         }
@@ -425,9 +715,21 @@ extension ServingInspectorPresentation {
         case .systemPrompt: return "Default system prompt"
         case .temperature: return "Temperature"
         case .topP: return "Top-p"
+        case .topK: return "Top-k"
+        case .minP: return "Min-p"
+        case .repetitionPenalty: return "Repetition penalty"
+        case .presencePenalty: return "Presence penalty"
+        case .frequencyPenalty: return "Frequency penalty"
+        case .seed: return "Seed"
         case .sharedPrefixCacheMiB: return "Shared prefix cache"
+        case .sharedPrefixScheduling: return "Prefix cache scheduling"
+        case .ssdMoEExpertMemoryGB: return "SSD-MoE expert RAM"
+        case .visionPrefixCacheGiB: return "Vision prefix cache"
         case .splashDraftModel: return "Splash draft model"
         case .splashChatTemplate: return "Splash chat template"
+        case .splashMaxMemoryGB: return "Splash memory ceiling"
+        case .splashMaxContextTokens: return "Splash context limit"
+        case .splashTuning: return "Splash runtime tuning"
         }
     }
 
@@ -455,9 +757,25 @@ extension ServingInspectorPresentation {
             return line.count > 40 ? String(line.prefix(40)) + "…" : line
         case .temperature: return sampling(options.temperature)
         case .topP: return sampling(options.topP)
+        case .topK: return options.topK.map(String.init) ?? "Model default"
+        case .minP: return sampling(options.minP)
+        case .repetitionPenalty: return sampling(options.repetitionPenalty)
+        case .presencePenalty: return sampling(options.presencePenalty)
+        case .frequencyPenalty: return sampling(options.frequencyPenalty)
+        case .seed: return options.seed.map(String.init) ?? "Random"
         case .sharedPrefixCacheMiB: return options.sharedPrefixCacheMiB.map { "\($0) MiB" } ?? "Off"
+        case .sharedPrefixScheduling:
+            guard options.sharedPrefixCacheMiB != nil else { return "Off" }
+            return options.sharedPrefixScheduling?.capitalized ?? "Default"
+        case .ssdMoEExpertMemoryGB: return options.ssdMoEExpertMemoryGB.map { "\($0.formatted()) GB" } ?? "Off"
+        case .visionPrefixCacheGiB: return options.visionPrefixCacheGiB.map { "\($0) GiB" } ?? "Off"
         case .splashDraftModel: return options.splashDraftModel ?? "Family's cached draft"
         case .splashChatTemplate: return options.splashChatTemplate ?? "Model's own template"
+        case .splashMaxMemoryGB: return options.splashMaxMemoryGB.map { "\($0.formatted()) GB" } ?? "Splash default"
+        case .splashMaxContextTokens: return options.splashMaxContextTokens.map { "\($0.formatted()) tokens" } ?? "Splash default"
+        case .splashTuning:
+            let parts = options.splashTuning?.summaryParts ?? []
+            return parts.isEmpty ? "Splash defaults" : parts.joined(separator: " · ")
         }
     }
 
@@ -540,6 +858,8 @@ struct ServingDefaultsEditor: View {
     let context: ServingInferenceContext
     /// Verified serving profiles for this model.
     var profiles: [ServingProfile] = []
+    /// Available Splash presets when editing a Splash-capable model.
+    var splashPresets: [SplashPreset] = []
 
     @State private var options = LocalInferenceOptions()
     @State private var loadOnRequest = true
@@ -552,10 +872,13 @@ struct ServingDefaultsEditor: View {
     @State private var preview: ModelDefaultsChangePreview?
     @State private var error: String?
     @State private var loaded = false
+    private var saved: ModelServingDefaults? { endpoint.displayedModelDefaults(for: model.item.path) }
+    private var supportsSplashPreset: Bool {
+        model.item.splashFamily != nil || model.item.servingRuntime == "strata" || !splashName.isEmpty
+    }
 
     /// Load on request is written only after the user changes it; the saved values of the other fields round-trip.
     private var draft: ModelServingDefaults {
-        let saved = endpoint.modelDefaults(for: model.item.path)
         var value = saved ?? ModelServingDefaults()
         value.inference = options
         value.loadOnRequest = loadTouched ? loadOnRequest : saved?.loadOnRequest
@@ -574,17 +897,32 @@ struct ServingDefaultsEditor: View {
                 Stepper("Unload after \(idleMinutes) min idle", value: $idleMinutes, in: 0...1440)
                 Toggle("Keep loaded", isOn: $keepLoaded).toggleStyle(.checkbox)
             }
-            LabeledContent("Splash preset") { TextField("None", text: $splashName) }
-            Picker("Serving profile", selection: $profileID) {
-                Text("None").tag(UUID?.none)
-                ForEach(profiles) { Text($0.name).tag(Optional($0.id)) }
+            if supportsSplashPreset {
+                if splashPresets.isEmpty {
+                    LabeledContent("Splash preset") { TextField("None", text: $splashName) }
+                } else {
+                    Picker("Splash preset", selection: $splashName) {
+                        Text("None").tag("")
+                        ForEach(splashPresets) { preset in Text(preset.name).tag(preset.name) }
+                        if !splashName.isEmpty, !splashPresets.contains(where: { $0.name == splashName }) {
+                            Text(splashName).tag(splashName)
+                        }
+                    }
+                }
             }
-            ServingInferenceRows(options: $options, context: context, allowRequestDefaults: loadOnRequest)
+            if model.item.servingRuntime == "strata" || !profiles.isEmpty || profileID != nil {
+                Picker("Serving profile", selection: $profileID) {
+                    Text("None").tag(UUID?.none)
+                    ForEach(profiles) { Text($0.name).tag(Optional($0.id)) }
+                }
+            }
+            ServingAccelerationRows(options: $options, context: context)
+            ServingInferenceRows(options: $options, context: context, allowRequestDefaults: loadOnRequest, modelPath: model.item.path)
             if let message = options.validationError { InlineMessage(kind: .warning, text: message) }
             if let error { InlineMessage(kind: .error, text: error) }
             if let preview { ModelDefaultsRestartList(preview: preview) }
             HStack {
-                Button("Clear defaults") { review(nil) }.disabled(endpoint.modelDefaults(for: model.item.path) == nil)
+                Button("Clear defaults") { review(nil) }.disabled(saved == nil)
                 Spacer()
                 if let preview {
                     Button("Cancel") { self.preview = nil }
@@ -599,10 +937,13 @@ struct ServingDefaultsEditor: View {
                 }
             }
         }
-        .onAppear {
+        .disabled(!loaded)
+        .task(id: model.item.path) {
             guard !loaded else { return }
+            await endpoint.refreshDefaultsForDisplay()
+            guard !Task.isCancelled else { return }
             loaded = true
-            guard let saved = endpoint.modelDefaults(for: model.item.path) else { return }
+            guard let saved else { return }
             options = saved.inference; loadOnRequest = saved.loadOnRequest ?? true
             if let policy = saved.memoryPolicy { memoryEnabled = true; keepLoaded = policy.keepLoaded; idleMinutes = policy.idleTimeoutSeconds / 60 }
             splashName = saved.splashPresetName ?? ""; profileID = saved.servingProfileID

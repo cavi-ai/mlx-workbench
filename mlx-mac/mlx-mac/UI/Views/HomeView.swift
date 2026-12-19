@@ -16,7 +16,7 @@ struct HomeNextAction: Equatable {
         case .scan: return "Open Library"
         case .activity: return "Open Activity"
         case .prepare: return "Convert"
-        case .run: return "Run"
+        case .run: return "Serving"
         case .openModel: return "Open Library"
         case .library: return route == AppRoute.reclaim.rawValue ? "Open Disk space" : "Open Library"
         }
@@ -29,7 +29,7 @@ struct HomeNextAction: Equatable {
         if workflow.state == .failed { return .init(kind: .activity, title: "Resolve conversion failure", reason: workflow.errorMessage ?? workflow.message ?? "The current conversion needs attention in Activity.", route: AppRoute.activity.rawValue) }
         if let selectedModelPath, !selectedModelPath.isEmpty {
             guard agentReady else {
-                return .init(kind: .configure, title: "Configure mlx-agent", reason: "The local agent is unavailable; Settings contains the path needed for scan, prepare, and run.", route: AppRoute.settings.rawValue)
+                return .init(kind: .configure, title: "Configure mlx-agent", reason: "The local agent is unavailable; Settings contains the path needed for scan, convert, and serving.", route: AppRoute.settings.rawValue)
             }
             if let error = lastError?.trimmingCharacters(in: .whitespacesAndNewlines), !error.isEmpty {
                 return .init(kind: .scan, title: "Resolve the library scan", reason: error, route: AppRoute.library.rawValue)
@@ -64,24 +64,24 @@ struct HomeNextAction: Equatable {
                 } else {
                     reason = "The model is complete, but the agent or serving runtime is unavailable. Health shows which link is broken."
                 }
-                return .init(kind: .configure, title: "Repair the Run runtime", reason: reason, route: AppRoute.health.rawValue)
+                return .init(kind: .configure, title: "Repair the Serving runtime", reason: reason, route: AppRoute.health.rawValue)
             }
-            return .init(kind: .run(path), title: "Run completed model", reason: "Conversion completed and the selected MLX output is ready for a serve preview.", route: AppRoute.run.rawValue)
+            return .init(kind: .run(path), title: "Serve completed model", reason: "Conversion completed and the selected MLX output is ready for a serve preview.", route: AppRoute.run.rawValue)
         }
         guard rootsConfigured else { return .init(kind: .configure, title: "Configure model roots", reason: "No GGUF or MLX roots are configured, so the library has nowhere to scan.", route: AppRoute.settings.rawValue) }
-        guard agentReady else { return .init(kind: .configure, title: "Configure mlx-agent", reason: "The local agent is unavailable; Settings contains the path needed for scan, prepare, and run.", route: AppRoute.settings.rawValue) }
+        guard agentReady else { return .init(kind: .configure, title: "Configure mlx-agent", reason: "The local agent is unavailable; Settings contains the path needed for scan, convert, and serving.", route: AppRoute.settings.rawValue) }
         if let error = lastError?.trimmingCharacters(in: .whitespacesAndNewlines), !error.isEmpty { return .init(kind: .scan, title: "Resolve the library scan", reason: error, route: AppRoute.library.rawValue) }
         guard let snapshot else { return .init(kind: .scan, title: isScanning ? "View library scan" : "Scan the model library", reason: isScanning ? "The first authoritative library scan is in progress." : "No successful library snapshot exists yet.", route: AppRoute.library.rawValue) }
         if let source = snapshot.models.first(where: { $0.readiness == .needsConversion }) {
-            guard convertRuntimeReady else { return .init(kind: .configure, title: "Repair the Prepare runtime", reason: "A GGUF source needs conversion, but the conversion runtime is unavailable. Health shows which link is broken.", route: AppRoute.health.rawValue) }
-            return .init(kind: .prepare(source.item.path), title: "Prepare a GGUF model", reason: "The latest Library snapshot contains a GGUF source that needs MLX conversion.", route: AppRoute.prepare.rawValue)
+            guard convertRuntimeReady else { return .init(kind: .configure, title: "Repair the Convert runtime", reason: "A GGUF source needs conversion, but the conversion runtime is unavailable. Health shows which link is broken.", route: AppRoute.health.rawValue) }
+            return .init(kind: .prepare(source.item.path), title: "Convert a GGUF model", reason: "The latest Library snapshot contains a GGUF source that needs MLX conversion.", route: AppRoute.prepare.rawValue)
         }
-        if reclaimableBytes >= ReclaimAdvisor.badgeThresholdBytes, let free = diskFreeFraction, free < 0.15 { let amount = ByteCountFormatter.string(fromByteCount: reclaimableBytes, countStyle: .file); return .init(kind: .library, title: "Reclaim " + amount + " of disk", reason: "Reclaim opportunities exceed the threshold and the disk is under 15% free. Reclaim ranks evidence; quarantine moves, never deletes.", route: AppRoute.reclaim.rawValue) }
+        if reclaimableBytes >= ReclaimAdvisor.badgeThresholdBytes, let free = diskFreeFraction, free < 0.15 { let amount = ByteCountFormatter.string(fromByteCount: reclaimableBytes, countStyle: .file); return .init(kind: .library, title: "Reclaim " + amount + " of disk", reason: "Reclaimable storage exceeds the threshold and the disk is under 15% free. Disk space ranks evidence; quarantine moves, never deletes.", route: AppRoute.reclaim.rawValue) }
         let reason: String
         if snapshot.models.isEmpty { reason = "The latest scan found no local models." }
         else if snapshot.models.contains(where: { $0.readiness == .ready }) {
             reason = "The latest scan found ready models. Choose one in Library to see its available actions."
-        } else { reason = "The latest scan found models, but none are currently ready to run or prepare." }
+        } else { reason = "The latest scan found models, but none are currently ready to serve or convert." }
         return .init(kind: .library, title: "Review the model library", reason: reason, route: AppRoute.library.rawValue)
     }
     private static func selectedAction(for model: LibraryModel, convertRuntimeReady: Bool, serveRuntimeReady: Bool) -> HomeNextAction {
@@ -90,9 +90,9 @@ struct HomeNextAction: Equatable {
         switch model.readiness {
         case .needsConversion:
             guard convertRuntimeReady else {
-                return .init(kind: .configure, title: "Repair the Prepare runtime", reason: "\(name) needs conversion, but the conversion runtime is unavailable. Review its setup in Health.", route: AppRoute.health.rawValue)
+                return .init(kind: .configure, title: "Repair the Convert runtime", reason: "\(name) needs conversion, but the conversion runtime is unavailable. Review its setup in Health.", route: AppRoute.health.rawValue)
             }
-            return .init(kind: .prepare(path), title: "Prepare selected model", reason: "\(name) needs MLX conversion. Review its conversion plan in Convert.", route: AppRoute.prepare.rawValue)
+            return .init(kind: .prepare(path), title: "Convert selected model", reason: "\(name) needs MLX conversion. Review its conversion plan in Convert.", route: AppRoute.prepare.rawValue)
         case .ready:
             if model.item.backend?.installed == false {
                 return .init(kind: .openModel(path), title: "Repair the selected model's runtime", reason: "\(name) needs its declared backend. Open the model in Library to review runtime repair.", route: AppRoute.library.rawValue)
@@ -105,9 +105,9 @@ struct HomeNextAction: Equatable {
             }
             let canPreviewRuntime = model.item.backend?.installed ?? (model.item.servingRuntime == "strata" || serveRuntimeReady)
             guard canPreviewRuntime else {
-                return .init(kind: .configure, title: "Repair the Run runtime", reason: "\(name) needs the serving runtime. Review its setup in Health before previewing Run.", route: AppRoute.health.rawValue)
+                return .init(kind: .configure, title: "Repair the Serving runtime", reason: "\(name) needs the serving runtime. Review its setup in Health before previewing Serving.", route: AppRoute.health.rawValue)
             }
-            return .init(kind: .run(path), title: "Run selected model", reason: "\(name) is ready for a serve preview. Review the runtime, memory fit and port in Run.", route: AppRoute.run.rawValue)
+            return .init(kind: .run(path), title: "Serve selected model", reason: "\(name) is ready for a serve preview. Review the runtime, memory fit and port in Serving.", route: AppRoute.run.rawValue)
         case .needsRuntime:
             return .init(kind: .openModel(path), title: "Repair the selected model's runtime", reason: "\(name) is marked \(model.readiness.title). Open the model in Library to review runtime repair.", route: AppRoute.library.rawValue)
         case .companion:
@@ -207,13 +207,13 @@ struct ModelFlightPathPresentation: Equatable {
         }
         if ComparisonMode.preferred(for: model.item) != nil {
             stages.append(.init(stage: .measured, state: measured ? .complete : .pending,
-                detail: measured ? "A compatible completed comparison has a usable measurement for this path and signature."
-                    : "No compatible completed comparison has a usable measurement for this path and signature."))
+                detail: measured ? "Measured in a completed comparison matching this model."
+                    : "Open Compare to run and measure this model."))
         }
         if ModelTaskPresentation.supportsEndpoint(model) {
             stages.append(.init(stage: .serving, state: serving ? .complete : .pending,
-                detail: serving ? "Endpoint state and authoritative server agree on this identity."
-                    : "Endpoint state and server receipts do not both confirm this identity."))
+                detail: serving ? "Endpoint is running and confirmed for this model."
+                    : "Not serving yet. Open Serving to configure or start an endpoint."))
         }
         return .init(modelPath: path, stages: stages)
     }
@@ -232,6 +232,8 @@ struct HomeView: View {
     private let onRouteSelection: (AppRoute) -> Void
     @Environment(\.openWindow) private var openWindow
     @State private var contentWidth = WorkbenchSize.assumedContentWidth
+    @State private var diskFreeFraction: Double?
+    @State private var recommendationRows: [OverviewRecommendationRow] = []
 
     init(appHost: AppHost, onRouteSelection: @escaping (AppRoute) -> Void = { _ in }) {
         self.appHost = appHost
@@ -271,7 +273,7 @@ struct HomeView: View {
             convertRuntimeReady: appHost.runtimeReport.convert.ok,
             serveRuntimeReady: appHost.runtimeReport.serve.ok,
             reclaimableBytes: appHost.reclaim.totalReclaimableBytes,
-            diskFreeFraction: DiskProbe.freeFraction(),
+            diskFreeFraction: diskFreeFraction,
             selectedModelPath: appHost.selectedModelPath
         )
     }
@@ -312,51 +314,93 @@ struct HomeView: View {
             }
             .preference(key: OverviewContentWidthKey.self, value: width)
         }
-        .onPreferenceChange(OverviewContentWidthKey.self) { contentWidth = $0 }
-        .onAppear { appHost.analyzeReclaim() }
-        .sheet(isPresented: $modelUpdates.isPresented) {
-            ModelUpdateReviewSheet(coordinator: modelUpdates) { repo in
-                appHost.intake.open(with: repo)
-                openWindow(id: IntakeWindow.id)
-            }
+        .onPreferenceChange(OverviewContentWidthKey.self) {
+            if contentWidth != $0 { contentWidth = $0 }
         }
+        .task {
+            let fraction = await Task.detached(priority: .utility) { DiskProbe.freeFraction() }.value
+            if !Task.isCancelled { diskFreeFraction = fraction }
+        }
+        .task(id: appHost.recommendationsKey) { await refreshRecommendations() }
+        .onAppear { appHost.analyzeReclaim() }
     }
 
     private var regions: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
             hero
+            if let free = diskFreeFraction, free < 0.15, appHost.reclaim.totalReclaimableBytes >= ReclaimAdvisor.badgeThresholdBytes {
+                let amount = ByteCountFormatter.string(fromByteCount: appHost.reclaim.totalReclaimableBytes, countStyle: .file)
+                InlineMessage(
+                    kind: .warning,
+                    text: "Free disk space is below 15%. Reclaim \(amount) safely via Quarantine.",
+                    action: (title: "Open Disk space", perform: { onRouteSelection(.reclaim) })
+                )
+            }
             ErrorBanner(text: watch.persistenceError)
             ErrorBanner(text: watch.upstreamIssue)
             if appHost.config.watchEnabled {
-                HStack {
-                    VStack(alignment: .leading) {
-                        Text("Model update checks").font(WorkbenchTypography.section)
-                        if watch.isChecking {
-                            Text("Checking for updates…")
-                        } else if watch.upstreamCheckFailed {
-                            if let checked = watch.lastUpstreamSuccessAt {
-                                Text("Check unavailable · Last successful check \(checked.formatted(date: .abbreviated, time: .shortened))")
-                            } else {
-                                Text("Check unavailable · No successful check recorded")
+                WorkbenchSurface {
+                    HStack {
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                            Text("Model update checks").font(WorkbenchTypography.section).foregroundStyle(WorkbenchColor.ink)
+                            Group {
+                                if watch.isChecking {
+                                    Text("Checking for updates…")
+                                } else if watch.upstreamCheckFailed {
+                                    if let checked = watch.lastUpstreamSuccessAt {
+                                        Text("Check unavailable · Last successful check \(checked.formatted(date: .abbreviated, time: .shortened))")
+                                    } else {
+                                        Text("Check unavailable · No successful check recorded")
+                                    }
+                                } else if let checked = watch.lastUpstreamSuccessAt {
+                                    Text("Last successful check \(checked.formatted(date: .abbreviated, time: .shortened))")
+                                } else {
+                                    Text("No successful check recorded")
+                                }
                             }
-                        } else if let checked = watch.lastUpstreamSuccessAt {
-                            Text("Last successful check \(checked.formatted(date: .abbreviated, time: .shortened))")
-                        } else {
-                            Text("No successful check recorded")
+                            .font(WorkbenchTypography.secondary)
+                            .foregroundStyle(WorkbenchColor.muted)
                         }
-                    }.foregroundStyle(WorkbenchColor.muted)
-                    Spacer()
-                    Button("Check now") { Task { await watch.checkNow() } }
-                        .disabled(watch.isChecking || watch.isLoadingHistory)
-                        .accessibilityIdentifier("watch-check-now")
+                        Spacer()
+                        Button("Check now") { Task { await watch.checkNow() } }
+                            .disabled(watch.isChecking || watch.isLoadingHistory)
+                            .accessibilityIdentifier("watch-check-now")
+                    }
                 }
             }
             ErrorBanner(text: usage.persistenceError)
             FlightPathPanel(
                 model: selectedModel,
+                models: appHost.librarySnapshot?.models ?? [],
                 flightPath: flightPath,
                 showsStateText: OverviewLayoutMode.showsStageState(contentWidth: contentWidth),
-                chooseModel: { onRouteSelection(.library) }
+                chooseModel: { onRouteSelection(.library) },
+                onSelectModel: { appHost.selectedModelPath = $0 },
+                onSelectStage: { stage in
+                    switch stage {
+                    case .discovered: onRouteSelection(.library)
+                    case .prepared:
+                        onRouteSelection(selectedModel?.readiness == .ready ? .library : .prepare)
+                    case .verified:
+                        if let model = selectedModel, model.readiness == .ready,
+                           VerificationCoordinator.supportsVerification(for: model.item.task?.type),
+                           verification.activeModelPath == nil {
+                            verification.enqueue(modelPath: model.item.path, signature: model.item.signature)
+                        } else {
+                            onRouteSelection(.library)
+                        }
+                    case .measured:
+                        if let model = selectedModel, let request = ComparisonModelRequest(model: model, promptSetID: nil) {
+                            appHost.handoffs.send(request, as: .compareModel)
+                        }
+                        onRouteSelection(.compare)
+                    case .serving:
+                        if let model = selectedModel, model.readiness == .ready {
+                            appHost.modelWorkflow.prepareServe(model: model)
+                        }
+                        onRouteSelection(.run)
+                    }
+                }
             )
             LibraryStrip(
                 presentation: LibraryStripPresentation(
@@ -406,9 +450,16 @@ struct HomeView: View {
     }
 
     private var runtimeWarning: some View {
-        InlineMessage(
+        let broken = [
+            appHost.runtimeReport.convert.ok ? nil : "Convert",
+            appHost.runtimeReport.serve.ok ? nil : "Serving",
+        ].compactMap { $0 }
+        let detail = broken.isEmpty
+            ? "Base runtime setup needs attention."
+            : "Base runtime setup needs attention for " + broken.joined(separator: " and ") + "."
+        return InlineMessage(
             kind: .warning,
-            text: "Base runtime setup needs attention.",
+            text: detail,
             action: (title: "Open Health", perform: { onRouteSelection(.health) })
         )
     }
@@ -420,12 +471,20 @@ struct HomeView: View {
         if layoutMode.usesTwoColumnLowerRow && !alerts.isEmpty && !rows.isEmpty {
             HStack(alignment: .top, spacing: WorkbenchSpacing.lg) {
                 alertsPanel(alerts)
-                RecommendationsPanel(rows: rows)
+                RecommendationsPanel(rows: rows) { path in
+                    appHost.handoffs.send(LibraryRevealRequest(modelPath: path), as: .revealModel)
+                    onRouteSelection(.library)
+                }
             }
         } else if !alerts.isEmpty || !rows.isEmpty {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
                 if !alerts.isEmpty { alertsPanel(alerts) }
-                if !rows.isEmpty { RecommendationsPanel(rows: rows) }
+                if !rows.isEmpty {
+                    RecommendationsPanel(rows: rows) { path in
+                        appHost.handoffs.send(LibraryRevealRequest(modelPath: path), as: .revealModel)
+                        onRouteSelection(.library)
+                    }
+                }
             }
         }
     }
@@ -439,18 +498,21 @@ struct HomeView: View {
         )
     }
 
-    private var recommendationRows: [OverviewRecommendationRow] {
-        guard appHost.librarySnapshot != nil else { return [] }
-        return UseCase.allCases.compactMap { useCase in
-            guard let recommendation = appHost.recommendations(for: useCase).first,
-                  let model = appHost.model(for: recommendation) else { return nil }
-            return OverviewRecommendationRow(
+    private func refreshRecommendations() async {
+        var rows: [OverviewRecommendationRow] = []
+        for useCase in UseCase.allCases {
+            guard !Task.isCancelled else { return }
+            guard let recommendation = await appHost.recommendations(for: useCase).first,
+                  let model = appHost.model(for: recommendation) else { continue }
+            rows.append(OverviewRecommendationRow(
                 useCase: useCase.title,
                 modelName: model.displayName,
                 confidence: recommendation.confidence.title,
-                reason: recommendation.reasons.first?.message ?? "Ranked from the current local snapshot."
-            )
+                reason: recommendation.reasons.first?.message ?? "Ranked from the current local snapshot.",
+                modelPath: model.item.path
+            ))
         }
+        if !Task.isCancelled { recommendationRows = rows }
     }
 
     private func openStripDestination(_ index: Int) {

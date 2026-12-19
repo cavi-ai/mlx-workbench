@@ -1,13 +1,33 @@
+import Darwin
 import Foundation
+import os
 
 enum ModelLibraryBuilder {
     static func build(scan: ScanResult, hardware: HardwareProfile, now: Date) -> LibrarySnapshot {
+        build(
+            scan: scan,
+            hardware: hardware,
+            now: now,
+            footprint: { directoryFootprint(at: $0) },
+            computeSignature: { try ManagedModelInstallStore.signature(path: $0) }
+        )
+    }
+
+    static func build(
+        scan: ScanResult,
+        hardware: HardwareProfile,
+        now: Date,
+        footprint: @Sendable (String) -> (bytes: Int64, modifiedAt: Int?),
+        computeSignature: @Sendable (String) throws -> String
+    ) -> LibrarySnapshot {
         let duplicatePaths = redundantDuplicatePaths(in: scan.duplicates)
         let pendingPaths = Set(scan.pending)
         let models = buildModels(
             scan: scan,
             duplicatePaths: duplicatePaths,
-            pendingPaths: pendingPaths
+            pendingPaths: pendingPaths,
+            footprint: footprint,
+            computeSignature: computeSignature
         )
         let groups = buildGroups(from: models)
         // Total storage counts every displayed model — GGUF sources and MLX
@@ -31,8 +51,21 @@ enum ModelLibraryBuilder {
     private static func buildModels(
         scan: ScanResult,
         duplicatePaths: Set<String>,
-        pendingPaths: Set<String>
+        pendingPaths: Set<String>,
+        footprint: @Sendable (String) -> (bytes: Int64, modifiedAt: Int?),
+        computeSignature: @Sendable (String) throws -> String
     ) -> [LibraryModel] {
+        var storageBytesByPath: [String: Int64] = [:]
+        if let items = scan.storage?.items {
+            storageBytesByPath.reserveCapacity(items.count * 2)
+            for stored in items where stored.bytes > 0 {
+                storageBytesByPath[stored.path] = stored.bytes
+                let standardized = URL(fileURLWithPath: stored.path).standardizedFileURL.path
+                if storageBytesByPath[standardized] == nil {
+                    storageBytesByPath[standardized] = stored.bytes
+                }
+            }
+        }
         func projectorIdentity(path: String, bytes: Int64) -> MLXOutput.Projector {
             let path = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
             return MLXOutput.Projector(path: path, bytes: bytes)
@@ -68,22 +101,29 @@ enum ModelLibraryBuilder {
                 projectorOutputPaths: projectorOutputs
             )
         }
-        let outputModels = scan.outputs.map { output in
+        let storedBytes = storageBytesByPath
+        let outputModels = buildOutputs(scan.outputs) { output in
             let config = configObject(at: output.path)
-            let footprint = directoryFootprint(at: output.path)
+            let resolvedFootprint: (bytes: Int64, modifiedAt: Int?)
+            if let scannedBytes = scannedOutputBytes(for: output.path, in: storedBytes), scannedBytes > 0 {
+                resolvedFootprint = (bytes: scannedBytes, modifiedAt: directoryModifiedAt(at: output.path))
+            } else {
+                resolvedFootprint = footprint(output.path)
+            }
+            let signature = try? computeSignature(output.path)
             let readiness: ModelReadiness = output.backend?.installed == false ? .needsRuntime : .ready
-            let item = ModelItem(
+            var item = ModelItem(
                 path: output.path,
                 name: output.name,
-                bytes: footprint.bytes,
-                modifiedAt: footprint.modifiedAt,
+                bytes: resolvedFootprint.bytes,
+                modifiedAt: resolvedFootprint.modifiedAt,
                 shard: nil,
                 modelKey: output.modelKey,
                 architecture: configModelType(config),
                 quantization: output.quantization.map { "q\($0.bits)" } ?? output.precision,
                 parameters: nil,
                 structure: nil,
-                signature: (try? ManagedModelInstallStore.signature(path: output.path)) ?? output.provenance,
+                signature: signature,
                 companion: nil,
                 readable: true,
                 status: readiness == .ready ? "ready" : "needs_runtime",
@@ -96,6 +136,7 @@ enum ModelLibraryBuilder {
                 backend: output.backend,
                 splashFamily: output.splashFamily
             )
+            item.repo = output.repo
             return LibraryModel(
                 item: item,
                 normalizedFamilyKey: normalizedFamilyKey(
@@ -112,6 +153,23 @@ enum ModelLibraryBuilder {
         }
 
         return (ggufModels + outputModels).sorted(by: modelSort)
+    }
+
+    /// Each output needs fresh config, footprint and signature reads. Bound
+    /// disk concurrency and merge in scan order so ties remain deterministic.
+    private static func buildOutputs(
+        _ outputs: [MLXOutput], make: @Sendable (MLXOutput) -> LibraryModel
+    ) -> [LibraryModel] {
+        let workers = min(4, ProcessInfo.processInfo.activeProcessorCount, outputs.count / 8)
+        guard workers > 1 else { return outputs.map(make) }
+        let batches = OSAllocatedUnfairLock(initialState: [[LibraryModel]](repeating: [], count: workers))
+        DispatchQueue.concurrentPerform(iterations: workers) { worker in
+            let start = worker * outputs.count / workers
+            let end = (worker + 1) * outputs.count / workers
+            let models = autoreleasepool { outputs[start..<end].map(make) }
+            batches.withLock { $0[worker] = models }
+        }
+        return batches.withLock { $0.flatMap { $0 } }
     }
 
     private static func buildGroups(from models: [LibraryModel]) -> [ModelGroup] {
@@ -319,6 +377,18 @@ enum ModelLibraryBuilder {
             }
         }
         return (total, newest.map { Int($0.timeIntervalSince1970) })
+    }
+
+    private static func scannedOutputBytes(for path: String, in storageBytesByPath: [String: Int64]) -> Int64? {
+        if let direct = storageBytesByPath[path] { return direct }
+        let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
+        return storageBytesByPath[standardized]
+    }
+
+    private static func directoryModifiedAt(at path: String) -> Int? {
+        var info = stat()
+        guard stat(path, &info) == 0 else { return nil }
+        return Int(info.st_mtimespec.tv_sec)
     }
 
     /// The output's config.json, read once at build time; absence is fine.

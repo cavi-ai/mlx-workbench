@@ -1371,6 +1371,42 @@ final class VerificationCoordinatorTests: XCTestCase {
         XCTAssertEqual(verification.status(for: "/Models/never-seen", signature: nil), .unverified)
     }
 
+    func testIndexedReportLookupResolvesSymlinkedPathsAndNewestReport() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mlx-workbench-verify-symlink-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let realDir = root.appendingPathComponent("real-model", isDirectory: true)
+        let linkDir = root.appendingPathComponent("link-model", isDirectory: false)
+        try FileManager.default.createDirectory(at: realDir, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: linkDir, withDestinationURL: realDir)
+
+        let older = VerificationReport(
+            id: UUID(), modelPath: realDir.path, modelSignature: "sig-old", workflowRecordID: nil,
+            suiteVersion: CanarySuite.version, canaries: [], tokensPerSecond: 12,
+            timeToFirstTokenSeconds: 0.4, metricsEstimated: false,
+            startedAt: Date(timeIntervalSinceReferenceDate: 100),
+            finishedAt: Date(timeIntervalSinceReferenceDate: 110),
+            outcome: .failed(canaryIDs: ["echo"])
+        )
+        let newer = VerificationReport(
+            id: UUID(), modelPath: realDir.path, modelSignature: "sig-new", workflowRecordID: nil,
+            suiteVersion: CanarySuite.version, canaries: [], tokensPerSecond: 38,
+            timeToFirstTokenSeconds: 0.1, metricsEstimated: false,
+            startedAt: Date(timeIntervalSinceReferenceDate: 200),
+            finishedAt: Date(timeIntervalSinceReferenceDate: 210),
+            outcome: .passed
+        )
+        let store = VerificationStore(fileURL: temporaryURL("indexed-reports.json"))
+        try store.upsert(older)
+        try store.upsert(newer)
+
+        let verification = await makeVerification(store: store, responder: passingResponder)
+        XCTAssertEqual(verification.latestReport(for: linkDir.path), newer)
+        XCTAssertEqual(verification.status(for: linkDir.path, signature: "sig-new"), .verified(newer))
+        XCTAssertEqual(verification.status(for: linkDir.path, signature: "sig-old"), .stale(newer))
+        XCTAssertEqual(verification.status(for: root.appendingPathComponent("other").path, signature: "sig-new"), .unverified)
+    }
+
     // MARK: - Helpers
 
     private nonisolated static func sample(_ text: String) -> ProbeSample {
@@ -1617,6 +1653,201 @@ extension VerificationCoordinatorTests {
         verification.agent = gateway
         await verification.waitForHistory()
         return verification
+    }
+
+    func testVerificationReportBenchmarkMetricsCodableAndBackwardsCompatible() throws {
+        let legacyJSON = """
+        {
+          "id": "11111111-1111-1111-1111-111111111111",
+          "modelPath": "/Models/legacy",
+          "modelSignature": "sig-legacy",
+          "workflowRecordID": null,
+          "suiteVersion": 2,
+          "canaries": [],
+          "tokensPerSecond": 42.5,
+          "timeToFirstTokenSeconds": 0.4,
+          "metricsEstimated": false,
+          "startedAt": 1000,
+          "finishedAt": 1010,
+          "outcome": { "passed": {} }
+        }
+        """
+        let decodedLegacy = try JSONDecoder().decode(VerificationReport.self, from: Data(legacyJSON.utf8))
+        XCTAssertNil(decodedLegacy.loadSeconds)
+        XCTAssertNil(decodedLegacy.latencySeconds)
+        XCTAssertNil(decodedLegacy.runtime)
+        XCTAssertEqual(decodedLegacy.tokensPerSecond, 42.5)
+
+        let full = VerificationReport(
+            id: UUID(),
+            modelPath: "/Models/splash-model",
+            modelSignature: "sig-splash",
+            workflowRecordID: nil,
+            suiteVersion: CanarySuite.version,
+            canaries: [],
+            tokensPerSecond: 61.2,
+            timeToFirstTokenSeconds: 0.18,
+            metricsEstimated: false,
+            startedAt: Date(timeIntervalSince1970: 100),
+            finishedAt: Date(timeIntervalSince1970: 106),
+            outcome: .passed,
+            loadSeconds: 3.4,
+            latencySeconds: 1.9,
+            runtime: "Splash · Metal"
+        )
+        let data = try JSONEncoder().encode(full)
+        let roundTripped = try JSONDecoder().decode(VerificationReport.self, from: data)
+        XCTAssertEqual(roundTripped.loadSeconds, 3.4)
+        XCTAssertEqual(roundTripped.latencySeconds, 1.9)
+        XCTAssertEqual(roundTripped.runtime, "Splash · Metal")
+    }
+
+    func testVerificationCoordinatorCapturesBenchmarkMetricsAcrossModalities() async throws {
+        // 1. Chat probe with startupSeconds + reviewedPreview servingEvidence
+        let splashEvidence = ProbeServingEvidence(plan: [
+            "runtime": "splash",
+            "preview_hash": "hash-1",
+            "weight_format": "mlx",
+            "weight_quantization": "4bit",
+        ])
+        let chatProbe = ServeProbe(
+            lifecycle: ServeLifecycle(
+                preview: { _, _ in "hash-1" },
+                start: { _, _, _ in },
+                stop: { _ in },
+                reviewedPreview: { _, _ in ProbeServePreview(hash: "hash-1", evidence: splashEvidence) }
+            ),
+            prober: StubVerificationProber(responder: passingResponder),
+            readyPollIntervalNanoseconds: 1_000_000,
+            pickPort: { 9999 }
+        )
+        let storeURL = temporaryURL("benchmarks.json")
+        let chatVerification = VerificationCoordinator(probe: chatProbe, store: VerificationStore(fileURL: storeURL))
+        chatVerification.taskType = { _ in .textLLM }
+        await chatVerification.waitForHistory()
+        chatVerification.verifyNow(modelPath: "/Models/chat", signature: "sig-chat")
+        let chatDone = await waitFor { chatVerification.activeModelPath == nil }
+        XCTAssertTrue(chatDone)
+        let chatReport = try XCTUnwrap(chatVerification.latestReport(for: "/Models/chat"))
+        XCTAssertNotNil(chatReport.loadSeconds)
+        XCTAssertNotNil(chatReport.latencySeconds)
+        XCTAssertEqual(chatReport.runtime, "Splash · Metal · MLX · 4bit")
+
+        // 2. Classification captures decision loadSeconds and seconds
+        let decVerification = await makeVerification(responder: passingResponder)
+        decVerification.taskType = { _ in .classification }
+        decVerification.decide = { _, _ in
+            DecisionResult(
+                answers: [
+                    "department": DecisionAnswer(type: "choice", choice: "billing", probabilities: ["billing": 0.99]),
+                    "refund": DecisionAnswer(type: "choice", choice: "yes", probabilities: ["yes": 0.98]),
+                ],
+                seconds: 1.75,
+                loadSeconds: 0.85
+            )
+        }
+        decVerification.verifyNow(modelPath: "/Models/classifier", signature: "sig-dec")
+        let decDone = await waitFor { decVerification.activeModelPath == nil }
+        XCTAssertTrue(decDone)
+        let decReport = try XCTUnwrap(decVerification.latestReport(for: "/Models/classifier"))
+        XCTAssertEqual(decReport.loadSeconds, 0.85)
+        XCTAssertEqual(decReport.latencySeconds, 1.75)
+
+        // 3. Speech captures transcription seconds
+        let speechVerification = await makeVerification(responder: passingResponder)
+        speechVerification.taskType = { _ in .speechToText }
+        let speechClipURL = temporaryURL("clip.wav")
+        speechVerification.speech = SpeechCanaryRunner(
+            synthesize: { _ in
+                try FileManager.default.createDirectory(
+                    at: speechClipURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try Data("RIFF".utf8).write(to: speechClipURL)
+                return speechClipURL
+            },
+            transcribe: { _, _, _ in
+                TranscriptionResult(text: SpeechCanary.phrase, seconds: 2.3, audioSeconds: 3.1)
+            }
+        )
+        speechVerification.verifyNow(modelPath: "/Models/whisper", signature: "sig-stt")
+        let speechDone = await waitFor { speechVerification.activeModelPath == nil }
+        XCTAssertTrue(speechDone)
+        let speechReport = try XCTUnwrap(speechVerification.latestReport(for: "/Models/whisper"), speechVerification.lastError ?? "")
+        XCTAssertEqual(speechReport.latencySeconds, 2.3)
+
+        // 4. Image captures render loadSeconds and seconds
+        let imageVerification = await makeVerification(responder: passingResponder)
+        imageVerification.taskType = { _ in .imageGeneration }
+        imageVerification.render = { _, outputURL, request in
+            try Data("PNG".utf8).write(to: outputURL)
+            return GenerationResult(
+                path: outputURL.path,
+                width: request.size,
+                height: request.size,
+                steps: request.steps,
+                seed: request.seed,
+                seconds: 9.4,
+                loadSeconds: 4.1,
+                pixelStd: 35.0
+            )
+        }
+        imageVerification.verifyNow(modelPath: "/Models/image", signature: "sig-img")
+        let imageDone = await waitFor { imageVerification.activeModelPath == nil }
+        XCTAssertTrue(imageDone)
+        let imageReport = try XCTUnwrap(imageVerification.latestReport(for: "/Models/image"))
+        XCTAssertEqual(imageReport.loadSeconds, 4.1)
+        XCTAssertEqual(imageReport.latencySeconds, 9.4)
+    }
+
+    func testKeepAnywayFailureRoutesErrorPerModelAndDrainsQueue() async throws {
+        let url = temporaryURL("keep-anyway-error.json")
+        let workflow = makeWorkflowCoordinator()
+        let record = makeWorkflow(state: .verificationFailed)
+        let failed = VerificationReport(
+            id: UUID(),
+            modelPath: "/Models/source",
+            modelSignature: "signature-1",
+            workflowRecordID: record.id,
+            suiteVersion: CanarySuite.version,
+            canaries: [],
+            tokensPerSecond: nil,
+            timeToFirstTokenSeconds: nil,
+            metricsEstimated: false,
+            startedAt: Date(),
+            finishedAt: Date(),
+            outcome: .failed(canaryIDs: ["hello"])
+        )
+        let store = VerificationStore(fileURL: url)
+        try store.upsert(failed)
+        try rejectHistoryWrites(store.databaseURL)
+        let verification = await makeVerification(store: store, responder: passingResponder)
+        workflow.restore(record)
+        verification.attach(to: workflow)
+
+        await verification.keepAnyway(recordID: record.id)
+
+        let key = Quarantine.resolve("/Models/source")
+        XCTAssertEqual(verification.lastErrorModelPath, key)
+        XCTAssertNotNil(verification.errorsByCanonicalPath[key])
+        XCTAssertEqual(verification.runError(for: "/Models/source"), verification.errorsByCanonicalPath[key])
+        XCTAssertNil(verification.activeModelPath)
+
+        // Now allow writes and verify queue draining after a successful keepAnyway(recordID:)
+        try executeHistorySQL(store.databaseURL, "DROP TRIGGER reject_write")
+        var didEnqueueDuringResolution = false
+        let originalResolution = verification.onResolution
+        verification.onResolution = { resolvedID, resolution in
+            await originalResolution?(resolvedID, resolution)
+            if resolvedID == record.id && !didEnqueueDuringResolution {
+                didEnqueueDuringResolution = true
+                verification.enqueue(modelPath: "/Models/queued-after-keep", signature: "signature-2")
+            }
+        }
+        await verification.keepAnyway(recordID: record.id)
+        let queuedFinished = await waitFor { verification.latestReport(for: "/Models/queued-after-keep") != nil && verification.activeModelPath == nil }
+        XCTAssertTrue(queuedFinished)
+        XCTAssertNil(verification.errorsByCanonicalPath[key])
     }
 }
 

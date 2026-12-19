@@ -21,7 +21,7 @@ screen's title.
 | Keep a model serving for your coding tools | [Serving and Monitor](../workflows/run.md), then [Clients](../workflows/clients.md) |
 | Decide between quantizations or models | [Compare](../workflows/compare.md) |
 | Classify content or generate music with one model | [Library tasks](../workflows/library.md#local-inference-tasks) |
-| Free disk space safely | [Reclaim](../workflows/reclaim.md) |
+| Free disk space safely | [Disk space](../workflows/reclaim.md) |
 | Fine-tune on your own text | [Training and studies](../workflows/training.md) |
 | Change paths, defaults or the engine | [Configuration](../reference/configuration.md) |
 
@@ -45,7 +45,7 @@ The sidebar groups seventeen screens. The first group has no heading. **Models**
 | | **Experiments** | Controlled experiments, generation jobs and blind review |
 | | **Training** | Text LoRA training and base-versus-adapter evaluation |
 | | **Terminal** | OpenCode or a shell in a chosen folder, run through your login shell |
-| System | **Activity** | Conversion, server, experiment and training jobs on one timeline |
+| System | **Activity** | Inference runs, conversions, servers, experiments and training |
 | | **Health** | Runtime readiness, model health and the Setup Assistant |
 | | **Settings** | Engine, model locations, storage, defaults, advisors and updates |
 

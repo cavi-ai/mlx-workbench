@@ -158,6 +158,30 @@ actor ManagedModelInstallStore {
         return (parts[marker + 2], file, subfolder)
     }
 
+    /// Managed directory layout `<root>/managed/<org>/<repo>/[selection-<hash>/]<commit>` encodes its own repository and immutable revision.
+    nonisolated static func managedDirectorySelection(path: String, repo: String, root: String) -> (revision: String, file: String?, subfolder: String?)? {
+        let expandedPath = NSString(string: path).expandingTildeInPath
+        let expandedRoot = NSString(string: root).expandingTildeInPath
+        guard (try? refuseLinks(in: expandedPath)) != nil,
+              (try? sourceReference(repo: repo, file: nil, subfolder: nil)) != nil else { return nil }
+        let rootParts = URL(fileURLWithPath: expandedRoot).standardizedFileURL.pathComponents
+        let pathParts = URL(fileURLWithPath: expandedPath).standardizedFileURL.pathComponents
+        guard pathParts.count >= rootParts.count + 4,
+              Array(pathParts.prefix(rootParts.count)) == rootParts else { return nil }
+        let relative = Array(pathParts.dropFirst(rootParts.count))
+        guard relative.first == "managed" else { return nil }
+        let pathRepo = "\(relative[1])/\(relative[2])"
+        guard pathRepo.caseInsensitiveCompare(repo) == .orderedSame else { return nil }
+        var revisionIndex = 3
+        if relative.count > revisionIndex, relative[revisionIndex].hasPrefix("selection-") {
+            guard relative[revisionIndex].range(of: "^selection-[a-f0-9]{32}$", options: .regularExpression) != nil else { return nil }
+            revisionIndex += 1
+        }
+        guard relative.count == revisionIndex + 1,
+              ModelUpdateReview.isCommit(relative[revisionIndex]) else { return nil }
+        return (relative[revisionIndex].lowercased(), nil, nil)
+    }
+
     /// Legacy records without checkpoint selection are valid only at the repo root.
     nonisolated static func matchesManagedSourcePath(_ install: ManagedModelInstall, root: String) -> Bool {
         let source = IntakeSource(input: install.repo, repo: install.repo, revision: install.revision,

@@ -71,6 +71,7 @@ enum FleetRouter {
     struct Assignment: Equatable, Sendable, Identifiable {
         let role: ServingRole?
         let routeRole: RouteRole
+        let slotID: UUID?
         let repo: String
         let port: Int
         let authMode: AuthMode
@@ -87,10 +88,12 @@ enum FleetRouter {
             port: Int,
             authMode: AuthMode = .none,
             routeKind: RouteKind = .chat,
-            isLocalRoute: Bool = false
+            isLocalRoute: Bool = false,
+            slotID: UUID? = nil
         ) {
             self.role = role
             self.routeRole = FleetRouter.routeRole(for: role)
+            self.slotID = slotID
             self.repo = repo
             self.port = port
             self.authMode = authMode
@@ -105,10 +108,12 @@ enum FleetRouter {
             port: Int,
             authMode: AuthMode = .none,
             routeKind: RouteKind = .chat,
-            isLocalRoute: Bool = false
+            isLocalRoute: Bool = false,
+            slotID: UUID? = nil
         ) {
             self.role = role
             self.routeRole = routeRole
+            self.slotID = slotID
             self.repo = repo
             self.port = port
             self.authMode = authMode
@@ -121,20 +126,42 @@ enum FleetRouter {
         let role: ServingRole?
         let routeRole: RouteRole
         let reason: String
+        let slotID: UUID?
+        let modelName: String?
+        let port: Int?
 
-        var id: String { "\(role?.rawValue ?? "-")-\(routeRole.rawValue)-\(reason)" }
+        var id: String { "\(slotID?.uuidString ?? "-")-\(role?.rawValue ?? "-")-\(routeRole.rawValue)-\(reason)" }
         var fleetRole: String { routeRole.rawValue }
 
-        init(role: ServingRole, reason: String) {
+        init(
+            role: ServingRole,
+            reason: String,
+            slotID: UUID? = nil,
+            modelName: String? = nil,
+            port: Int? = nil
+        ) {
             self.role = role
             self.routeRole = FleetRouter.routeRole(for: role)
             self.reason = reason
+            self.slotID = slotID
+            self.modelName = modelName
+            self.port = port
         }
 
-        init(routeRole: RouteRole, role: ServingRole? = nil, reason: String) {
+        init(
+            routeRole: RouteRole,
+            role: ServingRole? = nil,
+            reason: String,
+            slotID: UUID? = nil,
+            modelName: String? = nil,
+            port: Int? = nil
+        ) {
             self.role = role
             self.routeRole = routeRole
             self.reason = reason
+            self.slotID = slotID
+            self.modelName = modelName
+            self.port = port
         }
     }
 
@@ -249,7 +276,8 @@ enum FleetRouter {
         servers: [ServerInfo] = [],
         frontDoor: FrontDoorSettings? = nil,
         frontDoorRoutes: Set<String> = [],
-        targetPath: String = defaultTargetPath
+        targetPath: String = defaultTargetPath,
+        openFrontDoorPort: Int? = nil
     ) -> Plan {
         var assignments: [Assignment] = []
         var skipped: [SkippedRole] = []
@@ -260,6 +288,10 @@ enum FleetRouter {
             let matchingServer = servers.first(where: { $0.port == slot.port })
             let taskKinds = matchingServer?.taskKinds ?? []
             let isTypedServer = matchingServer.map { !$0.supportsChatCompletions } ?? false
+
+            let displayName = matchingServer?.repo
+                ?? HFRepoID.forPath(slot.modelPath)
+                ?? FrontDoorCoordinator.publicModelName(for: slot.modelPath)
 
             // A slot's role decides its route; task_kinds only classify role-less typed slots.
             let resolvedRouteRole: RouteRole
@@ -273,15 +305,15 @@ enum FleetRouter {
             }
 
             guard slot.enabled else {
-                skipped.append(SkippedRole(routeRole: resolvedRouteRole, role: slot.role, reason: "endpoint disabled"))
+                skipped.append(SkippedRole(routeRole: resolvedRouteRole, role: slot.role, reason: "endpoint disabled", slotID: slot.id, modelName: displayName, port: slot.port))
                 continue
             }
             guard case .running = states[slot.id] else {
-                skipped.append(SkippedRole(routeRole: resolvedRouteRole, role: slot.role, reason: "endpoint not running"))
+                skipped.append(SkippedRole(routeRole: resolvedRouteRole, role: slot.role, reason: "endpoint not running", slotID: slot.id, modelName: displayName, port: slot.port))
                 continue
             }
             guard !assignedRoles.contains(resolvedRouteRole) else {
-                skipped.append(SkippedRole(routeRole: resolvedRouteRole, role: slot.role, reason: "role already assigned"))
+                skipped.append(SkippedRole(routeRole: resolvedRouteRole, role: slot.role, reason: "role already assigned", slotID: slot.id, modelName: displayName, port: slot.port))
                 continue
             }
 
@@ -290,11 +322,15 @@ enum FleetRouter {
                 ?? matchingServer?.repo ?? FrontDoorCoordinator.publicModelName(for: slot.modelPath)
             let slotDigest = slot.apiKeySHA256 ?? matchingServer?.apiKeySHA256
             let isRoutableRuntime = matchingServer.map { $0.jit == true || $0.runtime == "tasks" } ?? slot.usesJIT
-            let routedFrontDoor = frontDoor.flatMap { listener in
-                isRoutableRuntime && listener.apiKeySHA256 == slotDigest && frontDoorRoutes.contains(publicName)
-                    ? listener : nil
+            let routedFrontDoorPort: Int? = if let frontDoor {
+                (isRoutableRuntime && frontDoor.apiKeySHA256 == slotDigest && frontDoorRoutes.contains(publicName))
+                    ? frontDoor.port : nil
+            } else if let openFrontDoorPort, slotDigest == nil {
+                (isRoutableRuntime && frontDoorRoutes.contains(publicName)) ? openFrontDoorPort : nil
+            } else {
+                nil
             }
-            let upstreamID = routedFrontDoor != nil ? publicName
+            let upstreamID = routedFrontDoorPort != nil ? publicName
                 : matchingServer?.repo ?? HFRepoID.forPath(modelPath) ?? publicName
             let routeID: String
             if resolvedRouteRole.supportsFleetCLI {
@@ -302,13 +338,15 @@ enum FleetRouter {
                 guard upstreamID.range(of: "^[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,191}$",
                                        options: .regularExpression) != nil else {
                     skipped.append(SkippedRole(routeRole: resolvedRouteRole, role: slot.role,
-                                               reason: "router needs a publisher/model ID served by this endpoint"))
+                                               reason: "router needs a publisher/model ID served by this endpoint",
+                                               slotID: slot.id, modelName: displayName, port: slot.port))
                     continue
                 }
                 if let slotDigest {
                     if let existingDigest = rendererKeyDigest, existingDigest != slotDigest {
                         skipped.append(SkippedRole(routeRole: resolvedRouteRole, role: slot.role,
-                                                   reason: "router config supports one API key; use the same key for these routes"))
+                                                   reason: "router config supports one API key; use the same key for these routes",
+                                                   slotID: slot.id, modelName: displayName, port: slot.port))
                         continue
                     }
                     rendererKeyDigest = slotDigest
@@ -318,15 +356,16 @@ enum FleetRouter {
                 routeID = localID
             } else {
                 skipped.append(SkippedRole(routeRole: resolvedRouteRole, role: slot.role,
-                                           reason: "unsafe or invalid local model path"))
+                                           reason: "unsafe or invalid local model path",
+                                           slotID: slot.id, modelName: displayName, port: slot.port))
                 continue
             }
 
             let authMode: AuthMode
             let effectivePort: Int
-            if let routedFrontDoor {
-                authMode = .frontDoor(port: routedFrontDoor.port)
-                effectivePort = routedFrontDoor.port
+            if let routedFrontDoorPort {
+                authMode = .frontDoor(port: routedFrontDoorPort)
+                effectivePort = routedFrontDoorPort
             } else {
                 authMode = slotDigest != nil ? .envVar(name: localAPIKeyEnvVar) : .none
                 effectivePort = slot.port
@@ -341,7 +380,8 @@ enum FleetRouter {
                 port: effectivePort,
                 authMode: authMode,
                 routeKind: routeKind,
-                isLocalRoute: HFRepoID.forPath(modelPath) == nil
+                isLocalRoute: HFRepoID.forPath(modelPath) == nil,
+                slotID: slot.id
             ))
         }
         return Plan(assignments: assignments, skipped: skipped, targetPath: targetPath)

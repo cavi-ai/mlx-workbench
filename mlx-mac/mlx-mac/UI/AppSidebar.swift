@@ -55,9 +55,14 @@ enum ModelCategory: String, CaseIterable, Identifiable {
         }
     }
 
+    private static let categoriesByType = Dictionary(
+        allCases.flatMap { category in category.types.map { ($0, category) } },
+        uniquingKeysWith: { first, _ in first }
+    )
+
     /// The category listing a type; a type no category lists belongs to Other.
     static func of(_ type: ModelTaskType) -> ModelCategory {
-        allCases.first { $0.types.contains(type) } ?? .other
+        categoriesByType[type] ?? .other
     }
 }
 
@@ -112,11 +117,10 @@ struct AppSidebar: View {
     @Binding var selectedRoute: AppRoute
 
     var badges: [AppRoute: String] = [:]
-    /// Local models, used for the per-filter counts.
-    var models: [LibraryModel] = []
+    let counts: LibrarySidebarCounts
     @AppStorage(LibrarySidebarFilter.storageKey) private var filterRaw = ""
     @AppStorage("sidebar.workspacesExpanded") private var workspacesExpanded = true
-    @AppStorage("sidebar.systemExpanded") private var systemExpanded = false
+    @AppStorage("sidebar.systemExpanded") private var systemExpanded = true
 
     /// A collapsed section totals its pages' counts, so a count on a hidden row stays visible.
     static func headerBadge(for group: AppRoute.Group, expanded: Bool, badges: [AppRoute: String]) -> String? {
@@ -144,23 +148,23 @@ struct AppSidebar: View {
         )
     }
 
-    private func count(_ filter: LibrarySidebarFilter) -> Int {
-        models.reduce(0) { $0 + (filter.contains($1) ? 1 : 0) }
-    }
-
     var body: some View {
         List(selection: selection) {
+            Section(AppRoute.Group.workspaces.rawValue) {
+                filterRow(.all, title: AppRoute.library.label, symbol: AppRoute.library.symbolName, total: counts.all)
+                routeRows(AppRoute.routes(in: .workspaces).filter { $0 != .library })
+            }
             Section {
                 routeRows(AppRoute.routes(in: .home))
             }
             Section(AppRoute.Group.models.rawValue) {
-                filterRow(.all, title: "All models", symbol: AppRoute.library.symbolName)
-                    .accessibilityLabel(AppRoute.library.label)
-                ForEach(ModelCategory.allCases.filter { count(.category($0)) > 0 }) { category in
-                    filterRow(.category(category), title: category.title, symbol: category.symbolName)
+                ForEach(ModelCategory.allCases.filter { (counts.categories[$0] ?? 0) > 0 }) { category in
+                    filterRow(.category(category), title: category.title, symbol: category.symbolName,
+                              total: counts.categories[category, default: 0])
                 }
-                filterRow(.needsConversion, title: "To convert", symbol: "arrow.triangle.2.circlepath")
-                routeRows(AppRoute.routes(in: .models).filter { $0 != .library })
+                filterRow(.needsConversion, title: "To convert", symbol: "arrow.triangle.2.circlepath",
+                          total: counts.needsConversion)
+                routeRows(AppRoute.routes(in: .models))
             }
             Section(AppRoute.Group.serving.rawValue) {
                 routeRows(AppRoute.routes(in: .serving))
@@ -197,8 +201,7 @@ struct AppSidebar: View {
         }
     }
 
-    private func filterRow(_ filter: LibrarySidebarFilter, title: String, symbol: String) -> some View {
-        let total = count(filter)
+    private func filterRow(_ filter: LibrarySidebarFilter, title: String, symbol: String, total: Int) -> some View {
         return Button {
             selection.wrappedValue = .models(filter)
         } label: {
@@ -239,6 +242,23 @@ struct AppSidebar: View {
             .truncationMode(.tail)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
+    }
+}
+
+struct LibrarySidebarCounts: Equatable {
+    var all = 0
+    var needsConversion = 0
+    var categories: [ModelCategory: Int] = [:]
+
+    init(models: [LibraryModel]) {
+        all = models.count
+        for model in models {
+            if model.readiness == .needsConversion {
+                needsConversion += 1
+            }
+            let category = ModelCategory.of(model.item.task?.type ?? .other)
+            categories[category, default: 0] += 1
+        }
     }
 }
 

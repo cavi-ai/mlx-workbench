@@ -15,7 +15,14 @@ final class SystemResourceMonitor: ObservableObject {
     @Published private(set) var refreshingProcesses = false
     @Published var contextTokens = FitAdvisor.defaultContextTokens
     /// The context sizes every fit control offers.
-    nonisolated static let contextOptions = [2048, 4096, 8192, 16384, 32768, 65536]
+    nonisolated static let contextOptions = [2048, 4096, 8192, 16384, 32768, 65536, 131_072, 262_144, 524_288, 1_048_576]
+    nonisolated static let customContextBounds = 256...1_048_576
+
+    nonisolated static func parseCustomContext(_ text: String) -> Int? {
+        let digits = text.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let tokens = Int(digits), customContextBounds.contains(tokens) else { return nil }
+        return tokens
+    }
     /// True once the first memory probe has finished, whether or not it succeeded.
     @Published private(set) var hasProbed = false
 
@@ -49,25 +56,47 @@ final class SystemResourceMonitor: ObservableObject {
         let probe = self.probe
         let reading = await Task.detached(priority: .utility) { probe() }.value
         if let reading, reading.totalBytes > 0, (0...reading.totalBytes).contains(reading.availableBytes) {
-            memory = reading
-            capturedAt = now()
+            if memory != reading {
+                memory = reading
+                capturedAt = now()
+            } else if capturedAt == nil {
+                capturedAt = now()
+            }
         } else {
-            memory = nil
-            capturedAt = nil
+            if memory != nil { memory = nil }
+            if capturedAt != nil { capturedAt = nil }
         }
-        hasProbed = true
+        if !hasProbed { hasProbed = true }
     }
 
     func refreshServers() async {
         guard !refreshingServers else { return }
         refreshingServers = true
-        defer { refreshingServers = false; serverRefreshCount += 1 }
+        defer { if refreshingServers { refreshingServers = false } }
         do {
-            servers = try await statusProvider().filter { $0.state?.lowercased() == "running" }
-            serverError = nil
+            let nextServers = try await statusProvider().filter { $0.state?.lowercased() == "running" }
+            var changed = false
+            if servers != nextServers {
+                servers = nextServers
+                changed = true
+            }
+            if serverError != nil {
+                serverError = nil
+                changed = true
+            }
+            if changed { serverRefreshCount += 1 }
         } catch {
-            servers = nil
-            serverError = "Serving status unavailable: \(AppHost.render(error))"
+            let nextError = "Serving status unavailable: \(AppHost.render(error))"
+            var changed = false
+            if servers != nil {
+                servers = nil
+                changed = true
+            }
+            if serverError != nextError {
+                serverError = nextError
+                changed = true
+            }
+            if changed { serverRefreshCount += 1 }
         }
     }
 
@@ -75,17 +104,22 @@ final class SystemResourceMonitor: ObservableObject {
     func refreshProcesses() async {
         guard !refreshingProcesses else { return }
         refreshingProcesses = true
-        defer { refreshingProcesses = false }
+        defer { if refreshingProcesses { refreshingProcesses = false } }
         let probe = processProbe
         do {
             let reading = try await Task.detached(priority: .utility) { try probe() }.value
-            processMemory = reading
-            processCapturedAt = now()
-            processError = nil
+            if processMemory != reading {
+                processMemory = reading
+                processCapturedAt = now()
+            } else if processCapturedAt == nil {
+                processCapturedAt = now()
+            }
+            if processError != nil { processError = nil }
         } catch {
-            processError = processMemory == nil
+            let nextError = processMemory == nil
                 ? "Process memory could not be read. Try refreshing or open Activity Monitor."
                 : "Refresh failed. The last reading is shown below."
+            if processError != nextError { processError = nextError }
         }
     }
 

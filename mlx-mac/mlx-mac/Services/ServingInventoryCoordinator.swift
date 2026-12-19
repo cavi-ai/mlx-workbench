@@ -1,9 +1,11 @@
 import Foundation
+import Observation
 
-struct ServingHostSnapshot {
+struct ServingHostSnapshot: Equatable {
     var inventories: [HostInventory] = []
     var errors: [String: String] = [:]
     var processIDs: [UUID: Int] = [:]
+    var protectedDiscoveries: Set<String> = []
 }
 
 enum ServingActionKind: String {
@@ -34,13 +36,57 @@ struct ServingActionReview: Identifiable {
 /// Shared read-only observations; mutations remain with their engine or provider owner.
 @MainActor
 final class ServingInventoryCoordinator: ObservableObject {
-    @Published private(set) var snapshot = ServingInventorySnapshot.empty
-    @Published private(set) var isRefreshing = false
-    @Published private(set) var isChanging = false
-    @Published private(set) var supportsEngineDiscovery = true
+    @Observable
+    @MainActor
+    final class StructuralState {
+        var snapshot = ServingInventorySnapshot.empty
+        var isRefreshing = false
+        var isChanging = false
+        var supportsEngineDiscovery = true
+        var actionError: String?
+        var actionErrorSurface: ServingActionSurface?
+
+        func actionError(for surface: ServingActionSurface) -> String? {
+            actionErrorSurface == surface ? actionError : nil
+        }
+    }
+
+    let structural = StructuralState()
+    @Published private(set) var snapshot = ServingInventorySnapshot.empty {
+        didSet {
+            if structural.snapshot != snapshot { structural.snapshot = snapshot }
+        }
+    }
+    @Published private(set) var isRefreshing = false {
+        didSet {
+            if structural.isRefreshing != isRefreshing { structural.isRefreshing = isRefreshing }
+        }
+    }
+    @Published private(set) var isChanging = false {
+        didSet {
+            if structural.isChanging != isChanging { structural.isChanging = isChanging }
+        }
+    }
+    @Published private(set) var supportsEngineDiscovery = true {
+        didSet {
+            if structural.supportsEngineDiscovery != supportsEngineDiscovery {
+                structural.supportsEngineDiscovery = supportsEngineDiscovery
+            }
+        }
+    }
     @Published private(set) var actionReview: ServingActionReview?
-    @Published private(set) var actionError: String?
-    private var actionErrorSurface: ServingActionSurface?
+    @Published private(set) var actionError: String? {
+        didSet {
+            if structural.actionError != actionError { structural.actionError = actionError }
+        }
+    }
+    private var actionErrorSurface: ServingActionSurface? {
+        didSet {
+            if structural.actionErrorSurface != actionErrorSurface {
+                structural.actionErrorSurface = actionErrorSurface
+            }
+        }
+    }
     private var preparation: (id: UUID, surface: ServingActionSurface)?
     func actionError(for surface: ServingActionSurface) -> String? { actionErrorSurface == surface ? actionError : nil }
     @Published private(set) var processMemory: [Int: UInt64] = [:]
@@ -64,6 +110,7 @@ final class ServingInventoryCoordinator: ObservableObject {
     private var readingMemory = false
 
     init(managedReceipts: String, now: @escaping () -> Date = Date.init,
+         initialHostRefreshDelay: Duration = .zero,
          fetchEngine: @escaping () async throws -> ServingEngineSnapshot,
          fetchHosts: @escaping (Bool) async -> ServingHostSnapshot = { _ in ServingHostSnapshot() },
          fetchFreshEngine: (() async throws -> ServingEngineSnapshot)? = nil,
@@ -73,6 +120,7 @@ final class ServingInventoryCoordinator: ObservableObject {
          }) {
         self.managedReceipts = managedReceipts
         self.now = now
+        self.untilHostRefresh = initialHostRefreshDelay
         self.fetchEngine = fetchEngine
         self.fetchHosts = fetchHosts
         self.fetchFreshEngine = fetchFreshEngine
@@ -81,11 +129,14 @@ final class ServingInventoryCoordinator: ObservableObject {
 
     /// `fresh` reads a discovery that starts now; otherwise the shared snapshot may be reused.
     func refresh(refreshHosts: Bool = false, fresh: Bool = false) async {
-        async let engine = refreshEngine(fresh: fresh)
-        if refreshHosts { _ = await refreshHostConnections() }
+        await refresh(refreshHosts: refreshHosts, fresh: fresh, backgroundTick: false)
+    }
+
+    private func refresh(refreshHosts: Bool, fresh: Bool, backgroundTick: Bool) async {
+        async let engine = refreshEngine(fresh: fresh, backgroundTick: backgroundTick)
+        if refreshHosts { _ = await refreshHostConnections(backgroundTick: backgroundTick) }
         else {
-            lastHosts = await fetchHosts(false)
-            publish()
+            applyHostSnapshot(await fetchHosts(false), ignoreTimestampOnlyDiff: backgroundTick)
         }
         _ = await engine
     }
@@ -114,9 +165,9 @@ final class ServingInventoryCoordinator: ObservableObject {
         if let engine { issues.merge(engine.errors) { _, newer in newer } }
         if !issues.isEmpty {
             let details = issues.keys.sorted().map { key in
-                sourceName(key, hosts: hosts.inventories) + ": " + (issues[key] ?? "Unavailable")
+                sourceName(key, hosts: hosts.inventories) + " — " + (issues[key] ?? "Unavailable")
             }.joined(separator: "\n")
-            throw ReclaimError.servingOwnershipUnavailable("Model removal is paused because serving ownership could not be checked. Resolve these issues in Serving, then retry:\n" + details)
+            throw ReclaimError.servingOwnershipUnavailable(details)
         }
         guard let engine, engine.supportsDiscovery, engine.servers.allSatisfy({ !$0.modelIdentity.isEmpty }) else {
             throw ReclaimError.servingOwnershipUnavailable("Serving engine ownership could not be checked. Update the engine or refresh Serving, then retry model removal.")
@@ -146,37 +197,57 @@ final class ServingInventoryCoordinator: ObservableObject {
         if key == "host-settings" { return "Saved model sources" }
         if key == "engine" || key == "engine-ownership" { return "Serving engine" }
         if let host = hosts.first(where: { "host:" + $0.host.id.uuidString == key })?.host {
+            if let port = (try? host.validatedURL())?.port, host.name.hasSuffix(" · :\(port)") { return host.name }
             return host.name + " (" + host.baseURL + ")"
         }
         return key
     }
 
-    private func refreshEngine(fresh: Bool = false) async -> Result<ServingEngineSnapshot, Error>? {
+    private func refreshEngine(fresh: Bool = false, backgroundTick: Bool = false) async -> Result<ServingEngineSnapshot, Error>? {
         if let engineTask {
             let shared = await engineTask.value
             if !fresh { return shared }
             if let newer = self.engineTask { return await newer.value }
         }
         let fetchEngine = fresh ? fetchFreshEngine ?? self.fetchEngine : self.fetchEngine
-        isRefreshing = true
+        if !backgroundTick && !isRefreshing { isRefreshing = true }
         let task = Task<Result<ServingEngineSnapshot, Error>?, Never> { [weak self] in
             guard let self else { return nil }
-            defer { engineTask = nil; isRefreshing = hostTask != nil }
+            defer {
+                engineTask = nil
+                if hostTask == nil && isRefreshing { isRefreshing = false }
+            }
             let outcome: Result<ServingEngineSnapshot, Error>
+            var shouldPublish = true
             do {
                 let result = try await fetchEngine()
                 guard !Task.isCancelled else { return nil }
+                let unchanged = backgroundTick
+                    && snapshot.capturedAt != nil
+                    && engineError == nil
+                    && lastEngine.map { Self.engineSnapshotsEqual($0, result) } == true
                 lastEngine = result
-                lastEngineCapturedAt = now()
-                engineError = nil
-                supportsEngineDiscovery = result.supportsDiscovery
+                if !unchanged {
+                    lastEngineCapturedAt = now()
+                    engineError = nil
+                } else {
+                    shouldPublish = false
+                }
+                if supportsEngineDiscovery != result.supportsDiscovery {
+                    supportsEngineDiscovery = result.supportsDiscovery
+                }
                 outcome = .success(result)
             } catch {
                 guard !Task.isCancelled else { return nil }
-                engineError = AppHost.render(error)
+                let rendered = AppHost.render(error)
+                let errorUnchanged = backgroundTick && snapshot.capturedAt != nil && engineError == rendered
+                engineError = rendered
+                shouldPublish = !errorUnchanged
                 outcome = .failure(error)
             }
-            publish()
+            if shouldPublish {
+                publish(ignoreTimestampOnlyDiff: backgroundTick)
+            }
             await refreshProcessMemory()
             return Task.isCancelled ? nil : outcome
         }
@@ -184,30 +255,68 @@ final class ServingInventoryCoordinator: ObservableObject {
         return await task.value
     }
 
-    private func refreshHostConnections() async -> ServingHostSnapshot? {
+    private func refreshHostConnections(backgroundTick: Bool = false) async -> ServingHostSnapshot? {
         if let hostTask { return await hostTask.value }
-        isRefreshing = true
+        if !backgroundTick && !isRefreshing { isRefreshing = true }
         let task = Task<ServingHostSnapshot?, Never> { [weak self] in
             guard let self else { return nil }
-            defer { hostTask = nil; isRefreshing = engineTask != nil }
+            defer {
+                hostTask = nil
+                if engineTask == nil && isRefreshing { isRefreshing = false }
+            }
             let result = await fetchHosts(true)
             guard !Task.isCancelled else { return nil }
-            lastHosts = result
-            publish()
-            await refreshProcessMemory()
+            if applyHostSnapshot(result, ignoreTimestampOnlyDiff: backgroundTick) { await refreshProcessMemory() }
             return Task.isCancelled ? nil : result
         }
         hostTask = task
         return await task.value
     }
 
-    private func publish() {
+    @discardableResult
+    private func applyHostSnapshot(_ result: ServingHostSnapshot, ignoreTimestampOnlyDiff: Bool = false) -> Bool {
+        guard result != lastHosts else { return false }
+        lastHosts = result
+        publish(ignoreTimestampOnlyDiff: ignoreTimestampOnlyDiff)
+        return true
+    }
+
+    private static func engineSnapshotsEqual(_ lhs: ServingEngineSnapshot, _ rhs: ServingEngineSnapshot) -> Bool {
+        lhs.servers == rhs.servers && lhs.errors == rhs.errors && lhs.supportsDiscovery == rhs.supportsDiscovery
+    }
+
+    private static func isSemanticallyEqual(_ lhs: ServingInventorySnapshot, _ rhs: ServingInventorySnapshot) -> Bool {
+        guard lhs.capturedAt != nil, rhs.capturedAt != nil,
+              lhs.sourceErrors == rhs.sourceErrors,
+              lhs.protectedDiscoveries == rhs.protectedDiscoveries,
+              lhs.services.count == rhs.services.count else { return false }
+        return zip(lhs.services, rhs.services).allSatisfy { left, right in
+            guard left.server != nil && right.server != nil else { return left == right }
+            let adjusted = ServingServiceObservation(
+                id: right.id, sourceID: right.sourceID, providerName: right.providerName,
+                modelID: right.modelID, modelPath: right.modelPath, baseURL: right.baseURL,
+                runtime: right.runtime, residency: right.residency, isLocal: right.isLocal,
+                isWorkbenchManaged: right.isWorkbenchManaged, modelProcessID: right.modelProcessID,
+                reportedMemoryBytes: right.reportedMemoryBytes, server: right.server,
+                host: right.host, hostedModel: right.hostedModel,
+                capturedAt: left.capturedAt, hostProcessID: right.hostProcessID, stale: right.stale
+            )
+            return left == adjusted
+        }
+    }
+
+    private func publish(ignoreTimestampOnlyDiff: Bool = false) {
         var next = ServingInventorySnapshot.make(engine: engineError == nil ? lastEngine?.servers ?? [] : [],
             hosts: lastHosts.inventories, managedReceipts: managedReceipts,
             capturedAt: lastEngineCapturedAt ?? now(), hostProcessIDs: lastHosts.processIDs)
         next.capturedAt = now()
         let rawErrors = lastHosts.errors.merging(lastEngine?.errors ?? [:]) { _, newer in newer }
-        next.sourceErrors = Self.hostIssues(lastHosts, engine: engineError == nil ? lastEngine?.servers ?? [] : [])
+        // A key requirement on an unsaved listener is expected during discovery.
+        // Its unread inventory still matters to the separate model-removal check.
+        let hostIssues = Self.hostIssues(lastHosts, engine: engineError == nil ? lastEngine?.servers ?? [] : [])
+        next.protectedDiscoveries = hostIssues.filter { lastHosts.protectedDiscoveries.contains($0.key) }
+        next.sourceErrors = hostIssues
+            .filter { !lastHosts.protectedDiscoveries.contains($0.key) }
             .merging(lastEngine?.errors ?? [:]) { _, newer in newer }
         if let engineError { next.sourceErrors["engine"] = engineError }
         else if let engine = lastEngine, !engine.supportsDiscovery || engine.servers.contains(where: { $0.modelIdentity.isEmpty }) {
@@ -216,13 +325,17 @@ final class ServingInventoryCoordinator: ObservableObject {
         let freshIDs = Set(next.services.map(\.id))
         for prior in snapshot.services where !freshIDs.contains(prior.id) {
             let engineFailed = prior.sourceID.hasPrefix("engine:") &&
-                (engineError != nil || lastEngine?.errors.isEmpty == false || lastEngine?.supportsDiscovery == false && !prior.isWorkbenchManaged)
+                (engineError != nil || (!prior.isWorkbenchManaged &&
+                    (lastEngine?.supportsDiscovery == false || rawErrors["engine:local processes"] != nil || rawErrors["engine:discovery"] != nil)))
             if engineFailed || rawErrors[prior.sourceID] != nil {
                 var stale = prior; stale.stale = true; next.services.append(stale)
             }
         }
         for index in next.services.indices where rawErrors[next.services[index].sourceID] != nil {
             next.services[index].stale = true
+        }
+        if ignoreTimestampOnlyDiff && Self.isSemanticallyEqual(snapshot, next) {
+            return
         }
         snapshot = next
     }
@@ -232,8 +345,15 @@ final class ServingInventoryCoordinator: ObservableObject {
         readingMemory = true
         defer { readingMemory = false }
         let pids = Set((snapshot.services.compactMap(\.modelProcessID) + lastHosts.processIDs.values + snapshot.services.compactMap { $0.server?.pid }).filter { $0 > 0 && $0 <= Int(Int32.max) })
+        if pids.isEmpty {
+            if !processMemory.isEmpty {
+                processMemory = [:]
+                processMemoryCapturedAt = now()
+            }
+            return
+        }
         let captured = await readMemory(Array(pids))
-        if let captured {
+        if let captured, captured != processMemory {
             processMemory = captured
             processMemoryCapturedAt = now()
         }
@@ -247,7 +367,7 @@ final class ServingInventoryCoordinator: ObservableObject {
         actionErrorSurface = surface
         actionError = nil
         actionReview = nil
-        await refresh()
+        await refresh(refreshHosts: !service.isWorkbenchManaged)
         guard preparation?.id == token else { return }
         guard let fresh = snapshot.services.first(where: { $0.id == service.id }), !fresh.stale,
               mayChange(fresh), fresh.allows(action) else {
@@ -273,22 +393,28 @@ final class ServingInventoryCoordinator: ObservableObject {
             actionReview = nil
             actionError = nil
         } catch { actionError = AppHost.render(error) }
-        await refresh()
+        await refresh(refreshHosts: !review.service.isWorkbenchManaged)
     }
 
     private var untilHostRefresh = Duration.zero
 
-    /// One clock tick: engine inventory every tick, host connections every 30 s (60 s when idle).
+    /// One clock tick: engine inventory every tick, host connections every 30 s (180 s when idle).
     func refreshForTick(elapsed: Duration) async {
         let refreshHosts = untilHostRefresh <= .zero
-        await refresh(refreshHosts: refreshHosts)
-        let hostInterval = Duration.seconds(discoveryIsIdle ? 60 : 30)
+        await refresh(refreshHosts: refreshHosts, fresh: false, backgroundTick: true)
+        let hostInterval = Duration.seconds(discoveryIsIdle ? 180 : 30)
         untilHostRefresh = (refreshHosts ? hostInterval : min(untilHostRefresh, hostInterval)) - elapsed
     }
 
     private var discoveryIsIdle: Bool {
         supportsEngineDiscovery && snapshot.sourceErrors.isEmpty && lastHosts.processIDs.isEmpty
             && !snapshot.services.contains { $0.isLocal && ($0.server != nil || $0.residency == .loaded) }
+    }
+
+    func invalidateEngine() {
+        engineTask?.cancel()
+        engineError = "The selected engine changed. Waiting for serving discovery."
+        publish()
     }
 
     func stopMonitoring() { engineTask?.cancel(); hostTask?.cancel() }

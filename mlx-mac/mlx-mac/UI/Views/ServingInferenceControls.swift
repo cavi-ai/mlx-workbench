@@ -32,16 +32,34 @@ struct ServingInferenceContext: Equatable {
     var isSplash: Bool { runtime == "splash" }
     var hasGenerationDefaults: Bool { isText || isStrata }
     var supportsReasoningOverride: Bool { isText || isSplash }
-    var supportsRequestDefaults: Bool { isText || isStrata || isVision }
+    var supportsRequestDefaults: Bool { isText || isStrata || isVision || isSplash }
     var supportsM5: Bool { chip?.range(of: #"\bM5\b"#, options: [.regularExpression, .caseInsensitive]) != nil }
 
     func normalized(_ options: LocalInferenceOptions) -> LocalInferenceOptions {
         var result = options
-        if !isText { result.m5Prefill = false; result.promptLookup = false }
+        if !isText {
+            result.m5Prefill = false
+            result.promptLookup = false
+        }
+        if !isText && runtime != "auto" {
+            result.sharedPrefixCacheMiB = nil
+            result.sharedPrefixScheduling = nil
+            result.ssdMoEExpertMemoryGB = nil
+        }
         if !supportsReasoningOverride { result.thinkingOff = false }
-        if !isVision { result.visionCache = false }
+        if !isVision {
+            result.visionCache = false
+            result.visionPrefixCacheGiB = nil
+        }
         if !hasGenerationDefaults { result.maximumTokens = nil }
-        if !supportsRequestDefaults { result.systemPrompt = ""; result.temperature = nil; result.topP = nil }
+        if !supportsRequestDefaults { result.clearRequestDefaults() }
+        if !isSplash && runtime != "auto" {
+            result.splashDraftModel = nil
+            result.splashChatTemplate = nil
+            result.splashMaxMemoryGB = nil
+            result.splashMaxContextTokens = nil
+            result.splashTuning = nil
+        }
         return result
     }
 }
@@ -122,15 +140,15 @@ enum ModelInferencePresentation {
                                 experimental: true, place: .run(runtime: "splash")))
         }
         if task == .textLLM, runtime == nil {
-            result.append(.init(id: "lookup", title: "Prompt text reuse", detail: "Copies text from the prompt while decoding, for code edits. Choose it in Run's inference settings.",
+            result.append(.init(id: "lookup", title: "Prompt text reuse", detail: "Copies text from the prompt while decoding, for code edits. Choose it in Serving's inference settings.",
                                 experimental: false, place: .run(runtime: nil)))
             if model.item.quantization == "q4", ServingInferenceContext(runtime: "mlx_lm", chip: chip).supportsM5 {
-                result.append(.init(id: "m5", title: "M5 prompt processing", detail: "Experimental prefill kernel for Q4 models on the M5 GPU. Choose it under Run's hardware acceleration.",
+                result.append(.init(id: "m5", title: "M5 prompt processing", detail: "Experimental prefill kernel for Q4 models on the M5 GPU. Choose it under Serving's runtime options.",
                                     experimental: true, place: .run(runtime: nil)))
             }
         }
         if task == .visionLanguage, runtime == nil {
-            result.append(.init(id: "vision", title: "Image feature reuse", detail: "Keeps image features for repeated questions on supported Qwen2.5-VL and Qwen3-VL models. Choose it in Run's inference settings.",
+            result.append(.init(id: "vision", title: "Image feature reuse", detail: "Keeps image features for repeated questions on supported Qwen3-VL models. Choose it in Serving's inference settings.",
                                 experimental: false, place: .run(runtime: nil)))
         }
         if task == .videoGeneration || task == .meshGeneration {
@@ -151,12 +169,56 @@ extension LocalInferenceOptions {
         if promptLookup { parts.append("Prompt text reuse") }
         if m5Prefill { parts.append("M5 prompt processing") }
         if visionCache { parts.append("Image feature reuse") }
+        if let ssdGB = ssdMoEExpertMemoryGB { parts.append("SSD-MoE \(ssdGB.formatted()) GB") }
+        if let vlmGiB = visionPrefixCacheGiB { parts.append("Vision prefix cache \(vlmGiB) GiB") }
+        if let scheduling = sharedPrefixScheduling { parts.append("Prefix scheduling \(scheduling)") }
         if thinkingOff { parts.append("Skip reasoning") }
         if let maximumTokens { parts.append("\(maximumTokens.formatted()) output tokens") }
         if !systemPrompt.isEmpty { parts.append("System prompt") }
         if let temperature { parts.append("Temperature \(temperature.formatted())") }
         if let topP { parts.append("Top-p \(topP.formatted())") }
+        if let topK { parts.append("Top-k \(topK)") }
+        if let minP { parts.append("Min-p \(minP.formatted())") }
+        if let repetitionPenalty { parts.append("Repeat \(repetitionPenalty.formatted())") }
+        if let presencePenalty { parts.append("Presence \(presencePenalty.formatted())") }
+        if let frequencyPenalty { parts.append("Frequency \(frequencyPenalty.formatted())") }
+        if let seed { parts.append("Seed \(seed)") }
+        if let splashMem = splashMaxMemoryGB { parts.append("Splash mem \(splashMem.formatted()) GB") }
+        if let splashCtx = splashMaxContextTokens { parts.append("Splash ctx \(splashCtx.formatted())") }
+        if let tuning = splashTuning { parts.append(contentsOf: tuning.summaryParts) }
         return parts.isEmpty ? "Runtime defaults" : parts.joined(separator: " · ")
+    }
+}
+
+struct SettingInfoButton: View {
+    let title: String
+    let detail: String
+    @State private var isPresented = false
+
+    var body: some View {
+        Button {
+            isPresented.toggle()
+        } label: {
+            Image(systemName: "info.circle")
+                .foregroundStyle(WorkbenchColor.muted)
+        }
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+        .help(detail)
+        .accessibilityLabel("\(title) info")
+        .popover(isPresented: $isPresented, arrowEdge: .trailing) {
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                Text(title)
+                    .font(WorkbenchTypography.emphasis)
+                    .foregroundStyle(WorkbenchColor.ink)
+                Text(detail)
+                    .font(WorkbenchTypography.secondary)
+                    .foregroundStyle(WorkbenchColor.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(WorkbenchSpacing.md)
+            .frame(width: 280, alignment: .leading)
+        }
     }
 }
 
@@ -167,6 +229,7 @@ struct ServingInferenceControls: View {
     var allowRequestDefaults = false
     /// False when `ServingExperimentalCard` shows the runtime's features beside this card.
     var showsAcceleration = true
+    var modelPath: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
@@ -179,7 +242,7 @@ struct ServingInferenceControls: View {
                 }
             }
             if showsAcceleration { ServingAccelerationRows(options: $options, context: context) }
-            ServingInferenceRows(options: $options, context: context, allowRequestDefaults: allowRequestDefaults)
+            ServingInferenceRows(options: $options, context: context, allowRequestDefaults: allowRequestDefaults, modelPath: modelPath)
             if let error = options.validationError { InlineMessage(kind: .warning, text: error) }
         }
         .padding(WorkbenchSpacing.md)
@@ -193,11 +256,19 @@ struct ServingInferenceControls: View {
 struct ServingExperimentalCard: View {
     @Binding var options: LocalInferenceOptions
     let context: ServingInferenceContext
+    var activeSplashPresetName: String? = nil
+    var activeStrataProfileName: String? = nil
+    var onEditSplashPreset: (() -> Void)? = nil
+    var onManageStrataProfiles: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-            Label("Experimental", systemImage: "flask").font(WorkbenchTypography.cardTitle)
-            ServingAccelerationRows(options: $options, context: context)
+            Label("Runtime options", systemImage: "flask").font(WorkbenchTypography.cardTitle)
+            ServingAccelerationRows(options: $options, context: context,
+                                    activeSplashPresetName: activeSplashPresetName,
+                                    activeStrataProfileName: activeStrataProfileName,
+                                    onEditSplashPreset: onEditSplashPreset,
+                                    onManageStrataProfiles: onManageStrataProfiles)
         }
         .padding(WorkbenchSpacing.md)
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -211,6 +282,11 @@ struct ServingExperimentalCard: View {
 struct ServingAccelerationRows<Accessory: View>: View {
     @Binding var options: LocalInferenceOptions
     let context: ServingInferenceContext
+    var jitEnabled = true
+    var activeSplashPresetName: String? = nil
+    var activeStrataProfileName: String? = nil
+    var onEditSplashPreset: (() -> Void)? = nil
+    var onManageStrataProfiles: (() -> Void)? = nil
     @ViewBuilder var accessory: (ServingInspectorPresentation.Field) -> Accessory
     typealias Field = ServingInspectorPresentation.Field
 
@@ -219,31 +295,94 @@ struct ServingAccelerationRows<Accessory: View>: View {
             if context.isText {
                 ServingFeatureCard(title: "Prompt lookup decoding", detail: ServingInspectorPresentation.caption(Field.promptLookup),
                                    availability: "MLX-LM text models") {
-                    Toggle("Prompt lookup decoding", isOn: $options.promptLookup).accessibilityIdentifier("serve-text-decoding")
+                    Toggle("Prompt lookup decoding", isOn: $options.promptLookup)
+                        .disabled(options.ssdMoEExpertMemoryGB != nil)
+                        .accessibilityIdentifier("serve-text-decoding")
                 }
                 accessory(.promptLookup)
                 ServingFeatureCard(title: "M5 prompt processing", detail: ServingInspectorPresentation.caption(Field.m5Prefill),
                                    availability: context.supportsM5 ? "Q4 models on this M5" : "Needs an Apple M5 chip",
                                    unavailable: !context.supportsM5) {
                     Toggle("M5 prompt processing", isOn: $options.m5Prefill)
-                        .disabled(!context.supportsM5 && !options.m5Prefill)
+                        .disabled((!context.supportsM5 && !options.m5Prefill) || options.ssdMoEExpertMemoryGB != nil)
                         .accessibilityIdentifier("serve-m5-prefill")
                 }
                 accessory(.m5Prefill)
+                ServingFeatureCard(
+                    title: "SSD-tiered MoE expert cache",
+                    detail: ServingRuntimeHelp.ssdMoEExpertMemory,
+                    availability: jitEnabled ? "MoE checkpoints · 0.1–4,096 GB RAM budget" : "Requires Load on request",
+                    unavailable: !jitEnabled
+                ) {
+                    Toggle("SSD-tiered MoE expert cache", isOn: Binding(
+                        get: { options.ssdMoEExpertMemoryGB != nil },
+                        set: { enabled in options.ssdMoEExpertMemoryGB = enabled ? 8 : nil }
+                    ))
+                    .disabled((!jitEnabled && options.ssdMoEExpertMemoryGB == nil) || options.accelerationRequested || options.sharedPrefixCacheMiB != nil)
+                    .accessibilityIdentifier("serve-ssd-moe-toggle")
+                }
+                if options.ssdMoEExpertMemoryGB != nil {
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        Text("Expert RAM budget").font(WorkbenchTypography.label)
+                        SettingInfoButton(title: "SSD-tiered MoE expert cache", detail: ServingRuntimeHelp.ssdMoEExpertMemory)
+                        Spacer(minLength: WorkbenchSpacing.xs)
+                        TextField("GB", value: $options.ssdMoEExpertMemoryGB, format: .number.precision(.fractionLength(0...2)))
+                            .labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit()
+                            .multilineTextAlignment(.trailing).frame(width: 80)
+                            .accessibilityIdentifier("serve-ssd-moe-gb")
+                        Text("GB").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                    }
+                    .padding(.leading, WorkbenchSpacing.xs)
+                }
+                accessory(.ssdMoEExpertMemoryGB)
             } else if context.isVision {
                 ServingFeatureCard(title: "Image feature reuse", detail: ServingInspectorPresentation.caption(Field.visionCache),
-                                   availability: "Qwen2.5-VL and Qwen3-VL") {
+                                   availability: "Qwen3-VL") {
                     Toggle("Image feature reuse", isOn: $options.visionCache).accessibilityIdentifier("serve-vision-cache")
                 }
                 accessory(.visionCache)
+                ServingFeatureCard(
+                    title: "Vision prompt prefix cache",
+                    detail: ServingRuntimeHelp.visionPrefixCache,
+                    availability: jitEnabled ? "MLX-VLM Load on request · 1–64 GiB" : "Requires Load on request",
+                    unavailable: !jitEnabled
+                ) {
+                    Toggle("Vision prompt prefix cache", isOn: Binding(
+                        get: { options.visionPrefixCacheGiB != nil },
+                        set: { enabled in options.visionPrefixCacheGiB = enabled ? 8 : nil }
+                    ))
+                    .disabled(!jitEnabled && options.visionPrefixCacheGiB == nil)
+                    .accessibilityIdentifier("serve-vision-prefix-toggle")
+                }
+                if let gib = options.visionPrefixCacheGiB {
+                    LabeledContent {
+                        Picker("Prefix budget", selection: Binding(get: { gib }, set: { options.visionPrefixCacheGiB = $0 })) {
+                            ForEach([1, 2, 4, 8, 16, 32, 64] + ([1, 2, 4, 8, 16, 32, 64].contains(gib) ? [] : [gib]), id: \.self) { value in
+                                Text("\(value) GiB").tag(value)
+                            }
+                        }
+                        .labelsHidden().fixedSize()
+                        .accessibilityIdentifier("serve-vision-prefix-gib")
+                    } label: {
+                        HStack(spacing: WorkbenchSpacing.xxs) {
+                            Text("Prefix budget")
+                            SettingInfoButton(title: "Vision prompt prefix cache", detail: ServingRuntimeHelp.visionPrefixCache)
+                        }
+                    }
+                    .padding(.leading, WorkbenchSpacing.xs)
+                }
+                accessory(.visionPrefixCacheGiB)
             } else if context.isStrata {
-                ServingStrataExperimentalControls()
+                ServingStrataExperimentalControls(activeProfileName: activeStrataProfileName,
+                                                onManageProfiles: onManageStrataProfiles)
             } else if context.isSplash {
-                ServingSplashExperimentalControls(options: $options)
+                ServingSplashExperimentalControls(options: $options,
+                                                 activePresetName: activeSplashPresetName,
+                                                 onEditPreset: onEditSplashPreset)
             } else {
                 Text(context.runtime == "tasks"
                      ? "Generation settings belong to each task request. Use model residency and memory controls to manage the server's footprint."
-                     : "The engine identifies this model's runtime during preview. Select a known runtime to review its inference controls.")
+                     : "Select an explicit runtime above to inspect and edit its tuning options.")
                     .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             }
         }
@@ -251,8 +390,17 @@ struct ServingAccelerationRows<Accessory: View>: View {
 }
 
 extension ServingAccelerationRows where Accessory == EmptyView {
-    init(options: Binding<LocalInferenceOptions>, context: ServingInferenceContext) {
-        self.init(options: options, context: context, accessory: { _ in EmptyView() })
+    init(options: Binding<LocalInferenceOptions>, context: ServingInferenceContext,
+         jitEnabled: Bool = true,
+         activeSplashPresetName: String? = nil, activeStrataProfileName: String? = nil,
+         onEditSplashPreset: (() -> Void)? = nil, onManageStrataProfiles: (() -> Void)? = nil) {
+        self.init(options: options, context: context,
+                  jitEnabled: jitEnabled,
+                  activeSplashPresetName: activeSplashPresetName,
+                  activeStrataProfileName: activeStrataProfileName,
+                  onEditSplashPreset: onEditSplashPreset,
+                  onManageStrataProfiles: onManageStrataProfiles,
+                  accessory: { _ in EmptyView() })
     }
 }
 
@@ -261,74 +409,275 @@ struct ServingInferenceRows<Accessory: View>: View {
     @Binding var options: LocalInferenceOptions
     let context: ServingInferenceContext
     var allowRequestDefaults = false
+    var modelPath: String? = nil
     /// Per-field accessory (source marker) shown under each field's caption.
     @ViewBuilder var accessory: (ServingInspectorPresentation.Field) -> Accessory
     typealias Field = ServingInspectorPresentation.Field
+    @State private var editingCustomMaxTokens = false
+    @State private var customMaxTokensText = ""
+    @State private var modelDefaults: ModelGenerationDefaults?
+    @State private var showAdvancedSampling = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-            if context.hasGenerationDefaults {
-                LabeledContent("Max response tokens") {
-                    Picker("Max response tokens", selection: $options.maximumTokens) {
-                        Text("Engine default").tag(Int?.none)
-                        ForEach(LocalInferenceBounds.choices(LocalInferenceBounds.maximumTokens, including: options.maximumTokens), id: \.self) { value in
-                            Text(value.formatted()).tag(Optional(value))
+            if let modelDefaults, !modelDefaults.summaryChips.isEmpty {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        Label("Detected model defaults", systemImage: "doc.text.magnifyingglass")
+                            .font(WorkbenchTypography.metadata)
+                            .foregroundStyle(WorkbenchColor.accent)
+                        Spacer(minLength: WorkbenchSpacing.xs)
+                        if allowRequestDefaults && context.supportsRequestDefaults {
+                            Button("Apply model config") { applyModelDefaults(modelDefaults) }
+                                .buttonStyle(.borderless)
+                                .controlSize(.small)
                         }
-                    }.labelsHidden().fixedSize().accessibilityIdentifier("serve-output-length")
+                    }
+                    ReclaimFlowLayout(spacing: WorkbenchSpacing.xxs, lineSpacing: WorkbenchSpacing.xxs) {
+                        ForEach(modelDefaults.summaryChips, id: \.self) { chip in
+                            Text(chip)
+                                .font(WorkbenchTypography.metadata)
+                                .foregroundStyle(WorkbenchColor.ink)
+                                .padding(.horizontal, WorkbenchSpacing.xs)
+                                .padding(.vertical, WorkbenchSpacing.xxxs)
+                                .background(WorkbenchColor.surface, in: Capsule())
+                        }
+                    }
                 }
-                .help(ServingInspectorPresentation.caption(Field.maximumTokens))
+                .padding(WorkbenchSpacing.xs)
+                .background(WorkbenchColor.accent.opacity(.fill), in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+            }
+            if context.hasGenerationDefaults {
+                LabeledContent {
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        Picker("Max response tokens", selection: $options.maximumTokens) {
+                            let label = modelDefaults?.maxNewTokens.map { "Engine default (config \($0.formatted()))" } ?? "Engine default"
+                            Text(label).tag(Int?.none)
+                            ForEach(LocalInferenceBounds.choices(LocalInferenceBounds.maximumTokens, including: options.maximumTokens), id: \.self) { value in
+                                Text(value.formatted()).tag(Optional(value))
+                            }
+                        }.labelsHidden().fixedSize().accessibilityIdentifier("serve-output-length")
+                        Button(editingCustomMaxTokens ? "Done" : "Custom…") {
+                            if editingCustomMaxTokens {
+                                applyCustomMaxTokens()
+                            } else {
+                                customMaxTokensText = options.maximumTokens.map(String.init) ?? ""
+                                editingCustomMaxTokens = true
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                    }
+                } label: {
+                    HStack(spacing: WorkbenchSpacing.xxs) {
+                        Text("Max response tokens")
+                        SettingInfoButton(title: "Max response tokens", detail: ServingInspectorPresentation.caption(Field.maximumTokens))
+                    }
+                }
+                if editingCustomMaxTokens {
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        TextField("Tokens (\(LocalInferenceBounds.text(LocalInferenceBounds.maximumTokens)))", text: $customMaxTokensText)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(maxWidth: WorkbenchSize.Run.idlePickerMaximum)
+                            .onSubmit { applyCustomMaxTokens() }
+                        Button("Apply") { applyCustomMaxTokens() }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(!customMaxTokensAreValid)
+                    }
+                }
                 accessory(.maximumTokens)
             }
             if context.supportsReasoningOverride {
-                LabeledContent("Reasoning") {
+                LabeledContent {
                     Picker("Reasoning", selection: $options.thinkingOff) {
                         Text("Model default").tag(false)
                         Text("Off").tag(true)
                     }.labelsHidden().pickerStyle(.segmented).fixedSize().accessibilityIdentifier("serve-thinking")
+                } label: {
+                    HStack(spacing: WorkbenchSpacing.xxs) {
+                        Text("Reasoning")
+                        SettingInfoButton(title: "Reasoning", detail: ServingInspectorPresentation.caption(Field.thinkingOff))
+                    }
                 }
-                .help(ServingInspectorPresentation.caption(Field.thinkingOff))
                 accessory(.thinkingOff)
             }
             if allowRequestDefaults && context.supportsRequestDefaults {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
                     ServingSamplingRow(title: "Temperature", value: $options.temperature, range: LocalInferenceBounds.temperature,
-                                       step: 0.05, start: 0.8, identifier: "serve-default-temperature",
+                                       step: 0.05, start: modelDefaults?.temperature ?? 0.8,
+                                       deducedDefault: modelDefaults?.temperature,
+                                       identifier: "serve-default-temperature",
                                        help: ServingInspectorPresentation.caption(Field.temperature))
                     accessory(.temperature)
                     ServingSamplingRow(title: "Top-p", value: $options.topP, range: LocalInferenceBounds.topP,
-                                       step: 0.01, start: 0.95, identifier: "serve-default-top-p",
+                                       step: 0.01, start: modelDefaults?.topP ?? 0.95,
+                                       deducedDefault: modelDefaults?.topP,
+                                       identifier: "serve-default-top-p",
                                        help: ServingInspectorPresentation.caption(Field.topP))
                     accessory(.topP)
+
+                    DisclosureGroup("Advanced sampling", isExpanded: $showAdvancedSampling) {
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+                            ServingIntSamplingRow(title: "Top-k", value: $options.topK, range: LocalInferenceBounds.topK,
+                                                  step: 1, start: modelDefaults?.topK ?? 40,
+                                                  deducedDefault: modelDefaults?.topK,
+                                                  identifier: "serve-default-top-k",
+                                                  help: ServingInspectorPresentation.caption(Field.topK))
+                            accessory(.topK)
+                            ServingSamplingRow(title: "Min-p", value: $options.minP, range: LocalInferenceBounds.minP,
+                                               step: 0.01, start: modelDefaults?.minP ?? 0.05,
+                                               deducedDefault: modelDefaults?.minP,
+                                               identifier: "serve-default-min-p",
+                                               help: ServingInspectorPresentation.caption(Field.minP))
+                            accessory(.minP)
+                            ServingSamplingRow(title: "Repetition penalty", value: $options.repetitionPenalty, range: LocalInferenceBounds.repetitionPenalty,
+                                               step: 0.05, start: modelDefaults?.repetitionPenalty ?? 1.05,
+                                               deducedDefault: modelDefaults?.repetitionPenalty,
+                                               identifier: "serve-default-repetition-penalty",
+                                               help: ServingInspectorPresentation.caption(Field.repetitionPenalty))
+                            accessory(.repetitionPenalty)
+                            ServingSamplingRow(title: "Presence penalty", value: $options.presencePenalty, range: LocalInferenceBounds.presencePenalty,
+                                               step: 0.1, start: 0.0,
+                                               deducedDefault: nil,
+                                               identifier: "serve-default-presence-penalty",
+                                               help: ServingInspectorPresentation.caption(Field.presencePenalty))
+                            accessory(.presencePenalty)
+                            ServingSamplingRow(title: "Frequency penalty", value: $options.frequencyPenalty, range: LocalInferenceBounds.frequencyPenalty,
+                                               step: 0.1, start: 0.0,
+                                               deducedDefault: nil,
+                                               identifier: "serve-default-frequency-penalty",
+                                               help: ServingInspectorPresentation.caption(Field.frequencyPenalty))
+                            accessory(.frequencyPenalty)
+                            HStack(spacing: WorkbenchSpacing.xs) {
+                                Toggle(isOn: Binding(get: { options.seed != nil }, set: { options.seed = $0 ? (options.seed ?? 42) : nil })) {
+                                    EmptyView()
+                                }
+                                .labelsHidden()
+                                .toggleStyle(.checkbox)
+                                .accessibilityLabel("Override Seed")
+                                .accessibilityIdentifier("serve-default-seed-override")
+                                Text("Seed").font(WorkbenchTypography.label)
+                                SettingInfoButton(title: "Seed", detail: ServingInspectorPresentation.caption(Field.seed))
+                                Spacer(minLength: WorkbenchSpacing.xs)
+                                if options.seed != nil {
+                                    TextField("Seed", value: $options.seed, format: .number)
+                                        .labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit()
+                                        .multilineTextAlignment(.trailing).frame(width: 96)
+                                        .accessibilityIdentifier("serve-default-seed")
+                                    Button {
+                                        options.seed = Int.random(in: 0...999_999)
+                                    } label: {
+                                        Image(systemName: "die.face.5")
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .help("Pick a random seed")
+                                    Button {
+                                        options.seed = nil
+                                    } label: {
+                                        Image(systemName: "arrow.counterclockwise")
+                                            .foregroundStyle(WorkbenchColor.muted)
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .controlSize(.small)
+                                    .help("Reset to random seed")
+                                } else {
+                                    Text("Random")
+                                        .font(WorkbenchTypography.metadata)
+                                        .foregroundStyle(WorkbenchColor.muted)
+                                        .padding(.horizontal, WorkbenchSpacing.xs)
+                                        .padding(.vertical, WorkbenchSpacing.xxxs)
+                                        .background(WorkbenchColor.surface, in: Capsule())
+                                }
+                            }
+                            accessory(.seed)
+                        }
+                        .padding(.top, WorkbenchSpacing.xs)
+                    }
+
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-                        HStack {
+                        HStack(spacing: WorkbenchSpacing.xxs) {
                             Text("System prompt").font(WorkbenchTypography.label)
+                            SettingInfoButton(title: "System prompt", detail: ServingInspectorPresentation.caption(Field.systemPrompt))
                             Spacer(minLength: WorkbenchSpacing.xs)
                             Text("\(options.systemPrompt.utf8.count.formatted()) / \(LocalInferenceBounds.systemPromptBytesText) bytes")
                                 .font(WorkbenchTypography.metadata).monospacedDigit()
                                 .foregroundStyle(options.systemPrompt.utf8.count > LocalInferenceBounds.systemPromptBytes ? WorkbenchColor.failure : WorkbenchColor.muted)
                         }
-                        TextEditor(text: $options.systemPrompt)
-                            .font(WorkbenchTypography.secondary)
-                            .scrollContentBackground(.hidden)
-                            .padding(WorkbenchSpacing.xs)
-                            .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
-                            .frame(minHeight: WorkbenchSize.Serving.promptMinimum, maxHeight: WorkbenchSize.Serving.promptMaximum)
-                            .accessibilityLabel("Default system prompt").accessibilityIdentifier("serve-system-prompt")
+                        ZStack(alignment: .topLeading) {
+                            if options.systemPrompt.isEmpty {
+                                Text("Optional standing instructions used when a client sends no system prompt…")
+                                    .font(WorkbenchTypography.secondary)
+                                    .foregroundStyle(WorkbenchColor.muted)
+                                    .padding(WorkbenchSpacing.sm)
+                                    .allowsHitTesting(false)
+                            }
+                            TextEditor(text: $options.systemPrompt)
+                                .font(WorkbenchTypography.secondary)
+                                .scrollContentBackground(.hidden)
+                                .padding(WorkbenchSpacing.xs)
+                                .frame(minHeight: WorkbenchSize.Serving.promptMinimum, maxHeight: WorkbenchSize.Serving.promptMaximum)
+                                .accessibilityLabel("Default system prompt").accessibilityIdentifier("serve-system-prompt")
+                        }
+                        .background(WorkbenchColor.canvas, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: WorkbenchRadius.control)
+                                .strokeBorder(
+                                    options.systemPrompt.utf8.count > LocalInferenceBounds.systemPromptBytes
+                                        ? WorkbenchColor.failure
+                                        : WorkbenchColor.muted.opacity(.stroke),
+                                    lineWidth: 1
+                                )
+                        )
                     }
-                    .contentShape(Rectangle())
-                    .help(ServingInspectorPresentation.caption(Field.systemPrompt))
                     accessory(.systemPrompt)
                 }
             } else if context.supportsRequestDefaults {
-                ServingCaption("System prompt, temperature and top-p apply to load-on-request endpoints. Turn on Load on request to set them.")
+                ServingCaption("System prompt and sampling defaults apply to load-on-request endpoints. Turn on Load on request to set them.")
             }
         }
+        .task(id: modelPath) {
+            guard let modelPath, !modelPath.isEmpty else {
+                modelDefaults = nil
+                return
+            }
+            let loaded = await WorkbenchIO.perform { ModelGenerationDefaults.read(modelPath: modelPath) }
+            if !Task.isCancelled {
+                modelDefaults = loaded
+            }
+        }
+    }
+
+    private func applyModelDefaults(_ defaults: ModelGenerationDefaults) {
+        if let v = defaults.temperature { options.temperature = v }
+        if let v = defaults.topP { options.topP = v }
+        if let v = defaults.topK { options.topK = v }
+        if let v = defaults.minP { options.minP = v }
+        if let v = defaults.repetitionPenalty { options.repetitionPenalty = v }
+    }
+
+    private var trimmedCustomMaxTokens: String {
+        customMaxTokensText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var parsedCustomMaxTokens: Int? {
+        Int(trimmedCustomMaxTokens.replacingOccurrences(of: ",", with: ""))
+    }
+
+    private var customMaxTokensAreValid: Bool {
+        trimmedCustomMaxTokens.isEmpty || parsedCustomMaxTokens.map(LocalInferenceBounds.maximumTokens.contains) == true
+    }
+
+    private func applyCustomMaxTokens() {
+        guard customMaxTokensAreValid else { return }
+        options.maximumTokens = parsedCustomMaxTokens
+        editingCustomMaxTokens = false
     }
 }
 
 extension ServingInferenceRows where Accessory == EmptyView {
-    init(options: Binding<LocalInferenceOptions>, context: ServingInferenceContext, allowRequestDefaults: Bool = false) {
-        self.init(options: options, context: context, allowRequestDefaults: allowRequestDefaults, accessory: { _ in EmptyView() })
+    init(options: Binding<LocalInferenceOptions>, context: ServingInferenceContext, allowRequestDefaults: Bool = false, modelPath: String? = nil) {
+        self.init(options: options, context: context, allowRequestDefaults: allowRequestDefaults, modelPath: modelPath, accessory: { _ in EmptyView() })
     }
 }
 
@@ -340,24 +689,49 @@ struct ServingSamplingRow: View {
     let step: Double
     /// Value set when the override is turned on.
     let start: Double
+    var deducedDefault: Double? = nil
     let identifier: String
-    /// Plain-English explanation shown when hovering anywhere on the row.
+    /// Plain-English explanation shown on hover and info popover.
     var help: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-            HStack(spacing: WorkbenchSpacing.sm) {
-                Toggle(title, isOn: Binding(get: { value != nil }, set: { value = $0 ? (value ?? start) : nil }))
-                    .toggleStyle(.checkbox).font(WorkbenchTypography.label)
-                    .accessibilityIdentifier("\(identifier)-override")
+            HStack(spacing: WorkbenchSpacing.xs) {
+                Toggle(isOn: Binding(get: { value != nil }, set: { value = $0 ? (value ?? start) : nil })) {
+                    EmptyView()
+                }
+                .labelsHidden()
+                .toggleStyle(.checkbox)
+                .accessibilityLabel("Override \(title)")
+                .accessibilityIdentifier("\(identifier)-override")
+                Text(title).font(WorkbenchTypography.label)
+                if let help {
+                    SettingInfoButton(title: title, detail: help)
+                }
                 Spacer(minLength: WorkbenchSpacing.xs)
                 if value != nil {
                     TextField(title, value: $value, format: .number.precision(.fractionLength(0...2)))
                         .labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit()
-                        .multilineTextAlignment(.trailing).frame(width: 60)
+                        .multilineTextAlignment(.trailing).frame(width: 64)
                         .accessibilityIdentifier(identifier)
+                    Button {
+                        value = nil
+                    } label: {
+                        Image(systemName: "arrow.counterclockwise")
+                            .foregroundStyle(WorkbenchColor.muted)
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .help("Reset to model default")
                 } else {
-                    Text("Model default").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                    let label = deducedDefault.map { "\(ModelGenerationDefaults.decimal($0)) · Model default" } ?? "Model default"
+                    Text(label)
+                        .font(WorkbenchTypography.metadata)
+                        .monospacedDigit()
+                        .foregroundStyle(deducedDefault == nil ? WorkbenchColor.muted : WorkbenchColor.ink)
+                        .padding(.horizontal, WorkbenchSpacing.xs)
+                        .padding(.vertical, WorkbenchSpacing.xxxs)
+                        .background(WorkbenchColor.surface, in: Capsule())
                 }
             }
             Slider(value: Binding(get: { min(max(value ?? start, range.lowerBound), range.upperBound) },
@@ -370,13 +744,74 @@ struct ServingSamplingRow: View {
                 Text(Self.text(range.upperBound)).font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
             }
             .labelsHidden().controlSize(.small)
-            .disabled(value == nil)
         }
-        .contentShape(Rectangle())
-        .help(help ?? "")
     }
 
     private static func text(_ value: Double) -> String { String(format: "%g", value) }
+}
+
+struct ServingIntSamplingRow: View {
+    let title: String
+    @Binding var value: Int?
+    let range: ClosedRange<Int>
+    let step: Int
+    let start: Int
+    var deducedDefault: Int? = nil
+    let identifier: String
+    var help: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+            HStack(spacing: WorkbenchSpacing.xs) {
+                Toggle(isOn: Binding(get: { value != nil }, set: { value = $0 ? (value ?? start) : nil })) {
+                    EmptyView()
+                }
+                .labelsHidden()
+                .toggleStyle(.checkbox)
+                .accessibilityLabel("Override \(title)")
+                .accessibilityIdentifier("\(identifier)-override")
+                Text(title).font(WorkbenchTypography.label)
+                if let help {
+                    SettingInfoButton(title: title, detail: help)
+                }
+                Spacer(minLength: WorkbenchSpacing.xs)
+                if value != nil {
+                    TextField(title, value: $value, format: .number)
+                        .labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit()
+                        .multilineTextAlignment(.trailing).frame(width: 64)
+                        .accessibilityIdentifier(identifier)
+                    Button {
+                        value = nil
+                    } label: {
+                        Image(systemName: "arrow.counterclockwise")
+                            .foregroundStyle(WorkbenchColor.muted)
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .help("Reset to model default")
+                } else {
+                    let label = deducedDefault.map { "\($0) · Model default" } ?? "Model default"
+                    Text(label)
+                        .font(WorkbenchTypography.metadata)
+                        .monospacedDigit()
+                        .foregroundStyle(deducedDefault == nil ? WorkbenchColor.muted : WorkbenchColor.ink)
+                        .padding(.horizontal, WorkbenchSpacing.xs)
+                        .padding(.vertical, WorkbenchSpacing.xxxs)
+                        .background(WorkbenchColor.surface, in: Capsule())
+                }
+            }
+            Slider(value: Binding(get: { Double(min(max(value ?? start, range.lowerBound), range.upperBound)) },
+                                  set: { value = Int(($0 / Double(step)).rounded()) * step }),
+                   in: Double(range.lowerBound)...Double(range.upperBound)) {
+                Text(title)
+            } minimumValueLabel: {
+                Text("\(range.lowerBound)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+            } maximumValueLabel: {
+                Text("\(range.upperBound)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+            }
+            .labelsHidden().controlSize(.small)
+        }
+    }
 }
 
 /// An optional engine feature: its name, where it works and its control. `detail` explains it on hover.

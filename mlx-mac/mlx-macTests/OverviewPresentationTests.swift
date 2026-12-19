@@ -188,7 +188,7 @@ final class OverviewPresentationTests: XCTestCase {
 
         let ready = makeModel(bytes: 1000, parameters: nil, readiness: .ready, path: "/models/atlas-mlx")
         let run = derive(workflow: workflow(state: .completed, completedModelPath: ready.item.path), snapshot: snapshot(with: [ready]))
-        XCTAssertEqual(run.buttonTitle, "Run")
+        XCTAssertEqual(run.buttonTitle, "Serving")
 
         XCTAssertEqual(derive(snapshot: snapshot(with: [])).buttonTitle, "Open Library")
 

@@ -276,13 +276,13 @@ struct LibraryModel: Codable, Equatable, Hashable {
         .joined(separator: " ")
 
         var cases: [UseCase] = [.generalChat]
-        if containsAny(searchSpace, ["code", "coder", "coding", "starcoder", "codestral", "deepseek-coder", "qwen2.5-coder"]) {
+        if containsAny(searchSpace, ["code", "coder", "coding", "starcoder", "codestral", "deepseek-coder"]) {
             cases.append(.coding)
         }
         if containsAny(searchSpace, ["reason", "think", "research", "r1", "o1", "o3", "deepseek-reasoner"]) {
             cases.append(.reasoning)
         }
-        if containsAny(searchSpace, ["vision", "vl", "multimodal", "llava", "pixtral", "phi-4", "gemma-3", "qwen2.5-vl"]) {
+        if containsAny(searchSpace, ["vision", "vl", "multimodal", "llava", "pixtral", "phi-4", "gemma-3"]) {
             cases.append(.vision)
         }
         return uniqueUseCases(cases)
@@ -468,5 +468,120 @@ private extension String {
     var trimmedNonEmpty: String? {
         let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+/// Lightweight rows and exact-path positions shared across picker openings.
+/// A search can change its highlights and matches without changing the scan.
+struct ReadyModelCatalog {
+    struct Choice: Identifiable, Equatable {
+        let id: String
+        let name: String
+        let quantization: String?
+    }
+
+    private(set) var choices: [Choice] = []
+    private(set) var hasOnlyASCII = true
+    private var positions: [String: (row: Int, source: Int)] = [:]
+
+    fileprivate mutating func append(_ model: LibraryModel, at source: Int) {
+        let path = model.item.path
+        guard positions[path] == nil else { return }
+        positions[path] = (choices.count, source)
+        let choice = Choice(id: path, name: model.displayName, quantization: model.item.quantization)
+        choices.append(choice)
+        if hasOnlyASCII {
+            hasOnlyASCII = choice.name.utf8.allSatisfy { $0 < 128 }
+                && path.utf8.allSatisfy { $0 < 128 }
+                && (choice.quantization ?? "").utf8.allSatisfy { $0 < 128 }
+        }
+    }
+
+    func position(of path: String) -> Int? { positions[path]?.row }
+    func choice(at path: String) -> Choice? { position(of: path).map { choices[$0] } }
+    fileprivate func sourceIndex(of path: String) -> Int? { positions[path]?.source }
+}
+
+/// Built once on the scan worker. Positions preserve the first match without
+/// copying a model into every path and repository lookup.
+struct LibraryModelIndex {
+    let occupancyPaths: [ModelOccupancy.LibraryPath]
+    let sidebarCounts: LibrarySidebarCounts
+    let readyEndpoints: ReadyModelCatalog
+    private let models: [LibraryModel]
+    private let byPath: [String: Int]
+    private let byResolvedPath: [String: Int]
+    private let byRepository: [String: Int]
+    private let readyResolvedPaths: Set<String>
+
+    init(models: [LibraryModel]) {
+        self.models = models
+        sidebarCounts = LibrarySidebarCounts(models: models)
+        var paths: [ModelOccupancy.LibraryPath] = []
+        var files: [String: Int] = [:]
+        var resolvedFiles: [String: Int] = [:]
+        var repositories: [String: Int] = [:]
+        var ready = ReadyModelCatalog()
+        var resolved = Set<String>()
+        paths.reserveCapacity(models.count)
+        files.reserveCapacity(models.count)
+        for (i, model) in models.enumerated() {
+            let path = model.item.path
+            let identity = HFRepoID.Identity(path)
+            paths.append(.init(path: path, key: identity))
+            if files[path] == nil { files[path] = i }
+            if let resolvedPath = identity.resolvedPath, resolvedFiles[resolvedPath] == nil {
+                resolvedFiles[resolvedPath] = i
+            }
+            if identity.repoKey != (identity.resolvedPath ?? path),
+               repositories[identity.repoKey] == nil {
+                repositories[identity.repoKey] = i
+            }
+            // A native MLX output is also its own source. Reuse the identity above.
+            for output in model.outputPaths where output != path {
+                if files[output] == nil { files[output] = i }
+                let resolvedOutput = HFRepoID.serveIdentity(for: output)
+                if resolvedOutput.hasPrefix("/"), resolvedFiles[resolvedOutput] == nil {
+                    resolvedFiles[resolvedOutput] = i
+                }
+                if let repo = HFRepoID.forPath(output), repositories[repo] == nil { repositories[repo] = i }
+            }
+            if model.readiness == .ready {
+                resolved.insert(identity.resolvedPath ?? Quarantine.resolve(path))
+                if ModelTaskPresentation.supportsEndpoint(model) { ready.append(model, at: i) }
+            }
+        }
+        occupancyPaths = paths
+        byPath = files
+        byResolvedPath = resolvedFiles
+        byRepository = repositories
+        readyEndpoints = ready
+        readyResolvedPaths = resolved
+    }
+
+    /// Resolve the first eligible row directly in this scan. The general path
+    /// index also accepts conversion outputs, which can name another model.
+    func readyEndpoint(at path: String) -> LibraryModel? {
+        readyEndpoints.sourceIndex(of: path).map { models[$0] }
+    }
+
+    /// Explicit selection must not substitute a different revision of a repository.
+    func model(at path: String) -> LibraryModel? {
+        byPath[path].map { models[$0] }
+    }
+
+    func model(for identity: String) -> LibraryModel? {
+        guard !identity.isEmpty else { return nil }
+        if let direct = model(at: identity) { return direct }
+        if identity.hasPrefix("/") || identity.hasPrefix("~") {
+            return byResolvedPath[HFRepoID.serveIdentity(for: identity)].map { models[$0] }
+        }
+        if let position = byRepository[identity] { return models[position] }
+        return RunModels.model(for: identity, in: models)
+    }
+
+    func containsReadyResolvedPath(_ path: String?) -> Bool {
+        guard let path else { return false }
+        return readyResolvedPaths.contains(Quarantine.resolve(path))
     }
 }

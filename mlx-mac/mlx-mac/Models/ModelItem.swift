@@ -265,9 +265,10 @@ struct MLXOutput: Codable, Equatable, Identifiable, Hashable {
     var splashFamily: String? = nil
     var precision: String? = nil
     var projector: Projector? = nil
+    var repo: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case path, name, quantization, provenance, task, runtime, backend, precision, projector
+        case path, name, quantization, provenance, task, runtime, backend, precision, projector, repo
         case modelKey = "model_key"
         case splashFamily = "splash_family"
     }
@@ -397,6 +398,7 @@ struct ServerInfo: Codable, Equatable, Identifiable {
     let prefillKernel: LabValue?
     let decodeProfile: LabValue?
     let visionProfile: LabValue?
+    let sharedPrefixCache: LabValue?
     let receiptsDirectory: String?
     let serviceID: String?
     let processStartedAt: String?
@@ -412,6 +414,8 @@ struct ServerInfo: Codable, Equatable, Identifiable {
     /// Allocator memory a load-on-request worker reports; nil when it reports none.
     var splashConfiguredContextTokens: Int? = nil
     var splashEffectiveContextTokens: Int? = nil
+    var splashLaunchMemoryGB: Double? = nil
+    var splashLaunchDraftPath: String? = nil
     var workerMemory: WorkerMemoryReading? = nil
     /// Whether the worker can release its free MLX buffers on request.
     var allocatorCache: AllocatorCacheReading? = nil
@@ -432,6 +436,7 @@ struct ServerInfo: Codable, Equatable, Identifiable {
         case prefillKernel = "prefill_kernel"
         case decodeProfile = "decode_profile"
         case visionProfile = "vision_profile"
+        case sharedPrefixCache = "shared_prefix_cache"
         case receiptsDirectory = "receipts_dir"
         case serviceID = "service_id"
         case processStartedAt = "process_started_at"
@@ -443,6 +448,8 @@ struct ServerInfo: Codable, Equatable, Identifiable {
         case inferenceTelemetry = "inference_telemetry", requestDefaults = "request_defaults"
         case splashConfiguredContextTokens = "splash_configured_context_tokens"
         case splashEffectiveContextTokens = "splash_effective_context_tokens"
+        case splashLaunchMemoryGB = "splash_launch_memory_gb"
+        case splashLaunchDraftPath = "splash_launch_draft_path"
         case lastError = "last_error"
         case logPath = "log_path"
         case startedAt = "started_at"
@@ -471,6 +478,7 @@ struct ServerInfo: Codable, Equatable, Identifiable {
         prefillKernel: LabValue? = nil,
         decodeProfile: LabValue? = nil,
         visionProfile: LabValue? = nil,
+        sharedPrefixCache: LabValue? = nil,
         receiptsDirectory: String? = nil,
         serviceID: String? = nil,
         processStartedAt: String? = nil,
@@ -505,6 +513,7 @@ struct ServerInfo: Codable, Equatable, Identifiable {
         self.prefillKernel = prefillKernel
         self.decodeProfile = decodeProfile
         self.visionProfile = visionProfile
+        self.sharedPrefixCache = sharedPrefixCache
         self.receiptsDirectory = receiptsDirectory
         self.serviceID = serviceID
         self.processStartedAt = processStartedAt
@@ -532,11 +541,23 @@ struct ServerInfo: Codable, Equatable, Identifiable {
             guard requested else { return value == nil }
             guard let fields = value?.object, fields["name"]?.text == name,
                   let hash = fields["fingerprint"]?.text else { return false }
-            return hash.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
+            return hash.count == 64 && hash.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
+        }
+        func matchesSharedPrefixCache(_ value: LabValue?, requestedMiB: Int?) -> Bool {
+            guard let expectedMiB = requestedMiB else { return value == nil }
+            guard (16...2048).contains(expectedMiB),
+                  let fields = value?.object,
+                  case .integer(let observedMiB) = fields["mib"],
+                  (16...2048).contains(observedMiB),
+                  observedMiB == expectedMiB,
+                  let runtime = fields["runtime"]?.object,
+                  let fingerprint = runtime["fingerprint"]?.text else { return false }
+            return fingerprint.count == 64 && fingerprint.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
         }
         return matches(prefillKernel, requested: options.m5Prefill, name: "m5-q4-prefill-v1")
             && matches(decodeProfile, requested: options.promptLookup, name: "prompt-lookup-v1")
             && matches(visionProfile, requested: options.visionCache, name: "vision-features-v1")
+            && matchesSharedPrefixCache(sharedPrefixCache, requestedMiB: options.sharedPrefixCacheMiB)
             && ServingRequestDefaults.matches(requestDefaults, options: options)
     }
 
@@ -545,6 +566,13 @@ struct ServerInfo: Codable, Equatable, Identifiable {
     func matchesUnadaptedModel(_ modelPath: String) -> Bool {
         adapterPath == nil && adapterIdentity == nil && adapterStatus == nil && trainingBinding == nil
             && HFRepoID.matches(modelIdentity, modelPath)
+    }
+
+    func matchesModel(of slot: EndpointSlot) -> Bool {
+        guard let receipt = slot.trainingReceipt else { return matchesUnadaptedModel(slot.modelPath) }
+        guard let binding = trainingBinding else { return false }
+        return runtime == "mlx_lm" && binding.receiptPath == receipt && binding.basePath == slot.modelPath
+            && binding.isValid && HFRepoID.matches(modelIdentity, slot.modelPath)
     }
 
     var adapterSummary: String? {
@@ -559,6 +587,7 @@ struct ServerInfo: Codable, Equatable, Identifiable {
         runtime == other.runtime && receipt == other.receipt && startedAt == other.startedAt &&
         adapterPath == other.adapterPath && adapterIdentity == other.adapterIdentity && adapterStatus == other.adapterStatus && trainingBinding == other.trainingBinding &&
         prefillKernel == other.prefillKernel && decodeProfile == other.decodeProfile && visionProfile == other.visionProfile &&
+        sharedPrefixCache == other.sharedPrefixCache &&
         processStartedAt == other.processStartedAt && apiKeySHA256 == other.apiKeySHA256
     }
 

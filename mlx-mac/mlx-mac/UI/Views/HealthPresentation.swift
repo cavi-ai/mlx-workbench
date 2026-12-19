@@ -7,10 +7,14 @@ struct HealthBackendRow: Equatable, Identifiable {
     let tasks: String
     let status: String
     let tone: HealthTone
+    let state: BackendState
+    let logPath: String?
 
     init(entry: BackendEntry) {
         id = entry.id
         version = entry.version
+        state = entry.state
+        logPath = entry.logPath
         tasks = entry.categories.map { ModelTaskType(rawValue: $0)?.title ?? $0.replacingOccurrences(of: "_", with: " ").capitalized }
             .joined(separator: " · ")
         switch entry.state {
@@ -411,6 +415,9 @@ struct HealthFindingRow: Identifiable, Equatable {
     let detail: String?
     let remediation: String?
     let size: String?
+    var repo: String? = nil
+    var diagnosis: HFCacheFindingDiagnosis? = nil
+    var kind: String? = nil
 }
 
 struct HealthFindingGroup: Identifiable, Equatable {
@@ -420,6 +427,7 @@ struct HealthFindingGroup: Identifiable, Equatable {
     let rows: [HealthFindingRow]
     /// The Reclaim hand-off; set on the incomplete-download group only.
     let prunableLine: String?
+    var summaryLine: String? = nil
 
     var heading: String { "\(title) · \(rows.count)" }
 }
@@ -459,23 +467,43 @@ enum HealthDoctor {
     }
 
     /// One row per finding, named by its code: a repo id, the missing model, or the file.
-    static func row(_ finding: DoctorFinding, models: [LibraryModel], id: String) -> HealthFindingRow {
-        let size = finding.size.map { ReclaimFormat.byteCount($0) }
-        let remediation = finding.message
+    static func row(
+        _ finding: DoctorFinding,
+        models: [LibraryModel],
+        id: String,
+        diagnosis: HFCacheFindingDiagnosis? = nil
+    ) -> HealthFindingRow {
+        let sizeBytes = finding.size ?? (diagnosis.map { $0.totalBytes > 0 ? $0.totalBytes : nil } ?? nil)
+        let size = sizeBytes.map { ReclaimFormat.byteCount($0) }
+        let remediation = diagnosis?.explanation ?? finding.message
         switch finding.kind {
         case "hf_cache_incomplete":
-            return HealthFindingRow(id: id, title: finding.model ?? finding.path, detail: nil, remediation: remediation, size: size)
+            let repo = finding.model ?? HFRepoID.forPath(finding.path)
+            return HealthFindingRow(
+                id: id,
+                title: finding.model ?? finding.path,
+                detail: nil,
+                remediation: remediation,
+                size: size,
+                repo: repo,
+                diagnosis: diagnosis
+            )
         case "drift_missing_model":
-            return HealthFindingRow(id: id, title: finding.model ?? "Unnamed model", detail: finding.path, remediation: remediation, size: size)
+            return HealthFindingRow(id: id, title: finding.model ?? "Unnamed model", detail: finding.path, remediation: remediation, size: size, kind: finding.kind)
         default:
             let name = ReclaimNames.resolve(paths: [finding.path], models: models)
-            return HealthFindingRow(id: id, title: name.title, detail: finding.path, remediation: remediation, size: size)
+            return HealthFindingRow(id: id, title: name.title, detail: finding.path, remediation: remediation, size: size, kind: finding.kind)
         }
     }
 
     /// Known codes in a fixed order, then any other code in the order the agent reported it.
     /// The incomplete-download group also carries the prunable line, and exists whenever something is prunable.
-    static func groups(findings: [DoctorFinding], prunableCount: Int, models: [LibraryModel]) -> [HealthFindingGroup] {
+    static func groups(
+        findings: [DoctorFinding],
+        prunableCount: Int,
+        models: [LibraryModel],
+        diagnoses: [String: HFCacheFindingDiagnosis] = [:]
+    ) -> [HealthFindingGroup] {
         var order = knownCodes
         for finding in findings {
             let code = finding.kind ?? ""
@@ -485,15 +513,50 @@ enum HealthDoctor {
             let members = findings.filter { ($0.kind ?? "") == code }
             let hostsPrunable = code == DoctorFinding.incompleteDownloadCode && prunableCount > 0
             guard !members.isEmpty || hostsPrunable else { return nil }
-            let rows = members.enumerated().map { row($1, models: models, id: "\(code)-\($0)") }
+            let rows = members.enumerated().map { idx, finding in
+                let key = (finding.model ?? HFRepoID.forPath(finding.path) ?? finding.path).lowercased()
+                return row(finding, models: models, id: "\(code)-\(idx)", diagnosis: diagnoses[key])
+            }
+            let summaryLine = code == DoctorFinding.incompleteDownloadCode
+                ? incompleteSummaryLine(rows: rows)
+                : nil
             return HealthFindingGroup(
                 id: code,
                 title: groupTitle(code.isEmpty ? nil : code),
                 symbol: groupSymbol(code),
                 rows: rows,
-                prunableLine: hostsPrunable ? prunableText(prunableCount) : nil
+                prunableLine: hostsPrunable ? prunableText(prunableCount) : nil,
+                summaryLine: summaryLine
             )
         }
+    }
+
+    static func incompleteSummaryLine(rows: [HealthFindingRow]) -> String? {
+        let diagnosed = rows.compactMap(\.diagnosis)
+        guard !diagnosed.isEmpty else { return nil }
+        var intact = 0
+        var staleWithCopy = 0
+        var partialOrBroken = 0
+        var trashableBytes: Int64 = 0
+        for item in diagnosed {
+            switch item.status {
+            case .intactRevisionPinned:
+                intact += 1
+            case .staleWithCompleteCopy:
+                staleWithCopy += 1
+            case .partialDownload, .brokenSnapshot, .metadataOnly:
+                partialOrBroken += 1
+            case .missingOnDisk:
+                break
+            }
+            if item.isSafeBatchTrashCandidate { trashableBytes += item.totalBytes }
+        }
+        var parts: [String] = []
+        if intact > 0 { parts.append("\(intact) intact pinned revision\(intact == 1 ? "" : "s") (safe to keep)") }
+        if staleWithCopy > 0 { parts.append("\(staleWithCopy) stale with a complete copy in Library") }
+        if partialOrBroken > 0 { parts.append("\(partialOrBroken) partial or broken") }
+        if trashableBytes > 0 { parts.append("\(ReclaimFormat.byteCount(trashableBytes)) safely removable to Trash") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     static func prunableText(_ count: Int) -> String {

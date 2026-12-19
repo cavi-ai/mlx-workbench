@@ -542,7 +542,7 @@ struct PromptSetDraft: Identifiable {
     }
 }
 
-/// Recorded inputs from a completed run, prepared for a new run. Model paths are
+/// Recorded inputs prepared for a new run. Model paths are
 /// retained for review; signatures, results and reviews are never carried forward.
 struct ComparisonRunSetup: Identifiable {
     let id: UUID
@@ -553,8 +553,9 @@ struct ComparisonRunSetup: Identifiable {
     private let useCase: UseCase?
     var draft: PromptSetDraft
 
-    init(run: ComparisonRun, outputStore: ComparisonOutputStore? = nil) throws {
-        guard run.state == .completed, let entries = run.promptEntries, !entries.isEmpty else {
+    init(run: ComparisonRun, outputStore: ComparisonOutputStore? = nil, recovering: Bool = false) throws {
+        let recoverable = recovering && run.state != .running
+        guard run.state == .completed || recoverable, let entries = run.promptEntries, !entries.isEmpty else {
             throw PromptSetDraft.InvalidDraft(message: "This run has no recorded setup to reuse.")
         }
         guard !run.variants.isEmpty, run.variants.count <= 4,
@@ -1081,15 +1082,23 @@ struct ComparisonServerReceipt: Codable, Equatable, Sendable {
     let modelIdentity: String
     let previewHash: String
     let startedAt: String
+    let processStartedAt: String?
+
+    func matches(_ server: ServerInfo) -> Bool {
+        isValid && server.pid == pid && server.port == port && server.modelIdentity == modelIdentity
+            && server.startedAt == startedAt && server.processStartedAt?.isEmpty == false
+            && (processStartedAt == nil || server.processStartedAt == processStartedAt)
+    }
 
     var isValid: Bool {
         (1...65535).contains(port) && pid > 0 && pid <= Int(Int32.max)
             && !modelIdentity.isEmpty && !previewHash.isEmpty && !startedAt.isEmpty
     }
 
-    init(port: Int, pid: Int, modelIdentity: String, previewHash: String, startedAt: String) {
+    init(port: Int, pid: Int, modelIdentity: String, previewHash: String, startedAt: String, processStartedAt: String? = nil) {
         self.port = port; self.pid = pid; self.modelIdentity = modelIdentity
         self.previewHash = previewHash; self.startedAt = startedAt
+        self.processStartedAt = processStartedAt
     }
 
     init(response: [String: Any], modelPath: String, port: Int, previewHash: String) throws {
@@ -1098,7 +1107,8 @@ struct ComparisonServerReceipt: Codable, Equatable, Sendable {
               let identity = receipt.string("path") ?? receipt.string("repo"), let started = receipt.string("started_at") else {
             throw WorkflowEvidenceError.invalid("The confirmed server did not return its ownership receipt.")
         }
-        self.init(port: port, pid: pid, modelIdentity: identity, previewHash: previewHash, startedAt: started)
+        self.init(port: port, pid: pid, modelIdentity: identity, previewHash: previewHash, startedAt: started,
+                  processStartedAt: receipt.string("process_started_at"))
         let samePath = identity.hasPrefix("/") && modelPath.hasPrefix("/")
             && URL(fileURLWithPath: identity).resolvingSymlinksInPath() == URL(fileURLWithPath: modelPath).resolvingSymlinksInPath()
         guard isValid, samePath || HFRepoID.serveIdentity(for: identity) == HFRepoID.serveIdentity(for: modelPath) else {
@@ -1257,6 +1267,14 @@ struct ChatRecordedText: Equatable {
     let hasInlineReasoning: Bool
 
     init(_ raw: String) {
+        // Ordinary replies have no tags. Avoid copying and scanning the full
+        // reply as a Unicode substring for each cell and run summary.
+        guard raw.utf8.contains(0x3C) else {
+            answer = raw
+            reasoning = nil
+            hasInlineReasoning = false
+            return
+        }
         var remaining = raw[...], answer = "", thoughts: [String] = []
         while let opening = remaining.range(of: "<think>") {
             answer += remaining[..<opening.lowerBound]
@@ -1308,7 +1326,13 @@ enum ChatComparisonPresentation {
     static func outcome(_ result: VariantResult?, prompt: PromptEntry, in run: ComparisonRun) -> PromptOutcome {
         guard let result else { return run.state == .running ? .waiting : .notRecorded }
         guard result.error == nil else { return .blocked }
-        let samples = result.samples.filter { $0.promptID == prompt.id }
+        return outcome(result, prompt: prompt, in: run, matching: result.samples.filter { $0.promptID == prompt.id })
+    }
+
+    static func outcome(_ result: VariantResult?, prompt: PromptEntry, in run: ComparisonRun,
+                        matching samples: [ComparisonSample]) -> PromptOutcome {
+        guard let result else { return run.state == .running ? .waiting : .notRecorded }
+        guard result.error == nil else { return .blocked }
         guard !samples.isEmpty else { return run.state == .running ? .waiting : .notRecorded }
         guard samples.count == 1, let sample = samples.first else { return .unknown }
         guard sample.error == nil else { return .blocked }
@@ -1318,9 +1342,10 @@ enum ChatComparisonPresentation {
             return finish == "tool_calls" && (sample.toolCalls ?? 0) > 0 && sample.toolCallsValid == sample.toolCalls
                 ? .finished : .incomplete
         }
-        let hasAnswer = sample.historyAnswerPresent ?? !ChatRecordedText(sample.fullOutput ?? sample.outputExcerpt).answer
-            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return sample.hasCompletedAnswer && hasAnswer ? .finished : .incomplete
+        guard sample.hasCompletedAnswer else { return .incomplete }
+        let hasAnswer = sample.historyAnswerPresent ?? ChatRecordedText(sample.fullOutput ?? sample.outputExcerpt)
+            .answer.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+        return hasAnswer ? .finished : .incomplete
     }
 
     struct Completion: Equatable {
@@ -1335,7 +1360,13 @@ enum ChatComparisonPresentation {
               Set(prompts.map(\.id)).count == prompts.count else {
             return Completion(finished: 0, total: nil, label: result.error == nil ? "Completion unknown" : "Blocked", isComplete: false)
         }
-        let finished = prompts.filter { outcome(result, prompt: $0, in: run) == .finished }.count
+        // Group once. Duplicate samples must still count as an unknown outcome.
+        let samples = Dictionary(grouping: result.samples, by: \.promptID)
+        let finished = prompts.reduce(into: 0) { count, prompt in
+            if outcome(result, prompt: prompt, in: run, matching: samples[prompt.id] ?? []) == .finished {
+                count += 1
+            }
+        }
         let complete = result.error == nil && finished == prompts.count && result.samples.count == prompts.count
         let label: String
         if result.error != nil { label = "Blocked" }

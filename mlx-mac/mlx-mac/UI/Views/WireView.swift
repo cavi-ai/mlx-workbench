@@ -121,6 +121,8 @@ final class ManualWiringSession: ObservableObject {
 struct WireView: View {
     let appHost: AppHost
     let fixedServer: ServerInfo?
+    @ObservedObject private var endpoint: EndpointSupervisor
+    @ObservedObject private var frontDoor: FrontDoorCoordinator
     @ObservedObject private var wiring: WiringCoordinator
     @ObservedObject private var endpointTest: EndpointTestCoordinator
     @ObservedObject private var modelWorkflow: ModelWorkflowCoordinator
@@ -139,9 +141,11 @@ struct WireView: View {
     @State private var importAfterCapture = false
     @State private var isPreparingCapture = false
     @State private var captureError: String?
+    @State private var routingError: String?
     @State private var layout = ClientsLayout()
     @State private var showsSetupDoctor = false
     @State private var showsConnectWizard = false
+    @State private var connectWizardClient: ServingClient = .opencode
     @State private var promptPresentation: EndpointTestPresentation?
     @State private var credentialMessage: String?
 
@@ -152,6 +156,8 @@ struct WireView: View {
         if fixedServer != nil {
             _layout = State(initialValue: ClientsLayout(viewportWidth: 0))
         }
+        _endpoint = ObservedObject(wrappedValue: appHost.endpoint)
+        _frontDoor = ObservedObject(wrappedValue: appHost.frontDoor)
         _wiring = ObservedObject(wrappedValue: appHost.wiring)
         _endpointTest = ObservedObject(wrappedValue: appHost.endpointTest)
         _modelWorkflow = ObservedObject(wrappedValue: appHost.modelWorkflow)
@@ -233,10 +239,17 @@ struct WireView: View {
                 onOpenRun: { onRouteSelection(.run) }, onOpenHealth: { onRouteSelection(.health) })
         }
         .sheet(isPresented: $showsConnectWizard) {
-            ClientSetupWizard(appHost: appHost, server: selectedServer, onRouteSelection: onRouteSelection)
+            ClientSetupWizard(appHost: appHost, client: connectWizardClient, server: selectedServer, onRouteSelection: onRouteSelection)
         }
         .sheet(item: $promptPresentation) { presentation in
-            EndpointTestSheet(presentation: presentation, coordinator: endpointTest, configureClients: {})
+            EndpointTestSheet(presentation: presentation, coordinator: endpointTest, showActivity: { id in
+                promptPresentation = nil
+                appHost.handoffs.send(ActivityInferenceRequest(target: .prompt(id)), as: .revealInference)
+                onRouteSelection(.activity)
+            }, configureClients: {
+                promptPresentation = nil
+                showsConnectWizard = true
+            })
         }
         .sheet(item: $capture, onDismiss: {
             if importAfterCapture { importAfterCapture = false; reviewReport() }
@@ -274,6 +287,14 @@ struct WireView: View {
                 presentation: presentation, mode: layout.boardMode,
                 isRefreshing: isRefreshingServer, isRouteActive: isRouteActive,
                 onOpenRun: { onRouteSelection(.run) },
+                onSelectEndpoint: { id in if fixedServer == nil { selectedServerID = id } },
+                onConnectClient: { client in
+                    connectWizardClient = client
+                    showsConnectWizard = true
+                },
+                onRevealClientConfig: { path in
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                },
                 picker: { endpointPicker }
             )
             actionRow
@@ -385,6 +406,36 @@ struct WireView: View {
                 }.accessibilityIdentifier("open-client-setup-doctor")
             }
             .disabled(isRefreshingServer || wiring.isCheckingServer || wiring.isApplying)
+            if let unroutedCount = Optional(endpoint.fleet.slots.filter { $0.enabled && $0.apiKeySHA256 != endpoint.fleet.frontDoor?.apiKeySHA256 }.count),
+               unroutedCount > 0 {
+                HStack(spacing: WorkbenchSpacing.sm) {
+                    InlineMessage(
+                        kind: .warning,
+                        text: frontDoor.listening?.chatModels.isEmpty == false
+                            ? "\(unroutedCount) enabled model\(unroutedCount == 1 ? "" : "s") use separate ports instead of the unified Workbench API."
+                            : "Route enabled models through the Workbench API so every app shares one port and loads models on demand."
+                    )
+                    Button("Route models on Workbench API") {
+                        Task {
+                            routingError = nil
+                            guard await endpoint.routeAllEndpointsThroughWorkbenchAPI() else {
+                                routingError = endpoint.lastError
+                                return
+                            }
+                            await frontDoor.startProtected(using: endpoint)
+                            routingError = frontDoor.error
+                            await refreshServers()
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(endpoint.isChanging || frontDoor.busy)
+                    .accessibilityIdentifier("clients-route-workbench-api")
+                }
+            }
+            if let error = routingError {
+                InlineMessage(kind: .error, text: error)
+            }
             noticeViews(.header)
         }
     }
@@ -614,8 +665,8 @@ struct WireView: View {
             selectedServerID = matching.count == 1 ? matching[0].id : nil
             if matching.isEmpty {
                 serverMessage = request.expectedServer == nil
-                    ? "The chosen model is not running. Start it in Run, then refresh here."
-                    : "The selected server changed or stopped. Refresh Run and choose Configure clients again."
+                    ? "The chosen model is not running. Start it in Serving, then refresh here."
+                    : "The selected server changed or stopped. Refresh Serving and choose Connect app again."
             }
             else if matching.count > 1 { serverMessage = "The chosen model has multiple running endpoints. Choose the port to wire." }
             appHost.handoffs.finish(request, as: .wireClient)
@@ -676,11 +727,15 @@ struct WireView: View {
                 }
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
                     Text("Config file path").font(WorkbenchTypography.label).foregroundStyle(WorkbenchColor.muted)
-                    TextField("Config file path", text: $manual.draft.path)
-                        .textFieldStyle(.roundedBorder)
-                        .accessibilityLabel("Config file path")
-                        .accessibilityIdentifier("manual-wire-path")
-                        .disabled(manual.operation == .applying)
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        TextField("Config file path", text: $manual.draft.path)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("Config file path")
+                            .accessibilityIdentifier("manual-wire-path")
+                            .disabled(manual.operation == .applying)
+                        Button("Choose…") { chooseManualConfigFile() }
+                            .disabled(manual.operation == .applying)
+                    }
                 }
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: WorkbenchSpacing.xs) { manualWireControls }
@@ -712,6 +767,21 @@ struct WireView: View {
             Text("Advanced: manual single-file wiring")
                 .font(WorkbenchTypography.label)
                 .foregroundStyle(WorkbenchColor.muted)
+        }
+    }
+
+    private func chooseManualConfigFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        if !manual.draft.path.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: manual.draft.path).deletingLastPathComponent()
+        }
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            manual.draft.path = url.path
         }
     }
 

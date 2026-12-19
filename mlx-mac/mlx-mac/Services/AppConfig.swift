@@ -9,7 +9,7 @@ import Foundation
 // Path math note: this file lives one level deeper than AppHost.swift
 // (Services/), so repo-root derivation climbs four directories, not three.
 
-struct Config: Codable, Equatable {
+struct Config: Codable, Equatable, Sendable {
     var schemaVersion: String
     var ggufRoots: [String]
     var mlxRoots: [String]
@@ -105,8 +105,12 @@ struct Config: Codable, Equatable {
         return Path.home().appendingPathComponent(".local/share/mlx-workbench/quarantine").path
     }
 
-    static func discoverAgentPath() -> String {
-        if let override = ProcessInfo.processInfo.environment["MLX_AGENT_HOME"] {
+    static func discoverAgentPath(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        sourceRoot: URL? = WorkbenchPython.buildSourceRoot(),
+        bundledAgentPath: () -> String? = { try? BundledRuntime.included()?.existingAgentPath() }
+    ) -> String {
+        if let override = environment["MLX_AGENT_HOME"] {
             let root = Path.expandedURL(override)
             let script = root.appendingPathComponent("scripts/mlx-agent")
             if FileManager.default.fileExists(atPath: script.path) {
@@ -114,21 +118,26 @@ struct Config: Codable, Equatable {
             }
         }
 
-        guard let here = WorkbenchPython.buildSourceRoot() else { return "" }
-        let vendor = here.appendingPathComponent("vendor/mlx-agent")
-        let script = vendor.appendingPathComponent("scripts/mlx-agent")
-        if FileManager.default.fileExists(atPath: script.path) {
-            return vendor.path
+        if let here = sourceRoot {
+            let vendor = here.appendingPathComponent("vendor/mlx-agent")
+            let script = vendor.appendingPathComponent("scripts/mlx-agent")
+            if FileManager.default.fileExists(atPath: script.path) {
+                return vendor.path
+            }
+
+            for candidate in [
+                here.deletingLastPathComponent().appendingPathComponent("mlx-agent"),
+                here.appendingPathComponent("mlx-agent"),
+            ] {
+                let script = candidate.appendingPathComponent("scripts/mlx-agent")
+                if FileManager.default.fileExists(atPath: script.path) {
+                    return candidate.path
+                }
+            }
         }
 
-        for candidate in [
-            here.deletingLastPathComponent().appendingPathComponent("mlx-agent"),
-            here.appendingPathComponent("mlx-agent"),
-        ] {
-            let script = candidate.appendingPathComponent("scripts/mlx-agent")
-            if FileManager.default.fileExists(atPath: script.path) {
-                return candidate.path
-            }
+        if let bundled = bundledAgentPath(), !bundled.isEmpty {
+            return bundled
         }
 
         return ""
@@ -152,7 +161,7 @@ enum ConfigError: LocalizedError {
 
 // MARK: - ConfigModule
 
-struct ConfigModule {
+struct ConfigModule: Sendable {
     private let configEnv = "MLX_WORKBENCH_CONFIG"
     private let agentEnv = "MLX_AGENT_HOME"
     /// Test seam: ProcessInfo caches the environment at process start, so
@@ -194,12 +203,29 @@ struct ConfigModule {
             let dict = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
             return coerce(dict)
         } catch {
-            return Config.defaults()
+            let discovered = Config.discoverGgufRoots()
+            return Config.defaults(ggufRoots: discovered.isEmpty ? nil : discovered)
         }
     }
 
     func save(_ value: Config) throws -> Config {
         try save(value, preserving: [])
+    }
+
+    func saveSetupRoots(_ value: Config) throws -> Config {
+        let url = URL(fileURLWithPath: configPath())
+        if FileManager.default.fileExists(atPath: url.path) {
+            let current = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+            if let old = current?["gguf_roots"] as? [String], !old.isEmpty, old != value.ggufRoots {
+                throw WorkflowEvidenceError.invalid("The configured folders changed. Review Settings.")
+            }
+        }
+        _ = try save(value, preserving: Set(encode(value).keys).subtracting(["gguf_roots"]))
+        guard let stored = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
+              stored["gguf_roots"] as? [String] == value.ggufRoots else {
+            throw WorkflowEvidenceError.invalid("Could not confirm the saved model folders.")
+        }
+        return coerce(stored)
     }
 
     func saveSettings(_ value: Config) throws -> Config {
@@ -209,6 +235,12 @@ struct ConfigModule {
     private func save(_ value: Config, preserving keys: Set<String>) throws -> Config {
         let merged = coerce(encode(value))
         let location = URL(fileURLWithPath: configPath())
+        let legacyTemporary = location.appendingPathExtension(".tmp")
+        for url in [location, location.appendingPathExtension("tmp"), legacyTemporary] {
+            if (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil {
+                throw CocoaError(.fileWriteInvalidFileName, userInfo: [NSFilePathErrorKey: url.path])
+            }
+        }
         try FileManager.default.createDirectory(
             at: location.deletingLastPathComponent(),
             withIntermediateDirectories: true
@@ -247,7 +279,7 @@ struct ConfigModule {
             throw error
         }
         // Litter from the pre-replace fixed-name temp writer, if any.
-        try? FileManager.default.removeItem(at: location.appendingPathExtension(".tmp"))
+        try? FileManager.default.removeItem(at: legacyTemporary)
         return coerce(persisted)
     }
 

@@ -447,7 +447,7 @@ final class RecommendationEngineTests: XCTestCase {
     }
 
     @MainActor
-    func testAppHostRecommendationsFollowSnapshotCatalogBenchmarkAndPreferenceChanges() {
+    func testAppHostRecommendationsFollowSnapshotCatalogBenchmarkAndPreferenceChanges() async {
         let first = readyModel(path: "/mlx/first", name: "Coder First", modelKey: "org/coder-first", bytes: 2_000)
         let second = readyModel(path: "/mlx/second", name: "Coder Second", modelKey: "org/coder-second", bytes: 2_000)
         let host = AppHost(
@@ -458,7 +458,8 @@ final class RecommendationEngineTests: XCTestCase {
             agentHealth: .ready(path: "/tmp/vendor/mlx-agent", cli: "/tmp/vendor/mlx-agent/scripts/mlx-agent"),
             runtimeReport: makeRuntimeReport(),
             hardwareProfile: HardwareProfile(chip: "Apple", model: "Mac", memoryBytes: 16_000, macOSVersion: "15.0"),
-            now: { self.fixtureNow }
+            now: { self.fixtureNow },
+            watch: makeFixedEnvironmentWatch()
         )
         host.librarySnapshot = makeSnapshot(models: [first, second], memoryBytes: 16_000)
         host.catalog = .current(
@@ -470,7 +471,8 @@ final class RecommendationEngineTests: XCTestCase {
             )
         )
 
-        XCTAssertEqual(host.recommendations(for: .coding).map(\.modelID), [first.item.path, second.item.path])
+        let initial = await host.recommendations(for: .coding)
+        XCTAssertEqual(initial.map(\.modelID), [first.item.path, second.item.path])
 
         host.benchmarkResults = [
             RecommendationBenchmarkResult(
@@ -483,7 +485,8 @@ final class RecommendationEngineTests: XCTestCase {
             )
         ]
 
-        XCTAssertEqual(host.recommendations(for: .coding).map(\.modelID), [second.item.path, first.item.path])
+        let measured = await host.recommendations(for: .coding)
+        XCTAssertEqual(measured.map(\.modelID), [second.item.path, first.item.path])
 
         host.recommendationPreferences = RecommendationPreferences(
             speedWeight: 1,
@@ -492,27 +495,101 @@ final class RecommendationEngineTests: XCTestCase {
             preferredModelIDs: [.coding: first.item.path]
         )
 
-        XCTAssertEqual(host.recommendations(for: .coding).map(\.modelID), [first.item.path, second.item.path])
+        let preferred = await host.recommendations(for: .coding)
+        XCTAssertEqual(preferred.map(\.modelID), [first.item.path, second.item.path])
 
         host.agentHealth = .notUsable(
             path: "/tmp/vendor/mlx-agent",
             cli: "/tmp/vendor/mlx-agent/scripts/mlx-agent",
             reason: "Agent unavailable."
         )
-        XCTAssertTrue(host.recommendations(for: .coding).isEmpty)
+        let missingAgent = await host.recommendations(for: .coding)
+        XCTAssertTrue(missingAgent.isEmpty)
 
         host.agentHealth = .ready(path: "/tmp/vendor/mlx-agent", cli: "/tmp/vendor/mlx-agent/scripts/mlx-agent")
         host.runtimeReport = makeRuntimeReport(ok: false)
-        XCTAssertTrue(host.recommendations(for: .coding).isEmpty)
+        let missingRuntime = await host.recommendations(for: .coding)
+        XCTAssertTrue(missingRuntime.isEmpty)
 
         host.runtimeReport = makeRuntimeReport()
-        XCTAssertEqual(host.recommendations(for: .coding).map(\.modelID), [first.item.path, second.item.path])
+        let available = await host.recommendations(for: .coding)
+        XCTAssertEqual(available.map(\.modelID), [first.item.path, second.item.path])
+    }
+
+    @MainActor
+    func testAppHostRecommendationsForSingleUseCaseSkipsUnselectedUseCasesAndMemoizes() async {
+        let first = readyModel(path: "/mlx/first", name: "Coder First", modelKey: "org/coder-first", bytes: 2_000)
+        let host = AppHost(
+            config: Config.defaults(),
+            discoveredRoots: [],
+            vendorAgentPath: "/tmp/vendor/mlx-agent",
+            configPath: "/tmp/mlx-workbench/config.json",
+            agentHealth: .ready(path: "/tmp/vendor/mlx-agent", cli: "/tmp/vendor/mlx-agent/scripts/mlx-agent"),
+            runtimeReport: makeRuntimeReport(),
+            hardwareProfile: HardwareProfile(chip: "Apple", model: "Mac", memoryBytes: 16_000, macOSVersion: "15.0"),
+            now: { self.fixtureNow },
+            watch: makeFixedEnvironmentWatch()
+        )
+        host.librarySnapshot = makeSnapshot(models: [first], memoryBytes: 16_000)
+        host.catalog = .current(
+            makeCatalogSnapshot(
+                records: [
+                    catalogRecord(repoIdentity: "org/coder-first", roles: [.coding], estimatedMemoryBytes: 4_000, updatedAt: fixtureNow)
+                ]
+            )
+        )
+
+        XCTAssertEqual(host.recommendationComputationCount, 0)
+        let initial = await host.recommendations(for: .coding)
+        XCTAssertEqual(initial.map(\.modelID), [first.item.path])
+        XCTAssertEqual(host.recommendationComputationCount, 1)
+        XCTAssertEqual(host.recommendationComputationsByUseCase, [.coding: 1])
+
+        // Repeat read for the same use case hits cache with zero recomputation.
+        let cached = await host.recommendations(for: .coding)
+        XCTAssertEqual(cached.map(\.modelID), [first.item.path])
+        XCTAssertEqual(host.recommendationComputationCount, 1)
+
+        // Querying another use case computes only that use case.
+        let vision = await host.recommendations(for: .vision)
+        XCTAssertTrue(vision.isEmpty)
+        XCTAssertEqual(host.recommendationComputationCount, 2)
+        XCTAssertEqual(host.recommendationComputationsByUseCase, [.coding: 1, .vision: 1])
+
+        // Replacing snapshot even with identical generatedAt invalidates the cache.
+        let second = readyModel(path: "/mlx/second", name: "Coder Second", modelKey: "org/coder-second", bytes: 2_000)
+        host.librarySnapshot = makeSnapshot(models: [first, second], memoryBytes: 16_000)
+        host.catalog = .current(
+            makeCatalogSnapshot(
+                records: [
+                    catalogRecord(repoIdentity: "org/coder-first", roles: [.coding], estimatedMemoryBytes: 4_000, updatedAt: fixtureNow),
+                    catalogRecord(repoIdentity: "org/coder-second", roles: [.coding], estimatedMemoryBytes: 4_000, updatedAt: fixtureNow)
+                ]
+            )
+        )
+        let refreshed = await host.recommendations(for: .coding)
+        XCTAssertEqual(refreshed.map(\.modelID), [first.item.path, second.item.path])
+        XCTAssertEqual(host.recommendationComputationsByUseCase[.coding], 2)
+        XCTAssertEqual(host.recommendationComputationsByUseCase[.vision], 1)
     }
 }
 
 private extension RecommendationEngineTests {
     var fixtureNow: Date {
         Date(timeIntervalSince1970: 1_725_000_000)
+    }
+
+    @MainActor
+    func makeFixedEnvironmentWatch() -> WatchCoordinator {
+        let directory = WorkbenchStatePaths.hostedTestRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        return WatchCoordinator(
+            watchDiff: { [] },
+            watchSnapshot: {},
+            fingerprint: { EnvironmentFingerprint(macOSVersion: "15.0", chip: "Apple", mlxLMVersion: nil) },
+            verifiedReports: { [] },
+            alertStore: JSONStore(fileURL: directory.appendingPathComponent("alerts.json")),
+            stateStore: JSONStore(fileURL: directory.appendingPathComponent("state.json"))
+        )
     }
 
     func makeSnapshot(models: [LibraryModel], memoryBytes: Int64?) -> LibrarySnapshot {

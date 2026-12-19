@@ -13,10 +13,11 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         let runtime: String
         let port: Int
         let pid: Int
+        let processStart: String
         let alive: Bool
         let argvMatch: Bool
 
-        var isLive: Bool { alive && argvMatch }
+        var isLive: Bool { alive && argvMatch && !processStart.isEmpty }
     }
 
     private var app: XCUIApplication!
@@ -55,7 +56,8 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         }
     }
 
-    func testRealGGUFToRunningMLXGoldenPath() throws {
+    @MainActor
+    func testRealGGUFToRunningMLXGoldenPath() async throws {
         let sourcePath = try XCTUnwrap(runtimeValues["TASK6_SOURCE_PATH"])
         let modelQuery = try XCTUnwrap(runtimeValues["TASK6_MODEL_QUERY"])
         let sourceDirectory = URL(fileURLWithPath: sourcePath).deletingLastPathComponent().standardizedFileURL.path
@@ -69,43 +71,29 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         libraryButton.click()
         XCTAssertTrue(app.staticTexts["Library"].waitForExistence(timeout: 20))
 
-        let search = app.textFields["Search name, type or category, or paste a Hugging Face link"]
-        XCTAssertTrue(search.waitForExistence(timeout: 180), "The real local inventory did not finish scanning into Library.")
-        search.click()
-        search.typeText(modelQuery)
-
         let sourceName = URL(fileURLWithPath: sourcePath).lastPathComponent
-        let sourceRow = app.staticTexts[sourceName].firstMatch
-        XCTAssertTrue(sourceRow.waitForExistence(timeout: 30), "Configured real GGUF was not visible after Library search: \(sourceName)")
-        sourceRow.click()
+        selectExactLibraryModel(sourcePath, query: modelQuery)
         XCTAssertTrue(app.buttons["Convert to MLX…"].waitForExistence(timeout: 20))
         capture("01-library-real-gguf-selected", note: "Library displayed the configured real GGUF and its evidence.")
 
-        XCTAssertTrue(app.staticTexts["Prepare destination"].exists, "Library did not expose the Prepare destination label.")
-
         app.buttons["Convert to MLX…"].click()
         XCTAssertTrue(app.staticTexts["Convert"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["Destination"].waitForExistence(timeout: 20))
         capture("02-prepare-workflow", note: "Prepare rendered the workflow state reached from the selected real GGUF.")
-        let hasPrepareAction = app.buttons["Run existing"].waitForExistence(timeout: 10)
-            || app.buttons["Preview conversion"].exists
+        let hasPrepareAction = app.buttons["Run existing"].exists
+            || app.buttons["Preview conversion"].waitForExistence(timeout: 20)
         XCTAssertTrue(
             hasPrepareAction,
             "Prepare rendered neither Run existing nor conversion controls."
         )
         XCTAssertTrue(waitForVisibleTextContaining(sourceName, timeout: 20), "Prepare did not visibly preserve the selected source name.")
 
-        let prepareLabels = visibleLabels()
-        let sourceOccurrences = prepareLabels.filter { compacted($0).contains(compacted(sourcePath)) }.count
-        if app.staticTexts["Equivalent MLX model found"].exists, sourceOccurrences >= 2 {
-            capture("02-invalid-gguf-self-reuse", note: "Prepare displayed the GGUF source itself as the equivalent MLX destination.")
-            XCTFail("Prepare incorrectly reused the selected GGUF source itself as an equivalent MLX model instead of offering conversion.")
-            return
-        }
-        guard let destinationPath = displayedDestination(in: prepareLabels, sourcePath: sourcePath, sourceDirectory: sourceDirectory),
-              destinationPath != sourcePath else {
-            XCTFail("Prepare did not visibly display a distinct same-directory destination.")
-            return
-        }
+        let destination = app.staticTexts["prepare-destination-path"]
+        XCTAssertTrue(destination.waitForExistence(timeout: 20))
+        let destinationPath = destination.value as? String ?? destination.label
+        XCTAssertTrue(destinationPath.hasPrefix("/"))
+        XCTAssertNotEqual(destinationPath, sourcePath, "Prepare must not reuse the GGUF as the MLX destination.")
+        XCTAssertEqual(URL(fileURLWithPath: destinationPath).deletingLastPathComponent().standardizedFileURL.path, sourceDirectory)
         record("source=\(sourcePath)")
         record("destination=\(destinationPath)")
         capture("02-prepare-same-directory-destination", note: "Prepare displayed source and coordinator-approved same-directory destination.")
@@ -119,24 +107,18 @@ final class GGUFToRunRealDataUITests: XCTestCase {
             XCTAssertTrue(preview.isEnabled, "Conversion preview was unavailable for the selected real GGUF.")
             guard conversionSourceIsSafeToPreview(sourcePath) else { return }
             preview.click()
-            XCTAssertTrue(app.staticTexts["Preview ready"].waitForExistence(timeout: 300), "Conversion preview did not reach Preview ready.")
-            XCTAssertTrue(app.buttons["Confirm conversion"].isEnabled, "Preview hash did not enable confirmation.")
+            XCTAssertTrue(waitForButtonEnabled("Confirm conversion", timeout: 90), "Preview hash did not enable confirmation.")
+            XCTAssertEqual(destination.value as? String ?? destination.label, destinationPath)
             capture("03-conversion-preview-ready", note: "Conversion preview completed and hash-gated confirmation became enabled.")
 
             app.buttons["Confirm conversion"].click()
-            XCTAssertNotNil(
-                waitForAnyText(["Conversion queued", "Conversion running", "Conversion completed"], timeout: 120),
-                "Confirmed conversion did not enter an authoritative operational state."
-            )
-            capture("04-conversion-confirmed", note: "Hash-confirmed conversion entered queued or running state.")
 
-            app.buttons["Activity"].click()
-            XCTAssertTrue(app.staticTexts["Activity"].waitForExistence(timeout: 20))
+            openConversionActivity()
             let initialRecord = try XCTUnwrap(
                 waitForActivityRecord(
                     sourcePath: sourcePath,
                     destinationPath: destinationPath,
-                    acceptedStates: ["queued", "running", "completed"],
+                    acceptedStates: ["queued", "running", "completed", "verifying", "verified"],
                     timeout: 120
                 ),
                 "Activity did not display one receipt-backed record containing the selected source and destination."
@@ -159,10 +141,13 @@ final class GGUFToRunRealDataUITests: XCTestCase {
             rescanLibraryAndRouteExactOutput(destinationPath)
         }
 
-        _ = try startSelectedModel(destinationPath)
-        clickVisibleButton(app.buttons["Stop server"])
-        XCTAssertTrue(app.staticTexts["Activity"].waitForExistence(timeout: 180), "Server stop did not return to Activity.")
-        capture("10-server-stopped", note: "Stop completed and returned to Activity without deleting model data.")
+        let server = try startSelectedModel(destinationPath)
+        try await requireReadyReply(from: server)
+        capture("09-real-completion", note: "The converted model answered a chat request.")
+        try stopOwnedServer(server)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sourcePath))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: "\(destinationPath)/config.json"))
+        capture("10-server-stopped", note: "Serving stopped the test-owned server.")
     }
 
     /// Uses the existing ready model directly, without conversion or download.
@@ -245,6 +230,7 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "training-inspect-")).firstMatch.waitForExistence(timeout: 30))
     }
 
+    @MainActor
     func testRealMLXToRunningGoldenPath() async throws {
         let sourcePath = try XCTUnwrap(runtimeValues["TASK6_SOURCE_PATH"])
         let query = try XCTUnwrap(runtimeValues["TASK6_MODEL_QUERY"])
@@ -282,41 +268,64 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         capture("02-model-verified", note: "The real canary suite passed in the native app.")
         app.buttons["Serve"].click()
         let server = try startSelectedModel(sourcePath)
+        try await requireReadyReply(from: server)
+        capture("03-real-completion", note: "The native-confirmed server answered an HTTP completion request.")
 
+        try stopOwnedServer(server)
+        capture("04-server-stopped", note: "Native Stop removed the test-owned server receipt.")
+    }
+
+    @MainActor
+    private func requireReadyReply(from server: ServerReceiptEvidence) async throws {
+        guard try authoritativeServerReceipts().contains(server), receiptIsBoundToObservedServer(server) else {
+            throw HarnessError.serverStatusFailed("The test-owned process changed before inference.")
+        }
         var request = URLRequest(url: try XCTUnwrap(URL(string: "http://127.0.0.1:\(server.port)/v1/chat/completions")))
         request.httpMethod = "POST"
         request.timeoutInterval = 90
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "model": sourcePath, "messages": [["role": "user", "content": "Reply with exactly the word READY."]],
+            "model": server.repo, "messages": [["role": "user", "content": "Reply with exactly this token and nothing else: READY"]],
             "max_tokens": 32, "temperature": 0, "stream": false,
         ])
         let (data, response) = try await URLSession.shared.data(for: request)
+        attachCompletion(data)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let choices = try XCTUnwrap(payload["choices"] as? [[String: Any]])
-        let message = try XCTUnwrap(choices.first?["message"] as? [String: Any])
-        XCTAssertTrue(try XCTUnwrap(message["content"] as? String).contains("READY"))
+        let choice = try XCTUnwrap(choices.first)
+        let message = try XCTUnwrap(choice["message"] as? [String: Any])
+        // A partial response can mention READY inside unfinished reasoning.
+        XCTAssertEqual(choice["finish_reason"] as? String, "stop")
+        let content = try XCTUnwrap(message["content"] as? String)
+        let answer = InlineReasoning.split(content)?.answer ?? content
+        let word = answer.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        XCTAssertTrue(word.uppercased() == "READY", "Expected the one-word answer READY.")
+    }
+
+    private func attachCompletion(_ data: Data) {
+        // After a suspension there may be no current XCTContext activity.
         let completion = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
         completion.name = "real-completion.json"
         completion.lifetime = .keepAlways
         add(completion)
-        capture("03-real-completion", note: "The native-confirmed server answered an HTTP completion request.")
-
-        clickVisibleButton(app.buttons["Stop server"])
-        XCTAssertTrue(app.staticTexts["Activity"].waitForExistence(timeout: 180))
-        let stopped = XCTNSPredicateExpectation(predicate: NSPredicate { [weak self] _, _ in
-            guard let servers = try? self?.authoritativeServerReceipts() else { return false }
-            return !servers.contains(where: { $0.receipt == server.receipt })
-        }, object: nil)
-        await fulfillment(of: [stopped], timeout: 30)
-        capture("04-server-stopped", note: "Native Stop removed the test-owned server receipt.")
     }
 
     private func startSelectedModel(_ destinationPath: String) throws -> ServerReceiptEvidence {
-        XCTAssertTrue(app.staticTexts["Run"].waitForExistence(timeout: 30), "Completed/reused model did not route into Run.")
+        let startMode = app.descendants(matching: .any)["Start now"].firstMatch
+        XCTAssertTrue(startMode.waitForExistence(timeout: 30), "Completed model did not route into Serving.")
+        startMode.click()
         XCTAssertTrue(app.buttons["Preview serve"].waitForExistence(timeout: 30))
-        capture("07-run-model-selected", note: "Run displayed the exact workflow-selected MLX model.")
+        // Keep the short probe within its output limit on reasoning-capable models.
+        let off = app.radioGroups["serve-thinking"].radioButtons["Off"]
+        if off.exists {
+            let scroll = app.scrollViews["serving-model-workspace"]
+            for _ in 0..<4 where !scroll.frame.contains(off.frame) {
+                scroll.scroll(byDeltaX: 0, deltaY: -120)
+            }
+            clickVisibleButton(off)
+        }
+        capture("07-run-model-selected", note: "Serving displayed Start now for the selected MLX model.")
 
         let servePreview = app.buttons["Preview serve"]
         XCTAssertTrue(servePreview.isEnabled, "Serve preview was unavailable for the selected completed MLX model.")
@@ -327,23 +336,64 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         let preexistingServerReceipts = Set(try authoritativeServerReceipts().map(\.receipt))
         clickVisibleButton(app.buttons["Confirm and run"])
         XCTAssertTrue(app.staticTexts["Activity"].waitForExistence(timeout: 180), "Confirmed serve did not route to Activity.")
-        app.buttons["Run"].click()
-        XCTAssertTrue(app.buttons["Stop server"].waitForExistence(timeout: 180), "Authoritative running server state was not visible in Run.")
-        XCTAssertTrue(app.descendants(matching: .any)["active-server-receipt"].waitForExistence(timeout: 30))
-        let serverReceipt = try XCTUnwrap(displayedServerReceipt(), "The running server did not expose a receipt that the test could own.")
-        let observedServer = try XCTUnwrap(
-            authoritativeServerReceipts().first(where: { $0.receipt == serverReceipt }),
-            "The displayed server receipt was not returned by authoritative serve status."
-        )
-        XCTAssertFalse(preexistingServerReceipts.contains(observedServer.receipt), "The server receipt existed before this test confirmed serving, so cleanup cannot claim ownership.")
-        XCTAssertEqual(observedServer.repo, destinationPath, "The new server receipt did not identify the workflow-selected MLX model.")
+        let newServers = try authoritativeServerReceipts().filter {
+            $0.repo == destinationPath && $0.isLive && !preexistingServerReceipts.contains($0.receipt)
+        }
+        XCTAssertEqual(newServers.count, 1, "Confirmation must produce one new live receipt for the selected model.")
+        let observedServer = try XCTUnwrap(newServers.first)
         XCTAssertEqual(observedServer.runtime, "mlx_lm", "The new server receipt did not identify the previewed runtime.")
-        XCTAssertTrue(observedServer.isLive, "The new server receipt did not describe a live, argv-matched server.")
         XCTAssertTrue(receiptIsBoundToObservedServer(observedServer), "The new server receipt file did not match authoritative server status.")
         ownedServer = observedServer
-        capture("09-server-running", note: "Run displayed the authoritative running server and stop control.")
+        selectServer(observedServer)
+        capture("09-server-running", note: "Serving displayed the address for the test-owned server.")
 
         return observedServer
+    }
+
+    private func selectServer(_ server: ServerReceiptEvidence) {
+        let serving = app.buttons["Serving"].firstMatch
+        XCTAssertTrue(serving.waitForExistence(timeout: 20))
+        serving.click()
+        let port = ":\(server.port)"
+        let addresses = app.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", port, port))
+        guard addresses.firstMatch.waitForExistence(timeout: 30), addresses.count == 1 else {
+            capture("serving-endpoint-selection-failed", note: "Serving did not show one row for the receipt's port.")
+            XCTFail("Expected one visible Serving row for \(port).")
+            return
+        }
+        let back = app.buttons["Back to endpoints"]
+        if back.exists { back.click() }
+        addresses.firstMatch.click()
+        let baseURL = "http://127.0.0.1:\(server.port)/v1"
+        let address = app.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", baseURL, baseURL)).firstMatch
+        XCTAssertTrue(address.waitForExistence(timeout: 20))
+    }
+
+    private func stopOwnedServer(_ server: ServerReceiptEvidence) throws {
+        guard try authoritativeServerReceipts().contains(server), receiptIsBoundToObservedServer(server) else {
+            throw HarnessError.serverStatusFailed("The test-owned process changed before stop.")
+        }
+        selectServer(server)
+        let stop = app.buttons["Stop server…"].firstMatch
+        XCTAssertTrue(stop.waitForExistence(timeout: 20))
+        XCTAssertTrue(waitForButtonEnabled("Stop server…", timeout: 20))
+        stop.click()
+        let sheet = app.sheets.firstMatch
+        let confirm = sheet.buttons["serving-action-confirm"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 20))
+        for identity in ["PID \(server.pid)", server.repo] {
+            let field = sheet.descendants(matching: .any)
+                .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", identity, identity)).firstMatch
+            XCTAssertTrue(field.exists, "Stop review did not display \(identity).")
+        }
+        capture("09-reviewed-stop", note: "The Stop review identified the receipt-owned model and PID.")
+        confirm.click()
+        let stopped = XCTNSPredicateExpectation(predicate: NSPredicate { [weak self] _, _ in
+            guard let servers = try? self?.authoritativeServerReceipts() else { return false }
+            return !servers.contains(where: { $0.receipt == server.receipt })
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [stopped], timeout: 30), .completed)
+        ownedServer = nil
     }
 
     private func launchConfiguredApp() {
@@ -356,9 +406,9 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         // The setup assistant overlays the window on first launch; the golden
         // path test is not about onboarding, so bypass it via the argument
         // domain (UserDefaults launch arguments never persist).
-        app.launchArguments = ["-mlx-workbench.setupCompleted.v1", "YES"]
+        app.launchArguments = ["-mlx-workbench.setupCompleted.v1", "YES", "-library.groupMode", "list"]
         app.launch()
-        app.activate()
+        if app.state == .runningBackground { app.activate() }
         if !app.windows.firstMatch.waitForExistence(timeout: 5) {
             app.typeKey("n", modifierFlags: .command)
             _ = app.windows.firstMatch.waitForExistence(timeout: 10)
@@ -379,18 +429,18 @@ final class GGUFToRunRealDataUITests: XCTestCase {
     }
 
     private func restartAndReconcile(sourcePath: String, destinationPath: String, receipt: String) {
+        app.buttons["Library"].click()
+        XCTAssertTrue(app.staticTexts["Library"].waitForExistence(timeout: 20))
         app.terminate()
         launchConfiguredApp()
 
-        XCTAssertTrue(app.buttons["Activity"].waitForExistence(timeout: 30), "Relaunched app did not expose Activity.")
-        app.buttons["Activity"].click()
-        XCTAssertTrue(app.staticTexts["Activity"].waitForExistence(timeout: 20))
+        openConversionActivity()
         XCTAssertNotNil(
             waitForActivityRecord(
                 sourcePath: sourcePath,
                 destinationPath: destinationPath,
                 receipt: receipt,
-                acceptedStates: ["queued", "running", "completed"],
+                acceptedStates: ["queued", "running", "completed", "verifying", "verified"],
                 timeout: 120
             ),
             "The receipt-backed selected conversion record did not survive app relaunch."
@@ -400,49 +450,59 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         app.buttons["Library"].click()
         XCTAssertTrue(app.staticTexts["Library"].waitForExistence(timeout: 20))
         requestFreshLibraryScan()
-        searchLibrary(for: URL(fileURLWithPath: sourcePath).lastPathComponent)
-        XCTAssertTrue(app.staticTexts[sourcePath].waitForExistence(timeout: 30), "Fresh post-relaunch Library scan did not preserve the exact selected source path.")
+        selectExactLibraryModel(sourcePath)
         capture("05-relaunch-fresh-library-scan", note: "Relaunch reconciliation included an explicit fresh Library scan with the selected source.")
 
-        app.buttons["Activity"].click()
-        XCTAssertTrue(app.staticTexts["Activity"].waitForExistence(timeout: 20))
+        openConversionActivity()
     }
 
     private func rescanLibraryAndRouteExactOutput(_ destinationPath: String) {
         app.buttons["Library"].click()
         XCTAssertTrue(app.staticTexts["Library"].waitForExistence(timeout: 20))
         requestFreshLibraryScan()
-        searchLibrary(for: URL(fileURLWithPath: destinationPath).lastPathComponent)
+        selectExactLibraryModel(destinationPath)
+        capture("06-fresh-library-exact-output", note: "Fresh Library scan exposed the exact completed output before Serving.")
 
-        let outputName = URL(fileURLWithPath: destinationPath).lastPathComponent
-        let outputRow = app.staticTexts[outputName].firstMatch
-        XCTAssertTrue(outputRow.waitForExistence(timeout: 30), "Fresh Library scan did not display the completed output row: \(outputName)")
-        outputRow.click()
-        XCTAssertTrue(app.staticTexts[destinationPath].waitForExistence(timeout: 30), "Fresh Library evidence did not contain the exact completed output path.")
-        capture("06-fresh-library-exact-output", note: "Fresh Library scan exposed the exact completed output before Run routing.")
-
-        let selectForTry = app.buttons["Select for Run"]
-        XCTAssertTrue(selectForTry.waitForExistence(timeout: 20), "Exact completed output did not expose the Run routing action.")
+        let selectForTry = app.buttons["Serve"].firstMatch
+        XCTAssertTrue(selectForTry.waitForExistence(timeout: 20), "Exact completed output did not expose the Serve action.")
         selectForTry.click()
     }
 
+    private func selectExactLibraryModel(_ path: String, query: String? = nil) {
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        searchLibrary(for: query ?? name)
+        let table = app.descendants(matching: .any)["library-table"].firstMatch
+        let row = (table.exists ? table : app).staticTexts[name].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 30), "Library did not show \(name).")
+        row.click()
+        NSPasteboard.general.clearContents()
+        app.typeKey("c", modifierFlags: .command)
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), path)
+    }
+
     private func requestFreshLibraryScan() {
-        let search = app.textFields["Search name, type or category, or paste a Hugging Face link"]
+        let search = app.textFields["library-search"]
         XCTAssertTrue(search.waitForExistence(timeout: 180), "Library did not expose a completed scan.")
         XCTAssertTrue(waitForButtonEnabled("Refresh", timeout: 180), "Library refresh did not become available.")
         app.buttons["Refresh"].click()
-        XCTAssertTrue(waitForButtonDisabled("Refresh", timeout: 10), "Explicit Library rescan did not enter its scanning state.")
         XCTAssertTrue(waitForButtonEnabled("Refresh", timeout: 180), "Explicit Library rescan did not complete.")
-        XCTAssertTrue(app.staticTexts["Scanned"].exists, "Fresh Library scan timestamp evidence was absent.")
     }
 
     private func searchLibrary(for query: String) {
-        let search = app.searchFields.firstMatch
+        let search = app.textFields["library-search"]
         XCTAssertTrue(search.waitForExistence(timeout: 30))
         search.click()
         search.typeKey("a", modifierFlags: .command)
         search.typeKey(.delete, modifierFlags: [])
         search.typeText(query)
+    }
+
+    private func openConversionActivity() {
+        let activity = app.buttons.matching(NSPredicate(
+            format: "label == %@ AND identifier != %@", "Activity", "activity-toolbar-button"
+        )).firstMatch
+        XCTAssertTrue(activity.waitForExistence(timeout: 30))
+        activity.click()
     }
 
     private func waitForActivityRecord(
@@ -460,6 +520,7 @@ final class GGUFToRunRealDataUITests: XCTestCase {
             }
             Thread.sleep(forTimeInterval: 1)
         }
+        capture("activity-record-timeout", note: "Activity did not expose the expected conversion record.")
         return nil
     }
 
@@ -468,30 +529,22 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         destinationPath: String,
         receipt expectedReceipt: String? = nil
     ) -> ActivityRecordEvidence? {
-        let labels = visibleLabels()
-        let source = compacted(sourcePath)
-        let destination = compacted(destinationPath)
-        let states = Set(["queued", "running", "completed", "failed"])
-
-        for sourceIndex in labels.indices where compacted(labels[sourceIndex]) == source {
-            let start = max(labels.startIndex, sourceIndex - 6)
-            let end = min(labels.endIndex, sourceIndex + 16)
-            let card = Array(labels[start..<end])
-            let relativeSourceIndex = sourceIndex - start
-            guard let destinationIndex = card.firstIndex(where: { compacted($0) == destination }),
-                  destinationIndex > relativeSourceIndex,
-                  let receiptTitleIndex = card[(destinationIndex + 1)...].firstIndex(where: { compacted($0) == "Receipt" }),
-                  receiptTitleIndex + 1 < card.count else {
-                continue
-            }
-            let receipt = card[receiptTitleIndex + 1]
-            if let expectedReceipt, compacted(receipt) != compacted(expectedReceipt) { continue }
-            guard let state = card.prefix(relativeSourceIndex).lazy
-                .map({ self.compacted($0).lowercased() })
-                .first(where: states.contains) else {
-                continue
-            }
-            return ActivityRecordEvidence(state: state, receipt: receipt)
+        let rows = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "activity-conversion-\(sourcePath)#"
+        ))
+        for row in rows.allElementsBoundByAccessibilityElement where row.exists {
+            let details = row.buttons["activity-conversion-details"].firstMatch
+            guard details.exists else { continue }
+            if details.value as? String == "Collapsed" { details.click() }
+            let source = row.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", sourcePath, sourcePath))
+            let destination = row.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", destinationPath, destinationPath))
+            let status = row.staticTexts["activity-conversion-state"].firstMatch
+            let receipt = row.descendants(matching: .any)["activity-conversion-receipt"].firstMatch.staticTexts
+                .matching(NSPredicate(format: "label BEGINSWITH %@ OR value BEGINSWITH %@", "/", "/")).firstMatch
+            guard source.firstMatch.exists, destination.firstMatch.exists, status.exists, receipt.exists else { continue }
+            let value = receipt.value as? String ?? receipt.label
+            guard expectedReceipt == nil || value == expectedReceipt else { continue }
+            return ActivityRecordEvidence(state: ((status.value as? String) ?? status.label).lowercased(), receipt: value)
         }
         return nil
     }
@@ -505,8 +558,8 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if let record = activityRecord(sourcePath: sourcePath, destinationPath: destinationPath, receipt: receipt) {
-                if record.state == "completed" { return }
-                if record.state == "failed" {
+                if record.state == "completed" || record.state == "verified" { return }
+                if record.state == "failed" || record.state == "verification failed" {
                     capture("conversion-failed", note: "The selected receipt-backed Activity record reported a failed conversion.")
                     XCTFail("The selected receipt-backed real-data conversion failed.")
                     return
@@ -544,17 +597,6 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         return values
     }
 
-    private func waitForAnyText(_ labels: [String], timeout: TimeInterval) -> String? {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if let label = labels.first(where: { app.staticTexts[$0].exists }) {
-                return label
-            }
-            Thread.sleep(forTimeInterval: 1)
-        }
-        return nil
-    }
-
     private func waitForButtonEnabled(_ label: String, timeout: TimeInterval) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
@@ -565,24 +607,9 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         return false
     }
 
-    private func waitForButtonDisabled(_ label: String, timeout: TimeInterval) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            let button = app.buttons[label]
-            if button.exists && !button.isEnabled { return true }
-            Thread.sleep(forTimeInterval: 0.1)
-        }
-        return false
-    }
-
     private func waitForVisibleTextContaining(_ text: String, timeout: TimeInterval) -> Bool {
-        let expected = compacted(text)
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if visibleLabels().contains(where: { compacted($0).contains(expected) }) { return true }
-            Thread.sleep(forTimeInterval: 1)
-        }
-        return false
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text))
+            .firstMatch.waitForExistence(timeout: timeout)
     }
 
     private func conversionSourceIsSafeToPreview(_ sourcePath: String) -> Bool {
@@ -600,46 +627,6 @@ final class GGUFToRunRealDataUITests: XCTestCase {
             return false
         }
         return true
-    }
-
-    private func displayedDestination(in labels: [String], sourcePath: String, sourceDirectory: String) -> String? {
-        let directoryPrefix = compacted(sourceDirectory) + "/"
-        let reusePrefix = "ExistingequivalentMLXmodel:"
-        for rawLabel in labels {
-            let label = compacted(rawLabel)
-            if label.hasPrefix(reusePrefix) {
-                return String(label.dropFirst(reusePrefix.count))
-            }
-        }
-        for rawLabel in labels {
-            let label = compacted(rawLabel)
-            if label != compacted(sourcePath), label.hasPrefix(directoryPrefix) {
-                return label
-            }
-        }
-        return nil
-    }
-
-    private func compacted(_ value: String) -> String {
-        value.unicodeScalars
-            .filter { !CharacterSet.whitespacesAndNewlines.contains($0) }
-            .map(String.init)
-            .joined()
-    }
-
-    private func nonPlaceholderReceipt(_ value: String?) -> String? {
-        guard let value else { return nil }
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.caseInsensitiveCompare("Not reported") != .orderedSame else {
-            return nil
-        }
-        return trimmed
-    }
-
-    private func displayedServerReceipt() -> String? {
-        let text = app.descendants(matching: .any)["active-server-receipt"]
-        guard text.exists else { return nil }
-        return nonPlaceholderReceipt(text.value as? String) ?? nonPlaceholderReceipt(text.label)
     }
 
     private func authoritativeServerReceipts() throws -> [ServerReceiptEvidence] {
@@ -708,6 +695,7 @@ final class GGUFToRunRealDataUITests: XCTestCase {
                 runtime: runtime,
                 port: port,
                 pid: pid,
+                processStart: raw["process_started_at"] as? String ?? "",
                 alive: alive,
                 argvMatch: argvMatch
             )
@@ -725,15 +713,7 @@ final class GGUFToRunRealDataUITests: XCTestCase {
             && receipt["runtime"] as? String == server.runtime
             && receipt["port"] as? Int == server.port
             && receipt["pid"] as? Int == server.pid
-    }
-
-    private func visibleLabels() -> [String] {
-        app.staticTexts.allElementsBoundByIndex.compactMap { element in
-            let parts = [element.label, element.value as? String]
-                .compactMap { $0 }
-                .filter { !$0.isEmpty }
-            return parts.isEmpty ? nil : parts.joined(separator: " ")
-        }
+            && receipt["process_started_at"] as? String == server.processStart
     }
 
     private func capture(_ name: String, note: String) {
@@ -742,10 +722,10 @@ final class GGUFToRunRealDataUITests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
-        let visibleText = XCTAttachment(string: visibleLabels().joined(separator: "\n"))
-        visibleText.name = "\(name)-visible-text"
-        visibleText.lifetime = .keepAlways
-        add(visibleText)
+        let hierarchy = XCTAttachment(string: app.debugDescription)
+        hierarchy.name = "\(name)-accessibility"
+        hierarchy.lifetime = .keepAlways
+        add(hierarchy)
 
         do {
             try screenshot.pngRepresentation.write(to: evidenceDirectory.appendingPathComponent("\(name).png"), options: .atomic)
@@ -774,18 +754,12 @@ final class GGUFToRunRealDataUITests: XCTestCase {
             record("teardown: authoritative server receipt did not match the test-owned live receipt; no stop attempted")
             return
         }
-        if !app.buttons["Stop server"].exists, app.buttons["Run"].exists {
-            app.buttons["Run"].click()
-            _ = app.buttons["Stop server"].waitForExistence(timeout: 10)
+        do {
+            try stopOwnedServer(ownedServer)
+            record("teardown: stopped the test-owned server receipt")
+        } catch {
+            record("teardown: \(error.localizedDescription)")
         }
-        guard app.buttons["Stop server"].exists,
-              displayedServerReceipt() != nil,
-              displayedServerReceipt().map(compacted) == compacted(ownedServer.receipt) else {
-            record("teardown: visible server receipt did not match the test-owned receipt; no stop attempted")
-            return
-        }
-        clickVisibleButton(app.buttons["Stop server"])
-        record("teardown: stopped the test-owned server receipt")
     }
 
     private enum HarnessError: LocalizedError {

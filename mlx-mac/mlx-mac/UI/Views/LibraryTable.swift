@@ -27,6 +27,20 @@ struct LibraryRow: Identifiable, Hashable {
     /// Estimated need in bytes at the table's context; `Int64.max` when no
     /// fit is estimated. Independent of any memory reading.
     let fitSortKey: Int64
+    /// Standardized candidate paths for matching against `ServingInventoryCoordinator`.
+    let servingLookupPaths: Set<String>
+    let verificationTitle: String
+    let verificationSortKey: Int
+    let assignedRoleTitle: String
+    let assignedRoleSortKey: String
+    let updateTitle: String
+    let updateSortKey: Int
+    let updateRepo: String?
+    let updateAlertID: UUID?
+    let parametersTitle: String
+    let parametersSortKey: Double
+    let runtimeTitle: String
+    let sourceTitle: String
 
     var isFamily: Bool { children != nil }
     var isLeaf: Bool { model != nil }
@@ -50,8 +64,22 @@ struct LibraryRow: Identifiable, Hashable {
         return (children ?? []).flatMap(\.fitModels)
     }
 
-    static func variant(_ model: LibraryModel, contextTokens: Int = FitAdvisor.defaultContextTokens) -> LibraryRow {
-        LibraryRow(
+    static func variant(
+        _ model: LibraryModel,
+        contextTokens: Int = FitAdvisor.defaultContextTokens,
+        metadata: LibraryRowMetadata = .empty
+    ) -> LibraryRow {
+        let verification = metadata.verification(for: model)
+        let role = metadata.role(for: model)
+        let update = metadata.update(for: model)
+        let paramsText = model.item.parameters?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let paramsSort = FitAdvisor.parameterBillions(paramsText) ?? 0
+        let runtime = ServingWorkspacePresentation.runtimeTitle(model.item.servingRuntime)
+            ?? model.item.backend?.id
+            ?? (model.item.path.lowercased().hasSuffix(".gguf") ? "GGUF" : "MLX")
+        let source = LibraryRowMetadata.sourceLabel(for: model.item.path)
+
+        return LibraryRow(
             id: model.item.path,
             name: model.displayName.split(separator: "/").last.map(String.init) ?? model.displayName,
             detail: LibraryTablePresentation.detail(for: model),
@@ -64,14 +92,34 @@ struct LibraryRow: Identifiable, Hashable {
             children: nil,
             taskType: model.item.task?.type ?? .other,
             model: model,
-            fitSortKey: LibraryTablePresentation.fitSortKey(for: model, contextTokens: contextTokens)
+            fitSortKey: LibraryTablePresentation.fitSortKey(for: model, contextTokens: contextTokens),
+            servingLookupPaths: Set(Set([model.item.path] + model.sourcePaths + model.outputPaths).map {
+                URL(fileURLWithPath: $0).standardizedFileURL.path
+            }),
+            verificationTitle: verification.title,
+            verificationSortKey: verification.sortKey,
+            assignedRoleTitle: role ?? "",
+            assignedRoleSortKey: role ?? "\u{FFFF}",
+            updateTitle: update.title,
+            updateSortKey: update.sortKey,
+            updateRepo: update.repo,
+            updateAlertID: update.alertID,
+            parametersTitle: paramsText,
+            parametersSortKey: paramsSort,
+            runtimeTitle: runtime,
+            sourceTitle: source
         )
     }
 
     static func family(_ group: LibraryGroupViewModel, children: [LibraryRow]) -> LibraryRow {
         let quantizations = Set(children.map(\.quantization).filter { !$0.isEmpty })
         let types = Set(children.map(\.taskType))
+        let roles = Set(children.map(\.assignedRoleTitle).filter { !$0.isEmpty })
+        let sources = Set(children.map(\.sourceTitle).filter { !$0.isEmpty })
+        let runtimes = Set(children.map(\.runtimeTitle).filter { !$0.isEmpty })
         let count = "\(children.count) \(children.count == 1 ? "model" : "variants")"
+        let bestVerification = children.min { $0.verificationSortKey < $1.verificationSortKey }
+        let bestUpdate = children.min { $0.updateSortKey < $1.updateSortKey }
         return LibraryRow(
             id: familyIDPrefix + group.id,
             name: group.primaryDisplayName,
@@ -85,8 +133,252 @@ struct LibraryRow: Identifiable, Hashable {
             children: children,
             taskType: types.count == 1 ? types.first! : .other,
             model: nil,
-            fitSortKey: children.map(\.fitSortKey).min() ?? Int64.max
+            fitSortKey: children.map(\.fitSortKey).min() ?? Int64.max,
+            servingLookupPaths: [],
+            verificationTitle: bestVerification?.verificationTitle ?? "",
+            verificationSortKey: bestVerification?.verificationSortKey ?? 7,
+            assignedRoleTitle: roles.count == 1 ? roles.first! : (roles.isEmpty ? "" : "\(roles.count) roles"),
+            assignedRoleSortKey: children.map(\.assignedRoleSortKey).min() ?? "\u{FFFF}",
+            updateTitle: bestUpdate?.updateTitle ?? "",
+            updateSortKey: bestUpdate?.updateSortKey ?? 2,
+            updateRepo: bestUpdate?.updateRepo,
+            updateAlertID: bestUpdate?.updateAlertID,
+            parametersTitle: children.first(where: { !$0.parametersTitle.isEmpty })?.parametersTitle ?? "",
+            parametersSortKey: children.map(\.parametersSortKey).max() ?? 0,
+            runtimeTitle: runtimes.count == 1 ? runtimes.first! : "",
+            sourceTitle: sources.count == 1 ? sources.first! : ""
         )
+    }
+}
+
+// MARK: - Column & Row Metadata
+
+enum LibraryColumnID: String, CaseIterable, Identifiable {
+    case model
+    case type
+    case size
+    case fits
+    case verified
+    case role
+    case update
+    case quant
+    case source
+    case modified
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .model: "Name"
+        case .type: "Type"
+        case .size: "Size"
+        case .fits: "Fits"
+        case .verified: "Verified"
+        case .role: "Role"
+        case .update: "Update"
+        case .quant: "Quant"
+        case .source: "Source"
+        case .modified: "Modified"
+        }
+    }
+
+    var isRequired: Bool { self == .model || self == .fits }
+
+    static let defaultVisible: Set<LibraryColumnID> = [.model, .type, .size, .fits, .verified, .role, .update]
+
+    static func parse(_ raw: String) -> Set<LibraryColumnID> {
+        let parsed = Set(raw.split(separator: ",").compactMap { LibraryColumnID(rawValue: String($0)) })
+        return parsed.isEmpty ? defaultVisible : parsed.union([.model, .fits])
+    }
+
+    static func serialize(_ set: Set<LibraryColumnID>) -> String {
+        allCases.filter { set.contains($0) || $0.isRequired }.map(\.rawValue).joined(separator: ",")
+    }
+}
+
+enum LibrarySortColumn: String, CaseIterable, Identifiable {
+    case name
+    case type
+    case size
+    case fits
+    case verified
+    case role
+    case update
+    case quant
+    case parameters
+    case source
+    case modified
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .name: "Name"
+        case .type: "Type"
+        case .size: "Size"
+        case .fits: "Memory fit"
+        case .verified: "Verification"
+        case .role: "Assigned role"
+        case .update: "Update status"
+        case .quant: "Quantization"
+        case .parameters: "Parameters"
+        case .source: "Source"
+        case .modified: "Modified"
+        }
+    }
+
+    func comparators(ascending: Bool) -> [KeyPathComparator<LibraryRow>] {
+        let order: SortOrder = ascending ? .forward : .reverse
+        let tieBreak = KeyPathComparator(\LibraryRow.name, comparator: .localizedStandard, order: .forward)
+        switch self {
+        case .name:
+            return [KeyPathComparator(\LibraryRow.name, comparator: .localizedStandard, order: order)]
+        case .type:
+            return [KeyPathComparator(\LibraryRow.kindTitle, comparator: .localizedStandard, order: order), tieBreak]
+        case .size:
+            return [KeyPathComparator(\LibraryRow.bytes, order: order), tieBreak]
+        case .fits:
+            return [KeyPathComparator(\LibraryRow.fitSortKey, order: order), tieBreak]
+        case .verified:
+            return [KeyPathComparator(\LibraryRow.verificationSortKey, order: order), tieBreak]
+        case .role:
+            return [KeyPathComparator(\LibraryRow.assignedRoleSortKey, comparator: .localizedStandard, order: order), tieBreak]
+        case .update:
+            return [KeyPathComparator(\LibraryRow.updateSortKey, order: order), tieBreak]
+        case .quant:
+            return [KeyPathComparator(\LibraryRow.quantization, comparator: .localizedStandard, order: order), tieBreak]
+        case .parameters:
+            return [KeyPathComparator(\LibraryRow.parametersSortKey, order: order), tieBreak]
+        case .source:
+            return [KeyPathComparator(\LibraryRow.sourceTitle, comparator: .localizedStandard, order: order), tieBreak]
+        case .modified:
+            return [KeyPathComparator(\LibraryRow.modifiedSortKey, order: order), tieBreak]
+        }
+    }
+
+    static func resolve(from sortOrder: [KeyPathComparator<LibraryRow>]) -> (column: LibrarySortColumn, ascending: Bool) {
+        guard let first = sortOrder.first else { return (.name, true) }
+        let ascending = first.order == .forward
+        switch first.keyPath {
+        case \LibraryRow.kindTitle: return (.type, ascending)
+        case \LibraryRow.bytes: return (.size, ascending)
+        case \LibraryRow.fitSortKey: return (.fits, ascending)
+        case \LibraryRow.verificationSortKey: return (.verified, ascending)
+        case \LibraryRow.assignedRoleSortKey: return (.role, ascending)
+        case \LibraryRow.updateSortKey: return (.update, ascending)
+        case \LibraryRow.quantization: return (.quant, ascending)
+        case \LibraryRow.parametersSortKey: return (.parameters, ascending)
+        case \LibraryRow.sourceTitle: return (.source, ascending)
+        case \LibraryRow.modifiedSortKey: return (.modified, ascending)
+        default: return (.name, ascending)
+        }
+    }
+}
+
+enum LibraryVerificationFilter: String, CaseIterable, Identifiable {
+    case all, unverified, verified, failed, stale
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .all: "All verification"
+        case .unverified: "Unverified"
+        case .verified: "Verified"
+        case .failed: "Failed checks"
+        case .stale: "Needs re-verify"
+        }
+    }
+}
+
+struct LibraryRowMetadata: Equatable, Sendable {
+    struct VerificationSummary: Equatable, Sendable {
+        let title: String
+        let sortKey: Int
+    }
+
+    struct UpdateSummary: Equatable, Sendable {
+        let title: String
+        let sortKey: Int
+        let repo: String?
+        let alertID: UUID?
+    }
+
+    let verificationByPath: [String: VerificationSummary]
+    let roleByPath: [String: String]
+    let updateByPath: [String: UpdateSummary]
+
+    static let empty = LibraryRowMetadata(verificationByPath: [:], roleByPath: [:], updateByPath: [:])
+
+    @MainActor
+    static func build(
+        models: [LibraryModel],
+        verification: VerificationCoordinator,
+        slots: [EndpointSlot],
+        alerts: [WatchAlert],
+        managedInstalls: [ManagedModelInstall]
+    ) -> LibraryRowMetadata {
+        var verifications: [String: VerificationSummary] = [:]
+        var roles: [String: String] = [:]
+        var updates: [String: UpdateSummary] = [:]
+
+        var alertByRepo: [String: WatchAlert] = [:]
+        for alert in alerts where alert.kind == .upstreamChange {
+            let key = alert.modelKey.lowercased()
+            if alertByRepo[key] == nil { alertByRepo[key] = alert }
+        }
+
+        for model in models {
+            let path = model.item.path
+            if model.readiness != .ready {
+                verifications[path] = VerificationSummary(title: model.readiness.title, sortKey: 7)
+            } else if verification.isQueued(path) {
+                verifications[path] = VerificationSummary(title: "Queued", sortKey: 2)
+            } else {
+                let status = verification.status(for: path, signature: model.item.signature)
+                switch status {
+                case .verified: verifications[path] = VerificationSummary(title: "Verified", sortKey: 0)
+                case .inProgress: verifications[path] = VerificationSummary(title: "Verifying…", sortKey: 1)
+                case .stale: verifications[path] = VerificationSummary(title: "Verify again", sortKey: 3)
+                case .failed: verifications[path] = VerificationSummary(title: "Failed checks", sortKey: 4)
+                case .keptAnyway: verifications[path] = VerificationSummary(title: "Kept anyway", sortKey: 5)
+                case .unverified: verifications[path] = VerificationSummary(title: "Unchecked", sortKey: 6)
+                }
+            }
+
+            if let matchedRole = slots.first(where: { $0.role != nil && ServedModelsSelection.matches($0, model: model) })?.role {
+                roles[path] = matchedRole.title
+            }
+
+            if let repo = HFCacheFindingInspector.ownedRepo(for: model, managedInstalls: managedInstalls) {
+                if let alert = alertByRepo[repo.lowercased()], WatchAlertPresentation.isReviewableUpdate(alert) || alert.code == "updated_tracked_repo" {
+                    updates[path] = UpdateSummary(title: "Update available", sortKey: 0, repo: repo, alertID: alert.id)
+                } else {
+                    updates[path] = UpdateSummary(title: "Tracked", sortKey: 1, repo: repo, alertID: nil)
+                }
+            }
+        }
+
+        return LibraryRowMetadata(verificationByPath: verifications, roleByPath: roles, updateByPath: updates)
+    }
+
+    func verification(for model: LibraryModel) -> VerificationSummary {
+        verificationByPath[model.item.path]
+            ?? VerificationSummary(title: model.readiness == .ready ? "Unchecked" : model.readiness.title, sortKey: model.readiness == .ready ? 6 : 7)
+    }
+
+    func role(for model: LibraryModel) -> String? {
+        roleByPath[model.item.path]
+    }
+
+    func update(for model: LibraryModel) -> UpdateSummary {
+        updateByPath[model.item.path] ?? UpdateSummary(title: "—", sortKey: 2, repo: nil, alertID: nil)
+    }
+
+    static func sourceLabel(for path: String) -> String {
+        if HFRepoID.forPath(path) != nil { return "HF Cache" }
+        if ManagedModelInstallStore.presentationIdentity(path: path) != nil { return "Managed" }
+        let lower = path.lowercased()
+        if lower.contains("/.lmstudio/") || lower.contains("/lm-studio/") { return "LM Studio" }
+        return "Local"
     }
 }
 
@@ -100,11 +392,12 @@ enum LibraryTablePresentation {
     static func rows(
         groups: [LibraryGroupViewModel],
         sortOrder: [KeyPathComparator<LibraryRow>],
-        contextTokens: Int = FitAdvisor.defaultContextTokens
+        contextTokens: Int = FitAdvisor.defaultContextTokens,
+        metadata: LibraryRowMetadata = .empty
     ) -> [LibraryRow] {
         let order = sortOrder.isEmpty ? defaultSortOrder : sortOrder
         let top: [LibraryRow] = groups.map { group in
-            let variants = group.variants.map { LibraryRow.variant($0, contextTokens: contextTokens) }.sorted(using: order)
+            let variants = group.variants.map { LibraryRow.variant($0, contextTokens: contextTokens, metadata: metadata) }.sorted(using: order)
             if variants.count == 1 {
                 return variants[0]
             }
@@ -117,10 +410,11 @@ enum LibraryTablePresentation {
     static func listRows(
         groups: [LibraryGroupViewModel],
         sortOrder: [KeyPathComparator<LibraryRow>],
-        contextTokens: Int = FitAdvisor.defaultContextTokens
+        contextTokens: Int = FitAdvisor.defaultContextTokens,
+        metadata: LibraryRowMetadata = .empty
     ) -> [LibraryRow] {
         let order = sortOrder.isEmpty ? defaultSortOrder : sortOrder
-        return groups.flatMap(\.variants).map { LibraryRow.variant($0, contextTokens: contextTokens) }.sorted(using: order)
+        return groups.flatMap(\.variants).map { LibraryRow.variant($0, contextTokens: contextTokens, metadata: metadata) }.sorted(using: order)
     }
 
     /// The model path a table selection stands for; family rows stand for none.
@@ -211,7 +505,13 @@ extension LibraryRow {
             modifiedAt: children.compactMap(\.modifiedAt).max(),
             modelPath: nil, children: children,
             taskType: taskType, model: nil,
-            fitSortKey: Int64.max
+            fitSortKey: Int64.max,
+            servingLookupPaths: [],
+            verificationTitle: "", verificationSortKey: 7,
+            assignedRoleTitle: "", assignedRoleSortKey: "\u{FFFF}",
+            updateTitle: "", updateSortKey: 2, updateRepo: nil, updateAlertID: nil,
+            parametersTitle: "", parametersSortKey: 0,
+            runtimeTitle: "", sourceTitle: ""
         )
     }
 }
@@ -222,7 +522,8 @@ extension LibraryTablePresentation {
     static func typeRows(
         groups: [LibraryGroupViewModel],
         sortOrder: [KeyPathComparator<LibraryRow>],
-        contextTokens: Int = FitAdvisor.defaultContextTokens
+        contextTokens: Int = FitAdvisor.defaultContextTokens,
+        metadata: LibraryRowMetadata = .empty
     ) -> [LibraryRow] {
         var buckets: [ModelTaskType: [String: [LibraryGroupViewModel]]] = [:]
         for group in groups {
@@ -242,7 +543,7 @@ extension LibraryTablePresentation {
             let useCaseRows = useCases.keys
                 .sorted { ModelTaskPresentation.useCaseTitle($0) < ModelTaskPresentation.useCaseTitle($1) }
                 .map { useCase -> LibraryRow in
-                    let children = rows(groups: useCases[useCase] ?? [], sortOrder: sortOrder, contextTokens: contextTokens)
+                    let children = rows(groups: useCases[useCase] ?? [], sortOrder: sortOrder, contextTokens: contextTokens, metadata: metadata)
                     return .bucket(
                         id: LibraryRow.useCaseIDPrefix + "\(type.rawValue):\(useCase)",
                         name: ModelTaskPresentation.useCaseTitle(useCase),
@@ -430,7 +731,7 @@ struct LibraryNameCell: View {
     let row: LibraryRow
     var isSelected = false
     /// The Status column is hidden: a non-ready state replaces the subline.
-    var showsInlineStatus = false
+    var inlineStatus: LibraryRowStatus?
     /// A flat list row: the name alone, no type symbol or type line.
     var plain = false
     @Environment(\.backgroundProminence) private var prominence
@@ -464,9 +765,11 @@ struct LibraryNameCell: View {
 
     @ViewBuilder
     private var subline: some View {
-        if showsInlineStatus, let readiness = row.readiness, readiness != .ready {
-            LibraryStatusLabel(readiness: readiness)
+        if let inlineStatus {
+            Text(inlineStatus.summary)
                 .font(WorkbenchTypography.secondary)
+                .foregroundStyle(prominence == .increased ? WorkbenchColor.onSelection : inlineStatus.color)
+                .lineLimit(1)
         } else if !plain, row.isFamily, !row.subline.isEmpty {
             Text(row.subline)
                 .font(WorkbenchTypography.secondary)
@@ -541,7 +844,12 @@ struct LibraryRowStatus: Equatable {
         }
     }
 
-    static func resolve(readiness: ModelReadiness, verification: VerificationStatus) -> LibraryRowStatus {
+    var summary: String { title == "Unchecked" ? "Files ready · Unchecked" : title }
+
+    static func resolve(readiness: ModelReadiness, verification: VerificationStatus, isServing: Bool = false) -> LibraryRowStatus {
+        if isServing {
+            return LibraryRowStatus(title: "Serving", symbol: "circle.fill", tone: .success)
+        }
         guard readiness == .ready else {
             return LibraryRowStatus(title: readiness.title, symbol: readiness.statusSymbol,
                                     tone: WorkbenchStatus(rawValue: readiness.rawValue).tone)
@@ -552,7 +860,7 @@ struct LibraryRowStatus: Equatable {
         case .keptAnyway: return LibraryRowStatus(title: "Kept anyway", symbol: "exclamationmark.triangle", tone: .warning)
         case .stale: return LibraryRowStatus(title: "Verify again", symbol: "clock.arrow.circlepath", tone: .warning)
         case .inProgress: return LibraryRowStatus(title: "Verifying…", symbol: "hourglass", tone: .information)
-        case .unverified: return LibraryRowStatus(title: ModelReadiness.ready.title, symbol: ModelReadiness.ready.statusSymbol, tone: .neutral)
+        case .unverified: return LibraryRowStatus(title: "Unchecked", symbol: "questionmark.circle", tone: .neutral)
         }
     }
 }
@@ -560,24 +868,93 @@ struct LibraryRowStatus: Equatable {
 struct LibraryReadinessCell: View {
     let row: LibraryRow
     @ObservedObject var verification: VerificationCoordinator
-    @ObservedObject var inventory: ServingInventoryCoordinator
+    let isServing: Bool
     @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
         if let readiness = row.readiness, let model = row.model {
-            let serving = !ServingInventoryPresentation.linkedServices(for: model, in: inventory.snapshot).isEmpty
-            let status = serving
-                ? LibraryRowStatus(title: "Serving", symbol: "play.circle.fill", tone: .success)
-                : LibraryRowStatus.resolve(
-                    readiness: readiness,
-                    verification: verification.status(for: model.item.path, signature: model.item.signature)
-                )
-            Text(status.title)
-                .lineLimit(1)
-            .font(WorkbenchTypography.body)
-            .foregroundStyle(prominence == .increased ? WorkbenchColor.onSelection : status.color)
+            let isQueued = verification.isQueued(model.item.path)
+            let verificationStatus = verification.status(for: model.item.path, signature: model.item.signature)
+            let runError: String? = {
+                if isServing || isQueued { return nil }
+                if case .inProgress = verificationStatus { return nil }
+                return verification.runError(for: model.item.path)
+            }()
+            let status = LibraryRowStatus.resolve(readiness: readiness, verification: verificationStatus)
+            let title = isServing ? "Serving" : (isQueued ? "Queued" : (runError != nil ? "Check error" : status.title))
+            let detail = isServing
+                ? "Serving · " + status.summary
+                : (isQueued ? "Queued for verification" : (runError.map { "Verification error: \($0)" } ?? status.summary))
+            let foregroundColor = prominence == .increased
+                ? WorkbenchColor.onSelection
+                : (isServing ? WorkbenchColor.success : (isQueued ? WorkbenchStatus.ready.color : (runError != nil ? WorkbenchStatus.warning.color : status.color)))
+            HStack(spacing: WorkbenchSpacing.xxs) {
+                if isServing {
+                    Circle()
+                        .fill(foregroundColor)
+                        .frame(width: WorkbenchSize.Library.servingDot, height: WorkbenchSize.Library.servingDot)
+                        .accessibilityHidden(true)
+                }
+                Text(title)
+                    .lineLimit(1)
+                    .font(WorkbenchTypography.body)
+                    .foregroundStyle(foregroundColor)
+            }
             .accessibilityElement(children: .combine)
-            .accessibilityLabel(status.title)
+            .accessibilityLabel(detail)
+            .help(detail)
+        }
+    }
+}
+
+struct LibraryRoleCell: View {
+    let row: LibraryRow
+    @Environment(\.backgroundProminence) private var prominence
+
+    var body: some View {
+        Text(row.assignedRoleTitle.isEmpty ? "—" : row.assignedRoleTitle)
+            .font(WorkbenchTypography.secondary)
+            .foregroundStyle(prominence == .increased ? WorkbenchColor.onSelection : (row.assignedRoleTitle.isEmpty ? WorkbenchColor.muted : WorkbenchColor.ink))
+            .lineLimit(1)
+    }
+}
+
+struct LibrarySourceCell: View {
+    let row: LibraryRow
+    @Environment(\.backgroundProminence) private var prominence
+
+    var body: some View {
+        Text(row.sourceTitle.isEmpty ? "—" : row.sourceTitle)
+            .font(WorkbenchTypography.secondary)
+            .foregroundStyle(prominence == .increased ? WorkbenchColor.onSelection : WorkbenchColor.muted)
+            .lineLimit(1)
+    }
+}
+
+struct LibraryUpdateCell: View {
+    let row: LibraryRow
+    var hasCheckedUpstream: Bool = true
+    let onReviewUpdate: (String, UUID?, String?) -> Void
+    @Environment(\.backgroundProminence) private var prominence
+
+    var body: some View {
+        if row.updateSortKey == 0, let repo = row.updateRepo {
+            Button("Update…") {
+                onReviewUpdate(repo, row.updateAlertID, row.modelPath)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .tint(WorkbenchColor.warning)
+            .help("Review newer revision for \(repo)")
+        } else if row.updateSortKey == 1 {
+            Text(hasCheckedUpstream ? "Up to date" : "Tracked")
+                .font(WorkbenchTypography.metadata)
+                .foregroundStyle(prominence == .increased ? WorkbenchColor.onSelection : WorkbenchColor.muted)
+                .lineLimit(1)
+        } else {
+            Text("—")
+                .font(WorkbenchTypography.secondary)
+                .foregroundStyle(WorkbenchColor.muted)
         }
     }
 }
@@ -597,8 +974,12 @@ struct LibraryQuantCell: View {
 struct LibrarySizeCell: View {
     let row: LibraryRow
     let largestLeafBytes: Int64
-    let showsBar: Bool
     @Environment(\.backgroundProminence) private var prominence
+
+    init(row: LibraryRow, largestLeafBytes: Int64 = 0) {
+        self.row = row
+        self.largestLeafBytes = largestLeafBytes
+    }
 
     private var number: some View {
         Text(LibraryTablePresentation.byteCount(row.bytes))
@@ -607,17 +988,14 @@ struct LibrarySizeCell: View {
             .lineLimit(1)
     }
 
-    private var hasBar: Bool { showsBar && row.isLeaf && largestLeafBytes > 0 }
+    private var hasBar: Bool { row.isLeaf && largestLeafBytes > 0 }
 
     var body: some View {
         if hasBar {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: WorkbenchSpacing.xs) {
-                    bar
-                    Spacer(minLength: 0)
-                    number
-                }
-                number.frame(maxWidth: .infinity, alignment: .trailing)
+            HStack(spacing: WorkbenchSpacing.xs) {
+                bar
+                Spacer(minLength: 0)
+                number
             }
         } else {
             number.frame(maxWidth: .infinity, alignment: .trailing)
@@ -708,11 +1086,8 @@ struct LibraryFitContent: View {
             if gaugeOnly && hasGauge {
                 gauge
             } else if showsGauge && hasGauge {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: WorkbenchSpacing.xs) {
-                        gauge
-                        word
-                    }
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    gauge
                     word
                 }
             } else {
@@ -725,18 +1100,23 @@ struct LibraryFitContent: View {
     }
 
     private var gauge: some View {
+        let trackColor = isProminent ? WorkbenchColor.onSelection.opacity(.stroke) : WorkbenchColor.well
         let fillColor = isProminent ? WorkbenchColor.onSelection : fit.tone.color
-        return Capsule()
-            .fill(isProminent ? WorkbenchColor.onSelection.opacity(.stroke) : WorkbenchColor.well)
-            .frame(minWidth: WorkbenchSize.Library.fitGaugeMinimum, maxWidth: WorkbenchSize.Library.fitGaugeMaximum)
-            .frame(height: WorkbenchSize.Library.fitGaugeHeight)
-            .overlay(alignment: .leading) {
-                GeometryReader { proxy in
-                    Capsule()
-                        .fill(fillColor)
-                        .frame(width: proxy.size.width * (fit.fill ?? 0))
-                }
+        let fill = min(1, max(0, fit.fill ?? 0))
+        return Canvas { context, size in
+            let radius = size.height / 2
+            let trackPath = SwiftUI.Path(roundedRect: CGRect(origin: .zero, size: size), cornerSize: CGSize(width: radius, height: radius))
+            context.fill(trackPath, with: .color(trackColor))
+            if fill > 0 {
+                context.clip(to: trackPath)
+                let fillWidth = size.width * fill
+                let fillPath = SwiftUI.Path(roundedRect: CGRect(x: 0, y: 0, width: fillWidth, height: size.height),
+                                            cornerSize: CGSize(width: radius, height: radius))
+                context.fill(fillPath, with: .color(fillColor))
             }
-            .workbenchAnimation(WorkbenchMotion.standard, value: fit.animationKey)
+        }
+        .frame(minWidth: WorkbenchSize.Library.fitGaugeMinimum, maxWidth: WorkbenchSize.Library.fitGaugeMaximum)
+        .frame(height: WorkbenchSize.Library.fitGaugeHeight)
+        .workbenchAnimation(WorkbenchMotion.standard, value: fit.animationKey)
     }
 }

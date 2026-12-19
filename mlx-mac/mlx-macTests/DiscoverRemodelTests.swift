@@ -70,7 +70,7 @@ private enum DiscoverFixtures {
             ]
         }
         let buckets: [String: [[String: Any]]] = [
-            "vision": [item("mlx-community/Qwen2.5-VL-7B-4bit", role: "vision", roles: ["vision"], ram: 5.4, fits: true)],
+            "vision": [item("mlx-community/Qwen3-VL-4B-Instruct-4bit", role: "vision", roles: ["vision"], ram: 5.4, fits: true)],
             "coding": [
                 item("mlx-community/Coder-A-4bit", role: "coding", roles: ["coding"], ram: 4.2, fits: true),
                 item("mlx-community/Coder-Tools-4bit", role: "coding", roles: ["coding", "tool-use"], ram: 9.9, fits: true),
@@ -93,7 +93,7 @@ private enum DiscoverFixtures {
 
 final class DiscoverParserTests: XCTestCase {
     private let expectedOrder = [
-        "mlx-community/Qwen2.5-VL-7B-4bit",
+        "mlx-community/Qwen3-VL-4B-Instruct-4bit",
         "mlx-community/Coder-A-4bit",
         "mlx-community/Coder-Tools-4bit",
         "mlx-community/General-8B-4bit",
@@ -257,8 +257,17 @@ final class DiscoverFitTests: XCTestCase {
 final class DiscoverLibraryTests: XCTestCase {
     private typealias F = DiscoverFixtures
 
-    private func marked(_ repo: String, paths: [String]?) -> Bool {
-        F.presentation([F.candidate(repo)], library: paths.map(F.snapshot)).rows[0].isInLibrary
+    private func marked(_ repo: String, paths: [String]?, hideOwned: Bool = false) -> Bool {
+        DiscoverPresentation.make(
+            candidates: [F.candidate(repo)],
+            memory: F.memory(),
+            hasProbed: true,
+            reserveGB: F.reserveGB,
+            contextTokens: F.context,
+            hardware: F.hardware,
+            library: paths.map(F.snapshot),
+            hideOwned: hideOwned
+        ).rows.first?.isInLibrary ?? false
     }
 
     func testAnExactCacheRepoMatchMarksTheRow() {
@@ -272,8 +281,24 @@ final class DiscoverLibraryTests: XCTestCase {
         XCTAssertFalse(marked("mlx-community/Qwen3-4B-8bit", paths: [cache]))
     }
 
-    func testAnOutputDirectoryCopyIsNotMatchedBecauseOnlyCacheLayoutPathsNameARepo() {
-        XCTAssertFalse(marked("mlx-community/Qwen3-4B-4bit", paths: ["/Users/test/.models/mlx/Qwen3-4B-4bit"]))
+    func testManagedAndLMStudioAndScanRepoModelsMatchOwned() {
+        let sha = String(repeating: "a", count: 40)
+        let managed = "/Users/test/Models/managed/mlx-community/Qwen3-4B-4bit/\(sha)"
+        XCTAssertTrue(marked("mlx-community/Qwen3-4B-4bit", paths: [managed]))
+
+        let lmStudio = "/Users/test/.lmstudio/models/mlx-community/Qwen3-4B-4bit"
+        XCTAssertTrue(marked("mlx-community/Qwen3-4B-4bit", paths: [lmStudio]))
+
+        var item = ModelItem(
+            path: "/Users/test/custom/Qwen3-4B-4bit", name: "Qwen3-4B-4bit", bytes: 4_000_000_000,
+            modifiedAt: nil, shard: nil, modelKey: "model", architecture: nil, quantization: "4bit",
+            parameters: nil, structure: nil, signature: nil, companion: nil, readable: true,
+            status: "ready", outputs: [], tensorCount: nil, error: nil, task: nil
+        )
+        item.repo = "mlx-community/Qwen3-4B-4bit"
+        let snap = LibrarySnapshot(models: [LibraryModel(item: item, readiness: .ready)], groups: [], hardware: F.hardware, generatedAt: Date())
+        let presentation = F.presentation([F.candidate("mlx-community/Qwen3-4B-4bit")], library: snap)
+        XCTAssertTrue(presentation.rows[0].isInLibrary)
     }
 
     func testAGGUFRepoDoesNotMatchAnMLXCacheEntry() {
@@ -286,9 +311,37 @@ final class DiscoverLibraryTests: XCTestCase {
         XCTAssertEqual(DiscoverPresentation.libraryRepos(in: nil), [])
     }
 
-    func testMatchingIsCaseExact() {
+    func testMatchingIsCaseInsensitiveAndExcludesIncompleteOrQuarantined() {
         let cache = "/Users/test/.cache/huggingface/hub/models--mlx-community--Qwen3-4B-4bit/snapshots/abc123"
-        XCTAssertFalse(marked("mlx-community/qwen3-4b-4bit", paths: [cache]))
+        XCTAssertTrue(marked("mlx-community/qwen3-4b-4bit", paths: [cache]))
+
+        let incomplete = LibraryModel(item: F.model(cache).item, readiness: .incompleteCache)
+        let quarantined = LibraryModel(item: F.model(cache).item, readiness: .quarantined)
+        let snap = LibrarySnapshot(models: [incomplete, quarantined], groups: [], hardware: F.hardware, generatedAt: Date())
+        XCTAssertEqual(DiscoverPresentation.libraryRepos(in: snap), [])
+    }
+
+    func testDeduplicatesCandidatesAndHidesOwnedWhenRequested() {
+        let cache = "/Users/test/.cache/huggingface/hub/models--mlx-community--Qwen3-4B-4bit/snapshots/abc123"
+        let snap = F.snapshot([cache])
+        let candidates = [
+            F.candidate("mlx-community/Qwen3-4B-4bit"),
+            F.candidate("MLX-Community/qwen3-4b-4bit"),
+            F.candidate("mlx-community/Qwen3-8B-4bit")
+        ]
+        let shown = DiscoverPresentation.make(
+            candidates: candidates, memory: F.memory(), hasProbed: true, reserveGB: F.reserveGB,
+            contextTokens: F.context, hardware: F.hardware, library: snap, hideOwned: false
+        )
+        XCTAssertEqual(shown.rows.map(\.repo), ["mlx-community/Qwen3-4B-4bit", "mlx-community/Qwen3-8B-4bit"])
+        XCTAssertEqual(shown.hiddenOwnedCount, 0)
+
+        let hidden = DiscoverPresentation.make(
+            candidates: candidates, memory: F.memory(), hasProbed: true, reserveGB: F.reserveGB,
+            contextTokens: F.context, hardware: F.hardware, library: snap, hideOwned: true
+        )
+        XCTAssertEqual(hidden.rows.map(\.repo), ["mlx-community/Qwen3-8B-4bit"])
+        XCTAssertEqual(hidden.hiddenOwnedCount, 1)
     }
 }
 
@@ -461,6 +514,15 @@ final class DiscoverStateAndControlTests: XCTestCase {
         let populated = DiscoverStatePresentation.make(.completed([DiscoverFixtures.candidate("o/m")]))
         XCTAssertEqual(populated.kind, .populated)
         for state in [idle, running, empty, failed, populated] { XCTAssertFalse(state.symbol.isEmpty) }
+    }
+
+    func testConnectionFailureOffersRecoveryAndPreservesDetails() {
+        let reason = "Hugging Face query failed [Errno 8] nodename nor servname provided, or not known"
+        let result = DiscoverStatePresentation.make(.failed(reason))
+        XCTAssertEqual(result.kind, .failed)
+        XCTAssertTrue(ComparePresentation.firstLine(of: result.sentence).contains("Discover to retry"))
+        XCTAssertFalse(ComparePresentation.firstLine(of: result.sentence).contains("Errno"))
+        XCTAssertTrue(result.sentence.hasSuffix(reason))
     }
 
     func testTheLimitIsBoundedAndPerRole() {

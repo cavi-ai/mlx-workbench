@@ -4,13 +4,49 @@ import XCTest
 @testable import mlx_workbench
 
 final class ServingInventoryPresentationTests: XCTestCase {
+    func testSelectionUsesExactPathsEvenWhenTwoRevisionsShareARepository() {
+        func revision(_ name: String) -> LibraryModel {
+            let path = "/models/models--example--chat/snapshots/\(name)"
+            return LibraryModel(item: ModelItem(path: path, name: name, bytes: 1, modifiedAt: nil,
+                shard: nil, modelKey: nil, architecture: nil, quantization: nil, parameters: nil,
+                structure: nil, signature: name, companion: nil, readable: true, status: "ready",
+                outputs: [], tensorCount: nil, error: nil))
+        }
+        let first = revision("one"), second = revision("two")
+        let index = LibraryModelIndex(models: [first, second])
+        XCTAssertEqual(index.model(at: second.item.path), second)
+        XCTAssertNil(index.model(at: revision("missing").item.path))
+        XCTAssertNil(index.model(at: "example/chat"))
+        XCTAssertEqual(index.model(for: "/models/models--example--chat/snapshots/../snapshots/two"), second)
+        XCTAssertNil(index.model(for: revision("missing").item.path))
+        XCTAssertEqual(index.model(for: "example/chat"), first)
+        XCTAssertEqual(index.occupancyPaths.map(\.path), [first.item.path, second.item.path])
+    }
+
+    func testUnavailableEndpointDoesNotShowCachedReadyStatus() {
+        let slot = EndpointSlot(enabled: true, port: 8000, modelPath: "/models/ready")
+        let cached = ServerInfo(path: slot.modelPath, port: slot.port, pid: 100,
+                                state: "running", modelState: "unloaded")
+        let row = ServingRow.endpoint(slot: slot, server: cached, service: nil)
+        XCTAssertEqual(ServingWorkspacePresentation.status(row, states: [slot.id: .running(modelPath: slot.modelPath, port: slot.port)]), "Ready on request")
+        XCTAssertEqual(ServingWorkspacePresentation.status(row, states: [slot.id: .degraded(reason: "Disconnected")]), "Degraded: Disconnected")
+        XCTAssertEqual(ServingWorkspacePresentation.status(row, states: [slot.id: .waitingForServer]), "Waiting for server…")
+        var stoppedSlot = slot
+        stoppedSlot.enabled = false
+        let stopped = ServingRow.endpoint(slot: stoppedSlot, server: cached, service: nil)
+        XCTAssertEqual(ServingWorkspacePresentation.status(stopped), "Stopped")
+        XCTAssertEqual(ServingWorkspacePresentation.status(stopped, states: [slot.id: .degraded(reason: "Stop could not be confirmed")]),
+                       "Degraded: Stop could not be confirmed")
+    }
+
     func testTallySeparatesUnknownAndUnloadingFromLoaded() {
         let states: [String?] = ["loaded", "loading", "unloading", "unloaded", nil, "failed"]
         let servers = states.enumerated().map { index, state in
             ServerInfo(path: "/models/\(index)", port: 8000 + index, pid: 100 + index,
                        state: "running", modelState: state)
         }
-        let rows = ServingRows.build(slots: [], servers: servers, snapshot: .empty)
+        let snapshot = ServingInventorySnapshot.make(engine: servers, hosts: [], managedReceipts: "/receipts", capturedAt: capturedAt)
+        let rows = ServingRows.build(slots: [], snapshot: snapshot)
         let tally = ServingWorkspacePresentation.tally(rows)
         XCTAssertEqual(tally, ServingTally(attention: 1, loaded: 1, loading: 1, unloading: 1, onRequest: 1, unknown: 1))
         XCTAssertEqual(ServingWorkspacePresentation.status(rows[2]), "Unloading")
@@ -21,7 +57,8 @@ final class ServingInventoryPresentationTests: XCTestCase {
         let a = ServerInfo(path: "/models/a", port: 8001, pid: 1, state: "running", modelState: "loaded")
         let b = ServerInfo(path: "/models/./a", port: 8002, pid: 2, state: "running", modelState: "unloaded")
         let c = ServerInfo(path: "/other/a", port: 8003, pid: 3, state: "running", modelState: "loaded")
-        let rows = ServingRows.build(slots: [], servers: [a, b, c], snapshot: .empty)
+        let snapshot = ServingInventorySnapshot.make(engine: [a, b, c], hosts: [], managedReceipts: "/receipts", capturedAt: capturedAt)
+        let rows = ServingRows.build(slots: [], snapshot: snapshot)
         XCTAssertEqual(ServingWorkspacePresentation.siblingEndpoints(of: rows[0], in: rows).map(\.id), [rows[1].id])
         XCTAssertEqual(ServingWorkspacePresentation.section(rows[0]), .live)
         let saved = EndpointSlot(enabled: false, port: 8004, modelPath: "/models/a")
@@ -41,8 +78,9 @@ final class ServingInventoryPresentationTests: XCTestCase {
             modelState: "unloaded", receiptsDirectory: "/receipts/external")
         let snapshot = ServingInventorySnapshot.make(engine: [external, owned], hosts: [],
             managedReceipts: "/receipts/workbench", capturedAt: capturedAt)
-        XCTAssertEqual(ServingInventoryPresentation.service(for: slot, in: snapshot)?.modelID, slot.modelPath)
-        XCTAssertEqual(ServingInventoryPresentation.additionalServices(snapshot, slots: [slot]).map(\.modelID), ["/models/external"])
+        XCTAssertNil(ServingInventoryPresentation.service(for: slot, in: snapshot))
+        XCTAssertEqual(Set(ServingInventoryPresentation.additionalServices(snapshot, slots: [slot]).map(\.modelID)),
+                       ["/models/external", slot.modelPath])
     }
 
     func testALoadedTaskWorkerShowsItsMLXCacheAndOffersReleaseOnlyWhileIdle() throws {
@@ -104,7 +142,7 @@ final class ServingInventoryPresentationTests: XCTestCase {
             failed,
         ]
         let snapshot = ServingInventorySnapshot.make(engine: servers, hosts: [], managedReceipts: "/receipts", capturedAt: capturedAt)
-        let rows = ServingRows.build(slots: [], servers: servers, snapshot: snapshot)
+        let rows = ServingRows.build(slots: [], snapshot: snapshot)
         let tally = ServingWorkspacePresentation.tally(rows)
         let twelve: Int64 = 12_000_000_000
 
@@ -114,8 +152,8 @@ final class ServingInventoryPresentationTests: XCTestCase {
         XCTAssertEqual(ResourceHeaderPresentation.memoryText(availableBytes: twelve, tally: tally, compact: false),
                        "A model failed to load · 1 loaded · 1 ready on request · 12.0 GB available")
         XCTAssertEqual(ResourceHeaderPresentation.memoryText(availableBytes: twelve, tally: tally, compact: true), "A model failed to load")
-        XCTAssertEqual(ServingWorkspacePresentation.sourceIssueTitle(1), "1 source did not answer the latest refresh.")
-        XCTAssertEqual(ServingWorkspacePresentation.sourceIssueTitle(18), "18 sources did not answer the latest refresh.")
+        XCTAssertEqual(ServingWorkspacePresentation.sourceIssueTitle(1), "1 source needs attention.")
+        XCTAssertEqual(ServingWorkspacePresentation.sourceIssueTitle(18), "18 sources need attention.")
 
         let attention = try XCTUnwrap(rows.first { ServingWorkspacePresentation.server($0)?.port == 8766 })
         XCTAssertEqual(ServingWorkspacePresentation.status(attention), "Needs attention")

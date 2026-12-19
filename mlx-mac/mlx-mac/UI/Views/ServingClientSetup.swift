@@ -73,6 +73,7 @@ struct ServingClientSetup: View {
     let onRouteSelection: (AppRoute) -> Void
     @State private var client: ServingClient = .opencode
     @State private var showsWizard = false
+    @State private var showsManualSetup = false
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             Picker("App", selection: $client) {
@@ -82,24 +83,26 @@ struct ServingClientSetup: View {
                 .font(WorkbenchTypography.secondary)
             Button("Connect \(client.title)…") { showsWizard = true }
                 .buttonStyle(.workbenchPrimary).accessibilityIdentifier("serving-connect-app")
-            DisclosureGroup("Manual setup") {
-                Text(client.instructions(protected: server.apiKeySHA256 != nil)).font(WorkbenchTypography.secondary)
-                if let setup = client.setup(server: server) {
-                if server.apiKeySHA256 != nil && client != .hermes {
-                    Text("Set \(QuickConnectSnippets.apiKeyEnvVar) in the client’s environment using Copy API key in API & security. The setup below contains no secret.")
+            DisclosureGroup("Manual setup", isExpanded: $showsManualSetup) {
+                if showsManualSetup {
+                    Text(client.instructions(protected: server.apiKeySHA256 != nil)).font(WorkbenchTypography.secondary)
+                    if let setup = client.setup(server: server) {
+                    if server.apiKeySHA256 != nil && client != .hermes {
+                        Text("Set \(QuickConnectSnippets.apiKeyEnvVar) in the client’s environment using Copy API key in API & security. The setup below contains no secret.")
+                            .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+                    }
+                    Text(setup).font(WorkbenchTypography.compactValue).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(WorkbenchSpacing.md)
+                        .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+                        .accessibilityIdentifier("serving-client-setup")
+                    HStack {
+                        Button("Copy setup") { ServedModelsSelection.copy(setup) }.accessibilityIdentifier("serving-copy-client-setup")
+                        Link("\(client.title) documentation", destination: client.documentation)
+                    }
+                    } else {
+                    Text("\(client.title) requires a managed chat endpoint with Load weights on request enabled. Its gateway provides Responses and Messages compatibility.")
                         .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
-                }
-                Text(setup).font(WorkbenchTypography.compactValue).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(WorkbenchSpacing.md)
-                    .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
-                    .accessibilityIdentifier("serving-client-setup")
-                HStack {
-                    Button("Copy setup") { ServedModelsSelection.copy(setup) }.accessibilityIdentifier("serving-copy-client-setup")
-                    Link("\(client.title) documentation", destination: client.documentation)
-                }
-                } else {
-                Text("\(client.title) requires a managed chat endpoint with Load weights on request enabled. Its gateway provides Responses and Messages compatibility.")
-                    .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+                    }
                 }
             }.font(WorkbenchTypography.secondary)
         }

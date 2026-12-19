@@ -133,6 +133,40 @@ final class ClientSetupSessionTests: XCTestCase {
         XCTAssertEqual(session.result?.answer, "CONNECTED")
     }
 
+    func testSavedProtocolAndTaskEvidenceStaySeparateAndExpireOnDrift() async throws {
+        for configDrift in [true, false] {
+            let home = try temporaryHome()
+            var servers = [server()]
+            var calls = 0
+            let session = ClientSetupSession(wiring: coordinator(home), servers: { servers }, test: { _, _, _ in
+                calls += 1
+                return ClientConnectionResult(protocolName: "Chat Completions", answer: "OK", toolCall: .timedOut)
+            }, detect: { _ in true })
+            await session.load(); await session.preview(); await session.apply()
+            XCTAssertNotNil(session.savedAt)
+            XCTAssertNil(session.checkedAt)
+            await session.test()
+            XCTAssertEqual(session.result?.toolCall, .timedOut)
+            XCTAssertNotNil(session.checkedAt)
+            XCTAssertTrue(session.taskStatus.contains("No task"))
+            XCTAssertEqual(session.checkedEndpoint?.modelName, "org/model")
+            await session.revalidate()
+            XCTAssertNotNil(session.checkedAt)
+            if configDrift {
+                let path = try XCTUnwrap(session.receipt?.configPath)
+                try "{}".write(toFile: path, atomically: true, encoding: .utf8)
+            } else {
+                servers = [ServerInfo(repo: "org/model", runtime: "mlx_lm", port: 8766, pid: 124, state: "running", jit: true)]
+            }
+            await session.revalidate()
+            XCTAssertTrue(session.outdated)
+            XCTAssertNil(session.result)
+            XCTAssertNil(session.checkedAt)
+            XCTAssertNil(session.exampleTarget)
+            XCTAssertEqual(calls, 1)
+        }
+    }
+
     func testUndoTargetsItsOwnTransaction() async throws {
         let home = try temporaryHome(), wiring = coordinator(home), server = server()
         let first = ClientSetupSession(wiring: wiring, client: .opencode, servers: { [server] }, detect: { _ in true })
@@ -268,6 +302,42 @@ final class ClientSetupSessionTests: XCTestCase {
         }
     }
 
+    func testClaudeAndCodexRequireJITWhenFrontDoorRoutesOnlyEagerServers() async throws {
+        let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        let door = WireEndpoint(baseURL: "http://127.0.0.1:8939/v1", modelName: "gemma-3",
+                                apiKeySHA256: digest, models: ["gemma-3"])
+        let eagerServer = ServerInfo(repo: "org/model", runtime: "mlx_lm", port: 8766, pid: 123, state: "running", jit: false)
+        for client in [ServingClient.claude, ServingClient.codex] {
+            let home = try temporaryHome(), wiring = coordinator(home)
+            let session = ClientSetupSession(
+                wiring: wiring,
+                client: client,
+                prefersFrontDoor: true,
+                servers: { [eagerServer] },
+                frontDoor: { door },
+                detect: { _ in true }
+            )
+            await session.load()
+            XCTAssertEqual(session.selectedFrontDoor, door, client.rawValue)
+            XCTAssertFalse(session.supported, "\(client.rawValue) must reject Front Door when only eager servers run")
+        }
+
+        let jitServer = ServerInfo(repo: "org/model", runtime: "mlx_lm", port: 8767, pid: 124, state: "running", jit: true)
+        for client in [ServingClient.claude, ServingClient.codex] {
+            let home = try temporaryHome(), wiring = coordinator(home)
+            let session = ClientSetupSession(
+                wiring: wiring,
+                client: client,
+                prefersFrontDoor: true,
+                servers: { [eagerServer, jitServer] },
+                frontDoor: { door },
+                detect: { _ in true }
+            )
+            await session.load()
+            XCTAssertTrue(session.supported, "\(client.rawValue) should allow Front Door when a JIT gateway runs")
+        }
+    }
+
     func testChooseClientCancelsPriorDetectionTask() async throws {
         let home = try temporaryHome(), wiring = coordinator(home)
         let firstStarted = expectation(description: "first detect started")
@@ -314,6 +384,30 @@ final class ClientSetupSessionTests: XCTestCase {
         }
         await fulfillment(of: [finished], timeout: 4)
         task.cancel()
+    }
+
+    func testFrontDoorSupportedClientsDefaultToUnifiedWorkbenchAPIWhenAvailable() async throws {
+        let home = try temporaryHome(), wiring = coordinator(home)
+        let direct = server(protected: true)
+        let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        let door = WireEndpoint(
+            baseURL: "http://127.0.0.1:8090/v1",
+            modelName: "org/model",
+            apiKeySHA256: digest,
+            models: ["org/model", "org/vision"]
+        )
+        for client in ServingClient.allCases {
+            let session = ClientSetupSession(
+                wiring: wiring,
+                client: client,
+                servers: { [direct] },
+                frontDoor: { door },
+                detect: { _ in true }
+            )
+            await session.load()
+            XCTAssertEqual(session.selectedID, ClientSetupSession.frontDoorID, "Expected unified Workbench API for \(client.rawValue)")
+            XCTAssertEqual(session.selectedFrontDoor?.baseURL, "http://127.0.0.1:8090/v1")
+        }
     }
 
     private func server(protected: Bool = false) -> ServerInfo {

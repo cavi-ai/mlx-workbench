@@ -1,5 +1,31 @@
 import Foundation
 
+enum AudioGenerationPurpose: String, CaseIterable, Identifiable, Sendable {
+    case music, soundEffects, ambience
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .music: return "Music"
+        case .soundEffects: return "Sound effects"
+        case .ambience: return "Ambience"
+        }
+    }
+    private var prefix: String {
+        switch self {
+        case .music: return ""
+        case .soundEffects: return "Sound effects only. No music, instruments, melody, rhythm, vocals or speech. "
+        case .ambience: return "Environmental ambience only. No music, instruments, melody, rhythm, vocals or speech. "
+        }
+    }
+    func caption(_ description: String) -> String { prefix + description }
+    static func restore(_ caption: String) -> (Self, String) {
+        for purpose in [Self.soundEffects, .ambience] where caption.hasPrefix(purpose.prefix) {
+            return (purpose, String(caption.dropFirst(purpose.prefix.count)))
+        }
+        return (.music, caption)
+    }
+}
+
 enum TaskKind: Equatable, Sendable {
     case classification
     case embedding
@@ -394,6 +420,36 @@ struct TaskProcessReference: Codable, Equatable, Sendable {
     let identity: String?
 }
 
+struct TaskProgress: Decodable, Equatable, Sendable {
+    enum Phase: String, Decodable, Sendable { case generating, finalizing }
+
+    let phase: Phase
+    let completedSteps: Int
+    let totalSteps: Int
+    let elapsedSeconds: Double
+
+    private enum CodingKeys: String, CodingKey {
+        case schema, phase
+        case completedSteps = "completed_steps"
+        case totalSteps = "total_steps"
+        case elapsedSeconds = "elapsed_seconds"
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        let schema = try fields.decode(String.self, forKey: .schema)
+        phase = try fields.decode(Phase.self, forKey: .phase)
+        completedSteps = try fields.decode(Int.self, forKey: .completedSteps)
+        totalSteps = try fields.decode(Int.self, forKey: .totalSteps)
+        elapsedSeconds = try fields.decode(Double.self, forKey: .elapsedSeconds)
+        guard schema == "task-progress/1", totalSteps > 0, (0...totalSteps).contains(completedSteps),
+              elapsedSeconds.isFinite, elapsedSeconds >= 0,
+              phase != .finalizing || completedSteps == totalSteps else {
+            throw DecodingError.dataCorruptedError(forKey: .schema, in: fields, debugDescription: "Invalid task progress")
+        }
+    }
+}
+
 struct TaskRecord: Codable, Equatable, Sendable {
     let schema: String
     let id: String
@@ -413,6 +469,8 @@ struct TaskRecord: Codable, Equatable, Sendable {
     let executionUnresolved: Bool
     let inputArtifact: TaskArtifactReference?
     let inputArtifacts: TaskInputArtifacts?
+    // Optional status telemetry is independent of the durable task record.
+    var progress: TaskProgress? = nil
 
     var isSupported: Bool {
         switch (schema, kind) {
@@ -438,6 +496,23 @@ struct TaskRecord: Codable, Equatable, Sendable {
         case cancelRequested = "cancel_requested"
         case executionUnresolved = "execution_unresolved"
     }
+}
+
+struct InferenceTaskSubmission: Equatable {
+    let id: UUID
+    let kind: TaskKind
+    let modelPath: String
+    let startedAt: Date
+    var outcomeUnknown = false
+}
+
+struct InferenceTaskActivitySnapshot: Equatable {
+    var submission: InferenceTaskSubmission? = nil
+    var records: [TaskRecord] = []
+    var statusError: String? = nil
+    var recoveryCoverageNote: String? = nil
+    var acceptedTaskIDs: [UUID: String] = [:]
+    var unavailableTaskIDs: Set<String> = []
 }
 
 struct TaskPage: Codable, Equatable, Sendable {

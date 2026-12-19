@@ -52,11 +52,15 @@ enum BoundedProcessCapture {
         for (pipe, isError) in [(stdout, false), (stderr, true)] {
             drained.enter()
             Thread.detachNewThread {
-                defer { try? pipe.fileHandleForReading.close(); drained.leave() }
+                let handle = pipe.fileHandleForReading
+                defer { try? handle.close(); drained.leave() }
                 while true {
-                    let data = pipe.fileHandleForReading.availableData
-                    guard !data.isEmpty else { return }
-                    captured.append(data, isError: isError)
+                    do {
+                        guard let data = try handle.read(upToCount: 64 * 1024), !data.isEmpty else { return }
+                        captured.append(data, isError: isError)
+                    } catch {
+                        return
+                    }
                 }
             }
         }

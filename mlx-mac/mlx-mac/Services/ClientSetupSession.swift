@@ -116,6 +116,19 @@ final class ClientSetupSession: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var error: String?
     @Published private(set) var result: ClientConnectionResult?
+    @Published private(set) var checkedAt: Date?
+    @Published private(set) var savedAt: Date?
+    @Published private(set) var outdated = false
+    var checkedEndpoint: WireEndpoint? {
+        guard stage == .saved, !outdated else { return nil }
+        return reviewedFrontDoor ?? reviewed.flatMap { WireEndpoint(server: $0) }
+    }
+    var exampleTarget: QuickConnectTarget? {
+        guard !outdated, stage == .saved, let reviewed else { return nil }
+        return QuickConnectTarget.direct(server: reviewed)
+    }
+    /// Protocol and tool responses originate in Workbench. Neither is a task receipt from the app.
+    var taskStatus: String { "No task has been confirmed in \(client.title)." }
     @Published private(set) var appFound: Bool?
     @Published private(set) var receipt: ClientEditReceipt?
     @Published private(set) var transactionID: UUID?
@@ -140,7 +153,7 @@ final class ClientSetupSession: ObservableObject {
         activeTask?.cancel()
     }
 
-    init(wiring: WiringCoordinator, client: ServingClient = .opencode, server: ServerInfo? = nil, prefersFrontDoor: Bool = false,
+    init(wiring: WiringCoordinator, client: ServingClient = .opencode, server: ServerInfo? = nil, prefersFrontDoor: Bool = true,
          servers: @escaping () async throws -> [ServerInfo],
          frontDoor: @escaping @MainActor () async -> WireEndpoint? = { nil },
          fleet: @escaping @MainActor () -> EndpointFleetConfig? = { nil },
@@ -160,7 +173,15 @@ final class ClientSetupSession: ObservableObject {
     var selected: ServerInfo? { servers.first { $0.id == selectedID } }
     /// The front door is the chosen target for any Front Door-compatible client.
     var selectedFrontDoor: WireEndpoint? { client.supportsFrontDoor && selectedID == Self.frontDoorID ? frontDoor : nil }
-    var supported: Bool { selectedFrontDoor != nil || (selected.map { !client.requiresGateway || $0.jit == true } ?? false) }
+    var supported: Bool {
+        if selectedFrontDoor != nil {
+            if client.requiresGateway && !servers.isEmpty && !servers.contains(where: { $0.jit == true }) {
+                return false
+            }
+            return true
+        }
+        return selected.map { !client.requiresGateway || $0.jit == true } ?? false
+    }
     var plan: ClientEditPlan? { wiring.plans.first { $0.clientID == client.rawValue } }
     /// Where setup writes this client's config, at its real location.
     var configPath: String? { wiring.setupClients.first { $0.clientID == client.rawValue }?.configPath }
@@ -219,7 +240,10 @@ final class ClientSetupSession: ObservableObject {
     }
     func choose(serverID: String?) { guard !busy else { return }; selectedID = serverID; reset() }
     func back() { guard !busy else { return }; reset() }
-    private func reset() { stage = .choose; error = nil; result = nil; reviewed = nil; reviewedFrontDoor = nil; hash = nil; receipt = nil; transactionID = nil }
+    private func reset() {
+        savedAt = nil; checkedAt = nil; outdated = false
+        stage = .choose; error = nil; result = nil; reviewed = nil; reviewedFrontDoor = nil; hash = nil; receipt = nil; transactionID = nil
+    }
     var canUndo: Bool {
         wiring.transactions.contains { $0.id == transactionID && !$0.receipts.isEmpty && $0.rolledBackAt == nil }
     }
@@ -273,13 +297,29 @@ final class ClientSetupSession: ObservableObject {
               let receipt = transaction.receipts.first, receipt.clientID == client.rawValue else {
             error = wiring.lastError ?? "The configuration was not applied. Review setup again."; return
         }
-        self.receipt = receipt; transactionID = transaction.id; stage = .saved
+        self.receipt = receipt; transactionID = transaction.id; savedAt = Date(); stage = .saved
         if let failure = wiring.persistenceError { error = failure }
     }
+    /// Refresh only the identity and applied edit. Never send a new prompt on activation.
+    func revalidate() async {
+        guard !busy, stage == .saved, let receipt, let endpoint = checkedEndpoint else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            if let server = reviewed { _ = try await current(server) }
+            else if await readFrontDoor() != endpoint { throw changedFrontDoor() }
+            guard await wiring.matchesAppliedConfig(receipt, endpoint: endpoint) else { throw changedConfig() }
+        } catch {
+            guard !Task.isCancelled else { return }
+            result = nil; checkedAt = nil; outdated = true
+            self.error = AppHost.render(error)
+        }
+    }
+
     func test() async {
         if let door = reviewedFrontDoor { return await test(frontDoor: door) }
         guard !busy, stage == .saved, let reviewed, let receipt, let endpoint = WireEndpoint(server: reviewed) else { return }
-        busy = true; error = nil; result = nil; defer { busy = false }
+        busy = true; error = nil; result = nil; checkedAt = nil; defer { busy = false }
         do {
             let latest = try await current(reviewed)
             guard await wiring.matchesAppliedConfig(receipt, endpoint: endpoint) else { throw changedConfig() }
@@ -288,20 +328,26 @@ final class ClientSetupSession: ObservableObject {
             try Task.checkCancellation()
             _ = try await current(reviewed)
             guard await wiring.matchesAppliedConfig(receipt, endpoint: endpoint) else { throw changedConfig() }
+            try Task.checkCancellation()
             result = response
+            checkedAt = Date()
+            outdated = false
         } catch { self.error = error is CancellationError ? "Connection test stopped." : AppHost.render(error) }
     }
     private func test(frontDoor door: WireEndpoint) async {
         guard !busy, stage == .saved, let receipt else { return }
-        busy = true; error = nil; result = nil; defer { busy = false }
+        busy = true; error = nil; result = nil; checkedAt = nil; defer { busy = false }
         do {
             guard await wiring.matchesAppliedConfig(receipt, endpoint: door) else { throw changedConfig() }
-            let key = try await wiring.inferenceKey(frontDoor: door, current: readFrontDoor)
+            let key = door.apiKeySHA256 == nil ? nil : try await wiring.inferenceKey(frontDoor: door, current: readFrontDoor)
             let response = try await testFrontDoor(client, door, key)
             try Task.checkCancellation()
             guard await readFrontDoor() == door else { throw changedFrontDoor() }
             guard await wiring.matchesAppliedConfig(receipt, endpoint: door) else { throw changedConfig() }
+            try Task.checkCancellation()
             result = response
+            checkedAt = Date()
+            outdated = false
         } catch { self.error = error is CancellationError ? "Connection test stopped." : AppHost.render(error) }
     }
     private func changedFrontDoor() -> WorkflowEvidenceError {

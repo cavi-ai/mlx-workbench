@@ -66,9 +66,9 @@ struct ClientSetupDoctorView: View {
                 Text("Choose a running endpoint, then review one client’s config. Creating a config does not install the client application.")
                     .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                 if servers.isEmpty {
-                    Text("No running endpoint is available. Start a model in Run, then check setup again.")
+                    Text("No running endpoint is available. Start a model in Serving, then check setup again.")
                         .foregroundStyle(WorkbenchColor.warning)
-                    Button("Open Run") { dismiss(); onOpenRun() }
+                    Button("Open Serving") { dismiss(); onOpenRun() }
                 } else {
                     Picker("Endpoint", selection: $selectedServerID) {
                         Text("Choose a running server…").tag(String?.none)

@@ -5,22 +5,25 @@ import UniformTypeIdentifiers
 
 struct InferenceTaskPanel: View {
     @ObservedObject var coordinator: InferenceTaskCoordinator
-    @ObservedObject private var mediaCapabilities: MediaReuseCapabilities
     let model: LibraryModel
     var onEngineSetup: (() -> Void)? = nil
     /// Compare's prompt sets; the classifier lists built-in classification sets, then saved ones.
     var promptSets: [PromptSet] = []
     /// Opens Compare for this model with the given prompt set selected.
     var onScoreSet: ((String) -> Void)? = nil
+    var wideLayout = false
+    @ObservedObject private var mediaCapabilities: MediaReuseCapabilities
     @Environment(\.isRouteActive) private var isRouteActive
     @State private var understandingMode: UnderstandingMode = .image
     @State private var videoPreviewLoadRevision = UUID()
+    @State private var submissionReviewID: UUID?
 
     init(coordinator: InferenceTaskCoordinator, model: LibraryModel, onEngineSetup: (() -> Void)? = nil,
-         promptSets: [PromptSet] = [], onScoreSet: ((String) -> Void)? = nil) {
+         promptSets: [PromptSet] = [], onScoreSet: ((String) -> Void)? = nil, wideLayout: Bool = false) {
         _coordinator = ObservedObject(wrappedValue: coordinator)
         self.model = model; self.onEngineSetup = onEngineSetup
         self.promptSets = promptSets; self.onScoreSet = onScoreSet
+        self.wideLayout = wideLayout
         _mediaCapabilities = ObservedObject(wrappedValue: coordinator.mediaCapabilities)
     }
 
@@ -30,31 +33,69 @@ struct InferenceTaskPanel: View {
         var id: String { rawValue }
     }
 
-    var body: some View {
-        WorkbenchSurface {
-            VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-                if model.item.task?.type == .classification {
-                    classifier
-                } else if model.item.task?.type == .embedding {
-                    embedding
-                } else if model.item.task?.type == .meshGeneration {
-                    meshGeneration
-                } else if model.item.task?.type == .musicGeneration {
-                    music
-                } else if model.item.task?.type == .speechToText {
-                    transcribe
-                } else if model.item.task?.type == .textToSpeech {
-                    speak
-                } else if model.item.task?.type == .imageGeneration {
-                    imageGeneration
-                } else if model.item.task?.type == .visionLanguage {
-                    understanding
-                } else if model.item.task?.type == .videoGeneration {
-                    videoGeneration
+    @ViewBuilder
+    private var composerContent: some View {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+            if model.item.task?.type == .classification {
+                classifier
+                ImportRecipeButton(coordinator: coordinator, kind: .classification, path: model.item.path)
+                    .id(model.item.path)
+            } else if model.item.task?.type == .embedding {
+                embedding
+            } else if model.item.task?.type == .meshGeneration {
+                meshGeneration
+            } else if model.item.task?.type == .musicGeneration {
+                music
+                if coordinator.musicDraft.purpose == .music {
+                    ImportRecipeButton(coordinator: coordinator, kind: .musicGeneration, path: model.item.path)
+                        .id(model.item.path)
                 }
-                RecentTaskList(coordinator: coordinator, filterModel: model, reuseModel: model,
-                               videoPreviewReloadRevision: videoPreviewLoadRevision,
-                               videoPreviewEnabled: understandingMode == .video)
+            } else if model.item.task?.type == .speechToText {
+                transcribe
+            } else if model.item.task?.type == .textToSpeech {
+                speak
+            } else if model.item.task?.type == .imageGeneration {
+                imageGeneration
+            } else if model.item.task?.type == .visionLanguage {
+                understanding
+            } else if model.item.task?.type == .videoGeneration {
+                videoGeneration
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var recentTasksContent: some View {
+        RecentTaskList(coordinator: coordinator, filterModel: model, reuseModel: model,
+                       videoPreviewReloadRevision: videoPreviewLoadRevision,
+                       videoPreviewEnabled: understandingMode == .video)
+    }
+
+    var body: some View {
+        Group {
+            if wideLayout {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: WorkbenchSpacing.md) {
+                        WorkbenchSurface { composerContent }
+                            .frame(minWidth: WorkbenchSize.Use.taskComposerMinWidth, maxWidth: .infinity, alignment: .topLeading)
+                        WorkbenchSurface { recentTasksContent }
+                            .frame(minWidth: WorkbenchSize.Use.taskRecentMinWidth, maxWidth: .infinity, alignment: .topLeading)
+                    }
+                    WorkbenchSurface {
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+                            composerContent
+                            Divider()
+                            recentTasksContent
+                        }
+                    }
+                }
+            } else {
+                WorkbenchSurface {
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+                        composerContent
+                        recentTasksContent
+                    }
+                }
             }
         }
         .task { if isRouteActive { await coordinator.refreshRecent() } }
@@ -62,6 +103,7 @@ struct InferenceTaskPanel: View {
         .onChange(of: coordinator.selectedTask?.kind) { _, kind in synchronizeUnderstandingMode(kind) }
         .onChange(of: coordinator.reuseRevision) { _, _ in synchronizeUnderstandingMode(coordinator.lastReusedTaskKind) }
         .task(id: "\(isRouteActive):\(coordinator.selectedTask?.id ?? ""):\(coordinator.selectedTask?.state.wireValue ?? "")") {
+            guard !coordinator.tracksLocalActivity else { return }
             guard isRouteActive, let task = coordinator.selectedTask, task.state.isActive else {
                 coordinator.stopPolling(owner: "model-inspector")
                 return
@@ -73,6 +115,13 @@ struct InferenceTaskPanel: View {
         }
         .onChange(of: model.item.path) { _, _ in coordinator.stopPlayback(); coordinator.mediaReview = nil }
         .onDisappear { coordinator.stopPolling(owner: "model-inspector"); coordinator.stopPlayback() }
+        .alert("Allow another submission?", isPresented: Binding(get: { submissionReviewID != nil },
+            set: { if !$0 { submissionReviewID = nil } }), presenting: submissionReviewID) { id in
+            Button("Keep blocked", role: .cancel) {}
+            Button("Allow another submission") { coordinator.allowAnotherSubmission(afterReview: id) }
+        } message: { _ in
+            Text("The engine may have accepted the previous request. Allowing another submission clears this hold. Start still requires a separate action.")
+        }
         .sheet(item: Binding(get: { isRouteActive ? coordinator.mediaReview : nil }, set: { coordinator.mediaReview = $0 })) { review in
             MediaReuseReviewSheet(review: review, modelName: model.item.name, busy: coordinator.busy,
                 onCancel: { coordinator.requestCancelDuringStart(); coordinator.mediaReview = nil }) {
@@ -333,7 +382,15 @@ struct InferenceTaskPanel: View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             SectionTitle(text: "Generate image")
             TextField("Describe the image", text: $coordinator.imageGenerationDraft.prompt, axis: .vertical)
-                .lineLimit(2...5).accessibilityIdentifier("task-image-generation-prompt")
+                .lineLimit(3...8)
+                .textFieldStyle(.plain)
+                .padding(WorkbenchSpacing.sm)
+                .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: WorkbenchRadius.control, style: .continuous)
+                        .strokeBorder(WorkbenchColor.hairline, lineWidth: WorkbenchSpacing.hairline)
+                }
+                .accessibilityIdentifier("task-image-generation-prompt")
             Text(coordinator.imageGenerationDraft.settingsSummary)
                 .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                 .accessibilityIdentifier("task-image-generation-settings")
@@ -493,26 +550,46 @@ struct InferenceTaskPanel: View {
 
     private func taskActions(kind: TaskKind) -> some View {
         let adaptive = kind == .meshGeneration ? coordinator.meshGenerationDraft.reuse.adaptive : kind == .videoGeneration && coordinator.videoGenerationDraft.reuse.adaptive
+        let modelPath = Quarantine.resolve(model.item.path)
+        let submission = coordinator.activity.submission
+        let isSubmissionSource = submission?.kind == kind && submission.map { Quarantine.resolve($0.modelPath) } == modelPath
+        let submittingHere = coordinator.busy && (!coordinator.tracksLocalActivity || isSubmissionSource)
+        let records = coordinator.tracksLocalActivity ? coordinator.activity.records : [coordinator.selectedTask].compactMap { $0 }
+        let active = records.first { $0.state.isActive && $0.kind == kind && Quarantine.resolve($0.modelPath) == modelPath }
         return VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
             if let error = coordinator.error { InlineMessage(kind: .warning, text: error) }
+            if coordinator.recoveringActiveTasks {
+                Text("Checking for active one-off jobs…").font(WorkbenchTypography.secondary)
+            } else if let active {
+                Text(active.cancelRequested ? "Cancelling…" : active.state == .starting ? "Starting…" : "Running…")
+                    .font(WorkbenchTypography.secondary)
+            } else if coordinator.hasActiveLocalTask {
+                Text("A one-off job is running. View it in Activity.").font(WorkbenchTypography.secondary)
+            }
             if coordinator.needsEngineSetup, let onEngineSetup {
                 Button("Open Health…", action: onEngineSetup)
                     .accessibilityIdentifier("task-engine-setup")
             }
             HStack {
-                Button(coordinator.busy ? "Preparing…" : adaptive ? "Review job" : "Start") { Task { await coordinator.start(kind: kind, model: model) } }
-                    .buttonStyle(.borderedProminent)
+                Button(submittingHere ? "Preparing…" : adaptive ? "Review job" : "Start") { Task { await coordinator.start(kind: kind, model: model) } }
+                    .buttonStyle(.workbenchPrimary)
                     .disabled(!coordinator.canStart || !coordinator.isDraftValid(for: kind) || (adaptive && !mediaCapabilities.allowsAdaptive(kind: kind, paths: [model.item.path])))
                     .accessibilityIdentifier("task-start")
-                if let task = coordinator.selectedTask, task.state.isActive {
+                if let task = active {
                     Button("Cancel") { Task { await coordinator.cancel(id: task.id) } }.accessibilityIdentifier("task-cancel")
+                        .disabled(task.cancelRequested)
                     Button("Refresh") { Task { await coordinator.refresh(id: task.id) } }.accessibilityIdentifier("task-refresh")
-                } else if coordinator.busy {
+                } else if submittingHere {
                     Button("Cancel") { coordinator.requestCancelDuringStart() }.accessibilityIdentifier("task-cancel")
+                        .disabled(coordinator.cancellationPending)
                 }
                 if coordinator.startOutcomeUnknown {
                     Button("Refresh Recent tasks") { Task { await coordinator.refreshRecent() } }.accessibilityIdentifier("task-status")
                 }
+            }
+            if isSubmissionSource, let id = coordinator.reviewableUncertainSubmissionID {
+                Button("Allow another submission…") { submissionReviewID = id }
+                    .accessibilityIdentifier("task-resolve-local-submission")
             }
         }
     }
@@ -525,9 +602,11 @@ struct RecentTaskList: View {
     var reuseModel: LibraryModel?
     var videoPreviewReloadRevision: UUID?
     var videoPreviewEnabled: Bool
+    private let resultTaskID: String?
     @ObservedObject private var audio: AudioClipPlayer
     @State private var exportError: String?
     @State private var resultJSONExpanded = false
+    @State private var finishedReadingResult = false
 
     private var visibleTasks: [TaskRecord] {
         if let filterModelPath { return coordinator.recent.filter { Quarantine.resolve($0.modelPath) == Quarantine.resolve(filterModelPath) } }
@@ -535,17 +614,21 @@ struct RecentTaskList: View {
     }
 
     private var visibleSelectedTask: TaskRecord? {
-        Self.visibleSelectedTask(coordinator.selectedTask, in: visibleTasks)
+        if let resultTaskID {
+            return coordinator.selectedTask.flatMap { $0.id == resultTaskID ? $0 : nil }
+        }
+        return Self.visibleSelectedTask(coordinator.selectedTask, in: visibleTasks)
     }
 
     init(coordinator: InferenceTaskCoordinator, filterModel: LibraryModel? = nil, reuseModel: LibraryModel? = nil, filterModelPath: String? = nil,
-         videoPreviewReloadRevision: UUID? = nil, videoPreviewEnabled: Bool = true) {
+         videoPreviewReloadRevision: UUID? = nil, videoPreviewEnabled: Bool = true, resultTaskID: String? = nil) {
         self.coordinator = coordinator
         self.filterModel = filterModel
         self.filterModelPath = filterModelPath
         self.reuseModel = reuseModel
         self.videoPreviewReloadRevision = videoPreviewReloadRevision
         self.videoPreviewEnabled = videoPreviewEnabled
+        self.resultTaskID = resultTaskID
         _audio = ObservedObject(wrappedValue: coordinator.audio)
     }
 
@@ -559,84 +642,99 @@ struct RecentTaskList: View {
         return task
     }
 
+    @ViewBuilder
+    private var history: some View {
+        HStack {
+            SectionTitle(text: "Recent tasks")
+            Spacer(minLength: WorkbenchSpacing.xs)
+            Button("Refresh") { Task { await coordinator.refreshRecent() } }
+        }
+        if let error = coordinator.historyError {
+            retryMessage("Could not refresh task history. \(error)", id: "task-read-error") {
+                Task { await coordinator.refreshRecent() }
+            }
+        }
+        if visibleTasks.isEmpty {
+            Text("No recent inference tasks.").font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+        }
+        if coordinator.hasMoreRecent {
+            Text("History is limited to the most recent tasks.")
+                .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+        }
+        ForEach(visibleTasks, id: \.id) { task in
+            let isSelected = coordinator.selectedTask?.id == task.id
+            HStack {
+                Button {
+                    Task { await coordinator.selectTask(id: task.id) }
+                } label: {
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                        HStack(spacing: WorkbenchSpacing.xs) {
+                            Text("\(task.kind.title) · \(taskStatusTitle(task))")
+                            if let dateText = formattedTimestamp(task.createdAt) {
+                                Text(dateText)
+                                    .font(WorkbenchTypography.metadata)
+                                    .foregroundStyle(WorkbenchColor.muted)
+                            }
+                        }
+                        Text(URL(fileURLWithPath: task.modelPath).lastPathComponent).font(WorkbenchTypography.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, WorkbenchSpacing.xxs)
+                    .padding(.horizontal, WorkbenchSpacing.xs)
+                    .background(isSelected ? WorkbenchColor.accent.opacity(.fill) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: WorkbenchRadius.chip))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("task-history-row-\(task.id)")
+                if task.kind.modelTaskType != nil {
+                    let reason = reuseUnavailableReason(task)
+                    Button("Reuse") { if let reuseModel, reason == nil { Task { await coordinator.reuse(id: task.id, for: reuseModel) } } }
+                        .disabled(reason != nil)
+                        .help(reason ?? "Fill the task form from this recorded request")
+                        .accessibilityHint(reason ?? "Fills the task form without starting a new task")
+                        .accessibilityIdentifier("task-reuse")
+                }
+            }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-            HStack {
-                SectionTitle(text: "Recent tasks")
-                Spacer(minLength: WorkbenchSpacing.xs)
-                Button("Refresh") { Task { await coordinator.refreshRecent() } }
-            }
-            if let readError = coordinator.readError {
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-                        Text("Could not refresh task history: \(readError)")
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let known = visibleSelectedTask {
-                            Text("Showing last known status: \(known.state.wireValue.capitalized).")
-                                .font(WorkbenchTypography.secondary)
-                        }
-                    }
-                    Button("Retry") {
-                        if let selected = visibleSelectedTask {
-                            Task {
-                                if selected.state.isActive { await coordinator.refresh(id: selected.id) }
-                                else { await coordinator.inspect(id: selected.id) }
-                            }
-                        } else { Task { await coordinator.refreshRecent() } }
-                    }
-                }
-                .font(WorkbenchTypography.secondary)
-                .foregroundStyle(WorkbenchColor.failure)
-                .accessibilityIdentifier("task-read-error")
-            }
-            if visibleTasks.isEmpty {
-                Text("No recent inference tasks.").font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
-            }
-            if coordinator.hasMoreRecent {
-                Text("Showing the 100 newest tasks. Older tasks are not available in this list.")
-                    .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
-            }
-            ForEach(visibleTasks, id: \.id) { task in
-                HStack {
-                    Button {
-                        Task { await coordinator.selectTask(id: task.id) }
-                    } label: {
-                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                            Text("\(task.kind.title) · \(task.state.wireValue.capitalized)")
-                            Text(URL(fileURLWithPath: task.modelPath).lastPathComponent).font(WorkbenchTypography.secondary)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("task-history-row-\(task.id)")
-                    if task.kind.modelTaskType != nil {
-                        let reason = reuseUnavailableReason(task)
-                        Button("Reuse") { if let reuseModel, reason == nil { Task { await coordinator.reuse(id: task.id, for: reuseModel) } } }
-                            .disabled(reason != nil)
-                            .help(reason ?? "Fill the task form from this recorded request")
-                            .accessibilityHint(reason ?? "Fills the task form without starting a new task")
-                            .accessibilityIdentifier("task-reuse")
-                    }
-                }
-            }
+            if resultTaskID == nil { history }
             if let error = exportError { Text(error).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.failure) }
-            if let task = visibleSelectedTask {
-                Divider()
-                Text("\(task.kind.title) · \(task.state.wireValue.capitalized)").font(WorkbenchTypography.value)
-                    .accessibilityIdentifier("task-status")
-                Text("Task ID: \(task.id)").font(WorkbenchTypography.secondary).textSelection(.enabled)
-                Text("Recorded model: \(task.modelPath)").font(WorkbenchTypography.secondary).textSelection(.enabled)
-                Text("Engine \(task.identity.engineVersion ?? "unknown") · \(task.identity.backend ?? "backend unknown") \(task.identity.backendVersion ?? "") · Python \(task.identity.pythonVersion ?? "unknown")")
-                    .font(WorkbenchTypography.secondary).textSelection(.enabled)
-                if let taskError = task.error { InlineMessage(kind: .warning, text: "\(taskError.message) · \(taskError.remediation)") }
-                if let inputs = task.inputArtifacts {
-                    Text("Conditioning inputs: \(inputs.summary)").font(WorkbenchTypography.secondary).textSelection(.enabled)
-                        .accessibilityIdentifier("task-conditioning-inputs")
+            if let resultTaskID, coordinator.selectedResult?.task.id != resultTaskID, !finishedReadingResult {
+                ProgressView("Opening result…")
+            } else if let resultTaskID, visibleSelectedTask == nil {
+                retryMessage("Could not open this inference result.", id: "task-result-error") {
+                    Task { await readResult(id: resultTaskID) }
                 }
+            }
+            if let task = visibleSelectedTask {
+                if resultTaskID == nil { Divider() }
+                Text("\(task.kind.title) · \(taskStatusTitle(task))").font(WorkbenchTypography.value)
+                    .accessibilityIdentifier("task-status")
+                if let error = coordinator.selectedStatusError {
+                    retryMessage("Could not read the latest status. Showing the last recorded state. \(error)", id: "task-status-error") {
+                        Task { await coordinator.refresh(id: task.id) }
+                    }
+                }
+                if let error = coordinator.resultReadError {
+                    retryMessage("Could not read the result. \(error)", id: "task-result-error") {
+                        Task { await coordinator.inspect(id: task.id) }
+                    }
+                }
+                if let taskError = task.error { InlineMessage(kind: .warning, text: "\(taskError.message) · \(taskError.remediation)") }
+                if task.executionUnresolved { InlineMessage(kind: .warning, text: "The engine could not verify whether the task process exited.") }
                 if task.kind == .classification,
                    let raw = coordinator.verifiedResult?.json {
                     ClassificationTaskAnswerSummary(projection: TaskResultProjection(raw: raw))
+                }
+                if (task.kind == .classification || task.kind == .musicGeneration),
+                   task.state == .succeeded, !task.cancelRequested, !task.executionUnresolved,
+                   coordinator.selectedStatusError == nil, coordinator.resultReadError == nil,
+                   coordinator.selectedResult?.task.id == task.id {
+                    TaskRecipePanel(task: task, coordinator: coordinator).id(task.id)
                 }
                 if task.kind == .embedding, let result = coordinator.embeddingResult {
                     SectionTitle(text: "Text embeddings")
@@ -679,8 +777,9 @@ struct RecentTaskList: View {
                         Text("This mesh exceeds the 100 MB preview limit. Export the verified GLB to inspect it in a 3D app.")
                             .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                     }
-                    Text("Verified GLB · \(output.reference.bytes) bytes · \(output.reference.sha256)")
+                    Text("Verified GLB · \(Self.formattedBytes(output.reference.bytes)) · \(output.reference.sha256.prefix(12))")
                         .font(WorkbenchTypography.secondary).textSelection(.enabled)
+                        .help(output.reference.sha256)
                     Button("Export GLB…") {
                         let panel = NSSavePanel()
                         panel.nameFieldStringValue = "task-\(task.id)-output.glb"
@@ -695,21 +794,23 @@ struct RecentTaskList: View {
                     }.accessibilityIdentifier("task-export-mesh")
                 }
                 if task.kind == .transcribe {
-                    if let input = coordinator.verifiedInput {
-                        Text("Verified input audio · \(input.reference.bytes) bytes · \(input.reference.sha256)")
-                            .font(WorkbenchTypography.secondary).textSelection(.enabled)
-                    }
                     if let transcript = coordinator.verifiedResult?.json?.objectValue?["text"]?.stringValue {
                         SectionTitle(text: "Transcript")
                         Text(transcript).font(WorkbenchTypography.value).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityIdentifier("task-transcript")
                     }
+                    if let input = coordinator.verifiedInput {
+                        Text("Verified input audio · \(Self.formattedBytes(input.reference.bytes)) · \(input.reference.sha256.prefix(12))")
+                            .font(WorkbenchTypography.secondary).textSelection(.enabled)
+                            .help(input.reference.sha256)
+                    }
                 }
                 if task.kind == .imageUnderstanding {
                     if let input = coordinator.verifiedInput {
-                        Text("Verified input image · \(input.reference.bytes) bytes · \(input.reference.sha256)")
+                        Text("Verified input image · \(Self.formattedBytes(input.reference.bytes)) · \(input.reference.sha256.prefix(12))")
                             .font(WorkbenchTypography.secondary).textSelection(.enabled)
+                            .help(input.reference.sha256)
                         TaskImagePreview(artifact: input, label: "Verified input image")
                             .accessibilityIdentifier("task-image-input")
                     }
@@ -724,8 +825,9 @@ struct RecentTaskList: View {
                     SectionTitle(text: "Generated image")
                     TaskImagePreview(artifact: output, label: "Generated image")
                         .accessibilityIdentifier("task-image-output")
-                    Text("Verified PNG · \(output.reference.bytes) bytes · \(output.reference.sha256)")
+                    Text("Verified PNG · \(Self.formattedBytes(output.reference.bytes)) · \(output.reference.sha256.prefix(12))")
                         .font(WorkbenchTypography.secondary).textSelection(.enabled)
+                        .help(output.reference.sha256)
                     Button("Export PNG…") {
                         let panel = NSSavePanel()
                         panel.nameFieldStringValue = "task-\(task.id)-output.png"
@@ -795,43 +897,19 @@ struct RecentTaskList: View {
                             Slider(value: Binding(get: { audio.position }, set: { audio.seek(to: $0) }), in: 0...max(audio.duration, 0.01))
                         }
                     }
-                    Text("Verified WAV · \(output.reference.bytes) bytes · \(output.reference.sha256)").font(WorkbenchTypography.secondary).textSelection(.enabled)
+                    Text("Verified WAV · \(Self.formattedBytes(output.reference.bytes)) · \(output.reference.sha256.prefix(12))")
+                        .font(WorkbenchTypography.secondary).textSelection(.enabled)
+                        .help(output.reference.sha256)
                 }
-                DisclosureGroup("Result JSON", isExpanded: $resultJSONExpanded) {
-                    if task.kind == .meshGeneration || task.kind == .videoGeneration {
-                        Button("Export request…") {
-                            let panel = NSSavePanel()
-                            panel.nameFieldStringValue = "task-\(task.id)-request.json"
-                            panel.allowedContentTypes = [.json]
-                            panel.begin { response in
-                                guard response == .OK, let url = panel.url else { return }
-                                Task {
-                                    do { try await coordinator.exportRequest(id: task.id, to: url); exportError = nil }
-                                    catch { exportError = AppHost.render(error) }
-                                }
-                            }
-                        }.accessibilityIdentifier("task-export-request")
-                    }
-                    if let raw = coordinator.verifiedResult?.json {
-                        Text(raw.prettyJSON).font(WorkbenchTypography.value).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                    } else if coordinator.selectedResult != nil {
-                        Text("The verified result is too large for inline preview to render.")
-                            .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
-                    }
-                    Button("Export result…") {
-                        let panel = NSSavePanel()
-                        panel.nameFieldStringValue = "task-\(task.id)-result.json"
-                        panel.begin { response in
-                            guard response == .OK, let url = panel.url else { return }
-                            Task {
-                                do { try await coordinator.export(id: task.id, to: url); exportError = nil }
-                                catch { exportError = AppHost.render(error) }
-                            }
-                        }
-                    }
+                DisclosureGroup("Details & verification") { taskDetails(task) }
+                if resultTaskID == nil || coordinator.selectedResult != nil {
+                    resultJSON(task)
                 }
-                .font(WorkbenchTypography.value)
             }
+        }
+        .task(id: resultTaskID) {
+            guard let resultTaskID else { return }
+            await readResult(id: resultTaskID)
         }
         .onChange(of: coordinator.selectedTask?.id) { _, _ in
             audio.stop()
@@ -839,6 +917,88 @@ struct RecentTaskList: View {
             resultJSONExpanded = false
         }
         .onDisappear { audio.stop(); coordinator.video.stop() }
+    }
+
+    @ViewBuilder
+    private func taskDetails(_ task: TaskRecord) -> some View {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+            Text("Task ID: \(task.id)").font(WorkbenchTypography.secondary).textSelection(.enabled)
+            Text("Recorded model: \((task.modelPath as NSString).abbreviatingWithTildeInPath)").font(WorkbenchTypography.secondary).textSelection(.enabled)
+            Text("Engine \(task.identity.engineVersion ?? "unknown") · \(task.identity.backend ?? "backend unknown") \(task.identity.backendVersion ?? "") · Python \(task.identity.pythonVersion ?? "unknown")")
+                .font(WorkbenchTypography.secondary).textSelection(.enabled)
+            if let inputs = task.inputArtifacts {
+                Text("Conditioning inputs: \(inputs.summary)").font(WorkbenchTypography.secondary).textSelection(.enabled)
+                    .accessibilityIdentifier("task-conditioning-inputs")
+            }
+        }
+    }
+
+    private static func formattedBytes(_ count: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)
+    }
+
+    private func formattedTimestamp(_ iso: String) -> String? {
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let date = parser.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
+        return date?.formatted(date: .omitted, time: .shortened)
+    }
+
+    private func resultJSON(_ task: TaskRecord) -> some View {
+        DisclosureGroup("Result JSON", isExpanded: $resultJSONExpanded) {
+            if task.kind == .meshGeneration || task.kind == .videoGeneration {
+                Button("Export request…") {
+                    let panel = NSSavePanel()
+                    panel.nameFieldStringValue = "task-\(task.id)-request.json"
+                    panel.allowedContentTypes = [.json]
+                    panel.begin { response in
+                        guard response == .OK, let url = panel.url else { return }
+                        Task {
+                            do { try await coordinator.exportRequest(id: task.id, to: url); exportError = nil }
+                            catch { exportError = AppHost.render(error) }
+                        }
+                    }
+                }.accessibilityIdentifier("task-export-request")
+            }
+            if let raw = coordinator.verifiedResult?.json {
+                Text(raw.prettyJSON).font(WorkbenchTypography.value).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            } else if coordinator.selectedResult != nil {
+                Text("The verified result is too large for inline preview to render.")
+                    .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+            }
+            Button("Export result…") {
+                let panel = NSSavePanel()
+                panel.nameFieldStringValue = "task-\(task.id)-result.json"
+                panel.begin { response in
+                    guard response == .OK, let url = panel.url else { return }
+                    Task {
+                        do { try await coordinator.export(id: task.id, to: url); exportError = nil }
+                        catch { exportError = AppHost.render(error) }
+                    }
+                }
+            }
+        }
+        .font(WorkbenchTypography.value)
+    }
+
+    private func readResult(id: String) async {
+        finishedReadingResult = false
+        if coordinator.selectedResult?.task.id != id { await coordinator.inspect(id: id) }
+        finishedReadingResult = true
+    }
+
+    private func taskStatusTitle(_ task: TaskRecord) -> String {
+        task.state.isActive && task.cancelRequested ? "Cancelling" : task.state.wireValue.capitalized
+    }
+
+    private func retryMessage(_ message: String, id: String, action: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+            Text(message).fixedSize(horizontal: false, vertical: true)
+            Button("Retry", action: action)
+        }
+        .font(WorkbenchTypography.secondary)
+        .foregroundStyle(WorkbenchColor.failure)
+        .accessibilityIdentifier(id)
     }
 
     private func reuseUnavailableReason(_ task: TaskRecord) -> String? {

@@ -465,3 +465,58 @@ emptied in Finder, not when a file enters quarantine.
 - The endpoint and probes bind loopback only.
 
 Feature specs and the packaging rationale live in `docs/premium/`.
+
+### Visible interaction timings
+
+Use a disposable macOS VM with an active desktop, the Debug app and a working
+checkout engine. Set up two distinct inventory entries named `canaryalpha` and
+`canarybeta` in an isolated Library. Finish setup, select Library, clear filters
+and quit. Launch the Debug executable in that guest with
+`MLX_WORKBENCH_VISIBLE_TIMING=1 MLX_WORKBENCH_TIMING_DRIVE=1` and capture stdout.
+Leave route preferences writable. The driver uses the search field editor and
+Go menu inside the app. It never starts inference. It records the event, state
+publication and first visible matching row or Serving surface draw. That last
+timestamp does not measure screen compositing or endpoint readiness. On each
+round trip the driver checks that Library releases its editor while hidden and
+preserves the query and selection on return.
+
+After `WB_FINISHED`, run
+`python3 scripts/visible_timing.py app.log --revision "$(git rev-parse HEAD)" --date "$(date -u +%F)"`.
+Keep the log, build configuration, guest resources and inventory size with the
+summary. Compare like configurations only. The checker drops two warmups per
+condition and requires 30 further draws. Cancellations, missing data and p95
+above 100 ms for search or 150 ms for Serving fail the check.
+
+For builds that emit `WB_CPU` records, the summary also reports
+`main_thread_cpu_ms` over the same draws. This counts CPU time on the main
+thread between input and draw, excluding background work and waits. Use it to
+investigate rendering costs. The budgets always use elapsed time.
+
+### Library refresh timings
+
+In an isolated macOS guest, use Debug or add `LIBRARY_REFRESH_TIMING` to the
+Release build's active Swift compilation conditions. Launch the executable with
+`MLX_WORKBENCH_REFRESH_TIMING=1` and capture stdout for one window. Open Library,
+wait for the first inventory and press **Refresh**. Wait for the table to settle
+before the next refresh. Leave the route and filters in place during each scan.
+Run `python3 scripts/visible_timing.py app.log --refresh --revision "$(git rev-parse HEAD)" --date "$(date -u +%F)"`.
+
+The report lists each attempt in milliseconds, including the initial scan. Compare
+startup and manual refreshes separately with the same engine, roots and build
+settings. The intervals add up to the time from scan start through the first
+visible draw of the Library content for that scan. Screen compositing is outside
+this interval.
+
+- **prepare** covers root checks and dispatch to the engine.
+- **engine** covers the worker request through the raw response, including queueing,
+  discovery, serialization and any fallback CLI launch.
+- **decode** covers response validation, decoding and return to the scan.
+- **snapshot** covers exclusion checks, metadata, signatures and grouping.
+- **index** builds model identities, lookups, sidebar counts and Serving choices.
+- **publish** covers publishing the indexed snapshot and scheduling the view update.
+- **projection** builds the search index, footer and filtered rows.
+- **draw** runs from publishing the rows to the first visible content draw.
+
+A cancelled scan or an incomplete sequence fails the check. The trace contains
+timing markers only. Keep application logs private because other messages can
+include local paths.

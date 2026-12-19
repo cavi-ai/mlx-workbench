@@ -9,8 +9,17 @@ struct UseWorkspaceView: View {
     @ObservedObject private var workflow: ModelWorkflowCoordinator
     @ObservedObject private var servedTasks: ServedTaskSessions
     @Environment(\.isRouteActive) private var isRouteActive
+    @FocusState private var messageFocused: Bool
     @State private var showHistory = false
+    @State private var sidebarHidden = false
     @State private var showSettings = false
+    private struct Review: Identifiable {
+        let id = UUID()
+        let document: LocalTextDocument
+        let sessionID: UUID
+        let server: ServerInfo
+    }
+    @State private var review: Review?
     @State private var filePanelPresented = false
     @State private var refreshingServers = false
     @State private var showChatServer = false
@@ -21,7 +30,12 @@ struct UseWorkspaceView: View {
     @State private var chatServerRoleModel: LibraryModel?
     @State private var chatServerBusy = false
     @State private var chatServerHold: String?
-    private var controlsPresented: Bool { showHistory || showSettings || filePanelPresented || showChatServer }
+    @State private var startingChatInline = false
+    @State private var inlineStartError: String?
+    @State private var sessionSearch = ""
+    @State private var showModelChooserSheet = false
+    @State private var libraryIndexCache = UseLibraryIndexCache()
+    private var controlsPresented: Bool { showHistory || showSettings || filePanelPresented || review != nil || showChatServer }
 
     init(appHost: AppHost, onRouteSelection: @escaping (AppRoute) -> Void) {
         self.appHost = appHost; self.onRouteSelection = onRouteSelection
@@ -29,11 +43,18 @@ struct UseWorkspaceView: View {
         _workflow = ObservedObject(wrappedValue: appHost.modelWorkflow)
         _servedTasks = ObservedObject(wrappedValue: appHost.servedTasks)
     }
-    private var libraryIndex: UseLibraryIndex { UseLibraryIndex(appHost.librarySnapshot?.models ?? []) }
+    private var libraryIndex: UseLibraryIndex { libraryIndexCache.index(for: appHost.librarySnapshot) }
+    private func endpointIsLive(_ server: ServerInfo) -> Bool {
+        workflow.servers.contains { $0.sameProcess(as: server) && $0.state == "running" }
+    }
     private func sendBlockReason(_ session: UseSession, index: UseLibraryIndex) -> String? {
         guard session.mode == .chat else { return nil }
         if let serversError = workflow.serversError { return serversError }
-        guard session.endpoint == nil, index.model(for: session.modelPath) != nil else { return nil }
+        guard index.model(for: session.modelPath) != nil else { return nil }
+        if let endpoint = session.endpoint, !endpointIsLive(endpoint) {
+            return "\(index.displayName(for: session))'s server is disconnected. Start it or choose another running server."
+        }
+        guard session.endpoint == nil else { return nil }
         return "\(index.displayName(for: session)) is not running. Choose a server, or set one up. Your message stays here."
     }
     private func adoptSelectedLibraryName() async {
@@ -53,27 +74,36 @@ struct UseWorkspaceView: View {
     var body: some View {
         let index = libraryIndex
         GeometryReader { geometry in
-            let wide = geometry.size.width >= WorkbenchSize.Use.historyBreakpoint
-            let showContext = wide && coordinator.selected?.mode == .chat
-            HStack(spacing: 0) {
-                if wide && !showContext {
+            let layout = UseWorkspaceLayout.columns(
+                forWidth: geometry.size.width,
+                mode: coordinator.selected?.mode, hasSessions: !coordinator.sessions.isEmpty
+            )
+            HSplitView {
+                if layout.showHistory && !sidebarHidden {
                     history(index)
-                        .frame(width: WorkbenchSize.Use.historyWidth)
-                    Divider()
+                        .frame(minWidth: WorkbenchSize.Use.historyMinWidth, idealWidth: WorkbenchSize.Use.historyIdealWidth, maxWidth: WorkbenchSize.Use.historyMaxWidth)
                 }
                 VStack(spacing: 0) {
-                    header(showHistoryButton: !wide || showContext, showContext: showContext, index: index)
+                    header(showHistoryButton: layout.showHistoryButton, showSidebarToggle: layout.showHistory, showContext: layout.showContext, index: index)
                     Divider()
                     if let session = coordinator.selected {
                         if session.mode == .chat { chat(session, index: index) }
                         else { tasks(session, index: index) }
-                    } else { emptyState }
+                    } else if !coordinator.hasLoaded && coordinator.error == nil {
+                        ProgressView("Opening work sessions…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if index.usable.isEmpty {
+                        emptyState.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        UseModelChooser(models: index.usable, choose: { model in
+                            Task { await create(model) }
+                        }, openLibrary: { onRouteSelection(.library) })
+                        .disabled(!coordinator.canChange)
+                    }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if showContext, let session = coordinator.selected {
-                    Divider()
+                .frame(minWidth: WorkbenchSize.Use.taskComposerMinWidth, maxWidth: .infinity, maxHeight: .infinity)
+                if layout.showContext, let session = coordinator.selected {
                     modelContext(session, index: index)
-                        .frame(width: min(300, geometry.size.width * 0.25))
+                        .frame(minWidth: WorkbenchSize.Use.contextMinWidth, idealWidth: WorkbenchSize.Use.contextIdealWidth, maxWidth: WorkbenchSize.Use.contextMaxWidth)
                 }
             }
         }
@@ -89,6 +119,9 @@ struct UseWorkspaceView: View {
         .onChange(of: isRouteActive) { _, active in
             if !active { Task { do { try await coordinator.flushDraft() } catch { coordinator.showError(error) } } }
         }
+        .sheet(item: $review) { item in
+            SourceReview(document: item.document, sessionID: item.sessionID, server: item.server, coordinator: coordinator)
+        }
         .sheet(isPresented: gated($showHistory)) {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
                 HStack { Text("Work sessions").font(WorkbenchTypography.title); Spacer(); Button("Done") { showHistory = false } }
@@ -97,28 +130,75 @@ struct UseWorkspaceView: View {
                 .frame(width: WorkbenchSize.Use.settingsWidth, height: WorkbenchSize.Use.historyHeight)
         }
         .sheet(isPresented: gated($showSettings)) {
-            if let session = coordinator.selected { UseSettingsSheet(settings: session.settings, coordinator: coordinator) }
+            if let session = coordinator.selected {
+                UseSettingsSheet(settings: session.settings, coordinator: coordinator) {
+                    showSettings = false
+                    openServingReview(session, index: libraryIndex)
+                }
+            }
+        }
+        .sheet(isPresented: gated($showModelChooserSheet)) {
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+                HStack {
+                    Text("New session").font(WorkbenchTypography.cardTitle)
+                    Spacer()
+                    Button("Cancel") { showModelChooserSheet = false }.keyboardShortcut(.cancelAction)
+                }
+                UseModelChooser(models: libraryIndex.usable, choose: { model in
+                    showModelChooserSheet = false
+                    Task { await create(model) }
+                }, openLibrary: {
+                    showModelChooserSheet = false
+                    onRouteSelection(.library)
+                })
+            }
+            .padding(WorkbenchSpacing.lg)
+            .frame(minWidth: 520, idealWidth: 600, minHeight: 420, idealHeight: 520)
         }
         .sheet(isPresented: gated($showChatServer)) { chatServerSheet }
 
     }
 
-    private func header(showHistoryButton: Bool, showContext: Bool, index: UseLibraryIndex) -> some View {
+    private func header(showHistoryButton: Bool, showSidebarToggle: Bool, showContext: Bool, index: UseLibraryIndex) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             HStack(spacing: WorkbenchSpacing.sm) {
-                if showHistoryButton {
+                if showSidebarToggle {
+                    Button { sidebarHidden.toggle() } label: { Image(systemName: "sidebar.leading") }
+                        .accessibilityLabel(sidebarHidden ? "Show sessions" : "Hide sessions")
+                        .help(sidebarHidden ? "Show work sessions" : "Hide work sessions")
+                        .accessibilityIdentifier("use-sidebar-toggle")
+                } else if showHistoryButton {
                     Button { showHistory = true } label: { Image(systemName: "clock.arrow.circlepath") }
                         .accessibilityLabel("Work sessions").accessibilityIdentifier("use-history")
                 }
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                    Text(coordinator.selected?.title ?? "Choose a model")
-                        .font(WorkbenchTypography.inspectorTitle).lineLimit(1)
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        if let session = coordinator.selected {
+                            modelSwitcherMenu(session: session, index: index, compactTitle: true)
+                            StatusBadge(status: WorkbenchStatus(
+                                label: session.mode == .chat ? "Chat" : (index.model(for: session.modelPath)?.item.task?.type.title ?? "Tasks"),
+                                tone: .information,
+                                isLive: false
+                            ))
+                        } else {
+                            Text("Choose a model")
+                                .font(WorkbenchTypography.inspectorTitle)
+                                .lineLimit(1)
+                        }
+                    }
                     if !showContext, let session = coordinator.selected {
-                        Text(index.displayName(for: session)).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted).lineLimit(1)
+                        let modelName = index.displayName(for: session)
+                        if !session.title.localizedCaseInsensitiveContains(modelName) {
+                            Text(modelName)
+                                .font(WorkbenchTypography.secondary)
+                                .foregroundStyle(WorkbenchColor.muted)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
                     }
                 }
                 Spacer(minLength: WorkbenchSpacing.xs)
-                newMenu(index)
+                if coordinator.selected != nil { newMenu(index) }
                 if coordinator.selected?.mode == .chat {
                     if !showContext {
                         Button { showSettings = true } label: { Image(systemName: "slider.horizontal.3") }
@@ -131,6 +211,8 @@ struct UseWorkspaceView: View {
                     } label: { Image(systemName: "square.and.arrow.up") }
                     .accessibilityLabel("Export conversation").accessibilityIdentifier("use-export")
                 }
+                LocalChatButton(compact: coordinator.selected != nil, servers: workflow.servers)
+                    .disabled(!coordinator.canChange)
             }
             if !showContext, let session = coordinator.selected, session.mode == .chat {
                 connection(session, index: index)
@@ -148,11 +230,16 @@ struct UseWorkspaceView: View {
     }
     private func newMenu(_ index: UseLibraryIndex) -> some View {
         Menu {
+            if !index.usable.isEmpty {
+                Button("Choose model…") { showModelChooserSheet = true }
+                Divider()
+            }
             ForEach(index.usable, id: \.item.path) { model in
                 Button(model.displayName) { Task { await create(model) } }
             }
             if let path = coordinator.selected?.modelPath, let model = index.model(for: path),
                UseMode.modes(for: model).count > 1, coordinator.selected?.mode == .chat {
+                Divider()
                 Button("New model task") { Task { await create(model, mode: .tasks) } }
             }
             if index.usable.isEmpty { Button("Open Library") { onRouteSelection(.library) } }
@@ -161,26 +248,50 @@ struct UseWorkspaceView: View {
         .accessibilityIdentifier("use-new")
     }
     private func history(_ index: UseLibraryIndex) -> some View {
-        List(selection: Binding(get: { coordinator.selected?.id }, set: { id in
-            guard let id else { return }
-            Task {
-                do {
-                    try await coordinator.select(id: id)
-                    showHistory = false
-                    await adoptSelectedLibraryName()
-                } catch { coordinator.showError(error) }
+        let term = sessionSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filteredSessions = term.isEmpty ? coordinator.sessions : coordinator.sessions.filter { session in
+            session.title.localizedCaseInsensitiveContains(term)
+                || index.displayName(for: session).localizedCaseInsensitiveContains(term)
+        }
+        return VStack(spacing: WorkbenchSpacing.xs) {
+            if coordinator.sessions.count > 3 || !term.isEmpty {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    TextField("Filter sessions", text: $sessionSearch)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                    if !sessionSearch.isEmpty {
+                        Button("Clear", systemImage: "xmark.circle.fill") { sessionSearch = "" }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, WorkbenchSpacing.sm)
+                .padding(.top, WorkbenchSpacing.xs)
             }
-        })) {
-            ForEach(coordinator.sessions) { session in
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-                    Text(session.title).font(WorkbenchTypography.emphasis).lineLimit(2)
-                    Label(index.displayName(for: session), systemImage: session.mode == .chat ? "bubble.left" : "tray.full")
-                        .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted).lineLimit(1)
-                }.tag(session.id).padding(.vertical, WorkbenchSpacing.xxs)
-                    .accessibilityIdentifier("use-session-\(session.id)")
-            }
-        }.listStyle(.sidebar).disabled(!coordinator.canChange)
-            .accessibilityIdentifier("use-session-list")
+            List(selection: Binding(get: { coordinator.selected?.id }, set: { id in
+                guard let id else { return }
+                Task {
+                    do {
+                        try await coordinator.select(id: id)
+                        showHistory = false
+                        inlineStartError = nil
+                        await adoptSelectedLibraryName()
+                    } catch { coordinator.showError(error) }
+                }
+            })) {
+                ForEach(filteredSessions) { session in
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                        Text(session.title).font(WorkbenchTypography.emphasis).lineLimit(2)
+                        Label(index.displayName(for: session), systemImage: session.mode == .chat ? "bubble.left" : "tray.full")
+                            .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted).lineLimit(1)
+                    }.tag(session.id).padding(.vertical, WorkbenchSpacing.xxs)
+                        .accessibilityIdentifier("use-session-\(session.id)")
+                }
+            }.listStyle(.sidebar)
+                .scrollContentBackground(.hidden)
+                .disabled(!coordinator.canChange)
+                .accessibilityIdentifier("use-session-list")
+        }
     }
     private var emptyState: some View {
         ContentUnavailableView {
@@ -193,10 +304,14 @@ struct UseWorkspaceView: View {
     }
     private func connection(_ session: UseSession, index: UseLibraryIndex) -> some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: WorkbenchSpacing.sm) { endpointPicker(session); refreshServersButton; manageServer(session, index: index) }
+            HStack(spacing: WorkbenchSpacing.sm) {
+                endpointPicker(session)
+                refreshServersButton
+                if session.endpoint != nil { manageServer(session, index: index) }
+            }
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
                 HStack(spacing: WorkbenchSpacing.sm) { endpointPicker(session); refreshServersButton }
-                manageServer(session, index: index)
+                if session.endpoint != nil { manageServer(session, index: index) }
             }
         }
     }
@@ -204,31 +319,29 @@ struct UseWorkspaceView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
                 Text("Model").font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
-                Text(index.displayName(for: session)).font(WorkbenchTypography.emphasis).textSelection(.enabled)
+                modelSwitcherMenu(session: session, index: index, compactTitle: false)
                 endpointPicker(session)
                 HStack(spacing: WorkbenchSpacing.sm) {
                     refreshServersButton
-                    manageServer(session, index: index)
+                    if session.endpoint != nil { manageServer(session, index: index) }
                 }
                 Divider()
                 HStack {
                     Text("Request settings").font(WorkbenchTypography.emphasis)
                     Spacer()
-                    Button { showSettings = true } label: { Image(systemName: "slider.horizontal.3") }
+                    Button("More…") { showSettings = true }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
                         .accessibilityLabel("Request settings").accessibilityIdentifier("use-settings")
                         .disabled(!coordinator.canChange)
                 }
-                HStack {
-                    Text("Response limit")
-                    Spacer()
-                    Text("\(session.settings.maximumTokens) tokens")
+                UseInlineRequestSettings(session: session, coordinator: coordinator)
+                    .disabled(!coordinator.canChange)
+                if session.endpoint != nil {
+                    Button("Server inference in Serving…") { openServingReview(session, index: index) }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
                 }
-                HStack {
-                    Text("Temperature")
-                    Spacer()
-                    Text(session.settings.temperature.formatted())
-                }
-                .font(WorkbenchTypography.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(WorkbenchSpacing.md)
@@ -250,8 +363,10 @@ struct UseWorkspaceView: View {
     private func endpointPicker(_ session: UseSession) -> some View {
         Picker("Server", selection: Binding(get: { session.endpoint.map { UseConnectionChoice($0).id } ?? "" }, set: { id in
             Task {
-                do { try await coordinator.setEndpoint(choices.first(where: { $0.id == id })?.server) }
-                catch { coordinator.showError(error) }
+                do {
+                    try await coordinator.setEndpoint(choices.first(where: { $0.id == id })?.server)
+                    inlineStartError = nil
+                } catch { coordinator.showError(error) }
             }
         })) {
             Text("Choose a server").tag("")
@@ -341,6 +456,13 @@ struct UseWorkspaceView: View {
             }
             if chatServerBusy { ProgressView("Starting server…").controlSize(.small) }
             HStack {
+                if chatServerReview != nil && chatServerRoleModel != nil {
+                    Button("Back") {
+                        chatServerReview = nil
+                        chatServerError = nil
+                        chatServerHold = nil
+                    }.disabled(chatServerBusy)
+                }
                 Button(chatServerBusy ? "Close" : "Cancel") { showChatServer = false }.keyboardShortcut(.cancelAction)
                 Spacer()
                 if let session = coordinator.selected, session.id == chatServerSessionID {
@@ -361,35 +483,78 @@ struct UseWorkspaceView: View {
         .frame(width: 460)
         .accessibilityIdentifier("use-start-server")
     }
+    private func startAndChat(_ model: LibraryModel, sessionID: UUID) async {
+        guard !startingChatInline, !chatServerBusy else { return }
+        inlineStartError = nil
+        switch UseChatServerSetup.inlineDirectReview(model: model, appHost: appHost) {
+        case .ready(let review):
+            startingChatInline = true
+            defer { startingChatInline = false }
+            let outcome = await confirmAndBindChatServer(review, sessionID: sessionID, overrideMemory: false)
+            switch outcome {
+            case .completed:
+                inlineStartError = nil
+            case .memoryHold(let summary):
+                chatServerSessionID = sessionID
+                chatServerReview = review
+                chatServerRoleModel = nil
+                chatServerError = nil
+                chatServerHold = summary
+                showChatServer = true
+            case .refused(let message):
+                inlineStartError = message
+            }
+        case .requiresSheet:
+            openChatServer(model, sessionID: sessionID)
+        }
+    }
+
+    private enum InlineStartOutcome: Equatable {
+        case completed
+        case memoryHold(String)
+        case refused(String)
+    }
+
+    private func confirmAndBindChatServer(_ review: EndpointChangeReview, sessionID: UUID, overrideMemory: Bool) async -> InlineStartOutcome {
+        let result = await EndpointChanges(appHost: appHost).confirm(review, overrideMemory: overrideMemory)
+        if result == .completed { await workflow.refreshServers() }
+        switch result {
+        case .memoryHold(let summary):
+            return .memoryHold(summary)
+        case .refused(let message):
+            return .refused(message)
+        case .completed:
+            guard let session = coordinator.selected, session.id == sessionID else { return .completed }
+            let candidates = workflow.servers.filter { UseChatClient.matches($0, modelPath: session.modelPath) && UseChatClient.supports($0) }
+            let startedServer = candidates.first(where: {
+                $0.port == review.port && $0.matchesUnadaptedModel(review.swapTo?.item.path ?? review.slot?.modelPath ?? session.modelPath)
+                    && $0.apiKeySHA256 == review.slot?.apiKeySHA256 && ($0.jit == true) == review.loadOnRequest
+            })
+            guard workflow.serversError == nil, let server = startedServer else {
+                return .refused(workflow.serversError ?? "Serving did not report a running Chat connection for this endpoint. Check its status in Serving.")
+            }
+            do { try await coordinator.setEndpoint(server, forSessionID: sessionID) }
+            catch { return .refused(AppHost.render(error)) }
+            return .completed
+        }
+    }
+
     private func confirmChatServer(_ review: EndpointChangeReview, sessionID: UUID, overrideMemory: Bool) async {
         guard !chatServerBusy, showChatServer, let session = coordinator.selected, session.id == sessionID else { return }
         chatServerBusy = true
         defer { chatServerBusy = false }
         chatServerError = nil
         chatServerHold = nil
-        let result = await EndpointChanges(appHost: appHost).confirm(review, overrideMemory: overrideMemory)
-        if result == .completed { await workflow.refreshServers() }
+        let outcome = await confirmAndBindChatServer(review, sessionID: sessionID, overrideMemory: overrideMemory)
         guard showChatServer, coordinator.selected?.id == sessionID else { return }
-        switch result {
+        switch outcome {
         case .memoryHold(let summary):
             chatServerHold = summary
         case .refused(let message):
             chatServerError = message
             updateChatServerReview(modelPath: session.modelPath)
         case .completed:
-            let candidates = workflow.servers.filter { UseChatClient.matches($0, modelPath: session.modelPath) && UseChatClient.supports($0) }
-            guard workflow.serversError == nil, candidates.contains(where: {
-                $0.port == review.port && $0.matchesUnadaptedModel(review.swapTo?.item.path ?? review.slot?.modelPath ?? session.modelPath)
-                    && $0.apiKeySHA256 == review.slot?.apiKeySHA256 && ($0.jit == true) == review.loadOnRequest
-            }) else {
-                chatServerError = workflow.serversError ?? "Serving did not report a running Chat connection for this endpoint. Check its status in Serving."
-                updateChatServerReview(modelPath: session.modelPath)
-                return
-            }
-            if candidates.count == 1, let server = candidates.first {
-                do { try await coordinator.setEndpoint(server, forSessionID: sessionID) }
-                catch { chatServerError = AppHost.render(error); return }
-            }
+            inlineStartError = nil
             showChatServer = false
         }
     }
@@ -404,36 +569,63 @@ struct UseWorkspaceView: View {
         }
     }
     private func chat(_ session: UseSession, index: UseLibraryIndex) -> some View {
-        let modelName = index.displayName(for: session)
-        return VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
-                        if session.turns.isEmpty {
-                            Text("What would you like to work on?").font(WorkbenchTypography.title)
-                                .foregroundStyle(WorkbenchColor.muted).padding(.vertical, WorkbenchSpacing.xl)
-                        }
-                        ForEach(session.turns) { turn in
-                            UseTurnView(turn: turn, modelName: modelName, isLast: session.turns.last?.id == turn.id,
-                                        canRetry: coordinator.canChange) { coordinator.retryLastTurn() }
-                        }
-                        Color.clear.frame(height: WorkbenchSpacing.hairline).id("use-tail")
-                    }
-                    .frame(maxWidth: WorkbenchSize.Use.readingWidth, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(WorkbenchSpacing.md)
-                }
-                .defaultScrollAnchor(.bottom)
-                .onChange(of: session.id) { _, _ in proxy.scrollTo("use-tail", anchor: .bottom) }
-                .accessibilityIdentifier("use-transcript")
+        VStack(spacing: 0) {
+            if session.turns.isEmpty {
+                Spacer(minLength: 0)
+            } else {
+                transcript(session, modelName: index.displayName(for: session))
             }
-            Divider()
             composer(session, index: index)
+            if session.turns.isEmpty {
+                Spacer(minLength: 0)
+            }
+        }
+    }
+    private func transcript(_ session: UseSession, modelName: String) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: WorkbenchSpacing.xl) {
+                    ForEach(session.turns) { turn in
+                        let isLast = session.turns.last?.id == turn.id
+                        if turn.state == .sending {
+                            UseStreamingTurnRow(
+                                baseTurn: turn,
+                                stream: coordinator.stream,
+                                modelName: modelName,
+                                isLast: isLast,
+                                canRetry: coordinator.canChange
+                            ) { coordinator.retryLastTurn() }
+                        } else {
+                            UseTurnView(
+                                turn: turn,
+                                modelName: modelName,
+                                isLast: isLast,
+                                canRetry: coordinator.canChange
+                            ) { coordinator.retryLastTurn() }
+                        }
+                    }
+                    Color.clear.frame(height: WorkbenchSpacing.hairline).id("use-tail")
+                }
+                .frame(maxWidth: WorkbenchSize.Use.readingWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(WorkbenchSpacing.md)
+            }
+            .defaultScrollAnchor(.bottom)
+            .onChange(of: session.id) { _, _ in proxy.scrollTo("use-tail", anchor: .bottom) }
+            .accessibilityIdentifier("use-transcript")
         }
     }
     private func composer(_ session: UseSession, index: UseLibraryIndex) -> some View {
         let selected = index.model(for: session.modelPath)
         return VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+            if let source = session.draftSource {
+                SourceReferenceView(source: source, server: session.endpoint, detach: {
+                    Task {
+                        do { try await coordinator.setSource(nil, sessionID: session.id) }
+                        catch { coordinator.showError(error) }
+                    }
+                })
+            }
             if !session.draftImages.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(spacing: WorkbenchSpacing.xs) {
@@ -447,42 +639,96 @@ struct UseWorkspaceView: View {
                     }
                 }.disabled(!coordinator.canChange)
             }
-            TextEditor(text: Binding(get: { session.draft }, set: { coordinator.updateDraft($0) }))
-                .font(WorkbenchTypography.body)
-                .frame(minHeight: WorkbenchSize.Use.composerMinimum, maxHeight: WorkbenchSize.Use.composerMaximum)
-                .scrollContentBackground(.hidden)
-                .padding(WorkbenchSpacing.xs)
-                .background(WorkbenchColor.canvas, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
-                .overlay(RoundedRectangle(cornerRadius: WorkbenchRadius.control).strokeBorder(WorkbenchColor.hairline, lineWidth: 1))
-                .accessibilityLabel("Message").accessibilityIdentifier("use-message")
-                .disabled(coordinator.isSending || coordinator.isChanging)
-            if let reason = sendBlockReason(session, index: index) {
+            UseComposerEditorView(
+                composer: coordinator.composer,
+                messageFocused: $messageFocused,
+                isDisabled: coordinator.isSending || coordinator.isChanging,
+                isSending: coordinator.isSending
+            ) { coordinator.updateDraft($0) }
+            if let startError = inlineStartError {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    InlineMessage(kind: .error, text: startError)
+                    Button("Dismiss") { inlineStartError = nil }
+                        .controlSize(.small)
+                }
+                .accessibilityIdentifier("use-start-error")
+            } else if let reason = sendBlockReason(session, index: index) {
                 Text(reason).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                     .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("use-send-reason")
             }
-            HStack(spacing: WorkbenchSpacing.sm) {
-                if UseChatClient.supportsImages(session.endpoint) {
-                    Button { chooseImage() } label: { Label("Image", systemImage: "photo.badge.plus") }
-                        .disabled(!coordinator.canChange || session.draftImages.count >= 4)
-                        .accessibilityIdentifier("use-add-image")
-                }
-                Spacer(minLength: 0)
-                if coordinator.isSending {
-                    Button("Stop waiting") { coordinator.stop() }.accessibilityIdentifier("use-stop")
-                } else {
-                    Button("Send") { coordinator.send() }
-                        .buttonStyle(.workbenchPrimary)
-                        .disabled(!isRouteActive || !coordinator.canSend || selected == nil || workflow.serversError != nil)
-                        .accessibilityIdentifier("use-send")
-                }
-            }
-            if selected == nil {
-                Button("Find this model in Library") { onRouteSelection(.library) }
-            }
+            actionRow(session, index: index, hasModel: selected != nil)
+        }
+        .padding(WorkbenchSpacing.sm)
+        .background(WorkbenchColor.surface, in: RoundedRectangle(cornerRadius: WorkbenchRadius.surface))
+        .overlay {
+            RoundedRectangle(cornerRadius: WorkbenchRadius.surface)
+                .strokeBorder(messageFocused ? WorkbenchColor.action : WorkbenchColor.hairline)
+                .allowsHitTesting(false)
         }
         .frame(maxWidth: WorkbenchSize.Use.readingWidth, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .center)
         .padding(WorkbenchSpacing.md)
+    }
+    private func actionRow(_ session: UseSession, index: UseLibraryIndex, hasModel: Bool) -> some View {
+        HStack(spacing: WorkbenchSpacing.sm) {
+            let hasLiveEndpoint = session.endpoint.map(endpointIsLive) ?? false
+            if !hasModel {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    modelSwitcherMenu(session: session, index: index, overrideTitle: "Choose model…")
+                    Button("Find model in Library") { onRouteSelection(.library) }
+                }
+            } else if session.endpoint == nil || !hasLiveEndpoint {
+                HStack(spacing: WorkbenchSpacing.xs) {
+                    if let model = index.model(for: session.modelPath) {
+                        Button {
+                            Task { await startAndChat(model, sessionID: session.id) }
+                        } label: {
+                            if startingChatInline {
+                                HStack(spacing: WorkbenchSpacing.xxs) {
+                                    ProgressView().controlSize(.small)
+                                    Text("Starting server…")
+                                }
+                            } else {
+                                Text("Start & Chat")
+                            }
+                        }
+                        .buttonStyle(.workbenchPrimary)
+                        .disabled(coordinator.isSending || chatServerBusy || startingChatInline || appHost.endpoint.isChanging)
+                        .accessibilityIdentifier("use-start-and-chat")
+                    }
+                    manageServer(session, index: index)
+                    modelSwitcherMenu(session: session, index: index, overrideTitle: "Switch model…")
+                }
+            } else if UseChatClient.supportsImages(session.endpoint) {
+                Button { chooseImage() } label: { Label("Image", systemImage: "photo.badge.plus") }
+                    .disabled(!coordinator.canChange || session.draftImages.count >= 4)
+                    .accessibilityIdentifier("use-add-image")
+            }
+            if hasModel, hasLiveEndpoint, let server = session.endpoint {
+                Button { chooseSource(session.id, server: server) } label: {
+                    Label(session.draftSource == nil ? "Text or PDF" : "Replace text", systemImage: "doc.plaintext")
+                }
+                .disabled(!coordinator.canChange || controlsPresented)
+                .help("Review lines from a text, Markdown or PDF file")
+                .accessibilityIdentifier("use-add-text")
+            }
+            Spacer(minLength: 0)
+            if coordinator.isSending {
+                Button {
+                    coordinator.stop()
+                } label: { Label("Stop waiting", systemImage: "stop.fill") }
+                    .accessibilityIdentifier("use-stop")
+            } else {
+                Button {
+                    coordinator.send()
+                } label: { Label("Send", systemImage: "arrow.up") }
+                .buttonStyle(.workbenchPrimary)
+                .keyboardShortcut(.return, modifiers: .command)
+                .help("Send message (⌘Return)")
+                .disabled(!isRouteActive || !coordinator.canSend || !hasModel || workflow.serversError != nil || !hasLiveEndpoint)
+                .accessibilityIdentifier("use-send")
+            }
+        }
     }
     @ViewBuilder
     private func tasks(_ session: UseSession, index: UseLibraryIndex) -> some View {
@@ -495,7 +741,8 @@ struct UseWorkspaceView: View {
                     TaskDestinationPanel(appHost: appHost, model: model,
                         initialOrigin: session.endpoint.flatMap { try? ServedTaskOrigin(server: $0) },
                         onEngineSetup: { onRouteSelection(.health) },
-                        onDestinationChange: { try await coordinator.setEndpoint($0?.server) })
+                        onDestinationChange: { try await coordinator.setEndpoint($0?.server) },
+                        wideLayout: true)
                         .id(session.id)
                 } else {
                     Text("This model is unavailable. Recorded jobs and their verified artifacts remain inspectable.")
@@ -520,6 +767,85 @@ struct UseWorkspaceView: View {
                                          endpoint: servers.count == 1 ? servers.first : nil)
         } catch { coordinator.showError(error) }
     }
+
+    private func switchToModel(_ model: LibraryModel) async {
+        let preferredMode = coordinator.selected?.mode
+        let available = UseMode.modes(for: model)
+        let mode = (preferredMode.flatMap { available.contains($0) ? $0 : nil }) ?? available.first ?? .tasks
+        let servers = workflow.servers.filter { server in
+            guard UseChatClient.matches(server, modelPath: model.item.path) else { return false }
+            return mode == .chat ? UseChatClient.supports(server) : (try? ServedTaskOrigin(server: server)) != nil
+        }
+        let chosen = servers.first(where: { $0.state == "running" }) ?? (servers.count == 1 ? servers.first : nil)
+        do {
+            try await coordinator.switchModel(to: model, mode: mode, endpoint: chosen)
+            inlineStartError = nil
+        } catch { coordinator.showError(error) }
+    }
+
+    private func modelSwitcherMenu(session: UseSession, index: UseLibraryIndex, compactTitle: Bool = false, overrideTitle: String? = nil) -> some View {
+        let title = overrideTitle ?? (compactTitle ? session.title : index.displayName(for: session))
+        let runningPairs: [(model: LibraryModel, port: Int?)] = index.usable.compactMap { model in
+            let running = workflow.servers.first {
+                $0.state == "running" && UseChatClient.supports($0) && UseChatClient.matches($0, modelPath: model.item.path)
+            }
+            return running.map { (model, $0.port) }
+        }
+        let runningPaths = Set(runningPairs.map { $0.model.item.path })
+        let otherModels = index.usable.filter { !runningPaths.contains($0.item.path) }
+        return Menu {
+            if !runningPairs.isEmpty {
+                Section("Running servers") {
+                    ForEach(runningPairs, id: \.model.item.path) { pair in
+                        Button {
+                            Task { await switchToModel(pair.model) }
+                        } label: {
+                            let suffix = pair.port.map { " · :\($0)" } ?? ""
+                            let active = Quarantine.resolve(pair.model.item.path) == Quarantine.resolve(session.modelPath)
+                            Label("\(pair.model.displayName)\(suffix)", systemImage: active ? "checkmark.circle.fill" : "bolt.circle.fill")
+                        }
+                    }
+                }
+            }
+            if !otherModels.isEmpty {
+                Section("Ready models") {
+                    ForEach(otherModels, id: \.item.path) { model in
+                        Button {
+                            Task { await switchToModel(model) }
+                        } label: {
+                            if Quarantine.resolve(model.item.path) == Quarantine.resolve(session.modelPath) {
+                                Label(model.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(model.displayName)
+                            }
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button("Browse all models…") { showModelChooserSheet = true }
+            if index.usable.isEmpty {
+                Button("Open Library") { onRouteSelection(.library) }
+            }
+        } label: {
+            if overrideTitle != nil {
+                Label(title, systemImage: "arrow.triangle.2.circlepath")
+            } else {
+                HStack(spacing: WorkbenchSpacing.xxs) {
+                    Text(title)
+                        .font(compactTitle ? WorkbenchTypography.inspectorTitle : WorkbenchTypography.emphasis)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Image(systemName: "chevron.down")
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.muted)
+                }
+            }
+        }
+        .disabled(!coordinator.canChange)
+        .help("Switch the active model")
+        .accessibilityIdentifier(overrideTitle != nil ? "use-switch-model" : "use-model-switcher")
+    }
     private func consumeHandoff() async {
         guard let request = appHost.handoffs[.useModel], coordinator.hasLoaded, appHost.librarySnapshot != nil else { return }
         guard let model = libraryIndex.model(for: request.modelPath) else {
@@ -536,6 +862,28 @@ struct UseWorkspaceView: View {
     }
     private func gated(_ binding: Binding<Bool>) -> Binding<Bool> {
         Binding(get: { isRouteActive && binding.wrappedValue }, set: { binding.wrappedValue = $0 })
+    }
+    private func chooseSource(_ id: UUID, server: ServerInfo) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = ["txt", "md", "markdown", "pdf"].compactMap { UTType(filenameExtension: $0) }
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.resolvesAliases = false
+        filePanelPresented = true
+        panel.begin { response in
+            Task {
+                defer { filePanelPresented = false }
+                guard response == .OK, let url = panel.url else { return }
+                do {
+                    let document = try await LocalTextDocument.open(url)
+                    guard isRouteActive, coordinator.selected?.id == id,
+                          coordinator.selected?.endpoint.map(LocalTextSource.identity) == LocalTextSource.identity(server) else {
+                        throw LocalTextError.destination
+                    }
+                    review = Review(document: document, sessionID: id, server: server)
+                } catch { coordinator.showError(error) }
+            }
+        }
     }
     private func chooseImage() {
         let panel = NSOpenPanel()
@@ -587,6 +935,83 @@ struct UseLibraryIndex {
     }
 }
 
+@MainActor
+private final class UseLibraryIndexCache {
+    private struct SnapshotKey: Equatable {
+        let generatedAt: Date?
+        let modelPaths: [String]
+    }
+
+    private var hasCached = false
+    private var lastKey: SnapshotKey?
+    private var cachedIndex = UseLibraryIndex([])
+
+    func index(for snapshot: LibrarySnapshot?) -> UseLibraryIndex {
+        let key = snapshot.map { SnapshotKey(generatedAt: $0.generatedAt, modelPaths: $0.models.map(\.item.path)) }
+        if hasCached, lastKey == key {
+            return cachedIndex
+        }
+        let built = UseLibraryIndex(snapshot?.models ?? [])
+        hasCached = true
+        lastKey = key
+        cachedIndex = built
+        return built
+    }
+}
+
+private struct UseComposerEditorView: View {
+    @ObservedObject var composer: UseWorkspaceCoordinator.ComposerState
+    var messageFocused: FocusState<Bool>.Binding
+    let isDisabled: Bool
+    let isSending: Bool
+    let onUpdate: (String) -> Void
+
+    var body: some View {
+        TextEditor(text: Binding(get: { composer.text }, set: onUpdate))
+            .font(WorkbenchTypography.body)
+            .scrollContentBackground(.hidden)
+            .frame(minHeight: WorkbenchSize.Use.composerMinimum, maxHeight: 180)
+            .fixedSize(horizontal: false, vertical: true)
+            .focused(messageFocused)
+            .overlay(alignment: .topLeading) {
+                if composer.text.isEmpty && !isSending {
+                    Text("Write a message…")
+                        .font(WorkbenchTypography.body)
+                        .foregroundStyle(WorkbenchColor.muted)
+                        .padding(.horizontal, WorkbenchSpacing.xxs)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .accessibilityLabel("Message").accessibilityIdentifier("use-message")
+            .disabled(isDisabled)
+    }
+}
+
+private struct UseStreamingTurnRow: View {
+    let baseTurn: UseTurn
+    @ObservedObject var stream: UseWorkspaceCoordinator.StreamState
+    let modelName: String
+    let isLast: Bool
+    let canRetry: Bool
+    let onRetry: () -> Void
+
+    var body: some View {
+        var turn = baseTurn
+        if stream.turnID == baseTurn.id {
+            turn.answer = stream.answer
+            turn.reasoning = stream.reasoning
+        }
+        return UseTurnView(
+            turn: turn,
+            modelName: modelName,
+            isLast: isLast,
+            canRetry: canRetry,
+            onRetry: onRetry
+        )
+    }
+}
+
 /// Reviews an existing Chat endpoint or a new load-on-request server.
 enum UseChatServerSetup {
     @MainActor
@@ -601,6 +1026,24 @@ enum UseChatServerSetup {
             return .review(changes.review(slot: slot, remove: false))
         }
         return .chooseRole(model)
+    }
+
+    /// Returns an immediate inline start review only when there is a single unblocked saved endpoint
+    /// without verification or memory warnings; role choices, conflicts, and warnings stay in `chatServerSheet`.
+    enum InlineDirectReview {
+        case ready(EndpointChangeReview)
+        case requiresSheet
+    }
+
+    @MainActor
+    static func inlineDirectReview(model: LibraryModel, appHost: AppHost) -> InlineDirectReview {
+        guard case .review(let review) = review(model: model, appHost: appHost),
+              !review.unverified,
+              review.memoryWarning == nil,
+              review.swapTo == nil else {
+            return .requiresSheet
+        }
+        return .ready(review)
     }
 
     struct RoleChoice: Identifiable {
@@ -636,11 +1079,91 @@ enum UseChatServerSetup {
         if let slot = appHost.endpoint.fleet.slot(for: role) {
             return .review(changes.reviewSwap(slot: slot, to: model))
         }
-        let port = appHost.endpoint.fleet.port(for: role)
-        guard ServeView.isUsablePort(port, slots: appHost.endpoint.fleet.slots, servers: changes.occupiedServers) else {
-            return .portRejected("Port \(port) is in use. Open More settings to choose a port.")
+        if let existing = appHost.endpoint.fleet.slots.first(where: { $0.role == nil && ServedModelsSelection.matches($0, model: model) }) {
+            return .review(EndpointChangeReview(model: model, slot: existing, port: existing.port, role: role,
+                                                loadOnRequest: existing.usesJIT, keepLoaded: false, requireKey: false,
+                                                memoryWarning: nil, unverified: !appHost.isModelVerified(model.item.path), remove: false))
         }
-        return changes.reviewAdd(model: model, portText: "", suggestedPort: port, role: role,
+        let reserved = appHost.endpoint.fleet.frontDoor.map { Set([$0.port]) } ?? []
+        let preferred = appHost.endpoint.fleet.port(for: role)
+        guard ServeView.isUsablePort(preferred, slots: appHost.endpoint.fleet.slots, servers: changes.occupiedServers, reservedPorts: reserved) else {
+            return .portRejected("Port \(preferred) is in use. Open More settings to choose a port.")
+        }
+        return changes.reviewAdd(model: model, portText: "", suggestedPort: preferred, role: role,
                                  loadOnRequest: true, keepLoaded: false, requireKey: false)
+    }
+}
+
+private struct UseModelChooser: View {
+    let models: [LibraryModel]
+    let choose: (LibraryModel) -> Void
+    let openLibrary: () -> Void
+    @State private var query = ""
+
+    var body: some View {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let choices = term.isEmpty ? models : models.filter {
+            $0.displayName.localizedCaseInsensitiveContains(term) || $0.item.path.localizedCaseInsensitiveContains(term)
+        }
+        VStack(spacing: WorkbenchSpacing.md) {
+            HStack {
+                TextField("Find a ready model", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("use-model-search")
+                    .onSubmit { if choices.count == 1, let only = choices.first { choose(only) } }
+                Button("Open Library", action: openLibrary)
+            }
+            if choices.isEmpty {
+                ContentUnavailableView {
+                    Label("No matching models", systemImage: "magnifyingglass")
+                } actions: {
+                    Button("Clear search") { query = "" }
+                }
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(choices, id: \.item.path) { model in
+                            Button { choose(model) } label: {
+                                HStack(spacing: WorkbenchSpacing.md) {
+                                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                                        Text(model.displayName).font(WorkbenchTypography.emphasis)
+                                        Text(model.item.path).font(WorkbenchTypography.metadata)
+                                            .foregroundStyle(WorkbenchColor.muted).truncationMode(.middle)
+                                    }
+                                    .lineLimit(1)
+                                    Spacer()
+                                    Text(UseMode.modes(for: model).first?.title ?? "Use")
+                                    Image(systemName: "chevron.right").foregroundStyle(WorkbenchColor.muted)
+                                }
+                                .padding(.vertical, WorkbenchSpacing.sm)
+                                .padding(.horizontal, WorkbenchSpacing.xs)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(model.item.path)
+                            Divider()
+                        }
+                    }
+                }
+            }
+        }
+        .padding(WorkbenchSpacing.md)
+        .frame(maxWidth: 860)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+}
+
+/// Column visibility policy for `UseWorkspaceView`.
+enum UseWorkspaceLayout {
+    struct Columns: Equatable {
+        let showHistory: Bool
+        let showContext: Bool
+        let showHistoryButton: Bool
+    }
+
+    static func columns(forWidth width: CGFloat, mode: UseMode?, hasSessions: Bool = true) -> Columns {
+        let wide = width >= WorkbenchSize.Use.historyBreakpoint
+        let showContext = width >= WorkbenchSize.Use.historyBreakpoint + 280 && mode == .chat
+        return Columns(showHistory: wide && hasSessions, showContext: showContext, showHistoryButton: !wide && hasSessions)
     }
 }

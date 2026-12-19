@@ -4,10 +4,20 @@ struct EndpointTestSheet: View {
     let presentation: EndpointTestPresentation
     private var server: ServerInfo { presentation.server }
     @ObservedObject var coordinator: EndpointTestCoordinator
+    let showActivity: (UUID) -> Void
     let configureClients: () -> Void
     @Environment(\.dismiss) private var dismiss
     private static let defaultPrompt = "In one sentence, what can you help me with?"
-    @State private var prompt = Self.defaultPrompt
+    @State private var prompt: String
+
+    init(presentation: EndpointTestPresentation, coordinator: EndpointTestCoordinator,
+         showActivity: @escaping (UUID) -> Void, configureClients: @escaping () -> Void) {
+        self.presentation = presentation
+        self.coordinator = coordinator
+        self.showActivity = showActivity
+        self.configureClients = configureClients
+        _prompt = State(initialValue: presentation.draft ?? Self.defaultPrompt)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
@@ -40,7 +50,9 @@ struct EndpointTestSheet: View {
                     if let reason = EndpointTestCoordinator.promptError(prompt) {
                         Text(reason).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.warning)
                     }
-                    if coordinator.isSending { ProgressView("Waiting for an answer…") }
+                    if let activity = coordinator.activeActivity {
+                        ProgressView(ActivityInferenceRow(prompt: activity).status)
+                    }
                     ErrorBanner(text: coordinator.error)
                     if let sample = coordinator.sample {
                         Divider()
@@ -59,6 +71,15 @@ struct EndpointTestSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack {
+                if coordinator.activityID(presentationID: presentation.id) != nil {
+                    Button("View in Activity") {
+                        guard let id = coordinator.revealActivity(presentationID: presentation.id, draft: prompt) else { return }
+                        dismiss()
+                        showActivity(id)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("endpoint-test-view-activity")
+                }
                 if let sample = coordinator.sample, sample.finishReason == "stop", !sample.text.isEmpty {
                     Button("Configure clients…") { coordinator.close(presentationID: presentation.id); dismiss(); configureClients() }
                         .buttonStyle(.bordered)
@@ -75,8 +96,7 @@ struct EndpointTestSheet: View {
         }
         .padding(WorkbenchSpacing.lg)
         .frame(width: 520, height: 520)
-        .onAppear { coordinator.reset(presentationID: presentation.id) }
         .onChange(of: prompt) { _, _ in coordinator.reset(presentationID: presentation.id) }
-        .onDisappear { coordinator.close(presentationID: presentation.id); prompt = Self.defaultPrompt }
+        .onDisappear { coordinator.close(presentationID: presentation.id) }
     }
 }

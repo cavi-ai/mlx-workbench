@@ -33,7 +33,7 @@ actor WorkbenchAPI {
     private let taskEnvelopeCommand: TaskEnvelopeCommand?
     private let endpointKeyFile: @Sendable (String) throws -> String
     private var agentPath: String
-    private let receiptDirectory: String
+    let receiptDirectory: String
     private var engineGeneration = UUID()
     private var discoverySupported: Bool?
     private var discoveryCheckedAt: Date?
@@ -41,6 +41,8 @@ actor WorkbenchAPI {
     private var scopedWatchSupported = false
     private var preparedUpdatesSupported = false
     private var modelStorageSupported = false
+    private var activeCommands: [CommandLane: Int] = [:]
+    private var waitingCommands: [CommandLane: [WaitingCommand]] = [:]
     private let taskStateDirectory: URL?
     nonisolated var taskArtifactsRoot: URL {
         taskStateDirectory ?? WorkbenchStatePaths.userHome().appendingPathComponent("Library/Application Support/mlx-agent/tasks", isDirectory: true)
@@ -77,11 +79,100 @@ actor WorkbenchAPI {
 
     var resolvedAgentPath: String { agentPath }
 
+    private enum CommandLane: Hashable, Sendable {
+        case discovery, status, recovery, submission, general
+
+        var limit: Int {
+            switch self {
+            case .discovery: 1
+            case .status, .recovery, .submission: 2
+            case .general: 4
+            }
+        }
+
+        static func forCommand(_ argv: [String], useWorker: Bool) -> Self {
+            let command = Array(argv.prefix(2))
+            switch command {
+            case ["serve", "discover"]: return .discovery
+            case ["serve", "status"]: return useWorker ? .status : .recovery
+            case ["convert", "status"], ["task", "status"], ["task", "list"], ["intake", "status"], ["lora", "status"]:
+                return .status
+            case ["serve", "stop"], ["serve", "unload"], ["serve", "policy"], ["serve", "reclaim-cache"],
+                 ["task", "cancel"], ["lora", "stop"]: return .recovery
+            case ["task", "start"]: return .submission
+            case ["serve", "start"], ["convert", "start"], ["lora", "start"], ["intake", "fetch"],
+                 ["backend", "install"], ["fuse", "start"]:
+                return argv.contains("--confirm") ? .submission : .general
+            default:
+                return ["transcribe", "generate", "decide", "describe"].contains(argv.first ?? "") ? .submission : .general
+            }
+        }
+    }
+
+    private struct WaitingCommand {
+        let id: UUID
+        let continuation: CheckedContinuation<Void, Error>
+        let expiry: Task<Void, Never>
+    }
+
+    private static var commandBusy: BridgeError {
+        .remote(code: "engine_busy", message: "Workbench's engine command queue is busy.",
+                remediation: "Wait for a running command to finish, then retry.")
+    }
+
+    private func acquireCommand(_ lane: CommandLane, timeout: TimeInterval?, cancellable: Bool) async throws -> TimeInterval? {
+        if cancellable { try Task.checkCancellation() }
+        if activeCommands[lane, default: 0] < lane.limit {
+            activeCommands[lane, default: 0] += 1
+            return timeout
+        }
+        guard waitingCommands[lane, default: []].count < 16 else { throw Self.commandBusy }
+        let id = UUID()
+        let began = ProcessInfo.processInfo.systemUptime
+        let wait = min(10, timeout ?? 10)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let expiry = Task { [weak self] in
+                    do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+                    await self?.removeCommand(id, lane: lane, error: Self.commandBusy)
+                }
+                waitingCommands[lane, default: []].append(.init(id: id, continuation: continuation, expiry: expiry))
+            }
+        } onCancel: {
+            if cancellable { Task { await self.removeCommand(id, lane: lane, error: CancellationError()) } }
+        }
+        return timeout.map { $0 - (ProcessInfo.processInfo.systemUptime - began) }
+    }
+
+    private func removeCommand(_ id: UUID, lane: CommandLane, error: Error) {
+        guard let index = waitingCommands[lane]?.firstIndex(where: { $0.id == id }),
+              let item = waitingCommands[lane]?.remove(at: index) else { return }
+        item.expiry.cancel()
+        item.continuation.resume(throwing: error)
+    }
+
+    private func releaseCommand(_ lane: CommandLane) {
+        if let item = waitingCommands[lane]?.first {
+            waitingCommands[lane]?.removeFirst()
+            item.expiry.cancel()
+            item.continuation.resume()
+        } else {
+            activeCommands[lane, default: 1] -= 1
+        }
+    }
+
     // MARK: - Raw
 
     /// Blocking subprocess waits belong on a dispatch worker, not Swift's cooperative pool.
     /// Suspending this actor also lets serve status, scan and endpoint reconciliation proceed.
-    func raw(_ argv: [String], isScout: Bool = false, timeout: TimeInterval? = nil, cancellable: Bool = false) async throws -> [String: Any] {
+    func raw(_ argv: [String], isScout: Bool = false, timeout: TimeInterval? = nil, cancellable: Bool = false,
+             useWorker: Bool = true) async throws -> [String: Any] {
+        let generation = engineGeneration
+        let lane = CommandLane.forCommand(argv, useWorker: useWorker)
+        let timeout = try await acquireCommand(lane, timeout: timeout, cancellable: cancellable)
+        defer { releaseCommand(lane) }
+        try requireEngineGeneration(generation)
+        if let timeout, timeout <= 0 { throw BridgeError.skillTimeout }
         let command = self.command
         let cli = self.cli
         let agentPath = self.agentPath
@@ -94,7 +185,7 @@ actor WorkbenchAPI {
                         if cancellation?.isRequested == true { throw CancellationError() }
                         let result: [String: Any]
                         if let command { result = try command(agentPath, argv, isScout, timeout) }
-                        else { result = try cli.run(agentPath: agentPath, argv: argv, isScout: isScout, timeout: timeout, cancellation: cancellation) }
+                        else { result = try cli.run(agentPath: agentPath, argv: argv, isScout: isScout, timeout: timeout, cancellation: cancellation, useWorker: useWorker) }
                         if cancellation?.isRequested == true { throw CancellationError() }
                         continuation.resume(returning: result)
                     } catch { continuation.resume(throwing: error) }
@@ -105,6 +196,54 @@ actor WorkbenchAPI {
 
     private func runOffActor<T: Decodable & Sendable>(_ type: T.Type, _ argv: [String], timeout: TimeInterval) async throws -> T {
         try Self.decode(type, from: await raw(argv, timeout: timeout, cancellable: true))
+    }
+
+    private func readCurrent(_ argv: [String], timeout: TimeInterval? = nil, cancellable: Bool = false,
+                             useWorker: Bool = true) async throws -> [String: Any] {
+        let generation = engineGeneration
+        let result = try await raw(argv, timeout: timeout, cancellable: cancellable, useWorker: useWorker)
+        try requireEngineGeneration(generation)
+        return result
+    }
+
+    /// Ask the selected engine for a new key or inspect a file explicitly chosen in the wizard.
+    /// The CLI returns only the file path and digest. Only our own temporary file is disposable.
+    func servingKey(from source: URL? = nil) async throws -> String {
+        if let source {
+            guard source.isFileURL else { throw WorkflowEvidenceError.invalid("Choose a local serving key file.") }
+            return try await verifiedServingKey(source, action: "inspect")
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        guard mkdir(directory.path, 0o700) == 0 else {
+            throw WorkflowEvidenceError.invalid("Could not prepare a private directory for the serving key.")
+        }
+        // A cancelled CLI may have left a staging file beside the final key.
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("serving.key")
+        return try await verifiedServingKey(file, action: "create")
+    }
+
+    private func verifiedServingKey(_ file: URL, action: String) async throws -> String {
+        let reply = try await readCurrent(["serve", "key", action, "--api-key-file", file.path],
+                                          timeout: 15, cancellable: true, useWorker: false)
+        try Task.checkCancellation()
+        let invalid = WorkflowEvidenceError.invalid("Could not verify the private key file returned by MLX Agent.")
+        guard reply["api_key_file"] as? String == file.path, let digest = reply["api_key_sha256"] as? String else {
+            throw invalid
+        }
+        // Reopen without following links, then check the exact bytes being handed to Keychain.
+        let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw invalid }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(),
+              info.st_mode & 0o077 == 0, (32...512).contains(info.st_size),
+              let data = try handle.read(upToCount: 513), data.count == info.st_size,
+              let raw = String(data: data, encoding: .ascii) else { throw invalid }
+        let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard EndpointCredentialStore.digest(token) == digest else { throw invalid }
+        return token
     }
 
     // MARK: - Durable inference tasks
@@ -122,11 +261,11 @@ actor WorkbenchAPI {
     }
 
     func taskCapabilities() async throws -> TaskCapabilities {
-        try Self.decodeTask(TaskCapabilities.self, envelope: await taskEnvelope(["task", "capabilities"]))
+        try Self.decodeTask(TaskCapabilities.self, envelope: await taskEnvelope(["task", "capabilities"], timeout: 15))
     }
 
     func taskMediaCapabilities(modelPath: String) async throws -> TaskCapabilities {
-        try Self.decodeTask(TaskCapabilities.self, envelope: await taskEnvelope(["task", "capabilities", "--model-path", modelPath]))
+        try Self.decodeTask(TaskCapabilities.self, envelope: await taskEnvelope(["task", "capabilities", "--model-path", modelPath], timeout: 15))
     }
 
     func taskStart(_ request: TaskRequest) async throws -> TaskRecord {
@@ -139,7 +278,9 @@ actor WorkbenchAPI {
             throw BridgeError.skillUnavailable
         }
         let envelope: [String: Any]
-        do { envelope = try await taskEnvelope(taskArguments(["task", "start", "--request", file.path])) }
+        do {
+            envelope = try await taskEnvelope(taskArguments(["task", "start", "--request", file.path]), timeout: 20, trackLaunch: true)
+        }
         catch let failure as TaskInvocationFailure {
             if failure.launched { throw TaskStartOutcomeUnknown() }
             throw failure.underlying
@@ -151,12 +292,20 @@ actor WorkbenchAPI {
     }
 
     func taskStatus(id: String) async throws -> TaskRecord {
-        try Self.decodeTaskRecord(await taskEnvelope(taskArguments(["task", "status", "--id", try Self.taskUUID(id)])))
+        try Self.decodeTaskRecord(await taskEnvelope(taskArguments(["task", "status", "--id", try Self.taskUUID(id)]), timeout: 10), includeProgress: true)
     }
 
     func taskList(limit: Int = 20) async throws -> TaskPage {
         guard (1...100).contains(limit) else { throw TaskProtocolError.invalidRequest }
-        return try Self.decodeTask(TaskPage.self, envelope: await taskEnvelope(taskArguments(["task", "list", "--limit", String(limit)])))
+        return try Self.decodeTask(TaskPage.self, envelope: await taskEnvelope(taskArguments(["task", "list", "--limit", String(limit)]), timeout: 15))
+    }
+
+    func taskActiveList() async throws -> TaskPage {
+        let envelope = try await taskEnvelope(taskArguments(["task", "list", "--active", "--limit", "100"]), timeout: 15)
+        if envelope["__mlx_cli_task_active_list_unsupported"] as? Bool == true {
+            return try await taskList(limit: 100)
+        }
+        return try Self.decodeTask(TaskPage.self, envelope: envelope)
     }
 
     func taskResult(id: String) async throws -> TaskResultResponse {
@@ -198,26 +347,41 @@ actor WorkbenchAPI {
         return uuid.uuidString.lowercased()
     }
 
-    private func taskEnvelope(_ argv: [String]) async throws -> [String: Any] {
+    private func taskEnvelope(_ argv: [String], timeout: TimeInterval = 300, trackLaunch: Bool = false) async throws -> [String: Any] {
+        let generation = engineGeneration
+        let lane = CommandLane.forCommand(argv, useWorker: true)
+        let remaining = try await acquireCommand(lane, timeout: timeout, cancellable: true) ?? timeout
+        defer { releaseCommand(lane) }
+        try requireEngineGeneration(generation)
+        guard remaining > 0 else { throw BridgeError.skillTimeout }
         let cli = self.cli, agentPath = self.agentPath
         let injected = self.taskEnvelopeCommand, legacyInjected = self.command
         let launched = ChildLaunchState()
+        let cancellation = CLIInvocationCancellation()
         do {
-            return try await withCheckedThrowingContinuation { continuation in
-                DispatchQueue.global(qos: .userInitiated).async {
-                    do {
-                        let envelope: [String: Any]
-                        if let injected { envelope = try injected(agentPath, argv + ["--json"], 300) }
-                        else if let legacyInjected {
-                            envelope = ["status": "ok", "data": try legacyInjected(agentPath, argv + ["--json"], false, 300)]
-                        } else {
-                            envelope = try cli.run(agentPath: agentPath, argv: argv, timeout: 300, preserveEnvelope: true, onChildLaunched: launched.mark)
-                        }
-                        continuation.resume(returning: envelope)
-                    } catch { continuation.resume(throwing: TaskInvocationFailure(launched: launched.value, underlying: error)) }
+            return try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                return try await withCheckedThrowingContinuation { continuation in
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        do {
+                            if cancellation.isRequested { throw CancellationError() }
+                            let envelope: [String: Any]
+                             if let injected { envelope = try injected(agentPath, argv + ["--json"], remaining) }
+                             else if let legacyInjected {
+                                 envelope = ["status": "ok", "data": try legacyInjected(agentPath, argv + ["--json"], false, remaining)]
+                             } else {
+                                 envelope = try cli.run(agentPath: agentPath, argv: argv, timeout: remaining, cancellation: cancellation,
+                                                        preserveEnvelope: true, onChildLaunched: trackLaunch ? launched.mark : nil)
+                            }
+                            if cancellation.isRequested { throw CancellationError() }
+                            continuation.resume(returning: envelope)
+                        } catch { continuation.resume(throwing: TaskInvocationFailure(launched: launched.value, underlying: error)) }
+                    }
                 }
-            }
-        } catch { throw error }
+            } onCancel: { cancellation.cancel() }
+        } catch let failure as TaskInvocationFailure {
+            throw trackLaunch ? failure : failure.underlying
+        }
     }
 
     private static func decodeTask<T: Decodable>(_ type: T.Type, envelope: [String: Any]) throws -> T {
@@ -228,12 +392,16 @@ actor WorkbenchAPI {
         return try decode(type, from: data)
     }
 
-    private static func decodeTaskRecord(_ envelope: [String: Any]) throws -> TaskRecord {
+    private static func decodeTaskRecord(_ envelope: [String: Any], includeProgress: Bool = false) throws -> TaskRecord {
         if let error = taskError(envelope) { throw error }
         guard envelope["status"] as? String == "ok",
               let data = envelope["data"] as? [String: Any],
               let record = data["task"] as? [String: Any] else { throw BridgeError.skillOutputUnreadable }
-        return try decode(TaskRecord.self, from: record)
+        var decoded = try decode(TaskRecord.self, from: record)
+        if includeProgress, decoded.state.isActive, let progress = data["progress"] as? [String: Any] {
+            decoded.progress = try? decode(TaskProgress.self, from: progress)
+        }
+        return decoded
     }
 
     private static func taskError(_ envelope: [String: Any]) -> TaskEngineError? {
@@ -307,7 +475,7 @@ actor WorkbenchAPI {
         if compareAssets { argv.append("--compare-assets") }
         for root in assetExcludeRoots { argv.append(contentsOf: ["--asset-exclude-root", root]) }
         do {
-            return try Self.decodeScan(await raw(argv, timeout: compareAssets ? 600 : nil, cancellable: compareAssets))
+            return try Self.decodeScan(await readCurrent(argv, timeout: compareAssets ? 600 : nil, cancellable: true))
         } catch let BridgeError.remote(code, message, _) where code == "skill_output_unreadable"
             && message.contains("unrecognized arguments:") && message.contains("--asset-exclude-root") {
             throw BridgeError.remote(code: "engine_update_required", message: "This engine cannot exclude quarantine from model-file scanning.",
@@ -579,7 +747,7 @@ actor WorkbenchAPI {
     // MARK: - Jobs
 
     func convertStatus(timeout: TimeInterval? = nil, cancellable: Bool = false) async throws -> [Job] {
-        let data = try await raw(["convert", "status", "--receipts-dir", receiptDirectory], timeout: timeout, cancellable: cancellable)
+        let data = try await readCurrent(["convert", "status", "--receipts-dir", receiptDirectory], timeout: timeout, cancellable: cancellable)
         guard let jobs = Self.jobs(from: data) else {
             throw BridgeError.remote(code: "invalid_conversion_status", message: "The engine returned unreadable conversion status.",
                                      remediation: "Refresh Activity or check the engine in Health.")
@@ -591,9 +759,9 @@ actor WorkbenchAPI {
         try await serveStatus(receiptsDirectory: receiptDirectory, timeout: timeout)
     }
 
-    func serveStatus(receiptsDirectory: String, timeout: TimeInterval? = nil) async throws -> [ServerInfo] {
-        let receiptDirectory = receiptsDirectory
-        let data = try await raw(["serve", "status", "--receipts-dir", receiptDirectory], timeout: timeout, cancellable: timeout != nil)
+    func serveStatus(receiptsDirectory: String, timeout: TimeInterval? = nil, useWorker: Bool = true) async throws -> [ServerInfo] {
+        let data = try await readCurrent(["serve", "status", "--receipts-dir", receiptDirectory], timeout: timeout,
+                                         cancellable: timeout != nil, useWorker: useWorker)
         guard let servers = Self.servers(from: data, defaultReceiptsDirectory: receiptDirectory) else {
             throw BridgeError.remote(code: "invalid_service_inventory", message: "The engine returned unreadable server status.", remediation: "Update the engine and refresh serving status.")
         }
@@ -619,7 +787,10 @@ actor WorkbenchAPI {
             modelStorageSupported = (data["capabilities"] as? [String: Any])?.bool("model_storage_admission") == true
             var errors: [String: String] = [:]
             for item in data["errors"] as? [[String: Any]] ?? [] {
-                if let source = item.string("source"), let message = item.string("message") { errors["engine:" + source] = message }
+                if let source = item.string("source"), let message = item.string("message") {
+                    let identity = source.hasPrefix("/") ? URL(fileURLWithPath: source).standardizedFileURL.path : source
+                    errors["engine:" + identity] = message
+                }
             }
             return ServingEngineSnapshot(servers: servers, errors: errors)
         } catch let error as BridgeError where error.code == "skill_output_unreadable" && error.message.contains("discover") &&
@@ -646,6 +817,7 @@ actor WorkbenchAPI {
     }
 
     func changeDiscoveredService(_ expected: ServerInfo, action: String, policy: EndpointMemoryPolicy? = nil, onlyWhenIdle: Bool = false) async throws {
+        let generation = engineGeneration
         guard ["stop", "unload", "policy", "reclaim-cache"].contains(action), let port = expected.port, (1...65535).contains(port),
               let pid = expected.pid, pid > 0, let start = expected.processStartedAt, !start.isEmpty,
               let root = expected.receiptsDirectory, root.hasPrefix("/"),
@@ -655,7 +827,8 @@ actor WorkbenchAPI {
             throw WorkflowEvidenceError.invalid("Service ownership is unavailable. Refresh serving status.")
         }
         let current = try await discoverServingServices()
-        guard current.supportsDiscovery, current.errors["engine:" + root] == nil,
+        try requireEngineGeneration(generation)
+        guard current.supportsDiscovery, current.problem(reading: root) == nil,
               let live = current.servers.first(where: { $0.receiptsDirectory == root && $0.port == port }),
               live.pid == pid, live.processStartedAt == start, live.startedAt == expected.startedAt,
               live.modelIdentity == expected.modelIdentity, live.runtime == expected.runtime, live.state == "running" else {
@@ -676,12 +849,14 @@ actor WorkbenchAPI {
                                                    processStart: start, onlyWhenIdle: onlyWhenIdle)
         if action == "policy" {
             guard live.jit == true, let policy, policy.isValid else { throw WorkflowEvidenceError.invalid("Review a valid load-on-request memory policy.") }
-            argv += policy.arguments
+            argv += policy.policyUpdateArguments
             if policy.modelMemoryBudgetGB == nil, live.memoryPolicy?.modelMemoryBudgetGB != nil { argv.append("--clear-memory-budget") }
         }
         _ = try await raw(argv, timeout: onlyWhenIdle ? 25 : 20)
+        try requireEngineGeneration(generation)
         let after = try await discoverServingServices()
-        guard after.errors["engine:" + root] == nil else { throw WorkflowEvidenceError.invalid("The service action could not be confirmed. Refresh serving status.") }
+        try requireEngineGeneration(generation)
+        guard after.problem(reading: root) == nil else { throw WorkflowEvidenceError.invalid("The service action could not be confirmed. Refresh serving status.") }
         let remaining = after.servers.first { $0.receiptsDirectory == root && $0.port == port && $0.state == "running" }
         switch action {
         case "stop":
@@ -695,7 +870,9 @@ actor WorkbenchAPI {
                 throw WorkflowEvidenceError.invalid("The cache release could not be confirmed. Refresh serving status.")
             }
         default:
-            guard remaining?.pid == pid, remaining?.processStartedAt == start, remaining?.memoryPolicy == policy else {
+            guard remaining?.pid == pid, remaining?.processStartedAt == start,
+                  let observedPolicy = remaining?.memoryPolicy, let expectedPolicy = policy,
+                  observedPolicy.matchesEffective(expectedPolicy) else {
                 throw WorkflowEvidenceError.invalid("Memory policy readback did not match. Refresh before changing it again.")
             }
         }
@@ -974,14 +1151,41 @@ actor WorkbenchAPI {
         if visionCache { args += ["--vision-cache"] }
         if let mib = sharedPrefixCacheMiB ?? requestDefaults?.sharedPrefixCacheMiB {
             args += ["--shared-prefix-cache-mib", String(mib)]
+            switch requestDefaults?.sharedPrefixScheduling {
+            case "serial": args.append("--serial-prefix-scheduling")
+            case "adaptive": args.append("--adaptive-prefix-scheduling")
+            case "auto": args.append("--auto-prefix-scheduling")
+            case "capacity": args.append("--capacity-prefix-scheduling")
+            default: break
+            }
+        }
+        if let ssdGB = requestDefaults?.ssdMoEExpertMemoryGB {
+            args += ["--ssd-moe-expert-memory-gb", String(ssdGB)]
+        }
+        if let visionPrefixGiB = requestDefaults?.visionPrefixCacheGiB {
+            args += ["--prefix-cache-gib", String(visionPrefixGiB)]
         }
         if let maximumTokens { args += ["--max-tokens", String(maximumTokens)] }
         if let defaults = requestDefaults {
             if !defaults.systemPrompt.isEmpty { args += ["--system-prompt", defaults.systemPrompt] }
             if let value = defaults.temperature { args += ["--default-temperature", String(value)] }
             if let value = defaults.topP { args += ["--default-top-p", String(value)] }
-            if let path = defaults.splashDraftModel { args += ["--splash-draft-model", path] }
-            if let path = defaults.splashChatTemplate { args += ["--splash-chat-template", path] }
+            if let value = defaults.topK { args += ["--default-top-k", String(value)] }
+            if let value = defaults.minP { args += ["--default-min-p", String(value)] }
+            if let value = defaults.repetitionPenalty { args += ["--default-repetition-penalty", String(value)] }
+            if let value = defaults.presencePenalty { args += ["--default-presence-penalty", String(value)] }
+            if let value = defaults.frequencyPenalty { args += ["--default-frequency-penalty", String(value)] }
+            if let value = defaults.seed { args += ["--default-seed", String(value)] }
+            if runtime == "splash" {
+                if let memoryGB = defaults.splashMaxMemoryGB { args += ["--splash-max-memory-gb", String(memoryGB)] }
+                if let contextTokens = defaults.splashMaxContextTokens { args += ["--splash-max-context", String(contextTokens)] }
+                if let tuning = defaults.splashTuning { args += tuning.arguments }
+                if let path = defaults.splashDraftModel { args += ["--splash-draft-model", path] }
+                if let path = defaults.splashChatTemplate { args += ["--splash-chat-template", path] }
+            } else {
+                if let path = defaults.splashDraftModel { args += ["--splash-draft-model", path] }
+                if let path = defaults.splashChatTemplate { args += ["--splash-chat-template", path] }
+            }
         }
         if let apiKeyFile { args += ["--api-key-file", apiKeyFile] }
         else if let apiKeySHA256 { args += ["--api-key-sha256", apiKeySHA256] }
@@ -989,26 +1193,29 @@ actor WorkbenchAPI {
         return args
     }
 
-    func loginItemPlan(slot: EndpointSlot, fleetURL: URL) async throws -> LoginItemPlan {
+    func loginItemPlan(slot: EndpointSlot, fleetURL: URL, storedSlot: EndpointSlot? = nil,
+                       defaultsRevision: LoginDefaultsRevision? = nil) async throws -> LoginItemPlan {
         guard slot.enabled, !slot.modelPath.isEmpty else { throw WorkflowEvidenceError.invalid("Enable an endpoint before installing its login item.") }
+        let generation = engineGeneration
+        let capturedAgent = agentPath
         if let receipt = slot.trainingReceipt {
             if slot.usesJIT || slot.apiKeySHA256 != nil {
                 throw WorkflowEvidenceError.invalid("Login items for trained adapters do not yet support Load on request or API key protection.")
             }
-            let capturedAgent = agentPath
             let plan = try await trainedAdapterPreview(receipt: receipt, port: slot.port, runtime: "mlx_lm")
-            guard capturedAgent == agentPath,
-                  let binding = TrainedAdapterBinding.decode(plan["training_binding"]),
+            try requireEngineGeneration(generation)
+            guard let binding = TrainedAdapterBinding.decode(plan["training_binding"]),
                   binding.receiptPath == receipt, binding.basePath == slot.modelPath, binding.isValid,
                   let hash = plan["preview_hash"] as? String, TrainedAdapterBinding.isHash(hash) else {
                 throw WorkflowEvidenceError.invalid("The training receipt no longer matches this endpoint. Review it again.")
             }
-            return LoginItemPlan(slot: slot, fleetURL: fleetURL, agentPath: capturedAgent,
-                arguments: Self.trainedAdapterArguments(receipt: receipt, port: slot.port, receipts: receiptDirectory, previewHash: hash))
+            return LoginItemPlan(slot: storedSlot ?? slot, resolvedSlot: slot, fleetURL: fleetURL, agentPath: capturedAgent,
+                arguments: Self.trainedAdapterArguments(receipt: receipt, port: slot.port, receipts: receiptDirectory, previewHash: hash),
+                defaultsRevision: defaultsRevision)
         }
-        let capturedAgent = agentPath
-        let launch = try ServeLaunch.saved(splashPresetName: slot.splashPresetName, hasServingProfile: slot.servingProfile != nil, jit: slot.usesJIT, accelerationRequested: slot.inferenceOptions.accelerationRequested, thinkingOff: slot.inferenceOptions.thinkingOff, sharedPrefixCacheMiB: slot.inferenceOptions.sharedPrefixCacheMiB, hasAPIKey: slot.apiKeySHA256 != nil, systemPrompt: slot.inferenceOptions.systemPrompt)
+        let launch = try ServeLaunch.saved(slot)
         let runtime = launch.runtime
+        let policy = launch.includesMemoryPolicy ? slot.memoryPolicy : nil
         let options = slot.servingProfile?.options
         var resolvedKeyFile: String? = nil
         if slot.inferenceOptions.sharedPrefixCacheRequested {
@@ -1022,21 +1229,23 @@ actor WorkbenchAPI {
         let preview: [String: Any]
         if let profile = slot.servingProfile {
             guard profile.modelPath == slot.modelPath else { throw WorkflowEvidenceError.invalid("Serving profile model changed.") }
-            preview = try await profile.preview(api: self, port: slot.port, jit: slot.usesJIT, policy: slot.memoryPolicy, apiKeySHA256: effectiveDigest, inference: slot.inferenceOptions)
+            preview = try await profile.preview(api: self, port: slot.port, jit: slot.usesJIT, policy: policy, apiKeySHA256: effectiveDigest, inference: slot.inferenceOptions)
         } else {
             preview = try await servePreview(repo: slot.modelPath, runtime: runtime, port: slot.port,
-                jit: slot.usesJIT, memoryPolicy: slot.memoryPolicy, thinkingOff: slot.inferenceOptions.thinkingOff, maximumTokens: slot.inferenceOptions.maximumTokens,
+                jit: slot.usesJIT, memoryPolicy: policy, thinkingOff: slot.inferenceOptions.thinkingOff, maximumTokens: slot.inferenceOptions.maximumTokens,
                 m5Prefill: slot.inferenceOptions.m5Prefill, promptLookup: slot.inferenceOptions.promptLookup, visionCache: slot.inferenceOptions.visionCache, apiKeySHA256: effectiveDigest, requestDefaults: slot.inferenceOptions, profileName: slot.splashPresetName, sharedPrefixCacheMiB: slot.inferenceOptions.sharedPrefixCacheMiB, apiKeyFile: resolvedKeyFile)
         }
-        guard capturedAgent == agentPath, let hash = preview["preview_hash"] as? String, !hash.isEmpty else {
+        try requireEngineGeneration(generation)
+        guard let hash = preview["preview_hash"] as? String, !hash.isEmpty else {
             throw ServeProbeError.servePreviewMissingHash
         }
         var args = Self.serveArguments(model: slot.modelPath, runtime: runtime, port: slot.port,
-            receipts: receiptDirectory, jit: slot.usesJIT, memoryPolicy: slot.memoryPolicy, previewHash: hash,
+            receipts: receiptDirectory, jit: slot.usesJIT, memoryPolicy: policy, previewHash: hash,
             m5Prefill: slot.inferenceOptions.m5Prefill, promptLookup: slot.inferenceOptions.promptLookup, visionCache: slot.inferenceOptions.visionCache, maximumTokens: slot.inferenceOptions.maximumTokens, apiKeySHA256: effectiveDigest, requestDefaults: slot.inferenceOptions, profileName: slot.splashPresetName, sharedPrefixCacheMiB: slot.inferenceOptions.sharedPrefixCacheMiB, apiKeyFile: resolvedKeyFile)
         if let options { args += options.arguments }
         if slot.inferenceOptions.thinkingOff { args += ["--thinking", "off"] }
-        return LoginItemPlan(slot: slot, fleetURL: fleetURL, agentPath: capturedAgent, arguments: args)
+        return LoginItemPlan(slot: storedSlot ?? slot, resolvedSlot: slot, fleetURL: fleetURL, agentPath: capturedAgent,
+                             arguments: args, defaultsRevision: defaultsRevision)
     }
 
     func servePreview(repo: String, runtime: String, port: Int?, jit: Bool = false, memoryPolicy: EndpointMemoryPolicy? = nil,
@@ -1076,9 +1285,9 @@ actor WorkbenchAPI {
             if let error = strataOptions.validationError { throw BridgeError.remote(code: "invalid_arguments", message: error, remediation: "Correct the Strata settings.") }
             argv += strataOptions.arguments
         }
-        let plan = Self.unwrapPlan(try await raw(argv, timeout: timeout))
+        let plan = Self.unwrapPlan(try await readCurrent(argv, timeout: timeout))
         if let maximumTokens {
-            guard (256...65536).contains(maximumTokens), let resolvedRuntime = plan.string("runtime"), ["mlx_lm", "strata"].contains(resolvedRuntime),
+            guard LocalInferenceBounds.maximumTokens.contains(maximumTokens), let resolvedRuntime = plan.string("runtime"), ["mlx_lm", "strata"].contains(resolvedRuntime),
                   plan.int("max_tokens") == maximumTokens else {
                 throw WorkflowEvidenceError.invalid("Default output length is supported by MLX-LM and Strata. Set output length in the client for other runtimes.")
             }
@@ -1094,7 +1303,13 @@ actor WorkbenchAPI {
             guard defaults.validationError == nil, jit, plan.string("runtime") != "tasks",
                   configured["system_prompt"] as? String == (defaults.systemPrompt.isEmpty ? nil : defaults.systemPrompt),
                   (configured["temperature"] as? NSNumber)?.doubleValue == defaults.temperature,
-                  (configured["top_p"] as? NSNumber)?.doubleValue == defaults.topP else {
+                  (configured["top_p"] as? NSNumber)?.doubleValue == defaults.topP,
+                  (configured["top_k"] as? NSNumber)?.doubleValue == defaults.topK.map(Double.init),
+                  (configured["min_p"] as? NSNumber)?.doubleValue == defaults.minP,
+                  (configured["repetition_penalty"] as? NSNumber)?.doubleValue == defaults.repetitionPenalty,
+                  (configured["presence_penalty"] as? NSNumber)?.doubleValue == defaults.presencePenalty,
+                  (configured["frequency_penalty"] as? NSNumber)?.doubleValue == defaults.frequencyPenalty,
+                  (configured["seed"] as? NSNumber)?.doubleValue == defaults.seed.map(Double.init) else {
                 throw WorkflowEvidenceError.invalid("The engine did not confirm these request defaults. Review the endpoint settings.")
             }
         }
@@ -1183,23 +1398,44 @@ actor WorkbenchAPI {
         ])
     }
 
+    func stopStaleServeReceipt(_ expected: ServerInfo) async throws {
+        let root = URL(fileURLWithPath: receiptDirectory).standardizedFileURL
+        guard expected.state?.lowercased() == "stopped", expected.jit == true,
+              let port = expected.port, (1...65535).contains(port), let pid = expected.pid, pid > 0,
+              let expectedRoot = expected.receiptsDirectory, URL(fileURLWithPath: expectedRoot).standardizedFileURL.path == root.path,
+              let receipt = expected.receipt, URL(fileURLWithPath: receipt).standardizedFileURL.path ==
+                root.appendingPathComponent(".mlx-agent-receipts/serve/\(port).json").standardizedFileURL.path else {
+            throw WorkflowEvidenceError.invalid("The stopped endpoint receipt could not be identified.")
+        }
+        _ = try await raw([
+            "serve", "stop", "--port", String(port), "--receipts-dir", receiptDirectory, "--expected-pid", String(pid),
+        ])
+    }
+
     /// Recover a recorded comparison's server through the existing receipt-owned stop boundary.
     func recoverComparisonServer(_ expected: ComparisonServerReceipt,
         mayBeAlive: @Sendable (Int) -> Bool = WorkbenchAPI.processOrGroupMayBeAlive) async throws {
         guard expected.isValid else { throw WorkflowEvidenceError.invalid("Recorded comparison server ownership is invalid.") }
-        let data = try await raw(["serve", "status", "--receipts-dir", receiptDirectory])
+        let generation = engineGeneration
+        // A recovery check must not queue behind periodic fleet polling.
+        let data = try await raw(["serve", "status", "--receipts-dir", receiptDirectory],
+                                 timeout: 5, useWorker: false)
+        try requireEngineGeneration(generation)
         guard let rows = data["servers"] as? [[String: Any]], let servers = Self.servers(from: data), rows.count == servers.count,
               servers.allSatisfy({ ($0.pid ?? 0) > 0 && (1...65535).contains($0.port ?? 0) && $0.state != nil }) else {
             throw WorkflowEvidenceError.invalid("Server status is unavailable; comparison cleanup remains pending.")
         }
         let matching = servers.filter { $0.port == expected.port }
         guard matching.count <= 1 else { throw WorkflowEvidenceError.invalid("Server ownership is ambiguous; no process was stopped.") }
-        if let server = matching.first, server.pid == expected.pid, server.modelIdentity == expected.modelIdentity,
-           server.startedAt == expected.startedAt, ["running", "stopped"].contains(server.state ?? ""),
+        if let server = matching.first, expected.matches(server), server.state == "running",
+           let start = server.processStartedAt, !start.isEmpty,
            server.receipt.map({ URL(fileURLWithPath: $0).standardizedFileURL == URL(fileURLWithPath: receiptDirectory)
                 .appendingPathComponent(".mlx-agent-receipts/serve/\(expected.port).json").standardizedFileURL }) == true,
            ServingProfile.matchesReceipt(server, previewHash: expected.previewHash, startedAt: expected.startedAt) {
-            do { _ = try await serveStop(port: expected.port); return }
+            let stop = Self.discoveredServiceArguments(action: "stop", port: expected.port, receipts: receiptDirectory,
+                                                       pid: expected.pid, processStart: start)
+            // The engine gives Splash 20 seconds and other runtimes 10 seconds to stop.
+            do { _ = try await raw(stop, timeout: server.runtime == "splash" ? 24 : 14); return }
             catch {
                 // The stop may have removed its receipt before its reply was lost.
                 if !mayBeAlive(expected.pid) { return }
@@ -1224,7 +1460,7 @@ actor WorkbenchAPI {
 
     func serveMemoryPolicy(port: Int, expectedPID: Int, policy: EndpointMemoryPolicy) async throws -> [String: Any] {
         var argv = ["serve", "policy", "--port", String(port), "--expected-pid", String(expectedPID),
-                    "--receipts-dir", receiptDirectory] + policy.arguments
+                    "--receipts-dir", receiptDirectory] + policy.policyUpdateArguments
         if policy.modelMemoryBudgetGB == nil { argv.append("--clear-memory-budget") }
         return try await raw(argv)
     }
@@ -1247,7 +1483,7 @@ actor WorkbenchAPI {
             if let memoryPolicy { argv += memoryPolicy.arguments }
         }
         if let apiKeySHA256 { argv += ["--api-key-sha256", apiKeySHA256] }
-        return Self.unwrapPlan(try await raw(argv))
+        return Self.unwrapPlan(try await readCurrent(argv))
     }
 
     func trainedAdapterStart(receipt: String, port: Int, hash: String, runtime: String = "auto",
@@ -1341,7 +1577,7 @@ actor WorkbenchAPI {
             }
         }
         return raw.map { r in
-            let adapterFields = r.filter { ["adapter_path", "adapter_identity", "adapter_status", "training_binding", "prefill_kernel", "decode_profile", "vision_profile", "memory_allocation"].contains($0.key) }
+            let adapterFields = r.filter { ["adapter_path", "adapter_identity", "adapter_status", "training_binding", "prefill_kernel", "decode_profile", "vision_profile", "shared_prefix_cache", "memory_allocation"].contains($0.key) }
             let adapter = (try? JSONSerialization.data(withJSONObject: adapterFields))
                 .flatMap { try? JSONDecoder().decode(ServerInfo.self, from: $0) }
             var server = ServerInfo(
@@ -1367,6 +1603,7 @@ actor WorkbenchAPI {
                 prefillKernel: adapter?.prefillKernel,
                 decodeProfile: adapter?.decodeProfile,
                 visionProfile: adapter?.visionProfile,
+                sharedPrefixCache: adapter?.sharedPrefixCache,
                 receiptsDirectory: r.string("receipts_dir") ?? defaultReceiptsDirectory,
                 serviceID: r.string("service_id"),
                 processStartedAt: r.string("process_started_at"),
@@ -1381,6 +1618,8 @@ actor WorkbenchAPI {
             )
             server.splashConfiguredContextTokens = r.int("splash_configured_context_tokens")
             server.splashEffectiveContextTokens = r.int("splash_effective_context_tokens")
+            server.splashLaunchMemoryGB = r.double("splash_launch_memory_gb")
+            server.splashLaunchDraftPath = r.string("splash_launch_draft_path")
             server.workerMemory = WorkerMemoryReading(r["worker_memory"])
             server.allocatorCache = AllocatorCacheReading(r["allocator_cache"])
             return server
@@ -1573,7 +1812,8 @@ actor WorkbenchAPI {
                 backend: backend,
                 splashFamily: (raw["splash"] as? [String: Any])?.string("family"),
                 precision: raw.string("precision"),
-                projector: projector
+                projector: projector,
+                repo: repos[path] ?? raw.string("repo")
             )
         }
         guard let totalsDict = data["totals"] as? [String: Any] else {

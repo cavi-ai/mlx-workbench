@@ -1,4 +1,4 @@
-# Reclaim
+# Disk space
 
 **Disk space** frees disk space without guessing. **Models** shows this Mac's load, what to remove and why, and where the disk under your scan folders goes. **Quarantine & cleanup** holds suggestions, the quarantine, the Trash and cleanup history. Every move is previewed, rechecked at confirmation and reversible until you empty the Trash.
 
@@ -6,7 +6,7 @@
 
 **This Mac** shows free memory, free space on the first scanned volume, processor load across its cores and swap in use, read again every ten seconds. Each loaded local model follows with the memory it holds: the MLX allocator's memory in use, cache and peak when its worker reports them, else the provider's figure, else its process memory. The MLX cache is memory a worker keeps for reuse after a request. **Release cache…** on an idle load-on-request task worker reviews the release, returns those buffers to the system and reads status afterwards; the model stays loaded. Runtimes without cache control do not offer it.
 
-**Suggested removals** names what to remove, why, and the exact space each frees, identical copies first and then the largest saving:
+**Cleanup opportunities** lists verified duplicate copies first, labels why each item appears (**Exact duplicate**, **Extra versions** or **Multiple versions**), explains which copy stays (including currently serving or protected versions), and shows potential savings. Use **Review versions…** to expand and jump straight to that model in the table below.
 
 | Suggestion | Evidence |
 |---|---|
@@ -33,7 +33,7 @@ Before removal, Workbench checks current serving ownership. A successful discove
 | Hugging Face cache snapshot | The whole cache repository moves to the macOS Trash, with every revision in it |
 | Ollama tag | The manifest and the blobs no other tag references move to quarantine together; **Put back** restores both |
 
-Quarantined copies still occupy disk until you move them to the Trash and empty it. The bar under the table shows what quarantine holds and opens **Quarantine & cleanup**.
+Quarantined local model folders still occupy disk until you move them to the Trash and empty it; Hugging Face cache repositories move directly to the macOS Trash. Opening **Open Disk space** from Health switches directly to **Quarantine & cleanup** with the inspected cache findings ready to review and move to Trash. The bar under the table shows what quarantine holds and opens **Quarantine & cleanup**.
 
 ## Compare standalone model files
 

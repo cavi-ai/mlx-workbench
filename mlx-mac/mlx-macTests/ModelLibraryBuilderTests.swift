@@ -1,4 +1,5 @@
 import Foundation
+import os
 import XCTest
 
 @testable import mlx_workbench
@@ -19,6 +20,32 @@ final class ModelLibraryBuilderTests: XCTestCase {
         await fulfillment(of: [checked], timeout: 2)
         XCTAssertEqual(host.runtimeReport, report)
         XCTAssertFalse(host.isCheckingRuntime)
+    }
+
+    @MainActor
+    func testWindowAndStartupShareOneInitialScanWithoutQueueingAnother() async {
+        let scan = makeFixtureScan(), gate = LibraryBuildGate(started: expectation(description: "building"))
+        let captured = LibraryScanRootsRecorder()
+        let host = AppHost(config: makeConfig(), runtimeReport: makeRuntimeReport(),
+            scanOperation: { roots, _, _, _, _, exclusions in
+                await captured.record(roots)
+                return scan.reportingExclusions(exclusions)
+            },
+            libraryBuildOperation: { scan, hardware, date in
+                gate.pauseOnce()
+                return ModelLibraryBuilder.build(scan: scan, hardware: hardware, now: date)
+            })
+        let first = host.loadLibraryIfNeeded()
+        defer { gate.release.signal() }
+        await fulfillment(of: [gate.started], timeout: 3)
+        await host.loadLibraryIfNeeded().value
+        gate.release.signal()
+        await first.value
+        await host.loadLibraryIfNeeded().value
+        let roots = await captured.values
+        XCTAssertEqual(roots.count, 1)
+        XCTAssertEqual(host.librarySnapshotVersion, 1)
+        XCTAssertFalse(host.isScanning)
     }
 
     @MainActor
@@ -65,16 +92,16 @@ final class ModelLibraryBuilderTests: XCTestCase {
     func testLibraryBuildKeepsUIResponsiveUntilCompleteSnapshotIsPublished() async throws {
         let scan = makeFixtureScan(), date = fixtureDate, hardware = fixtureHardware
         let entered = expectation(description: "Building inventory")
-        let release = DispatchSemaphore(value: 0)
-        defer { release.signal() }
+        let gate = LibraryBuildGate(started: entered)
+        let builds = expectation(description: "Original and coalesced rescans")
+        builds.expectedFulfillmentCount = 2
+        defer { gate.release.signal() }
         let host = AppHost(config: makeConfig(), discoveredRoots: [], runtimeReport: makeRuntimeReport(),
             hardwareProfile: hardware, now: { date }, scanOperation: { _, _, _, _, _, exclusions in scan.reportingExclusions(exclusions) },
             libraryBuildOperation: { scan, hardware, date in
                 XCTAssertFalse(Thread.isMainThread, "Model-folder reads must not block the UI thread")
-                entered.fulfill()
-                if !Thread.isMainThread {
-                    XCTAssertEqual(release.wait(timeout: .now() + 5), .success)
-                }
+                gate.pauseOnce()
+                builds.fulfill()
                 return ModelLibraryBuilder.build(scan: scan, hardware: hardware, now: date)
             })
         let previous = ModelLibraryBuilder.build(scan: scan, hardware: hardware, now: date.addingTimeInterval(-1))
@@ -85,12 +112,20 @@ final class ModelLibraryBuilderTests: XCTestCase {
         XCTAssertEqual(host.librarySnapshot, previous, "Keep the previous inventory until all metadata is ready")
         XCTAssertNil(host.scanResult)
         host.selectedModelPath = "/models/selected-during-refresh"
-        await host.rescan() // A second request must not start a concurrent folder walk.
-        release.signal()
+        await host.rescan()
+        host.requestRescan()
+        gate.release.signal()
         await refresh.value
-        XCTAssertFalse(host.isScanning)
+        await fulfillment(of: [builds], timeout: 5)
         XCTAssertEqual(host.librarySnapshot?.generatedAt, date)
         XCTAssertEqual(host.librarySnapshot?.models.count, 8)
+        let models = try XCTUnwrap(host.librarySnapshot?.models)
+        XCTAssertEqual(host.libraryIndex.sidebarCounts, LibrarySidebarCounts(models: models))
+        XCTAssertEqual(host.libraryIndex.occupancyPaths.map(\.path), models.map(\.item.path))
+        let endpoints = host.libraryIndex.readyEndpoints.choices.compactMap { host.libraryIndex.readyEndpoint(at: $0.id) }
+        XCTAssertEqual(endpoints, models.filter {
+            $0.readiness == .ready && ModelTaskPresentation.supportsEndpoint($0)
+        })
         XCTAssertEqual(host.scanResult, scan.reportingExclusions([makeConfig().quarantineDir]))
         XCTAssertEqual(host.selectedModelPath, "/models/selected-during-refresh")
     }
@@ -381,6 +416,33 @@ final class ModelLibraryBuilderTests: XCTestCase {
         XCTAssertEqual(snapshot.totalBytes, 2_048)
     }
 
+    func testUnevenOutputBatchesPreserveEveryFoldersMetadata() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let outputs = try (1...35).map { i -> MLXOutput in
+            let folder = root.appendingPathComponent("sample-\(i)")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data(repeating: 1, count: i).write(to: folder.appendingPathComponent("model.safetensors"))
+            try Data("{\"model_type\":\"variant\(i)\"}".utf8).write(to: folder.appendingPathComponent("config.json"))
+            return MLXOutput(path: folder.path, name: folder.lastPathComponent, modelKey: nil,
+                             quantization: nil, provenance: nil)
+        }
+        func build(_ outputs: [MLXOutput]) -> [LibraryModel] {
+            let scan = ScanResult(roots: nil, models: [], outputs: outputs, pending: [], duplicates: [],
+                                  totals: ScanTotals(gguf: 0, pending: 0, converted: outputs.count,
+                                                     unreadable: 0, bytes: 0, reclaimableBytes: 0))
+            return ModelLibraryBuilder.build(scan: scan, hardware: fixtureHardware, now: fixtureDate).models
+        }
+        let models = build(outputs)
+        XCTAssertEqual(models.count, outputs.count)
+        XCTAssertEqual(build(outputs.reversed()), models)
+        for output in outputs {
+            let model = try XCTUnwrap(models.first { $0.item.path == output.path })
+            XCTAssertEqual([model], build([output]))
+            XCTAssertNotNil(model.item.signature)
+        }
+    }
+
     func testOutputsCarryModifiedTimeAndNeedRuntimeWhenTheirBackendIsMissing() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("mlx-workbench-outputs-\(UUID().uuidString)", isDirectory: true)
@@ -419,6 +481,107 @@ final class ModelLibraryBuilderTests: XCTestCase {
             .contains("mlx-audio backend"))
     }
 
+    func testOutputsReuseStorageBytesButRecheckSignaturesAfterAnInPlaceEdit() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mlx-workbench-cache-\(UUID().uuidString)", isDirectory: true)
+        let outputDir = root.appendingPathComponent("Qwen3-4B-4bit", isDirectory: true)
+        try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data(#"{"model_type":"qwen3"}"#.utf8).write(to: outputDir.appendingPathComponent("config.json"))
+        let weights = outputDir.appendingPathComponent("model.safetensors")
+        try Data(repeating: 7, count: 512).write(to: weights)
+
+        func makeScan(storageBytes: Int64?) -> ScanResult {
+            let storage = storageBytes.map { bytes in
+                ScanStorage(
+                    diskBytes: bytes,
+                    roots: [],
+                    stores: [],
+                    items: [
+                        StoredModel(
+                            path: outputDir.path,
+                            kind: "folder",
+                            format: "mlx",
+                            name: outputDir.lastPathComponent,
+                            modelKey: "mlx-community/Qwen3-4B-4bit",
+                            root: root.path,
+                            store: "folder",
+                            bytes: bytes,
+                            files: []
+                        )
+                    ]
+                )
+            }
+            return ScanResult(
+                roots: nil,
+                models: [],
+                outputs: [
+                    MLXOutput(
+                        path: outputDir.path,
+                        name: outputDir.lastPathComponent,
+                        modelKey: "mlx-community/Qwen3-4B-4bit",
+                        quantization: QuantInfo(bits: 4, groupSize: 64, modelType: "qwen3"),
+                        provenance: "/models/previous-source.gguf"
+                    )
+                ],
+                pending: [],
+                duplicates: [],
+                totals: ScanTotals(gguf: 0, pending: 0, converted: 1, unreadable: 0, bytes: 0, reclaimableBytes: 0),
+                storage: storage
+            )
+        }
+
+        let footprintCalls = OSAllocatedUnfairLock(initialState: 0)
+        let buildSnapshot: (ScanResult) -> LibrarySnapshot = { scan in
+            ModelLibraryBuilder.build(
+                scan: scan,
+                hardware: self.fixtureHardware,
+                now: self.fixtureDate,
+                footprint: { path in
+                    footprintCalls.withLock { $0 += 1 }
+                    return ModelLibraryBuilder.directoryFootprint(at: path)
+                },
+                computeSignature: { try ManagedModelInstallStore.signature(path: $0) }
+            )
+        }
+
+        let first = buildSnapshot(makeScan(storageBytes: 4_096))
+        let second = buildSnapshot(makeScan(storageBytes: 4_096))
+        XCTAssertEqual(footprintCalls.withLock { $0 }, 0, "Non-zero scan storage bytes should skip recursive directoryFootprint walks")
+        XCTAssertEqual(first.models.first?.item.bytes, 4_096)
+        XCTAssertNotNil(first.models.first?.item.modifiedAt)
+        XCTAssertEqual(first.models.first?.item.signature, second.models.first?.item.signature)
+        XCTAssertNotNil(first.models.first?.item.signature)
+
+        let before = try weights.resourceValues(forKeys: [.contentModificationDateKey])
+        let file = try FileHandle(forWritingTo: weights)
+        try file.write(contentsOf: Data(repeating: 8, count: 512))
+        try file.close()
+        try FileManager.default.setAttributes([.modificationDate: try XCTUnwrap(before.contentModificationDate)], ofItemAtPath: weights.path)
+        let edited = buildSnapshot(makeScan(storageBytes: 4_096))
+        XCTAssertEqual(edited.models.first?.item.bytes, first.models.first?.item.bytes)
+        XCTAssertNotEqual(edited.models.first?.item.signature, first.models.first?.item.signature)
+
+        let bytesChanged = buildSnapshot(makeScan(storageBytes: 8_192))
+        XCTAssertEqual(footprintCalls.withLock { $0 }, 0)
+        XCTAssertEqual(bytesChanged.models.first?.item.bytes, 8_192)
+
+        try Data(repeating: 9, count: 64).write(to: outputDir.appendingPathComponent("tokenizer.json"))
+        let dirChanged = buildSnapshot(makeScan(storageBytes: 8_192))
+        XCTAssertEqual(footprintCalls.withLock { $0 }, 0)
+        XCTAssertNotEqual(dirChanged.models.first?.item.signature, edited.models.first?.item.signature)
+
+        let noStorage = buildSnapshot(makeScan(storageBytes: nil))
+        XCTAssertEqual(footprintCalls.withLock { $0 }, 1, "Nil scan storage must fall back to directoryFootprint")
+        XCTAssertGreaterThan(noStorage.models.first?.item.bytes ?? 0, 0)
+
+        let zeroStorage = buildSnapshot(makeScan(storageBytes: 0))
+        XCTAssertEqual(footprintCalls.withLock { $0 }, 2, "Zero scan storage bytes must fall back to directoryFootprint")
+        XCTAssertEqual(zeroStorage.models.first?.item.bytes, noStorage.models.first?.item.bytes)
+        try FileManager.default.removeItem(at: outputDir)
+        XCTAssertNil(buildSnapshot(makeScan(storageBytes: 8_192)).models.first?.item.signature)
+    }
+
     func testStatusColumnShowsTheVerdictForReadyModelsAndReadinessOtherwise() {
         let verified = LibraryRowStatus.resolve(readiness: .ready, verification: .verified(report(outcome: .passed)))
         let failed = LibraryRowStatus.resolve(readiness: .ready, verification: .failed(report(outcome: .failed(canaryIDs: ["code-fib"]))))
@@ -426,7 +589,7 @@ final class ModelLibraryBuilderTests: XCTestCase {
         XCTAssertEqual(verified.tone, .success)
         XCTAssertEqual(failed.title, "Failed checks")
         XCTAssertEqual(failed.tone, .failure)
-        XCTAssertEqual(LibraryRowStatus.resolve(readiness: .ready, verification: .unverified).title, "Ready")
+        XCTAssertEqual(LibraryRowStatus.resolve(readiness: .ready, verification: .unverified).summary, "Files ready · Unchecked")
         XCTAssertEqual(LibraryRowStatus.resolve(readiness: .ready, verification: .inProgress).title, "Verifying…")
         let runtime = LibraryRowStatus.resolve(readiness: .needsRuntime, verification: .verified(report(outcome: .passed)))
         XCTAssertEqual(runtime.title, ModelReadiness.needsRuntime.title)
@@ -472,6 +635,7 @@ final class ModelLibraryBuilderTests: XCTestCase {
 
         await host.rescan()
         XCTAssertEqual(host.librarySnapshot, firstSnapshot)
+        XCTAssertEqual(host.libraryIndex.occupancyPaths.map(\.path), firstSnapshot.models.map(\.item.path))
         XCTAssertEqual(host.scanResult, scan.reportingExclusions([makeConfig().quarantineDir]))
         XCTAssertEqual(host.hardwareProfile, hardware)
         XCTAssertEqual(host.lastError, TestScanError.boom.localizedDescription)
@@ -492,6 +656,45 @@ final class ModelLibraryBuilderTests: XCTestCase {
 
     private func readiness(in snapshot: LibrarySnapshot, path: String) -> ModelReadiness? {
         snapshot.models.first(where: { $0.item.path == path })?.readiness
+    }
+
+    @MainActor
+    func testRescanReclassifiesSameModelInSidebarAndServing() async {
+        func scan(name: String, type: ModelTaskType) -> ScanResult {
+            let item = ModelItem(path: "/models/reclassified", name: name, bytes: 1, modifiedAt: nil,
+                shard: nil, modelKey: nil, architecture: nil, quantization: nil, parameters: nil,
+                structure: nil, signature: "identity", companion: nil, readable: true, status: "ready",
+                outputs: [], tensorCount: nil, error: nil,
+                task: ModelTask(type: type, useCases: [], source: "scan", confidence: "high"))
+            return ScanResult(roots: nil, models: [item], outputs: [], pending: [], duplicates: [],
+                              totals: ScanTotals(gguf: 1, pending: 0, converted: 0, unreadable: 0,
+                                                 bytes: 1, reclaimableBytes: 0))
+        }
+        let script = ScanScript(steps: [
+            .success(scan(name: "Text model", type: .textLLM)),
+            .success(scan(name: "Draft model", type: .speculativeDraft)),
+            .success(scan(name: "Image model", type: .imageGeneration))
+        ])
+        let host = AppHost(config: makeConfig(), discoveredRoots: [], runtimeReport: makeRuntimeReport(),
+                           hardwareProfile: fixtureHardware, scanOperation: { _, _, _, _, _, exclusions in
+            (try await script.next()).reportingExclusions(exclusions)
+        })
+        await host.rescan()
+        let original = host.libraryIndex
+        XCTAssertEqual(original.readyEndpoints.choices.map(\.name), ["Text model"])
+        XCTAssertEqual(original.readyEndpoint(at: "/models/reclassified")?.displayName, "Text model")
+        XCTAssertEqual(host.libraryIndex.sidebarCounts.categories, [.chat: 1])
+
+        await host.rescan()
+        XCTAssertEqual(host.libraryIndex.model(for: "/models/reclassified")?.displayName, "Draft model")
+        XCTAssertTrue(host.libraryIndex.readyEndpoints.choices.isEmpty)
+        XCTAssertNil(host.libraryIndex.readyEndpoint(at: "/models/reclassified"))
+
+        await host.rescan()
+        XCTAssertEqual(host.libraryIndex.sidebarCounts.categories, [.image: 1])
+        XCTAssertEqual(host.libraryIndex.readyEndpoints.choices.map(\.name), ["Image model"])
+        XCTAssertEqual(host.libraryIndex.readyEndpoint(at: "/models/reclassified")?.displayName, "Image model")
+        XCTAssertEqual(original.readyEndpoint(at: "/models/reclassified")?.displayName, "Text model")
     }
 
     private func makeFixtureScan() -> ScanResult {

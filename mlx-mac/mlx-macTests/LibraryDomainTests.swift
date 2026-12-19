@@ -35,7 +35,7 @@ final class LibraryDomainTests: XCTestCase {
     func testCatalogRecordDecodesWithoutRolesAndKeepsUnknownMetadataIgnored() throws {
         let json = """
         {
-          "repo_identity": "mlx-community/Qwen2.5-7B-Instruct",
+          "repo_identity": "mlx-community/Qwen3-0.6B-4bit",
           "revision": "def456",
           "updated_at": 0,
           "formats": ["mlx"],
@@ -47,7 +47,7 @@ final class LibraryDomainTests: XCTestCase {
         let decoder = JSONDecoder()
         let record = try decoder.decode(CatalogRecord.self, from: Data(json.utf8))
 
-        XCTAssertEqual(record.repoIdentity, "mlx-community/Qwen2.5-7B-Instruct")
+        XCTAssertEqual(record.repoIdentity, "mlx-community/Qwen3-0.6B-4bit")
         XCTAssertNil(record.roles)
         XCTAssertEqual(record.formats, ["mlx"])
     }
@@ -60,25 +60,6 @@ final class LibraryDomainTests: XCTestCase {
         XCTAssertEqual(profile.memoryBytes, nil)
         XCTAssertEqual(profile.macOSVersion, nil)
         XCTAssertEqual(profile.summary, "Unknown chip · Unknown model · Unknown memory · macOS Unknown macOS")
-    }
-
-    func testWorkspaceProfileCodableRoundTrip() throws {
-        let profile = WorkspaceProfile(
-            name: "Default Chat",
-            useCase: .generalChat,
-            modelIdentity: "mlx-community/Llama-3.2-3B-Instruct",
-            modelPath: "/Models/Llama-3.2-3B-Instruct.gguf",
-            runtime: "mlx-agent",
-            generationDefaults: .init(temperature: 0.2, topP: 0.9, maxTokens: 512, seed: 42),
-            savedAt: Date(timeIntervalSinceReferenceDate: 1234)
-        )
-
-        let encoder = JSONEncoder()
-        let decoder = JSONDecoder()
-        let data = try encoder.encode(profile)
-        let decoded = try decoder.decode(WorkspaceProfile.self, from: data)
-
-        XCTAssertEqual(decoded, profile)
     }
 
     func testModelReadinessRawValues() {

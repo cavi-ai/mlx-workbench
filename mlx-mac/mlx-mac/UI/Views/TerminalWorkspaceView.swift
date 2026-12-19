@@ -36,6 +36,10 @@ struct TerminalWorkspaceView: View {
                 setupBar(setupNotice)
                 Divider()
             }
+            if session.state == .notInstalled {
+                notInstalledCard
+                Divider()
+            }
             if let view = session.view {
                 TerminalHost(view: view)
                 if let notice {
@@ -53,9 +57,20 @@ struct TerminalWorkspaceView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .task(id: "\(isRouteActive):\(harness.rawValue):\(session.view == nil)") {
+            guard isRouteActive, harness == .opencode, session.view == nil else { return }
+            await checkOpenCodeReadiness(launchAfterIfReady: false)
+        }
         .onChange(of: isRouteActive) { _, active in
-            guard !active, let view = session.view, view.window?.firstResponder === view else { return }
-            view.window?.makeFirstResponder(nil)
+            guard let view = session.view else { return }
+            if active {
+                setupNotice = nil
+                if session.state == .running {
+                    DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
+                }
+            } else if view.window?.firstResponder === view {
+                view.window?.makeFirstResponder(nil)
+            }
         }
         .onChange(of: harnessRaw) { _, _ in setupNotice = nil }
         .sheet(isPresented: $showsSetup, onDismiss: { setupNotice = nil }) {
@@ -72,18 +87,54 @@ struct TerminalWorkspaceView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
+            .disabled(session.state == .running || isCheckingSetup)
             Button(action: chooseFolder) {
                 Label(folderName, systemImage: "folder")
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
+            .disabled(session.state == .running || isCheckingSetup)
             .help("Folder the terminal starts in: \(folder.path)")
+            Button {
+                NSWorkspace.shared.activateFileViewerSelecting([folder])
+            } label: {
+                Image(systemName: "arrow.up.forward.app")
+            }
+            .buttonStyle(.borderless)
+            .help("Reveal folder in Finder")
+            .accessibilityLabel("Reveal \(folderName) in Finder")
+            if let sessionBadge {
+                StatusBadge(status: sessionBadge.status, pulses: isRouteActive && session.state == .running)
+                    .help(sessionBadge.help)
+            }
             Spacer(minLength: WorkbenchSpacing.sm)
+            if isCheckingSetup {
+                ProgressView().controlSize(.small)
+            }
+            if session.view != nil && session.state != .running {
+                Button("Restart") { launch() }
+                    .buttonStyle(.bordered)
+                Button("Clear") { session.clear() }
+                    .buttonStyle(.bordered)
+            }
             if session.state == .running {
                 Button("Stop", role: .destructive) { session.stop() }
                     .accessibilityIdentifier("terminal-stop")
             }
             launchButton
+        }
+    }
+
+    private var sessionBadge: (status: WorkbenchStatus, help: String)? {
+        let label = session.harness?.title ?? harness.title
+        switch session.state {
+        case .idle: return nil
+        case .running: return (.running, "\(label) is running")
+        case .stopped: return (.stopped, "\(label) was stopped")
+        case .notInstalled: return (.failure, "\(label) is not installed on your PATH")
+        case .failedToStart(let message): return (.failure, message)
+        case .exited(let code?) where code != 0: return (.failure, "\(label) exited with code \(code)")
+        case .exited: return (.succeeded, "\(label) completed")
         }
     }
 
@@ -100,22 +151,49 @@ struct TerminalWorkspaceView: View {
     private func launch() {
         setupNotice = nil
         let target = folder
-        guard harness == .opencode else { session.launch(harness, in: target); return }
+        guard harness == .opencode else { launchSession(harness, in: target); return }
+        Task { await checkOpenCodeReadiness(launchAfterIfReady: true) }
+    }
+
+    private func launchSession(_ harness: TerminalHarness, in target: URL) {
+        session.launch(harness, in: target, workbenchEnvironment: workbenchEnvironment())
+    }
+
+    private func workbenchEnvironment() -> [String: String] {
+        let port = appHost.frontDoor.listening?.port ?? appHost.endpoint.fleet.frontDoor?.port ?? ServingRole.workbenchAPIDefaultPort
+        let baseURL = "http://127.0.0.1:\(port)/v1"
+        var values = [
+            "MLX_WORKBENCH_API_BASE": baseURL,
+            "OPENAI_BASE_URL": baseURL,
+        ]
+        let digest = appHost.frontDoor.listening?.apiKeySHA256 ?? appHost.endpoint.fleet.frontDoor?.apiKeySHA256
+        if let digest, let key = try? EndpointCredentialStore.token(for: digest) {
+            values["MLX_AGENT_API_KEY"] = key
+            values["MLX_AGENT_LOCAL_API_KEY"] = key
+            values["OPENAI_API_KEY"] = key
+        }
+        return values
+    }
+
+    private func checkOpenCodeReadiness(launchAfterIfReady: Bool) async {
+        guard !isCheckingSetup else { return }
+        let target = folder
         isCheckingSetup = true
-        Task {
-            defer { isCheckingSetup = false }
-            let notice: SetupNotice?
-            do {
-                let servers = try await appHost.api.serveStatus()
-                await appHost.frontDoor.refresh()
-                let frontDoor = appHost.frontDoor.endpoint
-                notice = Self.setupNotice(await appHost.wiring.openCodeSetup(servers: servers, frontDoor: frontDoor),
-                                          servers: servers, frontDoor: frontDoor != nil)
-            } catch {
-                notice = SetupNotice(text: "Server status is unavailable, so OpenCode's Workbench models were not checked.",
-                                     server: nil, serverRunning: true, frontDoor: false)
-            }
-            if let notice { setupNotice = notice } else { session.launch(.opencode, in: target) }
+        defer { isCheckingSetup = false }
+        let notice: SetupNotice?
+        do {
+            let servers = try await appHost.api.serveStatus()
+            await appHost.frontDoor.refresh()
+            let frontDoor = appHost.frontDoor.endpoint
+            notice = Self.setupNotice(await appHost.wiring.openCodeSetup(servers: servers, frontDoor: frontDoor),
+                                      servers: servers, frontDoor: frontDoor != nil)
+        } catch {
+            notice = SetupNotice(text: "Server status is unavailable, so OpenCode's Workbench models were not checked.",
+                                 server: nil, serverRunning: false, frontDoor: false, statusUnavailable: true)
+        }
+        setupNotice = notice
+        if notice == nil && launchAfterIfReady {
+            launchSession(.opencode, in: target)
         }
     }
 
@@ -126,6 +204,7 @@ struct TerminalWorkspaceView: View {
         let serverRunning: Bool
         /// Preselected in setup: the running front door, which lists every routed model.
         let frontDoor: Bool
+        var statusUnavailable: Bool = false
     }
 
     private static func setupNotice(_ result: OpenCodeSetupCheck.Result, servers: [ServerInfo], frontDoor: Bool) -> SetupNotice? {
@@ -137,7 +216,7 @@ struct TerminalWorkspaceView: View {
         case .notServing(let port): detail = "Its Workbench provider points at port \(port), where no running chat server serves its model."
         case .unreadable(let reason): detail = "Its config needs review: \(reason)."
         }
-        let stopped = chat.isEmpty && !frontDoor ? " No chat server is running; start one in Run." : ""
+        let stopped = chat.isEmpty && !frontDoor ? " No chat server is running; start one in Serving." : ""
         return SetupNotice(text: "OpenCode has no Workbench models. \(detail)\(stopped)",
                            server: !frontDoor && chat.count == 1 ? chat[0] : nil, serverRunning: frontDoor || !chat.isEmpty,
                            frontDoor: frontDoor)
@@ -149,20 +228,51 @@ struct TerminalWorkspaceView: View {
                 .foregroundStyle(WorkbenchColor.warning)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            if notice.serverRunning {
+            if notice.statusUnavailable {
+                Button("Retry") {
+                    Task { await checkOpenCodeReadiness(launchAfterIfReady: true) }
+                }
+            } else if notice.serverRunning {
                 Button("Set up OpenCode") { showsSetup = true }
                     .accessibilityIdentifier("terminal-setup-opencode")
             } else {
-                Button("Open Run") { onRouteSelection(.run) }
+                Button("Open Serving") { onRouteSelection(.run) }
                     .accessibilityIdentifier("terminal-open-run")
             }
-            Button("Launch anyway") { setupNotice = nil; session.launch(.opencode, in: folder) }
+            Button("Launch anyway") { setupNotice = nil; launchSession(.opencode, in: folder) }
                 .accessibilityIdentifier("terminal-launch-anyway")
         }
         .font(WorkbenchTypography.body)
         .padding(.horizontal, WorkbenchSpacing.pageInset)
         .padding(.vertical, WorkbenchSpacing.xs)
         .accessibilityIdentifier("terminal-opencode-setup")
+    }
+
+    private var notInstalledCard: some View {
+        let title = session.harness?.title ?? harness.title
+        return HStack(alignment: .center, spacing: WorkbenchSpacing.sm) {
+            Label("\(title) could not be found on your login shell's PATH. Install it or switch to Shell.",
+                  systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(WorkbenchColor.failure)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if let url = session.harness?.installURL {
+                Link("Install \(title)", destination: url)
+            }
+            Button("Switch to Shell") {
+                session.clear()
+                harnessRaw = TerminalHarness.shell.rawValue
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            Button("Retry") { launch() }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
+        .font(WorkbenchTypography.body)
+        .padding(.horizontal, WorkbenchSpacing.pageInset)
+        .padding(.vertical, WorkbenchSpacing.sm)
+        .background(WorkbenchColor.failure.opacity(.wash))
     }
 
     private struct Notice {
@@ -194,7 +304,7 @@ struct TerminalWorkspaceView: View {
     private func noticeBar(_ notice: Notice) -> some View {
         HStack(spacing: WorkbenchSpacing.sm) {
             Label(notice.text, systemImage: notice.failure ? "exclamationmark.triangle.fill" : "checkmark.circle")
-                .foregroundStyle(notice.failure ? WorkbenchColor.failure : Color.secondary)
+                .foregroundStyle(notice.failure ? WorkbenchColor.failure : WorkbenchColor.muted)
             if let url = notice.installURL {
                 Link("Install \(session.harness?.title ?? harness.title)", destination: url)
             }
@@ -214,8 +324,10 @@ struct TerminalWorkspaceView: View {
         panel.prompt = "Use Folder"
         panel.message = "Choose the folder the terminal starts in."
         panel.directoryURL = folder
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        folderPath = url.path
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            folderPath = url.path
+        }
     }
 }
 

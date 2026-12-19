@@ -1,8 +1,66 @@
+import AppKit
 import SwiftUI
+
+// MARK: - FleetRouterPresentation
+
+enum FleetRouterPresentation {
+    static func portLabel(_ port: Int) -> String {
+        ":\(String(port))"
+    }
+
+    static func skippedDetail(for skipped: FleetRouter.SkippedRole, state: EndpointState?) -> String {
+        if skipped.reason == "endpoint not running" {
+            switch state {
+            case .starting, .waitingForServer:
+                return "Starting up — will be ready to route once running."
+            case .degraded(let reason):
+                return "Degraded — \(reason)"
+            default:
+                return "Not running — start this endpoint to include it in fleet-router.yaml."
+            }
+        }
+        if skipped.reason == "endpoint disabled" {
+            return "Disabled — enable this endpoint to route it."
+        }
+        if skipped.reason.contains("publisher/model ID") {
+            let portText = skipped.port.map { "port :\(String($0))" } ?? "its direct port"
+            return "Local model without a publisher/model ID — fleet-router.yaml requires an org/model ID. Connect via Workbench API or \(portText) directly."
+        }
+        return skipped.reason
+    }
+
+    static func selectedEndpointNotice(
+        slot: EndpointSlot?,
+        state: EndpointState?,
+        plan: FleetRouter.Plan
+    ) -> (kind: InlineMessage.Kind, text: String)? {
+        guard let slot else { return nil }
+        let name = HFRepoID.forPath(slot.modelPath)
+            ?? FrontDoorCoordinator.publicModelName(for: slot.modelPath)
+        let port = portLabel(slot.port)
+
+        if let skipped = plan.skipped.first(where: { $0.slotID == slot.id }) {
+            let role = slot.role?.title ?? skipped.routeRole.title
+            return (.warning, "Selected endpoint \(name) (\(role) · \(port)) is currently skipped: \(skippedDetail(for: skipped, state: state))")
+        }
+        if let assignment = plan.multimodalAssignments.first(where: { $0.slotID == slot.id }) {
+            let role = slot.role?.title ?? assignment.routeRole.title
+            return (.info, "Selected endpoint \(name) (\(role) · \(port)) is active on \(portLabel(assignment.port)). Audio and media routes are not written to fleet-router.yaml.")
+        }
+        if let assignment = plan.cliAssignments.first(where: { $0.slotID == slot.id }) {
+            let role = slot.role?.title ?? assignment.routeRole.title
+            return (.success, "Selected endpoint \(name) (\(role) · \(port)) is ready and included in fleet-router.yaml below.")
+        }
+        if slot.role == nil {
+            return (.info, "\(name) (\(port)) has no assigned role yet. Assign a role in Serving to include it in fleet routing.")
+        }
+        return nil
+    }
+}
 
 // MARK: - FleetRouterSheet
 //
-// "Wire roles…" flow (spec 09 P4 + Phase 2.3): review the role → endpoint plan,
+// Multi-role fleet router flow: reviews the fleet-wide role → endpoint plan,
 // including local/converted models, authenticated endpoints (Front Door or
 // env-var guidance without ever emitting raw API keys), and multimodal typed
 // audio/media endpoints. Renders the CLI-supported router config via
@@ -10,18 +68,23 @@ import SwiftUI
 
 struct FleetRouterSheet: View {
     let appHost: AppHost
+    let selectedSlotID: UUID?
     @ObservedObject private var endpoint: EndpointSupervisor
     @ObservedObject private var frontDoor: FrontDoorCoordinator
+    @ObservedObject private var modelWorkflow: ModelWorkflowCoordinator
 
-    init(appHost: AppHost) {
+    init(appHost: AppHost, selectedSlotID: UUID? = nil) {
         self.appHost = appHost
+        self.selectedSlotID = selectedSlotID
         _endpoint = ObservedObject(wrappedValue: appHost.endpoint)
         _frontDoor = ObservedObject(wrappedValue: appHost.frontDoor)
+        _modelWorkflow = ObservedObject(wrappedValue: appHost.modelWorkflow)
     }
 
     @Environment(\.dismiss) private var dismiss
     @State private var step: Step = .plan
     @State private var warnings: [String] = []
+    @State private var copiedTargetPath = false
 
     private enum Step {
         case plan
@@ -31,14 +94,20 @@ struct FleetRouterSheet: View {
         case failed(message: String)
     }
 
+    private var selectedSlot: EndpointSlot? {
+        guard let selectedSlotID else { return nil }
+        return endpoint.fleet.slots.first(where: { $0.id == selectedSlotID })
+    }
+
     private var plan: FleetRouter.Plan {
         let listener = frontDoor.listening
         return FleetRouter.plan(
-            slots: appHost.endpoint.fleet.slots,
-            states: appHost.endpoint.slotStates,
-            servers: appHost.modelWorkflow.servers,
-            frontDoor: listener.map { FrontDoorSettings(port: $0.port, apiKeySHA256: $0.apiKeySHA256) },
-            frontDoorRoutes: Set(listener?.allModelIDs ?? []).subtracting(frontDoor.collisions.map(\.modelName))
+            slots: endpoint.fleet.slots,
+            states: endpoint.slotStates,
+            servers: modelWorkflow.servers,
+            frontDoor: listener.flatMap { item in item.apiKeySHA256.map { FrontDoorSettings(port: item.port, apiKeySHA256: $0) } },
+            frontDoorRoutes: Set(listener?.allModelIDs ?? []).subtracting(frontDoor.collisions.map(\.modelName)),
+            openFrontDoorPort: listener?.apiKeySHA256 == nil ? listener?.port : nil
         )
     }
 
@@ -48,124 +117,275 @@ struct FleetRouterSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-            Text("Wire roles to running endpoints")
-                .font(WorkbenchTypography.emphasis)
-            Text("Wire running endpoints with publisher/model IDs. The config uses one API key for protected routes, read from \(FleetRouter.localAPIKeyEnvVar).")
-                .font(WorkbenchTypography.secondary)
-                .foregroundStyle(WorkbenchColor.muted)
-
-            planSection
-
-            switch step {
-            case .plan:
-                EmptyView()
-            case .working(let label):
-                HStack(spacing: WorkbenchSpacing.xs) {
-                    ProgressView().controlSize(.small)
-                    Text(label).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
-                }
-            case .preview(let diff, _):
-                previewSection(diff: diff)
-            case .applied(let summary):
-                Label(summary, systemImage: "checkmark.circle.fill")
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                Text("Fleet router")
+                    .font(WorkbenchTypography.title)
+                    .foregroundStyle(WorkbenchColor.ink)
+                Text("Writes multi-role routes across all running endpoints to fleet-router.yaml. Protected routes reference $\(FleetRouter.localAPIKeyEnvVar) without writing raw keys.")
                     .font(WorkbenchTypography.secondary)
-                    .foregroundStyle(WorkbenchColor.success)
-            case .failed(let message):
-                ErrorBanner(text: message)
+                    .foregroundStyle(WorkbenchColor.muted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
-            if !warnings.isEmpty {
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                    ForEach(warnings, id: \.self) { warning in
-                        Text(warning)
-                            .font(WorkbenchTypography.secondary)
-                            .foregroundStyle(WorkbenchColor.warning)
+            if let selectedNotice = FleetRouterPresentation.selectedEndpointNotice(
+                slot: selectedSlot,
+                state: selectedSlotID.flatMap { endpoint.slotStates[$0] },
+                plan: plan
+            ) {
+                InlineMessage(kind: selectedNotice.kind, text: selectedNotice.text)
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+                    routedConfigSection
+                    if !plan.skipped.isEmpty {
+                        skippedSection
+                    }
+                    if !plan.multimodalAssignments.isEmpty {
+                        directLoopbackSection
+                    }
+                    targetPathSection
+
+                    switch step {
+                    case .plan:
+                        EmptyView()
+                    case .working(let label):
+                        HStack(spacing: WorkbenchSpacing.xs) {
+                            ProgressView().controlSize(.small)
+                            Text(label)
+                                .font(WorkbenchTypography.secondary)
+                                .foregroundStyle(WorkbenchColor.muted)
+                        }
+                    case .preview(let diff, _):
+                        previewSection(diff: diff)
+                    case .applied(let summary):
+                        InlineMessage(kind: .success, text: summary)
+                    case .failed(let message):
+                        ErrorBanner(text: message)
+                    }
+
+                    if !warnings.isEmpty {
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                            ForEach(warnings, id: \.self) { warning in
+                                InlineMessage(kind: .warning, text: warning)
+                            }
+                        }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             footer
         }
-        .padding(WorkbenchSpacing.pageInset)
-        .frame(width: 600)
+        .padding(WorkbenchSpacing.lg)
+        .frame(width: WorkbenchSize.Router.sheetWidth)
+        .frame(minHeight: WorkbenchSize.Router.sheetMinHeight, maxHeight: WorkbenchSize.Router.sheetMaxHeight)
     }
 
-    @ViewBuilder
-    private var planSection: some View {
-        if plan.assignments.isEmpty {
-            Text("No roles can be wired right now. Assign roles to running endpoints or start typed audio, media, or embedding servers.")
-                .font(WorkbenchTypography.secondary)
-                .foregroundStyle(WorkbenchColor.muted)
-        } else {
-            ForEach(plan.assignments) { assignment in
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                    HStack {
-                        Text(assignment.role?.title ?? assignment.fleetRole)
-                            .font(WorkbenchTypography.secondary)
-                            .frame(width: 90, alignment: .leading)
-                        Text(assignment.repo)
-                            .font(WorkbenchTypography.value)
-                            .lineLimit(1)
-                        if assignment.isLocalRoute {
-                            Text("local")
-                                .font(WorkbenchTypography.metadata)
-                                .foregroundStyle(WorkbenchColor.muted)
-                        }
-                        Spacer()
-                        Text(":\(assignment.port)")
-                            .font(WorkbenchTypography.secondary)
-                            .foregroundStyle(WorkbenchColor.muted)
-                    }
-                    if let guidance = assignment.authMode.guidance {
-                        HStack {
-                            Color.clear.frame(width: 90, height: 0)
-                            Text(guidance)
-                                .font(WorkbenchTypography.metadata)
-                                .foregroundStyle(WorkbenchColor.muted)
-                        }
-                    }
-                    if case .typedTask(let kinds) = assignment.routeKind, !kinds.isEmpty {
-                        HStack {
-                            Color.clear.frame(width: 90, height: 0)
-                            Text("Typed tasks: \(kinds.joined(separator: ", "))")
-                                .font(WorkbenchTypography.metadata)
-                                .foregroundStyle(WorkbenchColor.muted)
-                        }
+    // MARK: - Sections
+
+    private var routedConfigSection: some View {
+        WorkbenchSurface(padding: WorkbenchSpacing.sm) {
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+                Text("Routed in fleet-router.yaml")
+                    .font(WorkbenchTypography.emphasis)
+                    .foregroundStyle(WorkbenchColor.ink)
+                if plan.cliAssignments.isEmpty {
+                    InlineMessage(
+                        kind: .info,
+                        text: "No chat, vision, or embedding role endpoints are ready to write to fleet-router.yaml yet. Start an eligible role endpoint to enable Render preview."
+                    )
+                } else {
+                    ForEach(plan.cliAssignments) { assignment in
+                        assignmentRow(
+                            assignment,
+                            isSelected: selectedSlotID.map { $0 == assignment.slotID } ?? false
+                        )
                     }
                 }
             }
-            if !plan.multimodalAssignments.isEmpty {
-                Text("Audio and media routes are active on their loopback ports above; fleet-router.yaml writes chat and embedding roles.")
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var skippedSection: some View {
+        WorkbenchSurface(padding: WorkbenchSpacing.sm) {
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+                Text("Skipped roles")
+                    .font(WorkbenchTypography.emphasis)
+                    .foregroundStyle(WorkbenchColor.ink)
+                ForEach(plan.skipped) { skipped in
+                    let isSelected = skipped.slotID != nil && skipped.slotID == selectedSlotID
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                        HStack(spacing: WorkbenchSpacing.xs) {
+                            roleBadge(skipped.role?.title ?? skipped.fleetRole)
+                            if isSelected {
+                                selectedBadge
+                            }
+                            if let modelName = skipped.modelName {
+                                Text(modelName)
+                                    .font(WorkbenchTypography.secondary)
+                                    .foregroundStyle(WorkbenchColor.ink)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer(minLength: WorkbenchSpacing.xs)
+                            if let port = skipped.port {
+                                Text(FleetRouterPresentation.portLabel(port))
+                                    .font(WorkbenchTypography.compactValue)
+                                    .foregroundStyle(WorkbenchColor.muted)
+                            }
+                        }
+                        Text(FleetRouterPresentation.skippedDetail(
+                            for: skipped,
+                            state: skipped.slotID.flatMap { endpoint.slotStates[$0] }
+                        ))
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var directLoopbackSection: some View {
+        WorkbenchSurface(padding: WorkbenchSpacing.sm) {
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+                Text("Direct loopback routes (not in fleet-router.yaml)")
+                    .font(WorkbenchTypography.emphasis)
+                    .foregroundStyle(WorkbenchColor.ink)
+                Text("Audio and media servers stay active on their direct loopback ports above.")
+                    .font(WorkbenchTypography.metadata)
+                    .foregroundStyle(WorkbenchColor.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(plan.multimodalAssignments) { assignment in
+                    let isSelected = selectedSlotID.map { $0 == assignment.slotID } ?? false
+                    assignmentRow(assignment, isSelected: isSelected)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func assignmentRow(_ assignment: FleetRouter.Assignment, isSelected: Bool) -> some View {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+            HStack(spacing: WorkbenchSpacing.xs) {
+                roleBadge(assignment.role?.title ?? assignment.fleetRole)
+                if isSelected {
+                    selectedBadge
+                }
+                Text(assignment.repo)
+                    .font(WorkbenchTypography.value)
+                    .foregroundStyle(WorkbenchColor.ink)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if assignment.isLocalRoute {
+                    pillBadge("local", tint: WorkbenchColor.muted)
+                }
+                Spacer(minLength: WorkbenchSpacing.xs)
+                Text(FleetRouterPresentation.portLabel(assignment.port))
+                    .font(WorkbenchTypography.compactValue)
+                    .foregroundStyle(WorkbenchColor.muted)
+            }
+            if let guidance = assignment.authMode.guidance {
+                Text(guidance)
+                    .font(WorkbenchTypography.metadata)
+                    .foregroundStyle(WorkbenchColor.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if case .typedTask(let kinds) = assignment.routeKind, !kinds.isEmpty {
+                Text("Typed tasks: \(kinds.joined(separator: ", "))")
                     .font(WorkbenchTypography.metadata)
                     .foregroundStyle(WorkbenchColor.muted)
             }
         }
-        ForEach(plan.skipped) { skipped in
-            HStack {
-                Text(skipped.role?.title ?? skipped.fleetRole)
-                    .font(WorkbenchTypography.secondary)
-                    .frame(width: 90, alignment: .leading)
-                Text("skipped — \(skipped.reason)")
-                    .font(WorkbenchTypography.secondary)
-                    .foregroundStyle(WorkbenchColor.muted)
-                Spacer()
+    }
+
+    private var targetPathSection: some View {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+            Text("Target config file")
+                .font(WorkbenchTypography.metadata)
+                .foregroundStyle(WorkbenchColor.muted)
+            HStack(spacing: WorkbenchSpacing.xs) {
+                Text(plan.targetPath)
+                    .font(WorkbenchTypography.compactValue)
+                    .foregroundStyle(WorkbenchColor.ink)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                Spacer(minLength: WorkbenchSpacing.xxs)
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(plan.targetPath, forType: .string)
+                    copiedTargetPath = true
+                } label: {
+                    Image(systemName: copiedTargetPath ? "checkmark" : "doc.on.doc")
+                        .font(WorkbenchTypography.metadata)
+                }
+                .buttonStyle(.borderless)
+                .help("Copy path")
+                .accessibilityLabel("Copy path")
+                Button {
+                    let url = URL(fileURLWithPath: plan.targetPath)
+                    if FileManager.default.fileExists(atPath: plan.targetPath) {
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    } else {
+                        NSWorkspace.shared.open(url.deletingLastPathComponent())
+                    }
+                } label: {
+                    Image(systemName: "folder")
+                        .font(WorkbenchTypography.metadata)
+                }
+                .buttonStyle(.borderless)
+                .help("Reveal folder in Finder")
+                .accessibilityLabel("Reveal folder in Finder")
             }
+            .padding(.horizontal, WorkbenchSpacing.xs)
+            .padding(.vertical, WorkbenchSpacing.xxs)
+            .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.chip, style: .continuous))
         }
-        detailRow("Target", plan.targetPath)
     }
 
     private func previewSection(diff: String) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
             Text("Preview")
-                .font(WorkbenchTypography.secondary)
+                .font(WorkbenchTypography.emphasis)
             ScrollView {
                 Text(diff)
                     .font(WorkbenchTypography.value)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
             }
-            .frame(maxHeight: 260)
+            .frame(maxHeight: WorkbenchSize.Router.previewMaxHeight)
+            .padding(WorkbenchSpacing.xs)
+            .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.chip, style: .continuous))
         }
+    }
+
+    private func roleBadge(_ title: String) -> some View {
+        Text(title)
+            .font(WorkbenchTypography.metadata)
+            .foregroundStyle(WorkbenchColor.ink)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, WorkbenchSpacing.xs)
+            .padding(.vertical, WorkbenchSpacing.xxxs)
+            .background(WorkbenchColor.well, in: Capsule())
+    }
+
+    private var selectedBadge: some View {
+        pillBadge("Selected", tint: WorkbenchColor.accent)
+    }
+
+    private func pillBadge(_ title: String, tint: Color) -> some View {
+        Text(title)
+            .font(WorkbenchTypography.metadata)
+            .foregroundStyle(tint)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, WorkbenchSpacing.xs)
+            .padding(.vertical, WorkbenchSpacing.xxxs)
+            .background(tint.opacity(.fill), in: Capsule())
     }
 
     @ViewBuilder
@@ -180,6 +400,9 @@ struct FleetRouterSheet: View {
                     .buttonStyle(.workbenchPrimary)
                     .keyboardShortcut(.defaultAction)
                     .disabled(apiAssignments.isEmpty)
+                    .help(apiAssignments.isEmpty
+                          ? "Start at least one chat, vision, or embedding role endpoint with a publisher/model ID to render fleet-router.yaml."
+                          : "Preview the generated fleet-router.yaml changes before writing.")
             case .working:
                 EmptyView()
             case .preview:
@@ -200,21 +423,11 @@ struct FleetRouterSheet: View {
         return "Cancel"
     }
 
-    private func detailRow(_ title: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(title).foregroundStyle(WorkbenchColor.muted).frame(width: 90, alignment: .leading)
-            Text(value).font(WorkbenchTypography.secondary).textSelection(.enabled)
-            Spacer()
-        }
-    }
-
     private func renderPreview() {
         step = .working("Rendering router config…")
         warnings = []
         Task {
             do {
-                // Render proves the plan produces a valid config before the
-                // apply preview is even requested.
                 _ = try await appHost.api.fleetRender(path: plan.targetPath, assignments: apiAssignments)
                 let data = try await appHost.api.fleetApplyPreview(path: plan.targetPath, assignments: apiAssignments)
                 let preview = (data["preview"] as? [String: Any]) ?? data

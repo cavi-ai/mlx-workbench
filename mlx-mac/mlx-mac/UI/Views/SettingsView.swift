@@ -77,6 +77,7 @@ struct SettingsView: View {
     @StateObject private var engineDetection = SettingsEngineDetection()
     @StateObject private var duplication: DuplicationPolicyCoordinator
     @Environment(\.isRouteActive) private var isRouteActive
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage(WorkbenchMenuBarItem.storageKey) private var showsMenuBarItem = true
     @AppStorage(WorkbenchTheme.storageKey) private var themeID = WorkbenchTheme.system.rawValue
     private let probe: SettingsDirectoryProbe
@@ -114,12 +115,8 @@ struct SettingsView: View {
     @State private var agentBudgetLimit = "64"
     @State private var agentBudgetReserve = "8"
     @State private var agentBudgetMessage = ""
+    @State private var agentBudgetIsError = false
     @State private var agentBudgetBusy = false
-    @State private var localAudioChoice = LocalAudioRouting()
-    @State private var localAudioEndpoints: [LocalAudioEndpoint] = []
-    @State private var localAudioEndpointID = ""
-    @State private var localAudioMessage = ""
-    @State private var localAudioBusy = false
     @State private var layout = SettingsLayout()
     @State private var directories: [String: SettingsDirectoryState] = [:]
     @FocusState private var focusedField: SettingsInputValidation.Field?
@@ -135,13 +132,12 @@ struct SettingsView: View {
                             locationsSection
                             storageSection
                             servingSection
-                            localAudioSection
                             conversionSection
                             advisorsSection
                             updatesSection
                         }
-                        .frame(maxWidth: WorkbenchSize.Settings.contentMaxWidth, alignment: .leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: 840, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .center)
                         .padding(WorkbenchSpacing.pageInset)
                     }
                     .defaultScrollAnchor(.top)
@@ -165,7 +161,6 @@ struct SettingsView: View {
             guard !WorkbenchStatePaths.isHostedUnitTest() else { return }
             await duplication.load()
         }
-        .task { await refreshLocalAudio(loadPreference: true) }
         .onChange(of: isRouteActive) { _, active in
             if !active, engineDetection.isDetecting { engineDetection.cancel() }
         }
@@ -239,13 +234,20 @@ struct SettingsView: View {
                 }
             }
         } footer: {
-            Text("The vendored mlx-agent checkout used for scan, prepare, and run.")
-            Text(appHost.configPath)
-                .font(WorkbenchTypography.compactValue)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
-                .help(appHost.configPath)
+            Text("The vendored mlx-agent checkout used for scan, convert, and serve.")
+            HStack(spacing: WorkbenchSpacing.xs) {
+                Text((appHost.configPath as NSString).abbreviatingWithTildeInPath)
+                    .font(WorkbenchTypography.compactValue)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .help(appHost.configPath)
+                Button("Reveal") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: appHost.configPath)])
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+            }
         }
     }
 
@@ -288,8 +290,12 @@ struct SettingsView: View {
             SettingsSeparator()
             rootsBlock(title: "MLX roots", rows: ledger.mlx, empty: SettingsPresentation.emptyMLX, roots: $mlxRoots, suggestions: [])
         } footer: {
-            TimelineView(.everyMinute) { context in
-                Text(SettingsPresentation.footer(snapshot: appHost.librarySnapshot, now: context.date))
+            if isRouteActive && scenePhase == .active {
+                TimelineView(.everyMinute) { context in
+                    Text(SettingsPresentation.footer(snapshot: appHost.librarySnapshot, now: context.date))
+                }
+            } else {
+                Text(SettingsPresentation.footer(snapshot: appHost.librarySnapshot, now: .now))
             }
             if let outside = SettingsPresentation.outsideText(ledger.outsideModels) {
                 Text(outside)
@@ -405,7 +411,7 @@ struct SettingsView: View {
     private var servingSection: some View {
         SettingsSection(title: "Serving") {
             SettingsRow(label: "Model endpoints", stacked: layout.stacksRows) {
-                Button("Open Run") { onRouteSelection(.run) }
+                Button("Open Serving") { onRouteSelection(.run) }
             }
             SettingsSeparator()
             SettingsToggleRow(title: "Show in macOS menu bar", isOn: $showsMenuBarItem, stacked: layout.stacksRows)
@@ -414,16 +420,27 @@ struct SettingsView: View {
             SettingsRow(label: "Agent memory limit", hint: "Shared by MLX Agent model workers and included agent processes.", stacked: layout.stacksRows) {
                 HStack {
                     TextField("Agent memory limit in GB", text: $agentBudgetLimit)
+                        .textFieldStyle(.roundedBorder)
                         .frame(width: 72).accessibilityIdentifier("agent-memory-limit")
+                        .onSubmit { Task { await applyAgentBudget() } }
                     Text("GB")
                 }
             }
             SettingsSeparator()
             SettingsRow(label: "Transient reserve", hint: "Kept inside the agent limit for temporary allocations.", stacked: layout.stacksRows) {
-                HStack {
-                    TextField("Transient reserve in GB", text: $agentBudgetReserve)
-                        .frame(width: 72).accessibilityIdentifier("agent-memory-reserve")
-                    Text("GB")
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                    HStack {
+                        TextField("Transient reserve in GB", text: $agentBudgetReserve)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 72).accessibilityIdentifier("agent-memory-reserve")
+                            .onSubmit { Task { await applyAgentBudget() } }
+                        Text("GB")
+                    }
+                    if !agentBudgetInputValid {
+                        Text("Enter a positive memory limit greater than the reserve (>= 0).")
+                            .font(WorkbenchTypography.metadata)
+                            .foregroundStyle(WorkbenchColor.failure)
+                    }
                 }
             }
             SettingsSeparator()
@@ -437,7 +454,9 @@ struct SettingsView: View {
                         if agentBudgetBusy { ProgressView().controlSize(.small) }
                     }
                     if !agentBudgetMessage.isEmpty {
-                        Text(agentBudgetMessage).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+                        Text(agentBudgetMessage)
+                            .font(WorkbenchTypography.secondary)
+                            .foregroundStyle(agentBudgetIsError ? WorkbenchColor.failure : WorkbenchColor.muted)
                             .textSelection(.enabled)
                     }
                 }
@@ -451,7 +470,7 @@ struct SettingsView: View {
                 FrontDoorEditor(coordinator: appHost.frontDoor, endpoint: appHost.endpoint)
             }
         } footer: {
-            Text("Manage loopback servers and each endpoint's port in Run.")
+            Text("Manage loopback servers and each endpoint's port in Serving.")
         }
     }
 
@@ -466,13 +485,22 @@ struct SettingsView: View {
         defer { agentBudgetBusy = false }
         do {
             guard let budget = try await appHost.api.agentMemoryBudget() else {
+                agentBudgetIsError = false
                 agentBudgetMessage = "No shared agent memory budget is configured."
                 return
             }
-            agentBudgetLimit = String(Double(budget.limitBytes) / 1e9)
-            agentBudgetReserve = String(Double(budget.reserveBytes) / 1e9)
+            agentBudgetLimit = Self.formatGigabytes(Double(budget.limitBytes) / 1e9)
+            agentBudgetReserve = Self.formatGigabytes(Double(budget.reserveBytes) / 1e9)
+            agentBudgetIsError = false
             agentBudgetMessage = String(format: "%.1f GB accounted · %.1f GB limit", Double(budget.accountedBytes) / 1e9, Double(budget.limitBytes) / 1e9)
-        } catch { agentBudgetMessage = error.localizedDescription }
+        } catch {
+            agentBudgetIsError = true
+            agentBudgetMessage = error.localizedDescription
+        }
+    }
+
+    private static func formatGigabytes(_ gb: Double) -> String {
+        gb.rounded() == gb ? String(format: "%.0f", gb) : String(format: "%.1f", gb)
     }
 
     @MainActor private func applyAgentBudget() async {
@@ -481,96 +509,12 @@ struct SettingsView: View {
         defer { agentBudgetBusy = false }
         do {
             let budget = try await appHost.api.configureAgentMemoryBudget(limitGB: limit, reserveGB: reserve)
+            agentBudgetIsError = false
             agentBudgetMessage = budget.withinBudget ? "Budget applied. New model jobs use the shared limit." : "Budget applied. Unload an idle model before starting another job."
-        } catch { agentBudgetMessage = error.localizedDescription }
-    }
-
-    private var localAudioSection: some View {
-        SettingsSection(title: "Artist Brain local audio") {
-            SettingsRow(label: "Sound effects and ambience", stacked: layout.stacksRows) {
-                Picker("Audio source", selection: $localAudioChoice.source) {
-                    ForEach(LocalAudioRouting.Source.allCases, id: \.self) { source in
-                        Text(source.label).tag(source)
-                    }
-                }.labelsHidden().accessibilityIdentifier("local-audio-source")
-            }
-            if localAudioChoice.source == .specific {
-                SettingsSeparator()
-                SettingsRow(label: "Served model", hint: "Start a compatible audio task endpoint in Run, then refresh.", stacked: layout.stacksRows) {
-                    Picker("Served audio model", selection: $localAudioEndpointID) {
-                        Text("Select a served model").tag("")
-                        ForEach(localAudioEndpoints, id: \.baseURL) { endpoint in
-                            Text("\(URL(fileURLWithPath: endpoint.model).lastPathComponent) · \(endpoint.port) · \(endpoint.kind == "music_generation" ? "Music (experimental FX)" : "Sound effects")")
-                                .tag(endpoint.baseURL)
-                        }
-                    }.labelsHidden().accessibilityIdentifier("local-audio-model")
-                }
-            }
-            SettingsSeparator()
-            SettingsRow(label: "Audio routing", stacked: layout.stacksRows) {
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-                    HStack {
-                        Button("Save audio choice") { Task { await saveLocalAudio() } }
-                            .disabled(localAudioBusy || (localAudioChoice.source == .specific && !localAudioEndpoints.contains { $0.baseURL == localAudioEndpointID }))
-                            .accessibilityIdentifier("save-local-audio")
-                        Button("Refresh models") { Task { await refreshLocalAudio(loadPreference: false) } }.disabled(localAudioBusy)
-                        if localAudioBusy { ProgressView().controlSize(.small) }
-                    }
-                    if !localAudioMessage.isEmpty {
-                        Text(localAudioMessage).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted).textSelection(.enabled)
-                    }
-                }
-            }
-        } footer: {
-            Text("Use the music model shares Artist Brain's music endpoint and JIT worker. FX and ambience from a music model are experimental and may contain music. A specific model must advertise a compatible audio task. In Run, the purpose picker uses the model being inspected.")
+        } catch {
+            agentBudgetIsError = true
+            agentBudgetMessage = error.localizedDescription
         }
-    }
-
-    @MainActor private func refreshLocalAudio(loadPreference: Bool) async {
-        guard !WorkbenchStatePaths.isHostedUnitTest() else { return }
-        localAudioBusy = true
-        defer { localAudioBusy = false }
-        do {
-            if loadPreference {
-                localAudioChoice = try await Task.detached { try LocalAudioRoutingStore.load() }.value
-                localAudioEndpointID = localAudioChoice.endpoint?.baseURL ?? ""
-            }
-            localAudioEndpoints = try await discoverLocalAudio()
-            if !localAudioEndpoints.contains(where: { $0.baseURL == localAudioEndpointID }) { localAudioEndpointID = "" }
-            localAudioMessage = "\(localAudioEndpoints.count) compatible local endpoint(s). Save to apply the choice to Artist Brain."
-        } catch { localAudioMessage = error.localizedDescription }
-    }
-
-    @MainActor private func discoverLocalAudio() async throws -> [LocalAudioEndpoint] {
-        let snapshot = try await appHost.api.discoverServingServices()
-        let candidates = snapshot.servers.compactMap { server -> LocalAudioEndpoint? in
-            guard server.state == "running", server.runtime == "tasks", server.apiKeySHA256 == nil,
-                  let path = server.path, let port = server.port, let receipts = server.receiptsDirectory,
-                  let kind = ["sound_effects", "music_generation"].first(where: { server.taskKinds?.contains($0) == true }) else { return nil }
-            return LocalAudioEndpoint(model: path, port: port, kind: kind, receiptsDirectory: receipts)
-        }
-        return await Task.detached {
-            candidates.filter { (try? $0.validate()) != nil }.sorted { $0.port < $1.port }
-        }.value
-    }
-
-    @MainActor private func saveLocalAudio() async {
-        localAudioBusy = true
-        defer { localAudioBusy = false }
-        do {
-            var choice = localAudioChoice
-            if choice.source == .specific {
-                let endpoints = try await discoverLocalAudio()
-                guard let endpoint = endpoints.first(where: { $0.baseURL == localAudioEndpointID }) else {
-                    throw LocalAudioRoutingError.invalidEndpoint
-                }
-                choice.endpoint = endpoint
-            } else { choice.endpoint = nil }
-            let saved = choice
-            try await Task.detached { try LocalAudioRoutingStore.save(saved) }.value
-            localAudioChoice = choice
-            localAudioMessage = "Saved. Artist Brain uses \(choice.source == .music ? "its music endpoint" : "the selected audio endpoint") for sound effects and ambience."
-        } catch { localAudioMessage = error.localizedDescription }
     }
 
     // MARK: - Conversion defaults
@@ -581,14 +525,14 @@ struct SettingsView: View {
                 Picker("Default bits", selection: $qBits) {
                     ForEach(Config.Q_BITS_CHOICES.sorted(), id: \.self) { bits in Text(bits == 32 ? "FP32 / Unquantized" : bits == 16 ? "FP16" : "\(bits)-bit").tag(bits) }
                 }
-                .pickerStyle(.segmented)
+                .pickerStyle(.menu)
                 .labelsHidden()
-                .frame(width: WorkbenchSize.Settings.bitsPickerWidth, alignment: .leading)
+                .fixedSize()
             }
             SettingsSeparator()
             SettingsToggleRow(title: "Sign converted outputs", isOn: $signatures, stacked: layout.stacksRows)
         } footer: {
-            Text("Defaults applied to new Prepare previews.")
+            Text("Defaults applied to new Convert previews.")
         }
     }
 
@@ -612,7 +556,7 @@ struct SettingsView: View {
             }
             SettingsSeparator()
             SettingsRow(
-                label: "Stale after", hint: "Reclaim advisor flags models unused this long.",
+                label: "Stale after", hint: "Disk space advisor flags models unused this long.",
                 message: staleDaysError, stacked: layout.stacksRows
             ) {
                 unitField("Stale after days", prompt: "60", text: $staleDaysText, unit: "days", field: .staleDays)
@@ -930,9 +874,11 @@ struct SettingsView: View {
         var newConfig = appHost.config
         newConfig.ggufRoots = roots
         newConfig.mlxRoots = mlx
-        newConfig.outputDir = outputDir.isEmpty ? Config.defaults(ggufRoots: []).outputDir : outputDir
-        newConfig.mlxAgentPath = mlxAgentPath
-        newConfig.quarantineDir = quarantineDir.isEmpty ? Config.defaults(ggufRoots: []).quarantineDir : quarantineDir
+        let trimmedOutput = outputDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedQuarantine = quarantineDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        newConfig.outputDir = trimmedOutput.isEmpty ? Config.defaults(ggufRoots: []).outputDir : trimmedOutput
+        newConfig.mlxAgentPath = mlxAgentPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        newConfig.quarantineDir = trimmedQuarantine.isEmpty ? Config.defaults(ggufRoots: []).quarantineDir : trimmedQuarantine
         newConfig.qBits = qBits
         newConfig.signatures = signatures
         newConfig.verificationEnabled = verificationEnabled
@@ -946,6 +892,9 @@ struct SettingsView: View {
                 notice = appHost.lastError ?? "Settings could not be saved."
                 return
             }
+            outputDir = newConfig.outputDir
+            quarantineDir = newConfig.quarantineDir
+            mlxAgentPath = newConfig.mlxAgentPath
             noticeIsError = false
             notice = "Saved to \(appHost.configPath)"
             loadedSignature = draftSignature
@@ -1093,19 +1042,21 @@ struct DuplicationPolicyEditor: View {
                 ForEach(allowlist, id: \.self) { path in
                     HStack {
                         Text(MenuBarPresentation.modelName(path, models: models)).help(path)
+                        Spacer(minLength: WorkbenchSpacing.sm)
                         Button("Remove…") { Task { await coordinator.propose(removing: path) } }
                             .disabled(coordinator.busy)
                     }
                 }
             }
+            let availableChoices = DuplicationPolicyPresentation.choices(models, excluding: coordinator.allowlist ?? [])
             HStack {
                 Menu("Allow a model…") {
-                    ForEach(DuplicationPolicyPresentation.choices(models)) { choice in
+                    ForEach(availableChoices) { choice in
                         Button(choice.name) { Task { await coordinator.propose(adding: choice.path) } }
                     }
                 }
                 .fixedSize()
-                .disabled(coordinator.busy || coordinator.allowlist == nil)
+                .disabled(coordinator.busy || coordinator.allowlist == nil || availableChoices.isEmpty)
                 .accessibilityIdentifier("duplication-allow-model")
                 Button("Refresh") { Task { await coordinator.load() } }.disabled(coordinator.busy)
                 if coordinator.busy { ProgressView().controlSize(.small) }

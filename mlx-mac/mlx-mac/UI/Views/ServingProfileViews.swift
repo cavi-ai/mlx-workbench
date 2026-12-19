@@ -49,7 +49,7 @@ struct ComparisonProfileVerificationSheet: View {
             } else { TextField("Profile name", text: $name).textFieldStyle(.roundedBorder).disabled(profileID != nil || working) }
             if working { ProgressView("Verifying profile…") }
             if let profile {
-                Text(hasPassed ? "Canaries passed. Open Run to review and confirm serving." : "Verification has not passed for this action. Retry uses this same profile.")
+                Text(hasPassed ? "Canaries passed. Open Serving to review and confirm serving." : "Verification has not passed for this action. Retry uses this same profile.")
                     .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                 if let proof = profile.verification, existingProfile == nil || hasPassed || !proof.passed {
                     ForEach(proof.canaries, id: \.id) { canary in
@@ -63,7 +63,7 @@ struct ComparisonProfileVerificationSheet: View {
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction).disabled(working)
                 Spacer()
                 if let profile, hasPassed {
-                    Button("Open Run") {
+                    Button("Open Serving") {
                         error = onOpenRun(profile)
                         if error == nil { dismiss() }
                     }.keyboardShortcut(.defaultAction)
@@ -289,7 +289,7 @@ struct ServingProfileChooserSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             Text("Choose a serving profile").font(WorkbenchTypography.cardTitle)
-            Text("Review saved settings and measurements for this model. Selecting a profile returns to Run; preview and confirmation are still required.")
+            Text("Review saved settings and measurements for this model. Selecting a profile returns to Serving; preview and confirmation are still required.")
                 .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
@@ -482,8 +482,10 @@ struct ServingProfileCopySheet: View {
             Text("Copy settings from “\(draft.original.name)”. The new profile uses the same local model and requires its own canary verification. Your original profile and endpoint settings stay intact.")
                 .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted).fixedSize(horizontal: false, vertical: true)
             TextField("Profile name", text: $draft.name).textFieldStyle(.roundedBorder)
-            StrataComparisonControls(options: $draft.options,
-                helpText: "A smaller expert budget pages more weights from disk. Changed settings need new measurements; the copy does not inherit comparison evidence for different settings.")
+            StrataProfileOptionControls(options: $draft.options)
+            Text("A smaller expert budget pages more weights from disk. Changed settings need new verification and comparison measurements.")
+                .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                .fixedSize(horizontal: false, vertical: true)
             ErrorBanner(text: ServingProfile.nameValidationError(draft.name) ?? error)
             HStack {
                 Button("Cancel") { if draft.hasChanges { confirmingDiscard = true } else { dismiss() } }.keyboardShortcut(.cancelAction)
@@ -493,7 +495,7 @@ struct ServingProfileCopySheet: View {
                     else { error = profiles.lastError }
                 }.keyboardShortcut(.defaultAction).disabled(draft.validationError != nil || profiles.activeID != nil)
             }
-        }.padding(WorkbenchSpacing.lg).frame(width: 520)
+        }.padding(WorkbenchSpacing.lg).frame(minWidth: 500, idealWidth: 540)
             .onChange(of: draft.name) { _, _ in error = nil }
             .onChange(of: draft.options) { _, _ in error = nil }
             .interactiveDismissDisabled(draft.hasChanges)
@@ -609,7 +611,7 @@ struct ServingProfileRemovalSheet: View {
     }
 }
 
-private struct CreateServingProfileSheet: View {
+struct CreateServingProfileSheet: View {
     @ObservedObject var profiles: ServingProfileCoordinator
     let modelPath: String
     let onCreate: (ServingProfile) -> Void
@@ -620,11 +622,15 @@ private struct CreateServingProfileSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             Text("New serving profile").font(WorkbenchTypography.cardTitle)
-            Text("Save decoding and memory settings for this model. Verify the profile in Run before serving with it.")
+            Text("Configure Strata decoding, expert memory, and context for this model, then verify before serving.")
                 .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+                .fixedSize(horizontal: false, vertical: true)
             TextField("Profile name", text: $name).textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("serve-profile-name")
-            StrataComparisonControls(options: $options, helpText: "Shorter context leaves more headroom. A smaller expert budget keeps more weights on disk and can increase loading work.")
+            StrataProfileOptionControls(options: $options)
+            Text("Shorter context leaves more headroom. A smaller expert budget keeps more weights on disk and can increase loading work.")
+                .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                .fixedSize(horizontal: false, vertical: true)
             ErrorBanner(text: profiles.lastError)
             HStack {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -636,6 +642,6 @@ private struct CreateServingProfileSheet: View {
                 }.buttonStyle(.workbenchPrimary)
                     .disabled(ServingProfile.nameValidationError(name) != nil || options.validationError != nil)
             }
-        }.padding(WorkbenchSpacing.lg).frame(width: 500)
+        }.padding(WorkbenchSpacing.lg).frame(minWidth: 480, idealWidth: 520)
     }
 }

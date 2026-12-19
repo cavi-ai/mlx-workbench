@@ -32,6 +32,12 @@ enum ServingConfiguration {
 struct ServingConfigurationPanel: View {
     @ObservedObject var endpoint: EndpointSupervisor
     let slot: EndpointSlot
+    var currentOptions: LocalInferenceOptions? = nil
+    var editingProfile: ServingSettingsProfile? = nil
+    var onEditProfile: ((ServingSettingsProfile) -> Void)? = nil
+    var onFinishEditingProfile: (() -> Void)? = nil
+    var onEditSplashPreset: (() -> Void)? = nil
+    var onManageStrataProfiles: (() -> Void)? = nil
 
     private enum Choice: Hashable { case endpoint, modelDefault, profile(UUID) }
     private enum NameEdit { case save, rename }
@@ -57,10 +63,10 @@ struct ServingConfigurationPanel: View {
         return nil
     }
 
-    private var savedDefaults: ModelServingDefaults? { endpoint.modelDefaults(for: slot.modelPath) }
+    private var savedDefaults: ModelServingDefaults? { endpoint.displayedModelDefaults(for: slot.modelPath) }
 
     private var text: String {
-        let effective = endpoint.effectiveSlot(slot)
+        let effective = endpoint.displayedSlot(slot)
         do {
             switch choice {
             case .endpoint: return try ServingConfiguration.json(effective: effective)
@@ -76,7 +82,7 @@ struct ServingConfigurationPanel: View {
 
     /// Engine defaults: no inference values, memory policy, Splash preset or serving profile.
     private var engineDefault: EndpointSlot {
-        var result = endpoint.effectiveSlot(slot)
+        var result = endpoint.displayedSlot(slot)
         result.acceleration = nil; result.memoryPolicy = nil; result.splashPresetName = nil; result.servingProfile = nil
         return result
     }
@@ -86,12 +92,12 @@ struct ServingConfigurationPanel: View {
         guard savedDefaults != nil else { return engineDefault }
         var followed = slot
         followed.overrides = []
-        return endpoint.effectiveSlot(followed)
+        return endpoint.displayedSlot(followed)
     }
 
     /// The endpoint carrying a profile's values, as Apply would write them.
     private func carrying(_ settings: ModelServingDefaults) -> EndpointSlot {
-        var result = endpoint.effectiveSlot(slot)
+        var result = endpoint.displayedSlot(slot)
         result.acceleration = settings.inference.requested ? settings.inference : nil
         if let mode = settings.loadOnRequest { result.loadOnRequest = mode }
         result.memoryPolicy = settings.memoryPolicy
@@ -109,13 +115,14 @@ struct ServingConfigurationPanel: View {
         }
         switch choice {
         case .endpoint:
-            return rows(endpoint.effectiveSlot(slot), base: modelDefault) { ServingInspectorPresentation.sourceLabel($0, slot: slot) }
+            let baseline = savedDefaults != nil ? modelDefault : engineDefault
+            return rows(endpoint.displayedSlot(slot), base: baseline) { ServingInspectorPresentation.sourceLabel($0, slot: slot) }
         case .modelDefault:
             guard savedDefaults != nil else { return nil }
             return rows(modelDefault, base: engineDefault) { _ in "Model default" }
         case .profile:
             guard let profile = selectedProfile else { return [] }
-            return rows(carrying(profile.settings), base: modelDefault) { _ in "Profile" }
+            return rows(carrying(profile.settings), base: engineDefault) { _ in "Profile" }
         }
     }
 
@@ -123,14 +130,60 @@ struct ServingConfigurationPanel: View {
         switch choice {
         case .endpoint: return savedDefaults == nil ? "Every setting uses the engine default." : "Every setting matches the model default."
         case .modelDefault: return "The model default sets no values."
-        case .profile: return "This profile matches the model default."
+        case .profile: return "This profile uses engine defaults."
         }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-            Text("Presets").font(WorkbenchTypography.cardTitle)
+            Text("Saved profiles & JSON").font(WorkbenchTypography.cardTitle)
             VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+                if let splashName = slot.splashPresetName, let onEditSplashPreset {
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        Label("Splash preset: \(splashName)", systemImage: "bolt")
+                            .font(WorkbenchTypography.secondary)
+                            .foregroundStyle(WorkbenchColor.ink)
+                        Spacer(minLength: WorkbenchSpacing.xs)
+                        Button("Edit Splash preset…", action: onEditSplashPreset)
+                            .controlSize(.small)
+                    }
+                    Divider()
+                }
+                if let strataProfile = slot.servingProfile, let onManageStrataProfiles {
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        Label("Strata profile: \(strataProfile.name)", systemImage: "cpu")
+                            .font(WorkbenchTypography.secondary)
+                            .foregroundStyle(WorkbenchColor.ink)
+                        Spacer(minLength: WorkbenchSpacing.xs)
+                        Button("Manage Strata profiles…", action: onManageStrataProfiles)
+                            .controlSize(.small)
+                    }
+                    Divider()
+                }
+                if let editingProfile {
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        Label("Editing “\(editingProfile.name)” in Inference above.", systemImage: "pencil")
+                            .font(WorkbenchTypography.secondary)
+                            .foregroundStyle(WorkbenchColor.accent)
+                        Spacer(minLength: WorkbenchSpacing.xs)
+                        Button("Update profile") {
+                            perform {
+                                _ = try endpoint.updateSettingsProfile(
+                                    editingProfile,
+                                    inference: currentOptions ?? slot.inferenceOptions,
+                                    modelPath: slot.modelPath
+                                )
+                                onFinishEditingProfile?()
+                            }
+                        }
+                        .buttonStyle(.workbenchPrimary)
+                        .controlSize(.small)
+                        Button("Cancel") { onFinishEditingProfile?() }
+                            .controlSize(.small)
+                    }
+                    .padding(WorkbenchSpacing.xs)
+                    .background(WorkbenchColor.accent.opacity(.fill), in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+                }
                 HStack {
                     Picker("Preset", selection: $choice) {
                         Text("This endpoint").tag(Choice.endpoint)
@@ -219,17 +272,19 @@ struct ServingConfigurationPanel: View {
 
     private var actions: some View {
         let isProfile = selectedProfile != nil
-        return HStack(spacing: WorkbenchSpacing.sm) {
-            Button("Save as profile…") { nameDraft = ""; nameEdit = .save }
-            Button("Apply…") { review { try await endpoint.previewApplyingProfile(slotID: slot.id, profile: $0) } }
-                .disabled(!isProfile)
+        return ReclaimFlowLayout(spacing: WorkbenchSpacing.sm, lineSpacing: WorkbenchSpacing.xs) {
+            Button("Save current as profile…") { nameDraft = ""; nameEdit = .save }
             if let profile = selectedProfile {
+                if let onEditProfile {
+                    Button("Edit in inspector") { onEditProfile(profile) }
+                }
+                Button("Apply…") { review { try await endpoint.previewApplyingProfile(slotID: slot.id, profile: $0) } }
                 Button("Make model default…") {
                     review { _ in try await endpoint.previewModelDefaultsChange(modelPath: slot.modelPath, to: profile.settings) }
                 }
+                Button("Rename…") { nameDraft = profile.name; nameEdit = .rename }
+                Button("Remove…") { removing = profile }
             }
-            Button("Rename…") { nameDraft = selectedProfile?.name ?? ""; nameEdit = .rename }.disabled(!isProfile)
-            Button("Remove…") { removing = selectedProfile }.disabled(!isProfile)
         }
         .buttonStyle(.borderless).controlSize(.small).disabled(busy)
         .confirmationDialog("Remove profile \"\(removing?.name ?? "")\"?",

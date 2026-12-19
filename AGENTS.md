@@ -1,7 +1,8 @@
-This repository is `mlx-workbench`, a native SwiftUI application for
-`mlx-agent` model lifecycle tasks on Apple Silicon. It shells out to the
-vendored `mlx-agent` binary and renders results. The application has no web
-server.
+MLX Workbench is the native SwiftUI frontend for MLX Agent on Apple Silicon.
+MLX Agent is the backend. Its CLI owns model execution, serving, routing and
+serving key generation and validation. Workbench presents state, collects
+user choices and sends commands through `WorkbenchAPI`. Keep the CLI usable
+independently. The application has no web server.
 
 ## Current truth docs
 
@@ -18,10 +19,9 @@ server.
 
 ## Repository map
 
-- `vendor/mlx-agent`: git submodule, the execution engine. It follows
-  mlx-agent `main`: a merge there dispatches `server-merged`,
-  `pin-engine.yml` opens the `bot/pin-engine-*` pull request, and `pr.yml`
-  merges it once both gates pass.
+- `vendor/mlx-agent` pins the engine. A push to MLX Agent `main` dispatches
+  `pin-engine.yml`, which updates the submodule on Workbench `main` directly.
+  Check the pinned CLI when changing a command, its output or the operator guide.
 - `scripts/mlx-workbench` → `mlx_workbench/__main__.py`: opens the built app
   (`--app`, `$MLX_WORKBENCH_APP`, or the Release build under `.run/swift-build`).
 - `mlx_workbench/`: Python configuration and compatibility utilities used by
@@ -50,12 +50,12 @@ Behavior detail for each area is in the operator guide; this lists owners.
   live work.
 - Routes: `UI/ContentView.swift`; cross-tab requests go through
   `AppHost.handoffs` (`UI/RouteHandoffs.swift`), one pending request per kind.
-- Engine calls: `WorkbenchAPI` (dispatch worker per call, actor never
+- Engine calls: `WorkbenchAPI` (bounded command queues, actor never
   blocked) → `CLIProcess` (argv tokens, own process group, stdout/stderr
   drained on dedicated threads, SIGTERM then SIGKILL after 2 s;
-  `CLIProcessRegistry` stops live children on quit). `serve status` reuses
-  one persistent engine process (`Bridge/AgentWorker.swift`,
-  `Resources/agent-worker.py`) and falls back to the CLI.
+  `CLIProcessRegistry` stops live children on quit). `AgentWorker` isolates
+  discovery, status and general reads. `LiveStateClock` shares discovery;
+  consumers coalesce updates independently.
   Status calls share a monotonic deadline across startup, queueing and fallback;
   cancellation stops their owned worker, without holding the state lock during I/O.
   Detached work (`convert start`, `serve`) uses its own session and is not stopped.
@@ -72,7 +72,7 @@ Behavior detail for each area is in the operator guide; this lists owners.
   through `ModelWorkflowStore`, `VerificationStore` and
   `ComparisonRecordArchive`, on their coordinators' serial I/O queues.
   `ModelDefaultsStore` (`model-defaults.json`) holds per-model serving defaults on a serial queue;
-  `ServingSettings.effective` resolves a slot's `overrides` against them.
+  `ServingSettings.effective` resolves a slot's `overrides` against them; `ModelGenerationDefaults` reads on-disk `generation_config.json` and `config.json` defaults off the main thread.
   Usage and Watch histories also use serial I/O queues. Watch batches new alerts
   in one locked JSON mutation and publishes them after the write succeeds.
 - Default state paths: `Services/WorkbenchStatePaths.swift`.
@@ -80,7 +80,9 @@ Behavior detail for each area is in the operator guide; this lists owners.
   `HFRepoID.Identity`), `ModelOccupancy` via `AppHost.occupancy`; Stop
   and Unload ask `ServedModelChange` before they run. Reclaim and guidance
   refuse claimed models.
-- Library: `ModelLibraryBuilder`, `LibraryView`; inspector tasks
+- Library: `AppHost.loadLibraryIfNeeded()` shares initial discovery across windows.
+  `ModelLibraryBuilder` bounds concurrent output reads. `LibraryProjectionWorker`
+  prepares the rows and summary together for `LibraryView`. Inspector tasks
   (`InferenceTaskCoordinator`, `InferenceTaskPanels`, `TaskDestinationPanel`; `ServedTaskSessions` and `ServedTaskAPI` bind served jobs to their original process and engine-owned artifact root); LM Studio source
   (`LMStudioShelfResolver`, `LMStudioShelfPresentation`); Hosted models
   (`ModelHostsCoordinator`, `ModelHostClient`, `HostResourceClient`, one
@@ -88,6 +90,10 @@ Behavior detail for each area is in the operator guide; this lists owners.
   `model-hosts.json`, tokens in Keychain).
   `HostHTTPClient` receives bounded data chunks with a per-task redirect fence;
   cancellation and response rejection cancel only that request.
+- Inference activity: `InferenceTaskCoordinator` owns one-off task polling by
+  engine task ID across routes and recovers active records at app launch.
+  `EndpointTestCoordinator` owns transient prompt requests. `ContentView` shows
+  their toolbar status and `JobsView` presents details and recovery in Activity.
 - Model sources: `ModelSourcesView` combines existing serving inventory and registered
   folders; connection changes reuse `ModelHostEditor` and `ModelHostsCoordinator`.
   Inventory entries remain provider-bound and are never treated as physical duplicates.
@@ -102,20 +108,34 @@ Behavior detail for each area is in the operator guide; this lists owners.
   via `mlx-agent fleet render/apply`, `LaunchAgentManager` (RunAtLoad only).
   `DuplicationPolicyCoordinator` (`Services/DuplicationPolicy.swift`) edits the duplicate-serving allowlist from Settings
   through `mlx-agent serve duplication-policy`: read, preview, second read, confirm.
-  Endpoint API keys use `EndpointCredentialStore` (Keychain), with reviewed authentication changes owned by `EndpointSupervisor`.
+  For endpoint, router and trained adapter keys, use `WorkbenchAPI.servingKey`.
+  It calls `mlx-agent serve key create` or `inspect` and verifies the returned digest.
+  Never hardcode a key or fall back to a Swift generator. If the CLI lacks the
+  command, surface the failure and keep the current configuration.
+  `EndpointSupervisor` reviews changes. `EndpointCredentialStore` keeps confirmed
+  credentials in Keychain. Keep raw keys out of argv, logs, fleet settings and exports.
   `ServingMemory` keeps reported model allocations and observed process RSS as separate measurements for Monitor.
   `TailnetSharingCoordinator` (`Services/TailnetSharing.swift`) owns the one Tailscale share through
   `mlx-agent serve tailnet`: preview, hash-confirmed start as an app-owned child with `--watch-parent`, status and stop.
   `TailnetSharingWizard` presents it; Serving, Monitor and the menu bar read its shared address.
   `FrontDoorCoordinator` (`Services/FrontDoor.swift`) owns one `mlx-agent serve front-door` child (`--watch-parent`) on the
-  fleet's `frontDoor` port and shared key; `EndpointSupervisor` creates that key once and offers it in the authentication review.
+  fleet's `frontDoor` port. It passes the verified shared key digest. Selecting a file
+  copies the key once and leaves the source untouched. Rotation requires a separate review.
   `WorkbenchAPIRowView` on Serving presents start, stop, copy and setup; `FrontDoorEditor` in Settings holds the port; `ClientSetupSession` offers it to OpenCode as one address for every routed model.
   `QuickConnectSnippets` builds the copyable curl and Python calls shown by `QuickConnectStrip`; protected routes reference `MLX_AGENT_API_KEY`.
+- Quick chat: `LocalChatView` and `QuickChatSession` own the temporary exchange in Setup and Use.
+  `OnDeviceChat` uses Apple’s system model when available. `LocalChat` checks the selected loopback server.
 - Use: `UseWorkspaceCoordinator`, `UseSessionStore` (`RecordArchive` on a serial I/O queue),
-  `UseChatClient` and `UseImageStore`; `UseWorkspaceView` composes conversation views and the
+  `UseChatClient` and `UseImageStore`; `LocalTextDocument` extracts reviewed text and PDF excerpts.
+  `LocalChat` uses `HostHTTPClient` for one unsaved exchange with an explicit loopback endpoint.
+  `ReplySchema` defines the strict JSON request and checks completed outputs in both paths.
+  `UseWorkspaceView` composes conversation views and the
   existing typed-task panels. `AppHost.handoffs` carries model/server selection. Chat owns
   only its HTTP request; task execution and artifacts remain engine-owned. The app delegate
   waits for the work-session quit save before termination.
+- Reviewed inputs: `LocalTextSource` checks selected text before a chat send or retry.
+  `TaskRecipe` contains portable inputs. `InferenceTaskCoordinator` rechecks the original
+  engine artifacts and `TaskReviewStore` keeps local judgments separate from recipes.
 - Media reuse: `MediaReuseCapabilities` reads model-bound engine descriptors;
   `MediaReuseSettings` and `MediaReuseViews` preserve requested settings and present
   reported telemetry. `InferenceTaskCoordinator` owns reviewed adaptive task starts;
@@ -127,6 +147,7 @@ Behavior detail for each area is in the operator guide; this lists owners.
   `ComparisonOutputStore`. Views: `QuantView.swift`, `ComparePresentation.swift`,
   `CompareMediaViews.swift`, `ComparisonPromptEditorViews.swift`,
   `ComparisonPickerViews.swift`, `CompareSheets.swift`.
+  `EndpointSupervisor.confirmRolePromotion` owns reviewed role switches and recovery.
 - Client setup: `ClientSetupWizard`, `ClientSetupSession` and `AgentClientAdapters` use the existing wiring transaction for reviewed per-app setup. `CaviConnectionClient` embeds the published CAVI HTTP client in JavaScriptCore and uses `HostHTTPClient` for bounded loopback transport. Regenerate its pinned resource with `python3 scripts/vendor_api_client.py`; Node is needed only for regeneration.
 - Wire: `WiringCoordinator` (allowlisted client configs, endpoint-bound inference-key handoffs,
   owner-only writes and backups, content-digest rollback fences and persisted progress for partial rollback retries).
@@ -148,6 +169,8 @@ Behavior detail for each area is in the operator guide; this lists owners.
   `ModelUpdateCoordinator`, `AppHostModelUpdates`, `AppHostModelUpdateSources`
   and `AppHostModelUpdatePreparation`; downloads and conversion completion
   remain engine-owned, and `ManagedModelInstallStore` records source evidence.
+- Compare file checks run on the ComparisonFiles serial queue. ComparisonMediaIndex
+  resolves cells from the current run. WorkflowEvidenceStore serializes imports.
 - Workflow evidence: `WorkflowReport` (schema 1) in `workflow-evidence.json`,
   `AgentTaskAdvisor`, `LineageIndexer`.
 

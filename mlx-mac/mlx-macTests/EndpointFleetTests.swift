@@ -468,6 +468,29 @@ final class EndpointFleetTests: XCTestCase {
 
     // MARK: - helpers
 
+    func testSavedSplashServingProfileSelectsSplashRuntime() throws {
+        let splashLaunch = try ServeLaunch.saved(
+            splashPresetName: nil,
+            hasServingProfile: true,
+            jit: true,
+            accelerationRequested: false,
+            thinkingOff: false,
+            servingProfileRuntime: "splash"
+        )
+        XCTAssertEqual(splashLaunch.runtime, "splash")
+        XCTAssertTrue(splashLaunch.includesMemoryPolicy)
+
+        let strataLaunch = try ServeLaunch.saved(
+            splashPresetName: nil,
+            hasServingProfile: true,
+            jit: true,
+            accelerationRequested: false,
+            thinkingOff: false,
+            servingProfileRuntime: nil
+        )
+        XCTAssertEqual(strataLaunch.runtime, "strata")
+    }
+
     private struct StoreURLs {
         let root: URL
         let legacy: URL

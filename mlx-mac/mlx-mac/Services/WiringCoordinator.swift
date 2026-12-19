@@ -94,12 +94,9 @@ final class WiringCoordinator: ObservableObject {
         return OpenCodeSetupCheck.result(reading, servers: servers, frontDoor: frontDoor)
     }
 
-    /// Preview setup for the app-owned front door; its key is read from Keychain like an endpoint's.
+    /// Preview setup for the app-owned front door; open loopback needs no Keychain key, keyed reads Keychain.
     func preview(frontDoor endpoint: WireEndpoint, clientIDs: Set<String>) async {
         guard !isCheckingServer, !isApplying else { return }
-        guard endpoint.apiKeySHA256 != nil else {
-            invalidateServerPreview(); lastError = WiringError.serverChanged.errorDescription; return
-        }
         isCheckingServer = true
         defer { isCheckingServer = false }
         do {

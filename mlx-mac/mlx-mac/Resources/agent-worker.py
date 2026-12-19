@@ -1,6 +1,7 @@
 import io
 import json
 import sys
+import traceback
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -25,8 +26,15 @@ def run(argv):
             returned = main(argv)
         code = 0 if returned is None else int(returned)
     except SystemExit as error:
-        code = error.code if isinstance(error.code, int) else (0 if error.code is None else 1)
+        if isinstance(error.code, int):
+            code = error.code
+        elif error.code is None:
+            code = 0
+        else:
+            stderr.write(str(error.code) + "\n")
+            code = 1
     except Exception:
+        stderr.write(traceback.format_exc())
         code = 1
     return {"exit": code, "stdout": stdout.getvalue()[:OUTPUT_LIMIT], "stderr": stderr.getvalue()[:OUTPUT_LIMIT]}
 

@@ -2,6 +2,10 @@
 
 **Serving** serves supported local models on loopback ports. Text and vision-language endpoints use the OpenAI chat API. Classification, text embeddings, speech, music, image generation, video generation and 3D generation use typed model jobs. The installed backend must implement the selected architecture.
 
+Saved endpoints and discovered servers appear separately. Select a discovered server to inspect its address. Filtering searches both sections. **Clear filter** restores the list and keeps your selection.
+
+You can check a model in **Library** (⌘1) and return directly to **Serving** (⌘2) with the endpoint filter intact. Click the filter to continue typing. Opening another workspace clears the filter.
+
 Typed model servers offer **Run a task…** when their ready model is in Library.
 The task form opens with that server selected and uses its existing worker,
 inference authentication and memory policy. Recent jobs and verified artifacts
@@ -18,26 +22,28 @@ Music task forms offer a **Purpose** picker: **Music**, **Sound effects** or
 model. These modes are experimental: a music model can still produce music.
 They reuse the existing music API, worker and memory policy.
 
-In **Settings → Artist Brain local audio**, choose **Use music model
-(experimental)** to share Artist Brain's music endpoint, or **Specific served
-audio model** to select a running local endpoint advertising `music_generation`
-or `sound_effects`. Save the audio choice to apply it. A specific music endpoint
-also uses experimental FX prompting. Models without a compatible installed
-execution adapter are not offered. No weights or dependencies are downloaded.
-
-Artist Brain profiles opt into this preference with `audio_routing_file` pointing
-to `local-audio-routing.json` under Workbench's Application Support directory.
-The shared option follows the profile's music route; the specific option records
-the selected model, loopback port and receipts directory. The plugin verifies
-the live service and its task capability before submitting. Unloading a shared
-FX route also unloads its music worker. In Serving, the purpose picker always uses
-the model being inspected.
-
 ## Serve a model
 
-1. Select a ready model in Library, then open **Serving**, or use **+** in the endpoint list. Choose the model in the setup form. Supported standalone model types can serve without a conversion record; speculative drafters remain paired with their target.
+For a new text or vision endpoint using defaults, the setup form puts **Load** first.
+Choose **Customize settings** to edit **Inference** and **Experimental**. In a narrow
+window, scroll below **Load** to see them. Custom values, profiles, presets and
+preview details keep the full form open. **Hide settings** returns to the shorter
+form when no overrides need review.
+
+1. Select a ready model in Library, then open **Serving**, or use **+** in the endpoint list. Open **Model** to see ready models from the last successful scan. With up to 16 choices, use the menu and pause over a name to check its path. With more choices, click **Model** or press ⌘K and start typing a name, folder path or quantization. Search opens at the current model and takes keyboard focus immediately. Use ↑ and ↓ to highlight a result, Return to choose it or Escape to cancel. You can also click a result. Check the path under the name when two models share a title. Choosing a model updates the form without starting a server. Supported standalone model types can serve without a conversion record. Speculative drafters remain paired with their target.
 2. **Save as endpoint** keeps a stable loopback port. Review the port, authentication, residency and inference settings, then confirm. **Start now** offers a temporary server with a runtime preview before confirmation.
-3. Select an endpoint to work in one scrolling form. A bar pinned above the form keeps the endpoint in view while you scroll: its state and model, the base URL with a copy button, the port with **Change…**, a lock that turns Workbench key protection on or off, and **Start server…** or **Stop server**. The sections are **Status** (model, role, state, model ID), **Load** (runtime, system headroom, load on request, residency, memory check and reserve, execution wait, Splash preset, with **Review memory policy…**, **Model router…** and the login item in one row), **Inference** and **Experimental** (chat roles only), **Server** (API key, Tailscale share, app setup) and **Tasks** (typed roles only). Hover a control for a plain-English explanation and its valid range. **Preview settings** and **Discard changes** are available only while an inference setting differs from what the endpoint serves with.
+
+   **Start now** can serve a local MLX-LM folder without a Hugging Face cache.
+
+3. Select an endpoint to work in one scrolling form. A bar pinned above the form keeps the endpoint in view while you scroll: its state and model, the base URL with a copy button, the port with **Change…**, a lock that turns Workbench key protection on or off, and **Start server…** or **Stop server**. The sections are **Status** (model, role, state, model ID), **Load** (runtime, system headroom, load on request, residency, memory check and reserve, execution wait, Splash preset, with **Review memory policy…**, **Fleet router…** and the login item in one row), **Inference** and **Experimental** (chat roles only), **Server** (API key, Tailscale share, app setup) and **Tasks** (typed roles only). Hover a control for a plain-English explanation and its valid range. **Preview settings** and **Discard changes** are available only while an inference setting differs from what the endpoint serves with.
+
+To replace the model on a saved endpoint, select it in **Serving** and choose
+**Change model…** in the pinned bar. Search the ready models that fit the
+endpoint's role, choose one and confirm. The port stays the same. A running
+endpoint restarts with the selected model. A stopped endpoint uses it the next
+time you start it. Trained adapter endpoints stay pinned to their base model.
+
+To remove a saved Workbench server, use the trash button in its **Status** card or right-click its endpoint row and choose **Remove server…**. Review the model and port, then confirm. Workbench removes the saved address and tries to stop the endpoint if it is running. If stopping fails, use **Retry stopping servers**. The model files remain in Library.
 
 When a discovered endpoint already serves the selected model, **Open existing endpoint** takes you to its settings. The endpoint keeps its existing configuration. If the engine refuses a start because the model already has an endpoint, the message names that endpoint's address, runtime, state and whether it requires an API key.
 
@@ -45,9 +51,9 @@ To run one model on more than one endpoint, open **Settings → Serving → Dupl
 
 To reach several endpoints through one address, use the **Workbench API** row at the top of the Serving list; **Settings → Serving → Workbench API port** sets its port (default 8090). Choose **Create key and start**. Workbench creates one Workbench API key in Keychain, saves the port and key reference in `endpoint-fleet.json`, and runs `mlx-agent serve front-door` on 127.0.0.1 while Workbench is open. A port already in use is refused. The row shows the address, state and the number of routed models, with **Start**/**Stop**, **Copy address**, **Workbench key…** and **Set up an app…**. **Workbench key…** opens the Workbench key wizard (see Require an API key below). The Workbench API routes requests by model name to running load-on-request chat endpoints and typed task endpoints (such as `/v1/embeddings` for `embedding` routes and `/v1/systemone` for `classification` routes) that use its key; to add an endpoint, stop it and turn on the endpoint bar's key lock (or choose **Use Workbench key…** in **Server** for an endpoint with its own key), which is previewed and confirmed like other authentication changes. `/v1/models` advertises both chat models and typed routes with their `task_kinds`, and the row lists the routed model count. Starting, stopping, swapping or removing an endpoint automatically refreshes the Workbench API's route list while it is running. Each model name behind the Workbench API must map to a single endpoint using the Workbench API key: if two enabled endpoints share the key and advertise the same model name, the Workbench API row warns about the collision and the Workbench API omits that name from `/v1/models` and returns `409 ambiguous_model` until only one endpoint uses the Workbench API key for that model. Endpoints keep their own ports, loading and memory admission, and the Workbench API key stays in Keychain when no endpoint uses it.
 
-The endpoint list has three sections. **Roles** has one row per serving role, in catalog order, each on its own canonical port; an assigned role shows its model, port and status with **Stop** or **Start** and **Change model…**, and an unassigned role shows **Not assigned - :port** and **Choose model…**. **Custom endpoints** lists saved endpoints without a role and **Add custom endpoint…**. **Other servers on this Mac** is collapsed, with a count, and lists external servers and inventory entries. **Choose model…** lists ready Library models whose task the role accepts; the review shows the role's port and a confirmation adds the endpoint. Each row shows model, provider, address and status. **Include available models** adds external models that are not loaded; these are hidden by default. When live endpoints identify the same local model path, select an address in the model details to manage that endpoint. Filtering changes only this list. Sources that missed the latest refresh are listed under the endpoint list, with each source and its message in the sheet. They do not cover the working endpoints with diagnostics. Refresh reads status without loading models.
+The endpoint list has three sections. **Roles** has one row per serving role, in catalog order, each preferring its canonical port and automatically picking the next free port (ignoring stopped or stale receipts and avoiding the Workbench API port) when that port is busy; an assigned role shows its model, port and status with **Stop** or **Start** and **Change model…**, and an unassigned role shows **Not assigned - :port** and **Choose model…**. **Recommend roles…** reviews your ready local models across all roles offline using memory fit, verification, task affinity and comparison benchmarks, and creates load-on-request endpoints with free ports for the selected roles. **Custom endpoints** lists saved endpoints without a role and **Add custom endpoint…**. Any saved endpoint's **Role** can also be changed or cleared inline in its **Status** card. **Other servers on this Mac** is collapsed, with a count, and lists external servers and inventory entries. **Choose model…** lists ready Library models whose task the role accepts (including assigning an existing unassigned endpoint directly); the review shows the selected port and a confirmation adds the endpoint. When an endpoint becomes **Degraded**, Workbench preserves the underlying startup error and server log path and offers direct **Restart** / **Restart server** and **Reveal log** controls in Serving, Live Monitor and Serving Doctor. Each row shows model, provider, address and status. **Include available models** adds external models that are not loaded; these are hidden by default. When live endpoints identify the same local model path, select an address in the model details to manage that endpoint. Filtering changes only this list. Sources that missed the latest refresh are listed under the endpoint list, with each source and its message in the sheet. They do not cover the working endpoints with diagnostics. Refresh reads status without loading models.
 
-The pinned bar holds the base URL, port and key lock; **Status** shows the model ID and **Server** copies or resets the API key. Stop a saved endpoint before changing its port, enabling/disabling authentication or resetting its key. Authentication changes are previewed and confirmed. The endpoint remains bound to loopback.
+The pinned bar keeps the selected model, endpoint state, base URL and start or stop action in view. Its connection controls wrap onto additional lines in smaller windows. **Status** shows the model ID and **Server** copies or resets the API key. Stop a saved endpoint before changing its port, enabling/disabling authentication or resetting its key. Authentication changes are previewed and confirmed. The endpoint remains bound to loopback.
 
 ## Share a chat endpoint with Tailscale
 
@@ -61,6 +67,8 @@ Sharing lasts while Workbench runs, including after you close the wizard. While 
 
 **Monitor** is a separate workspace for active model servers from the shared inventory.
 
+**Refresh** and **Manage endpoints** stay at the top while you scroll. In a wide window, the endpoint list stays above system memory on the left while you scroll the selected endpoint’s details on the right. In a narrow window, the details and system memory share a scroll area below the list. The list scrolls separately when more than six endpoints are running, or four in a narrow window.
+
 **Memory** shows available and total memory, then one bar that splits physical memory into the categories Activity Monitor uses: app memory, wired, compressed, cached files and free. Hover a category for what it holds. **Using the most** lists the six processes with the largest physical footprint, read when Monitor opens and on **Refresh**; a process that serves a listed model is tagged with that model. **All processes…** opens the full list.
 
 Three tiles follow: live endpoints and how many are loaded, the memory of the processes that serve them, and completed requests with output tokens since each gateway started. The endpoint list shows provider, status, known memory and the last request's decode speed. Models that need attention come first; their **Needs attention** status, here and in Serving, opens the engine's reason in place, and the selected endpoint's header repeats it.
@@ -71,7 +79,8 @@ Select an endpoint for its cards:
 |---|---|
 | Header | Name, status, runtime and port; **Edit settings…** selects that exact endpoint in Serving |
 | Performance | Decode and prompt tokens per second, time to first token and response time of the last request; a bar splits that response into wait, prompt and decode shares; completed, failed, input and output token totals |
-| Settings | The endpoint's current loading, generation and acceleration settings, resolved with the model's defaults; **Edit…** opens them in Serving |
+| Running settings | Settings reported by the server |
+| Saved launch settings | Endpoint overrides and inherited model defaults; **Edit…** opens Serving |
 | Memory | Provider allocation, model process, gateway and shared host memory with their PIDs, MLX allocator memory and the source estimate |
 | Connection | API address and Tailscale address |
 | Source | Model ID, model path, receipts and runtime; **Reveal in Finder** opens a local model |
@@ -90,7 +99,7 @@ clears its preview; review the new plan before confirming.
   client temperature zero and runs eligible requests one at a time, without a
   draft model. General chat and concurrent workloads may favor Standard.
 - **Vision · MLX-VLM:** **Reuse image features** caches repeated images on
-  supported Qwen2.5-VL and Qwen3-VL models, up to 20 entries or 128 MiB while
+  supported Qwen3-VL models, up to 20 entries or 128 MiB while
   loaded. Other models retain native processing.
 - **Strata:** choose decoding, expert memory and context in a serving profile.
   **New profile…** saves configuration without loading weights. Verify it before
@@ -105,13 +114,18 @@ clears its preview; review the new plan before confirming.
 
 The **Inference** section offers **Thinking** (off) for MLX-LM and Splash models
 whose chat template supports it, and a default output length for MLX-LM and Strata. Output
-length ranges from 256 to 65536 tokens; the engine default is 8,192. On
-load-on-request chat endpoints it also sets a default system prompt (up to 8,192
-UTF-8 bytes), temperature (0 to 2) and top-p (0 to 1), used only when a client omits
+length ranges from 256 to 1,048,576 tokens; the engine default is 8,192. When a selected
+model includes `generation_config.json` or `config.json`, Inference surfaces those deduced
+defaults inline alongside each override control and lets you apply them with one click. Each
+setting carries an info button with hover and popover explanations, and compatible models surface deduced values read from `generation_config.json` and `config.json`. On
+load-on-request chat endpoints (including MLX-LM, MLX-VLM, Splash, and Strata) it also sets a default system prompt (up to 8,192
+UTF-8 bytes), temperature (0 to 2), top-p (0 to 1), and expandable **Advanced sampling** defaults
+(top-k from 0 to 200, min-p from 0 to 1, repetition penalty from 1 to 2, presence and frequency
+penalties from -2 to 2, and seed), used only when a client omits
 them. Client requests can supply their own limits. Thinking off can trade
-deliberation for shorter responses. **Experimental** holds M5 prefill, prompt
-lookup, the vision cache and the shared prefix cache (16 to 2048 MiB). The same
-bounds validate the settings, so each caption states the range the preview accepts.
+deliberation for shorter responses. **Runtime options** holds M5 prefill, prompt
+lookup, SSD-tiered MoE expert cache (0.1 to 4,096 GB on keyed or load-on-request MLX-LM endpoints), the shared prefix cache (16 to 2048 MiB) with **Prefix cache scheduling** (`Serial`, `Adaptive`, `Auto`, or `Capacity`), the MLX-VLM image feature cache and **Vision prompt prefix cache** (1 to 64 GiB), and inline **Splash** decoding, cache, weight-loading (`Original` or `Auto`), MoE expert RAM, PLE row cache, and sparse KV RAM overrides alongside named Splash presets. The same
+bounds validate the settings, so each control states the range the preview accepts.
 
 Under **Hardware acceleration**, **M5 prompt processing** requests the engine's
 experimental Q4 kernel. It requires an M5 GPU and supported Qwen2 models, FP16
@@ -128,21 +142,27 @@ The status timeout includes engine startup and time spent waiting behind another
 status check; replacing the status process does not reset that timeout.
 
 Saved load-on-request chat endpoints also offer a default system prompt,
-temperature and top-p. The gateway applies sampling defaults only when omitted
+temperature, top-p and advanced sampling overrides. The gateway applies sampling defaults only when omitted
 by the client, and adds the system prompt only when the client has supplied no
 system or developer prompt. Typed task endpoints retain their per-request
 settings. A saved endpoint must be stopped to edit launch defaults; preview and
 confirm the new configuration before starting it again.
 
-Choose **Configure clients…** on a running endpoint to open the app setup in its
-**Server** section. Clients rechecks its process and adapter identity; a changed or
-stopped server requires a fresh selection from Serving. Opening Clients does not
-write configuration. Preview and confirm client wiring before applying it.
+Choose **Connect app…** in a running endpoint’s Status card. Setup opens with
+that endpoint selected and rechecks its process and adapter identity before
+applying changes. If the endpoint changed or stopped, choose a running endpoint.
+Review the configuration, apply it, then choose **Test connection**.
+Connection examples are available under **Server**.
+
+For an MLX Agent server started outside Workbench, Serving shows the launch
+settings reported by the engine. For Splash workers, **Effective context** comes
+from the running worker and **Advertised context** comes from the server’s model
+list. **Configured context** records the launch setting.
 
 Model-only Run and endpoint setup do not reuse a server reported with an adapter
 as its base model. Unknown adapter metadata also prevents adoption. A conflicting
 endpoint names the adapter when its path is available. Model-only handoffs to
-Clients match servers without adapters. Selecting an endpoint in Run or Clients
+Clients match servers without adapters. Selecting an endpoint in Serving or Clients
 keeps its adapter identity attached to the confirmation checks.
 
 ## Try a prompt
@@ -165,15 +185,20 @@ the model verified or establish its quality, and tests do not enter comparison
 history. **Configure clients…** after a finished answer opens the existing client
 configuration review for this endpoint.
 
-**Cancel request**, closing the window or leaving Run cancels Workbench's request;
-the server remains running and may still be finishing generation. Requests time
-out after at most two minutes of transport activity. Errors retain the prompt for
-an explicit retry; there is no automatic resubmission. Closing clears the test's
-prompt and output from the window.
+Choose **View in Activity** to follow the request while it runs. Activity shows
+elapsed time and any reported input tokens, output tokens, and generation
+speed. Estimates are labeled. **Open prompt test** returns to the test and its
+answer. Workbench holds the prompt and answer in memory for the current test.
+
+**Cancel request** stops Workbench from waiting, and the server may still be
+finishing generation. Closing the prompt window or leaving Run also cancels
+the request when it is still attached to the window. Requests time out after
+at most two minutes of transport activity. Errors retain the prompt for an
+explicit retry.
 
 ## Serve a trained adapter
 
-In Training, choose **Use in Run** on a completed job. This stages the receipt
+In Training, choose **Use in Serving** on a completed job. This stages the receipt
 without starting a server or changing your selected Library model. **Preview
 adapter serve** rechecks the receipt, pinned base snapshot and adapter files.
 Choose **Load on request** to start the gateway before loading the adapter.
@@ -208,9 +233,9 @@ and, when a matching running server reports it, **Copy model ID** in the other
 application's matching provider settings. The toolbar popover and the menu bar list the same
 rows with status and copy controls. **Start…** reviews fit and verification before starting; **Stop** stops its endpoint.
 
-**Remove…** in a row's overflow menu removes an endpoint and stops it after confirmation.
-The model files stay in Library. Work using that model must finish before its
-endpoint can stop. **Change model…** on an assigned role swaps its model on the same port. The overflow menu also holds load mode, memory management, inference settings,
+Use the trash button or right-click a saved endpoint and choose **Remove server…**.
+Confirm to stop the server and remove the saved endpoint. The model files stay in
+Library. If stopping fails, the saved endpoint remains available for retry. **Change model…** on an assigned role swaps its model on the same port. The overflow menu also holds load mode, memory management, inference settings,
 API key and **Show in Library** actions, and **Wire roles…** and login startup sit below the list. Acceleration remains opt-in; serving a
 model does not establish that one configuration is fastest for every workload.
 
@@ -219,13 +244,15 @@ model does not establish that one configuration is fastest for every workload.
 Saved endpoints in **Served models** keep chosen models serving on stable ports. The app reconciles each endpoint's desired state against the engine's serving status and restarts a crashed endpoint, with a crash-loop guard per endpoint.
 Starting one endpoint checks that endpoint immediately. The background supervisor handles repairs for the rest of the fleet.
 
+- **Serving status unavailable**: the saved endpoint's receipt location could not be checked. Automatic restart waits for a successful check.
 - **Choose model…** on a role row uses that role's canonical port; **Add custom endpoint…** suggests the next free port. Up to sixteen endpoints.
+- The role review offers saved Splash presets for compatible models. Choose one to serve the model with Splash. Workbench checks that the launch can be planned before saving a new role assignment.
 - Endpoints require a verified model unless you explicitly override for an unverified one.
 - Each endpoint row shows status, restarts, a fit chip, **Stop** or **Start…**, and an overflow menu with the remaining controls.
-- **Load** displays a live **Fleet co-residency budget** bar combining per-modality estimates (LLM, Vision, Audio, Video, Image, Embedding), load-on-request dormant state, Splash memory caps and any configured shared agent memory limit. When one or more models lack size data, the bar surfaces the partial known total alongside the unknown slot count without fabricating sizes.
-- **Model router…** (**Wire roles…**) writes routes for running chat, vision and embedding endpoints that serve a `publisher/model` ID. Routes follow each endpoint's role; an endpoint's advertised `task_kinds` decide the route only for endpoints without a role. Workbench lists local endpoints with basename-only IDs and typed audio or media endpoints separately from the generated config. A route can use the Workbench API when the listener advertises the model and the endpoint shares its key. The generated `fleet-router.yaml` uses `MLX_AGENT_LOCAL_API_KEY` for protected routes, so a config can include only endpoints that use the same API key.
+- **Load** displays a live **Fleet co-residency budget** bar combining per-modality estimates (LLM, Vision, Audio, Video, Image, Embedding), load-on-request dormant state, Splash memory caps and any configured shared agent memory limit. Workbench checks that limit when the bar appears and on manual refresh. When one or more models lack size data, the bar surfaces the partial known total alongside the unknown slot count without fabricating sizes.
+- **Fleet router…** (**Wire roles…**) writes routes for running chat, vision and embedding endpoints that serve a `publisher/model` ID. Routes follow each endpoint's role; an endpoint's advertised `task_kinds` decide the route only for endpoints without a role. Workbench lists local endpoints with basename-only IDs and typed audio or media endpoints separately from the generated config. A route can use the Workbench API when the listener advertises the model and the endpoint shares its key. The generated `fleet-router.yaml` uses `MLX_AGENT_LOCAL_API_KEY` for protected routes, so a config can include only endpoints that use the same API key.
 
-The menu bar item aggregates endpoints ("N of M endpoints running") and provides a submenu for each selected model. An optional login item installs one `RunAtLoad` agent per enabled endpoint, `ai.cavi.mlxworkbench.endpoint.<slot id>`, and each runs `mlx-agent serve start` once at login. The preview lists every command before confirmation. Each captured command preserves that endpoint's local path, runtime selection, inference settings, load-on-request policy and receipt storage, using the preview’s Python environment. Changed or disabled endpoint settings prevent that endpoint's login startup; a change to any included endpoint requires a fresh preview. Remove and reinstall the login item after changing endpoint settings. Installing is refused when the enabled fleet will not fit, until you choose **Install anyway**, the same override as enabling an endpoint. It has no KeepAlive: the app's supervisor reconciles while it runs, and engine receipts remain the process authority. An older single-agent plist, `ai.cavi.mlxworkbench.endpoint`, is removed when you install or remove the login item.
+The menu bar item aggregates endpoints ("N of M endpoints running") and provides a submenu for each selected model. An optional login item installs one `RunAtLoad` agent per enabled endpoint, `ai.cavi.mlxworkbench.endpoint.<slot id>`, and each runs `mlx-agent serve start` once at login. The preview lists every command before confirmation. Each command uses the endpoint's effective settings, including inherited model defaults, and the preview’s Python environment. Reinstall the login item after changing endpoint settings or the defaults file it reads. Installing is refused when the enabled fleet will not fit, until you choose **Install anyway**, the same override as enabling an endpoint. It has no KeepAlive: the app's supervisor reconciles while it runs, and engine receipts remain the process authority. An older single-agent plist, `ai.cavi.mlxworkbench.endpoint`, is removed when you install or remove the login item.
 
 If login-item installation fails partway through, Workbench rolls back the
 changes and reports any part of the previous setup it could not restore.
@@ -250,10 +277,11 @@ Endpoints saved by earlier releases keep all of their own values.
 
 ### Serving inspector layout, presets and profiles
 
-In a wide window the inspector has two columns: **Status**, **Load**, **Server** and **Tasks**
-(up to 640 pt), with **Inference**, **Experimental** and **Presets** beside them. Narrower
-windows use one column with **Presets** after **Status**. Numeric fields and pickers size to
-their content; the system prompt takes the column width.
+The inspector starts with **Status**. Wide windows put **Load** and **Inference** alongside
+**Server** and **Tasks**. Narrower windows stack the same sections. Open **Advanced settings**
+below them for acceleration options and endpoint presets. Preview and save inference changes
+below the settings. Numeric fields and pickers size to their content, and the system prompt
+takes the column width.
 
 **Presets** lists only the settings of the chosen preset that differ from the model default,
 each with its value and a source badge (**This endpoint**, **Model default** or **Profile**).
@@ -325,7 +353,10 @@ Before a cold load, the engine checks fresh system headroom against local weight
 
 ## The memory header
 
-The toolbar's memory header shows estimated RAM use and headroom on every screen, refreshed every five seconds while a window is visible and every minute while none is. Serving status comes from one engine discovery per ten seconds (per minute while no window is visible) shared by the header, Serving, Monitor and endpoint supervision. Its label counts the models Monitor lists (for example `1 loaded · 2 on request · 12.0 GB free`), flags an endpoint that is starting or degraded, and shortens to fit the toolbar: headroom alone, then a bare figure. A model whose load failed adds a red `A model failed to load` badge. The shortest label says `Load failed` and drops the memory figure so it still fits. Open it for the same rows as Serving’s endpoint list, models that need attention first with the engine's reason, with reviewed **Unload model…** and **Stop server…** controls and **Open Serving**. Its context selector feeds model-fit reviews, not server configuration.
+The toolbar's memory header shows estimated RAM use and headroom on every screen, refreshed every five seconds while a window is visible and every minute while none is. Serving status comes from one engine discovery per ten seconds (per minute while no window is visible) shared by the header, Serving, Monitor and endpoint supervision. Switching views during discovery shares the pending read. Confirmed serving changes still request fresh status. Its label counts the models Monitor lists (for example `1 loaded · 2 on request · 12.0 GB free`), flags an endpoint that is starting or degraded, and shortens to fit the toolbar: headroom alone, then a bare figure. A model whose load failed adds a red `A model failed to load` badge. The shortest label says `Load failed` and drops the memory figure so it still fits. Open it for the same rows as Serving’s endpoint list, models that need attention first with the engine's reason, with reviewed **Unload model…** and **Stop server…** controls and **Open Serving**. Its context selector feeds model-fit reviews, not server configuration.
+
+The memory popover fits its contents when you open it. If the list is long,
+scroll inside the popover to reach the remaining models and the context selector.
 
 Choose **What’s using memory…** from the toolbar popover
 for an on-demand snapshot of up to 15 readable processes, sorted by memory.
@@ -355,7 +386,7 @@ If disabling or removing an endpoint cannot confirm its server stopped, Run keep
 
 **Served models** shows Workbench endpoints alongside services started by MLX Agent, including Strata, and recognized local Ollama, LM Studio, ComfyUI, llama.cpp and OpenAI-compatible server processes. Discovery reads this user’s listening processes and provider APIs at their actual ports. Engine services are found through registered receipt locations and live engine process arguments. Discovery does not search model folders or add external servers to automatic restart supervision. An older engine reports that cross-location engine discovery needs an update.
 
-**Serving Doctor** is available from Serving, the menu bar and a blocked Library removal. **Recheck connections** reads serving and source status without stopping services or retrying removal. Independently identified offline discoveries and authenticated local mirrors matched to a running engine process do not count as connection issues. Remaining source errors and reported endpoint failures are shown with links to the relevant endpoint, Model Sources or Health; choose and review any action yourself. Saved sources are separate from running services.
+**Serving Doctor** is available from Serving, the menu bar and a blocked model removal. **Recheck connections** reads serving and source status without stopping services or retrying removal. Detected servers that require a key appear below connection failures in their own section. To read a detected server's model list, save the connection with its key in **Model Sources**. When Workbench can verify the models through a matching engine process, that engine supplies the inventory. If a source prevents Workbench from verifying which models are served, Disk space names that source and opens Serving Doctor directly.
 
 Rows distinguish loaded, unloaded, loading, failed and unknown residency. The same service reported through its engine receipt and listening process appears once. Failed sources retain dated observations and an error. Paths, runtime, active requests and process identity appear when available. Provider APIs may omit storage locations or residency.
 Background discovery checks less often when a successful scan finds no active local servers. Opening Serving, Monitor, Model sources or the menu bar panel refreshes discovery immediately.
@@ -371,6 +402,8 @@ The menu bar lists observed models and residency and opens the same controls, Se
 ### Review memory policy
 
 For a load-on-request endpoint, **Review memory policy…** previews idle unloading, reserve, pressure handling and supported context or Strata budget settings before confirmation. A changed endpoint or launch preview requires reviewing again.
+
+Switching away from **Release weights after each request** or setting execution wait to **Off** clears that setting on the running endpoint.
 
 Pressure handling checks reserve before new requests and unloads idle weights when headroom falls below it. Active requests finish first. Keep loaded disables automatic pressure unloading. For native text runtimes, admission context changes the KV-cache estimate used before loading; it does not change the runtime’s context limit. Strata uses the context from its serving profile.
 
@@ -431,16 +464,33 @@ clients read the key from `MLX_AGENT_API_KEY`.
 
 The **Workbench key wizard** (the key button in the Serving list header, **Workbench key…** on the Workbench API row, or the endpoint bar's key lock and
 **Protect with Workbench key…** while no key exists) has three steps and opens at the first one that still has work.
-**Create key** makes the key once, or shows an existing one as `…` and its last four digest characters.
+**Set up key** asks MLX Agent to create the key or verify a private file you select with **Use key file…**.
+Workbench saves a copy in Keychain. It leaves the original file alone and does not follow later edits.
+An existing key appears as `…` and the last four characters of its digest.
 **Protect endpoints** lists every fleet endpoint not on the key, including endpoints with their own key, all checked
 by default. **Review restart…** shows which running endpoints stop and restart, in ascending port order; **Protect
 endpoints** then stops each only when it is idle and not in use, saves the fleet, restarts them and confirms each runs
 on the Workbench key. If any stop is refused nothing is saved. Previous own keys leave Keychain once nothing uses them.
 **Connect apps** names `MLX_AGENT_API_KEY`, offers **Copy key**, an export template without the key, and
 **Set up an app…**, which opens Connect app.
-The Workbench key is generated securely once, saved in Keychain and shared with
-the Workbench API. Endpoint settings, launch arguments and exports contain only
-a verification digest. Protecting an endpoint never creates another key.
+The Workbench API and protected endpoints share the same key. Fleet settings store its SHA-256 digest.
+Protecting another endpoint reuses that key.
+
+To prepare the key independently in a terminal, choose a new path in a private directory.
+The following example creates a key and verifies it without printing the secret.
+
+```sh
+mkdir -p -m 700 "$HOME/.mlx-serving"
+mlx-agent serve key create --api-key-file "$HOME/.mlx-serving/router.key" --json
+mlx-agent serve key inspect --api-key-file "$HOME/.mlx-serving/router.key" --json
+```
+
+To save a key you already have, pipe it to `mlx-agent serve key import --api-key-file PATH`
+instead of running `create`. Both commands refuse to overwrite an existing file.
+Use the same file with `mlx-agent serve front-door --port PORT --api-key-file PATH` and the matching
+model routes, or select it during first setup in Workbench. If your configured engine lacks
+`serve key`, select a compatible engine under **Settings → Engine**.
+Changing a CLI key file and resetting a saved Workbench key are separate actions.
 
 For a saved endpoint, stop it first, then choose **Protect with Workbench key…**.
 Review and save the change, then start the endpoint. Authentication changes

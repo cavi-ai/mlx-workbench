@@ -22,6 +22,89 @@ enum RunPortInput: Equatable {
     }
 }
 
+/// AppKit can draw the current choice without laying out every ready model
+/// on the first visit to Serving. Build the full menu on its first opening.
+struct ServingModelPicker: NSViewRepresentable {
+    let catalog: ReadyModelCatalog
+    let version: UInt64
+    let selectedPath: String?
+    let choose: (String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSPopUpButton { context.coordinator.button }
+
+    func updateNSView(_ button: NSPopUpButton, context: Context) {
+        context.coordinator.update(self)
+        button.isEnabled = context.environment.isEnabled && !catalog.choices.isEmpty
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        let button = NSPopUpButton(frame: .zero, pullsDown: false)
+        private var picker: ServingModelPicker?
+        private var expanded = false
+
+        override init() {
+            super.init()
+            button.setAccessibilityIdentifier("serving-model-picker")
+            button.setAccessibilityLabel("Model")
+            button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            button.target = self
+            button.action = #selector(selectModel)
+            button.menu?.autoenablesItems = false
+            NotificationCenter.default.addObserver(self, selector: #selector(populate),
+                name: NSPopUpButton.willPopUpNotification, object: button)
+        }
+
+        func update(_ next: ServingModelPicker) {
+            let previous = picker
+            picker = next
+            if previous?.version != next.version {
+                if expanded { button.menu?.cancelTrackingWithoutAnimation() }
+                expanded = false
+            } else if previous?.selectedPath == next.selectedPath {
+                return
+            }
+            if expanded {
+                selectCurrent()
+            } else {
+                button.menu?.items = [item(for: next.selectedPath.flatMap(next.catalog.choice))]
+            }
+        }
+
+        @objc private func populate() {
+            guard !expanded, let picker else { return }
+            expanded = true
+            // Replace the choices together so AppKit can update the button once.
+            var items = [item(for: nil)]
+            items.reserveCapacity(picker.catalog.choices.count + 1)
+            for model in picker.catalog.choices { items.append(item(for: model)) }
+            button.menu?.items = items
+            selectCurrent()
+        }
+
+        private func item(for model: ReadyModelCatalog.Choice?) -> NSMenuItem {
+            let item = NSMenuItem(title: model?.name ?? "Choose a ready model", action: nil, keyEquivalent: "")
+            item.representedObject = model?.id
+            item.toolTip = model?.id
+            item.isEnabled = model != nil
+            return item
+        }
+
+        private func selectCurrent() {
+            let path = picker?.selectedPath ?? ""
+            let index = button.indexOfItem(withRepresentedObject: path)
+            button.selectItem(at: max(0, index))
+        }
+
+        @objc private func selectModel() {
+            guard let path = button.selectedItem?.representedObject as? String else { return }
+            picker?.choose(path)
+        }
+    }
+}
+
 private struct ServingPortReview: Identifiable {
     let id = UUID()
     let slot: EndpointSlot
@@ -32,46 +115,66 @@ struct ServeView: View {
     let appHost: AppHost
     @ObservedObject private var modelWorkflow: ModelWorkflowCoordinator
     @ObservedObject private var endpoint: EndpointSupervisor
-    @ObservedObject private var profiles: ServingProfileCoordinator
-    @ObservedObject private var trainedAdapters: TrainedAdapterServingCoordinator
-    @ObservedObject private var endpointTest: EndpointTestCoordinator
-    @ObservedObject private var servedTasks: ServedTaskSessions
-    @ObservedObject private var useWorkspace: UseWorkspaceCoordinator
-    @ObservedObject private var inventory: ServingInventoryCoordinator
-    @ObservedObject private var comparison: ComparisonCoordinator
-    @ObservedObject private var tailnet: TailnetSharingCoordinator
     @ObservedObject private var frontDoor: FrontDoorCoordinator
+    @ObservedObject private var trainedAdapters: TrainedAdapterServingCoordinator
     @Environment(\.isRouteActive) private var isRouteActive
-    @State private var tailnetServer: ServerInfo?
+    @Environment(\.workbenchViewport) private var viewport
+    // Only the selected tool needs a sheet. Keep reviews and the running
+    // prompt separate so an asynchronous result cannot replace an open tool.
+    private struct Panel: Identifiable {
+        enum Destination {
+            case tailnet(ServerInfo)
+            case sources
+            case keyWizard
+            case clientSetup(ServerInfo)
+            case memory(EndpointSlot)
+            case profile(EndpointSlot)
+            case splashEditor(existing: SplashPreset?, slotID: UUID?)
+            case splashPreset(EndpointSlot)
+            case router(selectedSlotID: UUID?)
+            case recommendRoles
+        }
+
+        let id = UUID()
+        let destination: Destination
+    }
+
+    @State private var panel: Panel?
+
+    private func present(_ destination: Panel.Destination) {
+        panel = Panel(destination: destination)
+    }
+
     @State private var mode = ServeMode.saveEndpoint
     @State private var action: EndpointChangeReview?
     @State private var authenticationReview: EndpointAuthenticationReview?
     @State private var keyResetReview: WorkbenchKeyResetReview?
-    @State private var showsKeyWizard = false
     @State private var workspaceSelection: String?
+    @State private var inventoryFilter = ""
     @State private var inspectorScroll: ServingInspectorPresentation.Section?
     @State private var includesAvailable = false
     @State private var showsServerSetup = false
-    @State private var showsSourceIssues = false
-    @State private var connectionPort = ""
     @State private var portReview: ServingPortReview?
     @State private var actionError: String?
     @State private var openingExistingEndpoint = false
-    @State private var keepModelLoaded = false
-    @State private var requireAPIKey = false
+    @State private var newSlotResidency: EndpointResidency = .unloadAfterIdle(seconds: EndpointResidency.defaultIdleSeconds)
+    @State private var newSlotRole: ServingRole? = nil
+    @State private var requireAPIKey = true
+    @State private var showsInternalPort = false
     @State private var splashPresets: [SplashPreset] = []
+    @State private var loadedSplashPresets = false
     @State private var agentMemoryBudget: AgentMemoryBudget?
     @State private var selectedSplashPresetName = ""
-    @State private var showingSplashEditor = false
-    @State private var splashPresetSlot: EndpointSlot?
     @State private var splashPresetError: String?
     @State private var endpointPortError: String?
     @State private var expandedDetails: Set<String> = []
     @State private var revealedModelPath: String?
     @State private var reportedActionError: String?
     private let onRouteSelection: (AppRoute) -> Void
+    private let onEndpointSelection: (String?) -> Void
     @State private var runtime = "auto"
     @State private var inferenceOptions = LocalInferenceOptions()
+    @State private var showsSetupOptions = false
     @State private var revealInferenceRevision = UUID()
     @State private var promptPresentation: EndpointTestPresentation?
     @State private var portText = ""
@@ -82,17 +185,14 @@ struct ServeView: View {
         get { fleetHold.pending }
         nonmutating set { fleetHold.pending = newValue }
     }
-    @State private var showFleetRouter = false
     @State private var showLoginItemPreview = false
     @State private var loginPlans: [LoginItemPlan] = []
     @State private var loginFitOverride = false
-    @State private var profileSlot: EndpointSlot?
-    @State private var memoryReviewSlot: EndpointSlot?
     @State private var loginPlist = ""
     @State private var loginBusy = false
-    @State private var viewportWidth = WorkbenchSize.assumedContentWidth + WorkbenchSpacing.pageInset * 2
     @State private var loginItemMessage: String?
     @State private var loginItemMessageIsError = false
+    @State private var roleSplashPresetName = ""
 
     enum ServeMode: String, CaseIterable, Identifiable {
         case startNow = "Start now"
@@ -101,22 +201,18 @@ struct ServeView: View {
     }
 
     init(appHost: AppHost, initialReview: EndpointChangeReview? = nil, fleetHold: FleetOverrideHold? = nil,
+         onEndpointSelection: @escaping (String?) -> Void = { _ in },
          onRouteSelection: @escaping (AppRoute) -> Void = { _ in }) {
         self.appHost = appHost
-        _servedTasks = ObservedObject(wrappedValue: appHost.servedTasks)
-        _useWorkspace = ObservedObject(wrappedValue: appHost.useWorkspace)
         _action = State(initialValue: initialReview)
+        _requireAPIKey = State(initialValue: true)
         _fleetHold = StateObject(wrappedValue: fleetHold ?? FleetOverrideHold())
         _modelWorkflow = ObservedObject(wrappedValue: appHost.modelWorkflow)
         _endpoint = ObservedObject(wrappedValue: appHost.endpoint)
-        _profiles = ObservedObject(wrappedValue: appHost.servingProfiles)
-        _trainedAdapters = ObservedObject(wrappedValue: appHost.trainedAdapters)
-        _endpointTest = ObservedObject(wrappedValue: appHost.endpointTest)
-        _inventory = ObservedObject(wrappedValue: appHost.servingInventory)
-        _comparison = ObservedObject(wrappedValue: appHost.comparison)
-        _tailnet = ObservedObject(wrappedValue: appHost.tailnetSharing)
         _frontDoor = ObservedObject(wrappedValue: appHost.frontDoor)
+        _trainedAdapters = ObservedObject(wrappedValue: appHost.trainedAdapters)
         self.onRouteSelection = onRouteSelection
+        self.onEndpointSelection = onEndpointSelection
     }
 
     // MARK: - State
@@ -125,7 +221,7 @@ struct ServeView: View {
 
     private var selectedModel: LibraryModel? {
         guard let path = RunPresentation.shownModelPath(workflow: modelWorkflow.workflow, selectedModelPath: appHost.selectedModelPath) else { return nil }
-        return models.first(where: { $0.item.path == path || $0.outputPaths.contains(path) })
+        return appHost.libraryIndex.model(at: path)
     }
 
     private var presentation: RunPresentation {
@@ -137,63 +233,84 @@ struct ServeView: View {
         )
     }
 
-    private var layout: RunLayout { RunLayout(viewportWidth: viewportWidth) }
+    private var effectiveViewportWidth: CGFloat {
+        let width = viewport.width > 0 ? viewport.width : (WorkbenchSize.assumedContentWidth + WorkbenchSpacing.pageInset * 2)
+        return width - (width >= WorkbenchSize.Serving.splitMinimum ? WorkbenchSize.Serving.sidebar + 1 : 0)
+    }
+
+    private var layout: RunLayout { RunLayout(viewportWidth: effectiveViewportWidth) }
     private var portInput: RunPortInput { RunPortInput(portText) }
     private var innerWidth: CGFloat { layout.innerWidth }
     private var isCompact: Bool { layout.isCompact }
     private var isTwoLine: Bool { layout.isTwoLine }
-    private var runningServers: [ServerInfo] { modelWorkflow.servers.filter { $0.state?.lowercased() == "running" } }
+    private var runningServers: [ServerInfo] { appHost.servingInventory.structural.snapshot.liveServers }
 
     var body: some View {
-        let presentation = presentation
-        GeometryReader { viewport in
-            Group {
-                if viewport.size.width >= WorkbenchSize.Serving.splitMinimum {
-                    HStack(spacing: 0) {
-                        ServingModelList(appHost: appHost, roleRows: ServingRolesPresentation.roleRows(slots: endpoint.fleet.slots, rows: workspaceRows),
-                            endpointRows: ServingRolesPresentation.endpointRows(workspaceRows),
-                            otherRows: ServingRolesPresentation.otherRows(workspaceRows),
-                            slots: endpoint.fleet.slots, models: models, states: endpoint.slotStates,
-                            sourceIssueCount: inventory.snapshot.sourceErrors.count,
-                            selectedID: $workspaceSelection, includesAvailable: $includesAvailable,
-                            choose: chooseModel, change: changeModel, toggle: toggleEndpoint,
-                            add: openServerSetup, monitor: { onRouteSelection(.monitor) },
-                            refresh: { Task { await refreshServing() } }, showSources: { showsSourceIssues = true })
-                        Divider()
-                        workspaceDetail
-                    }
-                } else {
-                    VStack(spacing: 0) {
-                        WorkbenchAPIRowView(appHost: appHost, coordinator: appHost.frontDoor, endpoint: appHost.endpoint)
-                            .padding(.horizontal, WorkbenchSpacing.md).padding(.top, WorkbenchSpacing.xs)
-                        HStack {
-                            Menu(selectedWorkspaceRow.map { ServingWorkspacePresentation.name($0, models: models) } ?? "Choose endpoint") {
-                                ForEach(workspaceRows) { row in
-                                    Button(ServingWorkspacePresentation.name(row, models: models)) { workspaceSelection = row.id; showsServerSetup = false }
-                                }
-                                Divider()
-                                Toggle("Include available models", isOn: $includesAvailable)
-                            }
-                            Spacer()
-                            Button("Serve a model", action: openServerSetup).accessibilityIdentifier("serving-add-model")
-                            Button("Monitor") { onRouteSelection(.monitor) }
-                            Button(inventory.snapshot.sourceErrors.isEmpty ? "Serving Doctor" : "Serving Doctor (\(inventory.snapshot.sourceErrors.count))") { showsSourceIssues = true }
-                                .help(inventory.snapshot.sourceErrors.isEmpty ? "Check serving connections and endpoints that need attention."
-                                      : ServingWorkspacePresentation.sourceIssueTitle(inventory.snapshot.sourceErrors.count))
-                        }.padding(WorkbenchSpacing.md)
-                        Divider()
-                        workspaceDetail
+        let structural = appHost.servingInventory.structural
+        let allModels = models
+        let modelIndex = appHost.libraryIndex
+        let allRows = ServingRows.build(slots: endpoint.fleet.slots, snapshot: structural.snapshot)
+        let rows = ServingWorkspacePresentation.rows(allRows, includeAvailable: includesAvailable)
+        let isWideSplit = viewport.width >= WorkbenchSize.Serving.splitMinimum
+        let inventory = ServingRolesPresentation.Inventory(rows: rows, models: allModels,
+            query: isWideSplit ? inventoryFilter : "")
+        let activeRow = resolvedSelectedRow(in: rows)
+        Group {
+            if isWideSplit {
+                HStack(spacing: 0) {
+                    ServingModelList(appHost: appHost, listener: frontDoor.listening, roleRows: ServingRolesPresentation.roleRows(slots: endpoint.fleet.slots, rows: rows),
+                        inventory: inventory, query: $inventoryFilter,
+                        slots: endpoint.fleet.slots, models: allModels, states: endpoint.slotStates,
+                        sourceIssueCount: structural.snapshot.sourceErrors.count,
+                        selectedID: $workspaceSelection, includesAvailable: $includesAvailable,
+                        choose: chooseModel, change: changeModel, toggle: toggleEndpoint,
+                        removalAvailable: !endpoint.isChanging, remove: reviewServerRemoval,
+                        add: openServerSetup, monitor: { onRouteSelection(.monitor) },
+                        refresh: { Task { await refreshServing() } }, showSources: { present(.sources) },
+                        recommendRoles: { present(.recommendRoles) })
+                    Divider()
+                    if inventory.filtering, let activeRow, !inventory.rows.contains(where: { $0.id == activeRow.id }) {
+                        ContentUnavailableView {
+                            Label("Selection hidden by filter", systemImage: "line.3.horizontal.decrease.circle")
+                        } actions: {
+                            Button("Clear filter") { inventoryFilter = "" }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        workspaceDetail(rows: rows, selectedRow: activeRow, structural: structural, modelIndex: modelIndex)
                     }
                 }
-            }
-            .onChange(of: viewport.size.width, initial: true) { _, width in
-                viewportWidth = width - (width >= WorkbenchSize.Serving.splitMinimum ? WorkbenchSize.Serving.sidebar : 0)
+            } else {
+                VStack(spacing: 0) {
+                    WorkbenchAPIRowView(appHost: appHost, coordinator: appHost.frontDoor, endpoint: appHost.endpoint)
+                        .padding(.horizontal, WorkbenchSpacing.md).padding(.top, WorkbenchSpacing.xs)
+                    HStack {
+                        Menu(activeRow.map { ServingWorkspacePresentation.name($0, models: allModels) } ?? "Choose endpoint") {
+                            ForEach(rows) { row in
+                                Button(ServingWorkspacePresentation.name(row, models: allModels)) { workspaceSelection = row.id; showsServerSetup = false }
+                            }
+                            Divider()
+                            Toggle("Include available models", isOn: $includesAvailable)
+                        }
+                        Spacer()
+                        Button("Serve a model", action: openServerSetup).accessibilityIdentifier("serving-add-model")
+                        Button("Monitor") { onRouteSelection(.monitor) }
+                        Button(structural.snapshot.sourceErrors.isEmpty ? "Serving Doctor" : "Serving Doctor (\(structural.snapshot.sourceErrors.count))") { present(.sources) }
+                            .help(structural.snapshot.sourceErrors.isEmpty ? "Check serving connections and endpoints that need attention."
+                                  : ServingWorkspacePresentation.sourceIssueTitle(structural.snapshot.sourceErrors.count))
+                    }.padding(WorkbenchSpacing.md)
+                    Divider()
+                    workspaceDetail(rows: rows, selectedRow: activeRow, structural: structural, modelIndex: modelIndex)
+                }
             }
         }
         .onChange(of: workspaceSelection) { _, new in
-            if new != nil { showsServerSetup = false; synchronizeConnectionPort() }
+            if new != nil { showsServerSetup = false }
         }
-        .onChange(of: workspaceRows.map(\.id), initial: true) { _, ids in
+        .onChange(of: activeRow.map { ServingWorkspacePresentation.name($0, models: allModels) }, initial: true) { _, name in
+            onEndpointSelection(name)
+        }
+        .onChange(of: rows.map(\.id), initial: true) { _, ids in
             if isRouteActive, shownPath != revealedModelPath { focusShownModel() }
             if let selection = workspaceSelection, !ids.contains(selection) { workspaceSelection = ids.first }
             else if workspaceSelection == nil && !showsServerSetup { workspaceSelection = ids.first }
@@ -209,61 +326,65 @@ struct ServeView: View {
         }
         .onChange(of: appHost.handoffs[.openServing], initial: true) { _, _ in focusRequestedServer() }
         .onChange(of: appHost.handoffs[.serveWithRuntime], initial: true) { _, _ in applyRequestedRuntime() }
-        .sheet(item: $tailnetServer) { server in
-            TailnetSharingWizard(server: server, coordinator: appHost.tailnetSharing)
+        .onChange(of: appHost.handoffs[.reopenPromptTest], initial: true) { _, _ in reopenPrompt() }
+        .sheet(item: $panel) { panel in
+            panelContent(panel.destination, rows: allRows, structural: structural)
         }
-        .sheet(isPresented: $showsSourceIssues) { sourceIssuesSheet }
         .sheet(item: $portReview) { review in portReviewSheet(review) }
         .sheet(item: gated($action)) { pending in confirmation(pending) }
         .sheet(item: gated($authenticationReview)) { review in authenticationConfirmation(review) }
         .sheet(item: gated($keyResetReview)) { review in keyResetConfirmation(review) }
-        .sheet(isPresented: $showsKeyWizard) { WorkbenchKeyWizard(appHost: appHost) }
         .sheet(item: $promptPresentation) { presentation in
-            EndpointTestSheet(presentation: presentation, coordinator: endpointTest) {
+            EndpointTestSheet(presentation: presentation, coordinator: appHost.endpointTest, showActivity: { id in
+                promptPresentation = nil
+                appHost.handoffs.send(ActivityInferenceRequest(target: .prompt(id)), as: .revealInference)
+                onRouteSelection(.activity)
+            }) {
                 guard let request = ClientWiringRequest.forServer(presentation.server) else { return }
                 appHost.handoffs.send(request, as: .wireClient)
                 onRouteSelection(.clientSetup)
             }
         }
-        .sheet(item: $memoryReviewSlot) { slot in
-            EndpointMemoryReviewSheet(slot: slot, endpoint: endpoint, api: appHost.api)
-        }
-        .sheet(item: $profileSlot) { slot in
-            EndpointProfileSheet(slot: slot, endpoint: endpoint, profiles: profiles)
-        }
-        .sheet(isPresented: $showingSplashEditor) {
-            SplashPresetEditor(api: appHost.api) { preset in
-                await loadSplashPresets()
-                selectedSplashPresetName = preset.name
-            }
-        }
-        .sheet(item: $splashPresetSlot) { slot in
-            SplashPresetApplySheet(slot: slot, endpoint: endpoint, api: appHost.api)
-        }
-        .modifier(ServeViewLifecycleModifier(
+        .modifier(ServeViewLifecycleTaskModifier(
             isRouteActive: isRouteActive,
-            selectedSplashPresetName: selectedSplashPresetName,
-            newSlotLoadOnRequest: newSlotLoadOnRequest,
-            requireAPIKey: requireAPIKey,
+            onTask: { await loadSplashPresets() },
+            onRouteTask: {
+                async let discovery: Void = refreshDiscovery()
+                await modelWorkflow.refreshServers()
+                await discovery
+            },
+            onRouteActiveChanged: { active in
+                if active { focusShownModel(); focusRequestedServer(); applyRequestedRuntime(); reopenPrompt() }
+                else { closePrompt() }
+            },
+            onAppear: {
+                if endpointPortText.isEmpty {
+                    endpointPortText = String(suggestedPort)
+                }
+            },
+            onDisappear: closePrompt
+        ))
+        .modifier(ServeViewServerSyncModifier(
             selectedModelPath: selectedModel?.item.path,
             servers: modelWorkflow.servers,
             serversError: modelWorkflow.serversError,
+            onSelectedModelChanged: {
+                selectedSplashPresetName = ""
+                runtime = "auto"
+                newSlotRole = nil
+            },
+            onServersChanged: { servers in trainedAdapters.receiveServers(servers, error: modelWorkflow.serversError) },
+            onServersErrorChanged: { error in trainedAdapters.receiveServers(modelWorkflow.servers, error: error) }
+        ))
+        .modifier(ServeViewFormSyncModifier(
+            selectedSplashPresetName: selectedSplashPresetName,
+            newSlotLoadOnRequest: newSlotLoadOnRequest,
+            requireAPIKey: requireAPIKey,
             inferenceOptions: inferenceOptions,
             runtime: runtime,
             mode: mode,
             servingProfile: modelWorkflow.servingProfile,
             portText: portText,
-            onTask: {
-                await loadSplashPresets()
-                await refreshAgentMemoryBudget()
-            },
-            onRouteTask: {
-                async let discovery: Void = refreshDiscovery()
-                async let budget: Void = refreshAgentMemoryBudget()
-                await modelWorkflow.refreshServers()
-                await discovery
-                await budget
-            },
             onSplashPresetChanged: { name in
                 if !name.isEmpty { newSlotLoadOnRequest = true; inferenceOptions.sharedPrefixCacheMiB = nil }
                 inferenceOptions = inferenceContext.normalized(inferenceOptions)
@@ -271,23 +392,13 @@ struct ServeView: View {
             },
             onLoadOnRequestChanged: { enabled in
                 if !enabled {
-                    inferenceOptions.systemPrompt = ""
-                    inferenceOptions.temperature = nil
-                    inferenceOptions.topP = nil
+                    inferenceOptions.clearRequestDefaults()
                     inferenceOptions.sharedPrefixCacheMiB = nil
                 }
             },
             onRequireAPIKeyChanged: { required in
                 if !required { inferenceOptions.sharedPrefixCacheMiB = nil }
             },
-            onSelectedModelChanged: { selectedSplashPresetName = "" },
-            onServersChanged: { servers in trainedAdapters.receiveServers(servers, error: modelWorkflow.serversError) },
-            onServersErrorChanged: { error in trainedAdapters.receiveServers(modelWorkflow.servers, error: error) },
-            onRouteActiveChanged: { active in
-                if active { focusShownModel(); focusRequestedServer(); applyRequestedRuntime() }
-                else { closePrompt() }
-            },
-            onDisappear: closePrompt,
             onInferenceOptionsChanged: { modelWorkflow.invalidateServePreview() },
             onRuntimeChanged: {
                 inferenceOptions = inferenceContext.normalized(inferenceOptions)
@@ -295,9 +406,7 @@ struct ServeView: View {
             },
             onModeChanged: { value in
                 if value == .startNow {
-                    inferenceOptions.systemPrompt = ""
-                    inferenceOptions.temperature = nil
-                    inferenceOptions.topP = nil
+                    inferenceOptions.clearRequestDefaults()
                     inferenceOptions.sharedPrefixCacheMiB = nil
                 }
                 inferenceOptions = inferenceContext.normalized(inferenceOptions)
@@ -306,26 +415,73 @@ struct ServeView: View {
             onServingProfileChanged: {
                 inferenceOptions = inferenceContext.normalized(inferenceOptions)
             },
-            onPortChanged: { modelWorkflow.invalidateServePreview() },
-            onAppear: {
-                if endpointPortText.isEmpty {
-                    endpointPortText = String(suggestedPort)
-                }
-            }
+            onPortChanged: { modelWorkflow.invalidateServePreview() }
         ))
     }
 
+    @ViewBuilder
+    private func panelContent(_ destination: Panel.Destination, rows: [ServingRow],
+                              structural: ServingInventoryCoordinator.StructuralState) -> some View {
+        switch destination {
+        case .tailnet(let server):
+            TailnetSharingWizard(server: server, coordinator: appHost.tailnetSharing)
+        case .sources:
+            sourceIssuesSheet(rows: rows, structural: structural)
+        case .keyWizard:
+            WorkbenchKeyWizard(appHost: appHost)
+        case .clientSetup(let server):
+            ClientSetupWizard(appHost: appHost, server: server, onRouteSelection: onRouteSelection)
+        case .memory(let slot):
+            EndpointMemoryReviewSheet(slot: slot, endpoint: endpoint, api: appHost.api)
+        case .profile(let slot):
+            EndpointProfileSheet(slot: slot, endpoint: endpoint, profiles: appHost.servingProfiles)
+        case .splashEditor(let existing, let slotID):
+            SplashPresetEditor(api: appHost.api, existing: existing) { preset in
+                await loadSplashPresets(force: true)
+                if let slotID, let slot = endpoint.fleet.slots.first(where: { $0.id == slotID }) {
+                    let isRunningHealthy: Bool = {
+                        if case .running = endpoint.slotStates[slotID] { return true }
+                        return false
+                    }()
+                    if isRunningHealthy {
+                        present(.splashPreset(slot))
+                    } else {
+                        _ = await endpoint.setSlotSplashPreset(id: slot.id, preset: preset)
+                        actionError = endpoint.lastError
+                    }
+                } else {
+                    selectedSplashPresetName = preset.name
+                }
+            }
+        case .splashPreset(let slot):
+            SplashPresetApplySheet(slot: slot, endpoint: endpoint, api: appHost.api,
+                                   onEditPreset: { preset in present(.splashEditor(existing: preset, slotID: slot.id)) })
+        case .router(let selectedSlotID):
+            FleetRouterSheet(appHost: appHost, selectedSlotID: selectedSlotID)
+        case .recommendRoles:
+            RoleRecommendationsSheet(appHost: appHost, endpoint: endpoint) { panel = nil }
+        }
+    }
 
     private var workspaceRows: [ServingRow] {
         ServingWorkspacePresentation.rows(servingRows, includeAvailable: includesAvailable)
     }
 
-    private var selectedWorkspaceRow: ServingRow? {
+    private func resolvedSelectedRow(in rows: [ServingRow]) -> ServingRow? {
         guard !showsServerSetup, trainedAdapters.selectedJob == nil else { return nil }
-        return workspaceRows.first { $0.id == workspaceSelection } ?? workspaceRows.first
+        return rows.first { $0.id == workspaceSelection } ?? rows.first
     }
 
-    private var workspaceDetail: some View {
+    private var selectedWorkspaceRow: ServingRow? {
+        resolvedSelectedRow(in: workspaceRows)
+    }
+
+    private func workspaceDetail(
+        rows: [ServingRow],
+        selectedRow: ServingRow?,
+        structural: ServingInventoryCoordinator.StructuralState,
+        modelIndex: LibraryModelIndex
+    ) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 if let pending = pendingFleetAction {
@@ -339,35 +495,85 @@ struct ServeView: View {
                         }
                     }.padding(WorkbenchSpacing.md).accessibilityIdentifier("serving-memory-override")
                 }
-                if let row = selectedWorkspaceRow { connectionBar(row) }
-                if let error = visibleActionError {
-                    InlineMessage(kind: .error, text: error).lineLimit(nil).fixedSize(horizontal: false, vertical: true).padding(WorkbenchSpacing.md)
+                if endpoint.fleet.slots.contains(where: { $0.enabled && $0.apiKeySHA256 != endpoint.fleet.frontDoor?.apiKeySHA256 }) {
+                    HStack(spacing: WorkbenchSpacing.sm) {
+                        InlineMessage(kind: .warning, text: "Some models use separate ports and aren't on the unified Workbench API yet.")
+                        Button("Route all on Workbench API") {
+                            actionError = nil
+                            Task {
+                                guard await endpoint.routeAllEndpointsThroughWorkbenchAPI() else {
+                                    actionError = endpoint.lastError
+                                    return
+                                }
+                                await frontDoor.startProtected(using: endpoint)
+                                actionError = frontDoor.error ?? endpoint.lastError
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(endpoint.isChanging || appHost.frontDoor.busy)
+                        .accessibilityIdentifier("serving-route-all-workbench-api")
+                    }
+                    .padding(.horizontal, WorkbenchSpacing.md)
+                    .padding(.top, WorkbenchSpacing.sm)
                 }
-                workspaceScroll
+                if let row = selectedRow { connectionBar(row, structural: structural) }
+                if let error = visibleActionError(structural: structural) {
+                    HStack(alignment: .top, spacing: WorkbenchSpacing.xs) {
+                        InlineMessage(kind: .error, text: error)
+                            .lineLimit(nil)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if actionError != nil {
+                            Button {
+                                actionError = nil
+                            } label: {
+                                Label("Dismiss", systemImage: "xmark.circle.fill")
+                                    .labelStyle(.iconOnly)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Dismiss message")
+                            .accessibilityIdentifier("serving-dismiss-error")
+                        }
+                    }
+                    .padding(WorkbenchSpacing.md)
+                }
+                workspaceScroll(rows: rows, selectedRow: selectedRow, structural: structural, modelIndex: modelIndex)
             }
             .accessibilityIdentifier("serving-model-workspace")
         }
-        .sheet(isPresented: $showFleetRouter) { FleetRouterSheet(appHost: appHost) }
     }
 
-    private var workspaceScroll: some View {
-        ScrollViewReader { proxy in workspaceContent
-            .onChange(of: inspectorScroll) { _, target in
-                guard let target else { return }
-                withAnimation { proxy.scrollTo(target, anchor: .top) }
-                inspectorScroll = nil
-            }
+    private func workspaceScroll(
+        rows: [ServingRow],
+        selectedRow: ServingRow?,
+        structural: ServingInventoryCoordinator.StructuralState,
+        modelIndex: LibraryModelIndex
+    ) -> some View {
+        ScrollViewReader { proxy in
+            workspaceContent(rows: rows, selectedRow: selectedRow, structural: structural, modelIndex: modelIndex)
+                .onChange(of: inspectorScroll) { _, target in
+                    guard let target else { return }
+                    withAnimation { proxy.scrollTo(target, anchor: .top) }
+                    inspectorScroll = nil
+                }
         }
     }
 
-    private var workspaceContent: some View {
+    private func workspaceContent(
+        rows: [ServingRow],
+        selectedRow: ServingRow?,
+        structural: ServingInventoryCoordinator.StructuralState,
+        modelIndex: LibraryModelIndex
+    ) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
                 if let request = appHost.handoffs[.returnToUse] {
                     HStack {
                         Text("Review this server, then return to your session.").font(WorkbenchTypography.secondary)
                         Spacer()
-                        Button("Return to Use") { Task { await returnToUse(request) } }.disabled(!useWorkspace.canChange)
+                        ServeReturnToUseButton(useWorkspace: appHost.useWorkspace) {
+                            await returnToUse(request)
+                        }
                     }
                 }
                 if trainedAdapters.selectedJob != nil {
@@ -385,10 +591,10 @@ struct ServeView: View {
                         await modelWorkflow.refreshServers()
                         return endpoint.lastError
                     }) { await modelWorkflow.refreshServers() }
-                } else if let row = selectedWorkspaceRow {
-                    selectedWorkspace(row)
+                } else if let row = selectedRow {
+                    selectedWorkspace(row, rows: rows, structural: structural, modelIndex: modelIndex)
                 } else {
-                    newServerWorkspace
+                    newServerWorkspace(hasRows: !rows.isEmpty, readyModels: modelIndex.readyEndpoints)
                 }
                 if !endpoint.pendingStops.isEmpty {
                     Button("Retry stopping servers") { Task { await endpoint.retryPendingStops() } }.disabled(endpoint.isChanging)
@@ -398,27 +604,25 @@ struct ServeView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .accessibilityIdentifier("run-content-scroll")
-        .id(selectedWorkspaceRow?.id ?? "serving-new-model")
     }
 
-    private var newServerWorkspace: some View {
+    private func newServerWorkspace(hasRows: Bool, readyModels: ReadyModelCatalog) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             HStack {
                 Text("Serve a model").font(WorkbenchTypography.pageTitle)
                 Spacer()
-                if !workspaceRows.isEmpty { Button("Back to endpoints") { showsServerSetup = false } }
+                if hasRows { Button("Back to endpoints") { showsServerSetup = false } }
             }
-            Picker("Model", selection: Binding(get: { selectedModel?.item.path ?? "" }, set: { path in
-                guard let model = models.first(where: { $0.item.path == path }) else { return }
-                appHost.selectedModelPath = path
-                modelWorkflow.prepareServe(model: model)
-                showsServerSetup = true
-            })) {
-                Text("Choose a ready model").tag("")
-                ForEach(models.filter { $0.readiness == .ready && ModelTaskPresentation.supportsEndpoint($0) }, id: \.item.path) { model in
-                    Text(model.displayName).tag(model.item.path)
+            HStack {
+                Text("Model")
+                ReadyModelPicker(catalog: readyModels, version: appHost.librarySnapshotVersion,
+                                 selectedPath: selectedModel?.item.path) { path in
+                    guard let model = appHost.libraryIndex.readyEndpoint(at: path) else { return }
+                    appHost.selectedModelPath = path
+                    modelWorkflow.prepareServe(model: model)
+                    showsServerSetup = true
                 }
-            }.accessibilityIdentifier("serving-model-picker")
+            }
             if selectedModel != nil {
                 serveSection(presentation)
             } else {
@@ -429,21 +633,43 @@ struct ServeView: View {
         }
     }
 
-    /// The selected row's runtime: the running server's, else the endpoint's model and profile.
-    private func workspaceContext(_ row: ServingRow) -> ServingInferenceContext {
+    /// The selected row's runtime: explicit slot override, else running server's, else the endpoint's model and profile.
+    private func workspaceContext(_ row: ServingRow, modelIndex: LibraryModelIndex) -> ServingInferenceContext {
         let server = ServingWorkspacePresentation.server(row)
         if case .endpoint(let slot, _, _) = row {
-            return ServingInferenceContext.resolve(model: RunModels.model(for: slot.modelPath, in: models),
-                override: server?.runtime ?? "auto", profile: slot.servingProfile, chip: appHost.hardwareProfile.chip)
+            return ServingInferenceContext.resolve(model: modelIndex.model(for: slot.modelPath),
+                override: slot.runtime ?? server?.runtime ?? "auto", profile: slot.servingProfile, chip: appHost.hardwareProfile.chip)
         }
         return ServingInferenceContext(runtime: server?.runtime ?? "auto", chip: appHost.hardwareProfile.chip)
     }
 
     /// Pinned above the scrolling inspector: state, address, port, key and Start or Stop.
-    private func connectionBar(_ row: ServingRow) -> some View {
-        ViewThatFits(in: .horizontal) {
-            connectionBarContent(row, showsStatus: true)
-            connectionBarContent(row, showsStatus: false)
+    @ViewBuilder
+    private func connectionBar(_ row: ServingRow, structural: ServingInventoryCoordinator.StructuralState) -> some View {
+        Group {
+            if effectiveViewportWidth >= 920 {
+                HStack(spacing: WorkbenchSpacing.md) {
+                    connectionIdentity(row).fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 0)
+                    connectionAddress(row)
+                    connectionControls(row, structural: structural)
+                }
+            } else if effectiveViewportWidth >= 560 {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                    connectionIdentity(row)
+                    HStack(spacing: WorkbenchSpacing.sm) {
+                        connectionAddress(row)
+                        Spacer(minLength: 0)
+                        connectionControls(row, structural: structural)
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                    connectionIdentity(row)
+                    connectionAddress(row)
+                    connectionControls(row, structural: structural)
+                }
+            }
         }
         .controlSize(.small)
         .padding(.horizontal, WorkbenchSpacing.lg)
@@ -451,58 +677,92 @@ struct ServeView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(WorkbenchColor.surface)
         .overlay(alignment: .bottom) { Divider() }
-        .onAppear(perform: synchronizeConnectionPort)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("serving-connection-bar")
     }
 
-    private func connectionBarContent(_ row: ServingRow, showsStatus: Bool) -> some View {
-        let server = ServingWorkspacePresentation.server(row)
+    private func connectionIdentity(_ row: ServingRow) -> some View {
         let name = ServingWorkspacePresentation.name(row, models: models)
+        return HStack(spacing: WorkbenchSpacing.xs) {
+            Circle().fill(ServingWorkspacePresentation.dotColor(row, states: endpoint.slotStates)).frame(width: 8, height: 8)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                Text(name).font(WorkbenchTypography.emphasis).lineLimit(1).truncationMode(.middle).help(name)
+                ServingStatusLabel(row: row, states: endpoint.slotStates, compact: true)
+                    .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+                    .lineLimit(1).truncationMode(.tail)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func connectionAddress(_ row: ServingRow) -> some View {
+        if let url = ServingWorkspacePresentation.baseURL(row, listener: frontDoor.listening) {
+            HStack(spacing: WorkbenchSpacing.xs) {
+                Text(url).font(WorkbenchTypography.value).textSelection(.enabled)
+                    .lineLimit(1).truncationMode(.middle)
+                    .help("Base URL. Loopback only: reachable from this Mac.")
+                Button { ServedModelsSelection.copy(url) } label: { Image(systemName: "doc.on.doc") }
+                    .buttonStyle(.borderless).help("Copy base URL")
+                    .accessibilityLabel("Copy base URL").accessibilityIdentifier("serving-copy-base-url")
+            }
+            .padding(.horizontal, WorkbenchSpacing.xs)
+            .padding(.vertical, WorkbenchSpacing.xxs)
+            .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.chip))
+        }
+    }
+
+    private func connectionControls(_ row: ServingRow, structural: ServingInventoryCoordinator.StructuralState) -> some View {
+        let server = ServingWorkspacePresentation.server(row)
         return HStack(spacing: WorkbenchSpacing.sm) {
-            Circle().fill(ServingWorkspacePresentation.dotColor(row)).frame(width: 8, height: 8).accessibilityHidden(true)
-            Text(name).font(WorkbenchTypography.emphasis).lineLimit(1).truncationMode(.middle).help(name)
-            if showsStatus {
-                ServingStatusLabel(row: row, states: endpoint.slotStates)
-                    .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted).lineLimit(1).fixedSize()
-            }
-            Spacer(minLength: WorkbenchSpacing.sm)
-            if let url = ServingWorkspacePresentation.baseURL(row) {
-                HStack(spacing: WorkbenchSpacing.xxs) {
-                    Text(url).font(WorkbenchTypography.compactValue).textSelection(.enabled).lineLimit(1).fixedSize()
-                        .help("Base URL. Loopback only: reachable from this Mac.")
-                    Button { ServedModelsSelection.copy(url) } label: { Image(systemName: "doc.on.doc") }
-                        .buttonStyle(.borderless).help("Copy base URL")
-                        .accessibilityLabel("Copy base URL").accessibilityIdentifier("serving-copy-base-url")
-                }
-            }
             if case .endpoint(let slot, _, _) = row {
-                HStack(spacing: WorkbenchSpacing.xxs) {
-                    TextField("Port", text: $connectionPort).labelsHidden().textFieldStyle(.roundedBorder)
-                        .multilineTextAlignment(.trailing).monospacedDigit().frame(width: 64)
-                        .accessibilityLabel("Port").accessibilityIdentifier("serving-endpoint-port")
-                    Button("Change…") { reviewConnectionPort(slot) }
-                        .disabled(slot.enabled || endpoint.isChanging || server?.state == "running" || Int(connectionPort) == slot.port)
+                if !slot.isTrainedAdapter && slot.removalStopPending != true {
+                    ServingModelChangeButton(slot: slot, models: models, slots: endpoint.fleet.slots,
+                                             disabled: endpoint.isChanging || endpoint.pendingStops[slot.id] != nil) { model in
+                        changeModel(of: slot, to: model)
+                    }
                 }
-                .help(ServingInspectorPresentation.caption(.port))
+                let isUnified = ServingWorkspacePresentation.routedPort(row, listener: frontDoor.listening) != nil
+                if !isUnified {
+                    ServingPortControl(
+                        slot: slot,
+                        isDisabled: endpoint.isChanging || endpoint.pendingStops[slot.id] != nil || slot.splashPresetName != nil
+                    ) { portText in
+                        reviewConnectionPort(slot, portText: portText)
+                    }
+                    .id(slot.id)
+                }
                 Toggle(isOn: Binding(get: { slot.apiKeySHA256 != nil }, set: { value in
                     if value != (slot.apiKeySHA256 != nil) { prepareAuthentication(slot, required: value) }
                 })) {
                     Image(systemName: slot.apiKeySHA256 != nil ? "lock.fill" : "lock.open")
                 }
                 .toggleStyle(.button)
-                .disabled(slot.enabled || endpoint.isChanging)
+                .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
                 .accessibilityLabel("Protected by Workbench key")
                 .accessibilityIdentifier("serving-require-api-key")
                 .help((slot.apiKeySHA256 != nil ? "Protected: clients need the API key. " : "Open: any local client can connect. ")
                       + ServingInspectorPresentation.caption(.requireKey))
-                Button(slot.enabled ? "Stop server" : "Start server…") {
-                    if slot.enabled { Task { if let error = await changes.stop(slot) { actionError = error } } }
-                    else { prepare(slot: slot, remove: false) }
+                ServeEndpointToggleButton(
+                    slot: slot,
+                    endpoint: endpoint,
+                    comparison: appHost.comparison,
+                    mayStop: changes.mayStop(slot),
+                    onStop: { Task { if let error = await changes.stop(slot) { actionError = error } } },
+                    onStart: { prepare(slot: slot, remove: false) }
+                )
+                if case .degraded = endpoint.slotStates[slot.id] {
+                    Button("Restart") {
+                        actionError = nil
+                        Task {
+                            _ = await endpoint.recoverSlot(id: slot.id)
+                            actionError = endpoint.lastError
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                    .accessibilityIdentifier("serving-restart-degraded")
                 }
-                .buttonStyle(.workbenchPrimary)
-                .disabled(slot.enabled ? !changes.mayStop(slot) : (endpoint.isChanging || !comparison.hasLoadedHistory))
-                .accessibilityIdentifier("serving-toggle-server")
             } else {
                 if let server {
                     Image(systemName: server.apiKeySHA256 == nil ? "lock.open" : "lock.fill")
@@ -511,52 +771,96 @@ struct ServeView: View {
                         .accessibilityLabel(server.apiKeySHA256 == nil ? "No API key required" : "API key required")
                 }
                 if let service = ServingWorkspacePresentation.service(row), service.canStop {
-                    Button("Stop server…") { Task { await inventory.prepare(.stop, service: service) } }
+                    Button("Stop server…") { Task { await appHost.servingInventory.prepare(.stop, service: service) } }
                         .buttonStyle(.workbenchPrimary)
-                        .disabled(!inventory.mayChange(service) || inventory.isChanging)
+                        .disabled(!appHost.servingInventory.mayChange(service) || structural.isChanging)
                 }
             }
         }
     }
 
-    private func selectedWorkspace(_ row: ServingRow) -> some View {
+    private func selectedWorkspace(
+        _ row: ServingRow,
+        rows: [ServingRow],
+        structural: ServingInventoryCoordinator.StructuralState,
+        modelIndex: LibraryModelIndex
+    ) -> some View {
         var slot: EndpointSlot?
         if case .endpoint(let value, _, _) = row { slot = value }
         let server = ServingWorkspacePresentation.server(row)
-        let context = workspaceContext(row)
+        let context = workspaceContext(row, modelIndex: modelIndex)
+        let sections = ServingInspectorPresentation.sections(for: slot?.role, typedTasks: server?.runtime == "tasks")
+            .filter { $0 != .acceleration || slot != nil || !unmanagedAcceleration(server).isEmpty }
         return ServingInspector(
-            sections: ServingInspectorPresentation.sections(for: slot?.role, typedTasks: server?.runtime == "tasks"),
+            sections: sections,
             endpoint: endpoint, slot: slot, context: context,
-            onManageProfile: { profile in
-                guard let slot, let model = models.first(where: { $0.item.path == slot.modelPath || $0.outputPaths.contains(slot.modelPath) }),
-                      model.readiness == .ready else { return }
-                appHost.selectedModelPath = model.item.path
-                modelWorkflow.prepareServe(model: model)
-                modelWorkflow.selectServingProfile(profile)
-                inferenceOptions = slot.inferenceOptions
-                revealInferenceRevision = UUID()
-            }
+            onManageProfile: { _ in
+                if let slot { present(.profile(slot)) }
+            },
+            onEditSplashPreset: slot.map { s in
+                {
+                    if let name = s.splashPresetName, let existing = splashPresets.first(where: { $0.name == name }) {
+                        present(.splashEditor(existing: existing, slotID: s.id))
+                    } else {
+                        present(.splashPreset(s))
+                    }
+                }
+            },
+            onManageStrataProfiles: slot.map { s in { present(.profile(s)) } }
         ) { section in
             switch section {
-            case .status: statusSection(row)
-            case .load: loadSection(row)
-            case .inference, .acceleration: unmanagedInferenceSection(row, section)
+            case .status: statusSection(row, rows: rows, structural: structural, modelIndex: modelIndex)
+            case .load: loadSection(row, structural: structural, modelIndex: modelIndex)
+            case .inference: unmanagedInferenceSection(row)
+            case .acceleration: ServingInferenceEvidenceView(rows: unmanagedAcceleration(server))
             case .access: accessSection(row)
-            case .tasks: tasksSection(row)
+            case .tasks: tasksSection(row, modelIndex: modelIndex)
             }
         }
         .id(row.id)
     }
 
-    private func statusSection(_ row: ServingRow) -> some View {
+    private func statusSection(
+        _ row: ServingRow,
+        rows: [ServingRow],
+        structural: ServingInventoryCoordinator.StructuralState,
+        modelIndex: LibraryModelIndex
+    ) -> some View {
         let server = ServingWorkspacePresentation.server(row)
         let name = ServingWorkspacePresentation.name(row, models: models)
-        var role = ServingWorkspacePresentation.provider(row)
-        if case .endpoint(let slot, _, _) = row { role = slot.role?.title ?? "Unassigned" }
+        let providerRole = ServingWorkspacePresentation.provider(row)
         return VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-            LabeledContent("Model") { Text(name).textSelection(.enabled) }
-            LabeledContent("Role", value: role)
-            LabeledContent("State") { ServingStatusLabel(row: row, states: endpoint.slotStates) }
+            if case .endpoint(let slot, _, _) = row {
+                let slotModel = modelIndex.model(at: slot.modelPath)
+                let assignableRoles = ServingRole.allCases.filter { role in
+                    let freeOrSame = !endpoint.fleet.slots.contains { $0.id != slot.id && $0.role == role }
+                    let accepted = slotModel.map { ServingRolesPresentation.accepts(role, $0) } ?? true
+                    return freeOrSame && accepted
+                }
+                LabeledContent("Role") {
+                    Picker("Role", selection: Binding<ServingRole?>(
+                        get: { slot.role },
+                        set: { newRole in
+                            guard newRole != slot.role else { return }
+                            actionError = nil
+                            Task {
+                                await endpoint.updateSlot(id: slot.id, modelPath: slot.modelPath, port: slot.port, role: newRole)
+                                actionError = endpoint.lastError
+                            }
+                        }
+                    )) {
+                        Text("Unassigned").tag(ServingRole?.none)
+                        ForEach(assignableRoles) { candidateRole in
+                            Text(candidateRole.title).tag(Optional(candidateRole))
+                        }
+                    }
+                    .labelsHidden()
+                    .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                    .accessibilityIdentifier("serving-slot-role-picker")
+                }
+            } else {
+                LabeledContent("Role", value: providerRole)
+            }
             if let server, server.jit == true {
                 LabeledContent("Model state", value: (server.modelState ?? "unknown").capitalized)
             }
@@ -564,27 +868,141 @@ struct ServeView: View {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
                         servingObservabilityBadges(row, server: server)
-                        if let reason = ServingWorkspacePresentation.attentionReason(row) {
-                            Label {
-                                Text(reason + " " + ServingWorkspacePresentation.attentionNextStep).textSelection(.enabled)
-                            } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(WorkbenchColor.failure) }
-                            .font(WorkbenchTypography.secondary)
-                            .accessibilityIdentifier("serving-attention-reason")
+                        if let reason = ServingWorkspacePresentation.attentionReason(row, states: endpoint.slotStates) {
+                            let isDegraded: Bool = {
+                                if case .endpoint(let slot, _, _) = row, case .degraded = endpoint.slotStates[slot.id] { return true }
+                                return false
+                            }()
+                            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                                Label {
+                                    Text(reason + " " + (isDegraded ? ServingWorkspacePresentation.degradedNextStep : ServingWorkspacePresentation.attentionNextStep))
+                                        .textSelection(.enabled)
+                                } icon: {
+                                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(WorkbenchColor.failure)
+                                }
+                                .font(WorkbenchTypography.secondary)
+                                .accessibilityIdentifier("serving-attention-reason")
+                                if case .endpoint(let slot, _, _) = row {
+                                    let logPath = server?.logPath ?? endpoint.lastLogPath(for: slot.id)
+                                    let needsBackendHelp = reason.localizedCaseInsensitiveContains("backend")
+                                        || reason.localizedCaseInsensitiveContains("architecture")
+                                        || reason.localizedCaseInsensitiveContains("unsupported")
+                                    let canSwitchToSplash = needsBackendHelp && !slot.isTrainedAdapter && slot.runtime != "splash"
+                                    let primaryActions = Group {
+                                        if canSwitchToSplash {
+                                            Button("Switch to Splash & restart") {
+                                                actionError = nil
+                                                Task {
+                                                    _ = await endpoint.updateSlotRuntime(id: slot.id, runtime: "splash")
+                                                    actionError = endpoint.lastError
+                                                }
+                                            }
+                                            .buttonStyle(.borderedProminent)
+                                            .controlSize(.small)
+                                            .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                                            .accessibilityIdentifier("serving-switch-splash")
+                                        }
+                                        Button("Restart server") {
+                                            actionError = nil
+                                            Task {
+                                                _ = await endpoint.recoverSlot(id: slot.id)
+                                                actionError = endpoint.lastError
+                                            }
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                        .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                                        .accessibilityIdentifier("serving-restart-server")
+                                        if slot.enabled {
+                                            Button("Disable") {
+                                                actionError = nil
+                                                Task {
+                                                    await endpoint.setSlotEnabled(id: slot.id, false)
+                                                    actionError = endpoint.lastError
+                                                }
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.small)
+                                            .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                                            .accessibilityIdentifier("serving-disable-server")
+                                        }
+                                    }
+                                    let secondaryActions = Group {
+                                        if let logPath {
+                                            Button("Reveal log") {
+                                                let url = URL(fileURLWithPath: logPath)
+                                                if FileManager.default.fileExists(atPath: logPath) {
+                                                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                                                } else {
+                                                    NSWorkspace.shared.open(url.deletingLastPathComponent())
+                                                }
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.small)
+                                            .accessibilityIdentifier("serving-reveal-log")
+                                        }
+                                        if needsBackendHelp {
+                                            Button("Open Health") {
+                                                onRouteSelection(.health)
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.small)
+                                            .accessibilityIdentifier("serving-open-health")
+                                        }
+                                        Button("Remove…", role: .destructive) {
+                                            reviewServerRemoval(slot)
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .disabled(endpoint.isChanging)
+                                        .accessibilityIdentifier("serving-attention-remove-server")
+                                    }
+                                    ViewThatFits(in: .horizontal) {
+                                        HStack(spacing: WorkbenchSpacing.xs) {
+                                            primaryActions
+                                            secondaryActions
+                                        }
+                                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                                            HStack(spacing: WorkbenchSpacing.xs) { primaryActions }
+                                            HStack(spacing: WorkbenchSpacing.xs) { secondaryActions }
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(WorkbenchSpacing.sm)
+                            .background(WorkbenchColor.failure.opacity(WorkbenchTint.wash), in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
                         }
                     }
                     Spacer()
                     if case .endpoint(let slot, _, let service) = row {
                         if slot.usesJIT, slot.enabled, let service, service.canUnload {
-                            Button("Unload model…") { Task { await inventory.prepare(.unload, service: service) } }
-                                .disabled(inventory.isChanging || !inventory.mayChange(service))
+                            Button("Unload model…") { Task { await appHost.servingInventory.prepare(.unload, service: service) } }
+                                .disabled(structural.isChanging || !appHost.servingInventory.mayChange(service))
                                 .accessibilityIdentifier("serving-unload-model")
                         }
-                        slotMenu(slot, server: server, service: service, name: name)
+                        if slot.removalStopPending == true {
+                            Button("Retry removal…") { reviewServerRemoval(slot) }
+                                .disabled(endpoint.isChanging)
+                                .accessibilityIdentifier("serving-retry-removal")
+                        } else {
+                            slotMenu(slot, server: server, service: service, name: name, structural: structural)
+                            Button(role: .destructive) { reviewServerRemoval(slot) } label: {
+                                Image(systemName: "trash")
+                                    .foregroundStyle(WorkbenchColor.failure)
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(endpoint.isChanging)
+                            .accessibilityLabel("Remove server")
+                            .accessibilityIdentifier("serving-remove-server")
+                            .help("Remove this saved server…")
+                        }
                     }
                 }
-                if let server { HStack(spacing: WorkbenchSpacing.sm) { promptButtons(server, name: name) } }
+                if let server, !ServingWorkspacePresentation.removalPending(row) {
+                    HStack(spacing: WorkbenchSpacing.sm) { promptButtons(server, name: name, modelIndex: modelIndex) }
+                }
             }
-            ServingSiblingEndpoints(row: row, rows: workspaceRows) { workspaceSelection = $0 }
+            ServingSiblingEndpoints(row: row, rows: rows) { workspaceSelection = $0 }
             statusConnection(row)
         }
     }
@@ -592,24 +1010,53 @@ struct ServeView: View {
     @ViewBuilder
     private func statusConnection(_ row: ServingRow) -> some View {
         let server = ServingWorkspacePresentation.server(row)
+        let apiModelID = ServingWorkspacePresentation.modelID(row)
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-            ServingConnectionField(title: "Model ID", value: ServingWorkspacePresentation.modelID(row), identifier: "serving-copy-model-id", compact: true)
+            ServingConnectionField(title: "Model ID", value: apiModelID, identifier: "serving-copy-model-id", compact: true)
+            if let filePath = ServingWorkspacePresentation.modelPath(row), filePath != apiModelID {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+                    Text("Model files")
+                        .font(WorkbenchTypography.label)
+                        .foregroundStyle(WorkbenchColor.muted)
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        Text(filePath)
+                            .font(WorkbenchTypography.compactValue)
+                            .foregroundStyle(WorkbenchColor.muted)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                        Spacer(minLength: WorkbenchSpacing.xxs)
+                        Button { ServedModelsSelection.copy(filePath) } label: {
+                            Image(systemName: "doc.on.doc")
+                                .font(WorkbenchTypography.metadata)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Copy model folder path")
+                        .accessibilityLabel("Copy model folder path")
+                        Button {
+                            let url = URL(fileURLWithPath: filePath)
+                            if FileManager.default.fileExists(atPath: filePath) {
+                                NSWorkspace.shared.activateFileViewerSelecting([url])
+                            } else {
+                                NSWorkspace.shared.open(url.deletingLastPathComponent())
+                            }
+                        } label: {
+                            Image(systemName: "folder")
+                                .font(WorkbenchTypography.metadata)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Reveal in Finder")
+                        .accessibilityLabel("Reveal in Finder")
+                    }
+                    .accessibilityIdentifier("serving-model-files")
+                }
+            }
             if let server {
                 Text(server.runtime == "tasks" ? "Typed task API · /v1/tasks" : server.jit == true ? "OpenAI Chat Completions · Responses · Anthropic Messages" : "OpenAI Chat Completions")
                     .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             }
-            if let quickTarget = quickConnectTarget(for: row) {
-                QuickConnectStrip(target: quickTarget, frontDoorTarget: quickConnectFrontDoorTarget(for: row))
-            }
             if let server, server.runtime == "splash" {
-                if let effective = server.splashEffectiveContextTokens {
-                    LabeledContent("Effective context", value: "\(effective.formatted()) tokens")
-                } else {
-                    LabeledContent("Effective context", value: "Not reported")
-                }
-                if let configured = server.splashConfiguredContextTokens {
-                    LabeledContent("Configured context", value: "\(configured.formatted()) tokens")
-                }
+                SplashContextRows(server: server, isActive: isRouteActive)
                 if case .endpoint(let slot, _, _) = row,
                    let presetName = slot.splashPresetName,
                    let preset = splashPresets.first(where: { $0.name == presetName }) {
@@ -629,7 +1076,7 @@ struct ServeView: View {
                 if server.modelState == "failed" {
                     InlineMessage(kind: .error, text: "Splash failed to load. Review the server log for details.")
                     if case .endpoint(let slot, _, _) = row, slot.splashPresetName != nil {
-                        Button("Review Splash launch…") { splashPresetSlot = slot }
+                        Button("Review Splash launch…") { present(.splashPreset(slot)) }
                             .disabled(endpoint.pendingStops[slot.id] != nil)
                     }
                 }
@@ -661,17 +1108,15 @@ struct ServeView: View {
                                     .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
                             } else if slot.apiKeySHA256 != nil {
                                 Button("Use Workbench key…") { prepareAuthentication(slot, required: true) }
-                                    .disabled(slot.enabled || endpoint.isChanging)
+                                    .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
                                     .accessibilityIdentifier("serving-use-front-door-key")
                             }
                         }
                 }
             }
             if let server, server.jit == true, UseChatClient.supports(server) {
-                if let address = tailnet.sharedAddress(port: server.port) {
-                    ServingConnectionField(title: "Tailscale URL", value: address, identifier: "serving-copy-tailnet-url", compact: true)
-                }
-                Button("Share via Tailscale…") { tailnetServer = server }
+                ServeTailnetAddressField(tailnet: appHost.tailnetSharing, port: server.port)
+                Button("Share via Tailscale…") { present(.tailnet(server)) }
                     .accessibilityIdentifier("serving-share-tailnet")
             }
             if let server, WireEndpoint(server: server) != nil {
@@ -680,6 +1125,31 @@ struct ServeView: View {
             } else {
                 Text(server?.runtime == "tasks" ? "This model uses the typed task API. Copy its API address and run a task from Tasks." : "Start this endpoint to connect an app.")
                     .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+            }
+            if let quickTarget = quickConnectTarget(for: row) {
+                ServeQuickConnectDisclosure(
+                    frontDoor: appHost.frontDoor,
+                    target: quickTarget,
+                    server: ServingWorkspacePresentation.server(row)
+                )
+            }
+            if case .endpoint(let slot, _, _) = row {
+                DisclosureGroup("Internal backend port", isExpanded: $showsInternalPort) {
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                        ServingPortControl(
+                            slot: slot,
+                            isDisabled: endpoint.isChanging || endpoint.pendingStops[slot.id] != nil || slot.splashPresetName != nil
+                        ) { portText in
+                            reviewConnectionPort(slot, portText: portText)
+                        }
+                        .id(slot.id)
+                        Text("Internal loopback port: http://127.0.0.1:\(slot.port)/v1")
+                            .font(WorkbenchTypography.metadata)
+                            .foregroundStyle(WorkbenchColor.muted)
+                    }
+                    .padding(.top, WorkbenchSpacing.xxs)
+                }
+                .font(WorkbenchTypography.secondary)
             }
         }
     }
@@ -707,32 +1177,22 @@ struct ServeView: View {
         return nil
     }
 
-    private func quickConnectFrontDoorTarget(for row: ServingRow) -> QuickConnectTarget? {
-        guard let server = ServingWorkspacePresentation.server(row),
-              let listener = frontDoor.listening,
-              let target = QuickConnectTarget.frontDoor(listener, server: server),
-              !frontDoor.collisions.contains(where: { $0.modelName == target.modelID }) else { return nil }
-        return target
+    private func unmanagedAcceleration(_ server: ServerInfo?) -> [InferenceOptionEvidence] {
+        InferenceOptionEvidence.rows(prefill: server?.prefillKernel, lookup: server?.decodeProfile, vision: server?.visionProfile)
     }
 
-    /// Inference and Acceleration for rows without a saved endpoint: launch evidence only.
-    @ViewBuilder
-    private func unmanagedInferenceSection(_ row: ServingRow, _ section: ServingInspectorPresentation.Section) -> some View {
-        if let server = ServingWorkspacePresentation.server(row) {
-            if section == .acceleration {
-                ServingInferenceEvidenceView(rows: InferenceOptionEvidence.rows(prefill: server.prefillKernel, lookup: server.decodeProfile, vision: server.visionProfile))
-            } else {
-                ServingCaption("This server was started outside a saved endpoint. Its launch settings are owned by the process that started it.")
-            }
+    private func unmanagedInferenceSection(_ row: ServingRow) -> some View {
+        if ServingWorkspacePresentation.server(row) != nil {
+            ServingCaption("Launch settings are controlled by the app or command that started this server.")
         } else {
             ServingCaption("Inference settings are managed by \(ServingWorkspacePresentation.provider(row)).")
         }
     }
 
     @ViewBuilder
-    private func tasksSection(_ row: ServingRow) -> some View {
+    private func tasksSection(_ row: ServingRow, modelIndex: LibraryModelIndex) -> some View {
         if let server = ServingWorkspacePresentation.server(row), server.runtime == "tasks",
-           let model = RunModels.model(for: server.modelIdentity, in: models), let origin = try? ServedTaskOrigin(server: server) {
+           let model = modelIndex.model(for: server.modelIdentity), let origin = try? ServedTaskOrigin(server: server) {
             TaskDestinationPanel(appHost: appHost, model: model, initialOrigin: origin)
         } else {
             ServingCaption("Start this endpoint to run a task. Generation settings belong to each task request.")
@@ -741,32 +1201,131 @@ struct ServeView: View {
 
     /// Runtime and headroom, loading, residency, memory check and execution wait; fleet actions share one footer row.
     @ViewBuilder
-    private func loadSection(_ row: ServingRow) -> some View {
+    private func loadSection(
+        _ row: ServingRow,
+        structural: ServingInventoryCoordinator.StructuralState,
+        modelIndex: LibraryModelIndex
+    ) -> some View {
         let server = ServingWorkspacePresentation.server(row)
-        let context = workspaceContext(row)
+        let context = workspaceContext(row, modelIndex: modelIndex)
         HStack(alignment: .firstTextBaseline, spacing: WorkbenchSpacing.md) {
-            LabeledContent("Runtime") { Text(ServingWorkspacePresentation.runtimeTitle(context.runtime) ?? "Chosen at start") }
+            if case .endpoint(let slot, _, _) = row, !slot.isTrainedAdapter {
+                LabeledContent("Runtime") {
+                    Picker("Runtime", selection: Binding(
+                        get: { slot.runtime ?? "auto" },
+                        set: { selected in
+                            actionError = nil
+                            Task {
+                                _ = await endpoint.updateSlotRuntime(id: slot.id, runtime: selected == "auto" ? nil : selected)
+                                actionError = endpoint.lastError
+                            }
+                        }
+                    )) {
+                        let resolvedLabel = ServingWorkspacePresentation.runtimeTitle(server?.runtime)
+                        Text(resolvedLabel.map { "Automatic (\($0))" } ?? "Automatic").tag("auto")
+                        Text("Splash").tag("splash")
+                        Text("MLX-LM").tag("mlx_lm")
+                        Text("MLX-VLM").tag("mlx-vlm")
+                        Text("Strata").tag("strata")
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                    .accessibilityIdentifier("serving-slot-runtime-picker")
+                }
                 .help(ServingInspectorPresentation.caption(.runtime)
-                      + (context.runtime == "auto" ? " The engine picks it when the endpoint starts." : ""))
+                      + ((slot.runtime ?? "auto") == "auto" ? " The engine picks it when the endpoint starts." : ""))
+            } else {
+                LabeledContent("Runtime") { Text(ServingWorkspacePresentation.runtimeTitle(context.runtime) ?? "Chosen at start") }
+                    .help(ServingInspectorPresentation.caption(.runtime)
+                          + (context.runtime == "auto" ? " The engine picks it when the endpoint starts." : ""))
+            }
             ServingSystemHeadroom(resources: appHost.resources).lineLimit(1).fixedSize()
         }
-        if case .endpoint(let slot, _, _) = row, server?.runtime == "splash" || slot.splashPresetName != nil {
-            LabeledContent("Splash preset") {
-                Text(slot.splashPresetName ?? "None").lineLimit(1)
-                Button("Splash presets…") { splashPresetSlot = slot }.disabled(endpoint.pendingStops[slot.id] != nil)
-            }
-            .help(ServingInspectorPresentation.caption(.splashPreset))
-        }
-        if case .endpoint(let slot, _, _) = row, slot.splashPresetName == nil, context.isStrata {
-            LabeledContent("Serving profile") {
-                Text(slot.servingProfile?.name ?? "Runtime defaults").lineLimit(1)
-                if let profile = slot.servingProfile, !profile.hasPassedVerification || profile.modelPath != slot.modelPath {
-                    Text("Invalid profile").foregroundStyle(WorkbenchColor.failure)
+        if case .endpoint(let slot, _, _) = row,
+           slot.runtime == "splash" || server?.runtime == "splash" || slot.splashPresetName != nil {
+            let activePreset = slot.splashPresetName.flatMap { name in splashPresets.first { $0.name == name } }
+            let isRunningHealthy: Bool = {
+                if case .running = endpoint.slotStates[slot.id] { return true }
+                return false
+            }()
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                LabeledContent("Splash preset") {
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        Picker("Splash preset", selection: Binding(
+                            get: { slot.splashPresetName ?? "" },
+                            set: { chosen in
+                                guard chosen != (slot.splashPresetName ?? "") else { return }
+                                actionError = nil
+                                if chosen.isEmpty {
+                                    Task {
+                                        _ = await endpoint.setSlotSplashPreset(id: slot.id, preset: nil)
+                                        actionError = endpoint.lastError
+                                    }
+                                } else if let preset = splashPresets.first(where: { $0.name == chosen }) {
+                                    if isRunningHealthy && server?.runtime == "splash" {
+                                        present(.splashPreset(slot))
+                                    } else {
+                                        Task {
+                                            _ = await endpoint.setSlotSplashPreset(id: slot.id, preset: preset)
+                                            actionError = endpoint.lastError
+                                        }
+                                    }
+                                }
+                            }
+                        )) {
+                            Text("Default settings").tag("")
+                            ForEach(splashPresets) { preset in Text(preset.name).tag(preset.name) }
+                            if let name = slot.splashPresetName, !splashPresets.contains(where: { $0.name == name }) {
+                                Text(name).tag(name)
+                            }
+                        }
+                        .labelsHidden().fixedSize()
+                        .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                        if let activePreset {
+                            Button("Edit…") { present(.splashEditor(existing: activePreset, slotID: slot.id)) }
+                                .buttonStyle(.bordered).controlSize(.small)
+                                .accessibilityIdentifier("serving-edit-splash-preset")
+                        }
+                        Button("New…") { present(.splashEditor(existing: nil, slotID: slot.id)) }
+                            .buttonStyle(.bordered).controlSize(.small)
+                            .accessibilityIdentifier("serving-new-splash-preset")
+                        Button("Presets…") { present(.splashPreset(slot)) }
+                            .buttonStyle(.borderless).controlSize(.small)
+                            .disabled(endpoint.pendingStops[slot.id] != nil)
+                    }
                 }
-                Button("Change serving profile…") { profileSlot = slot }
-                    .disabled(slot.enabled || endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                .help(ServingInspectorPresentation.caption(.splashPreset))
+                if let activePreset {
+                    Text(activePreset.summary)
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .help("Stop the endpoint to change its verified profile. The endpoint stays stopped after the change.")
+        }
+        if case .endpoint(let slot, _, _) = row, slot.splashPresetName == nil, (context.isStrata || slot.servingProfile != nil) {
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                LabeledContent("Strata profile") {
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        Text(slot.servingProfile?.name ?? "Runtime defaults").lineLimit(1)
+                        if let profile = slot.servingProfile, !profile.hasPassedVerification || profile.modelPath != slot.modelPath {
+                            Text("Needs verification").foregroundStyle(WorkbenchColor.failure)
+                        }
+                        Button(slot.servingProfile == nil ? "Choose / create…" : "Manage profiles…") { present(.profile(slot)) }
+                            .buttonStyle(.bordered).controlSize(.small)
+                            .disabled(endpoint.pendingStops[slot.id] != nil)
+                            .accessibilityIdentifier("serving-manage-strata-profiles")
+                    }
+                }
+                .help("Configure, verify, or switch Strata decoding, expert memory, and context profiles for this endpoint.")
+                if let profile = slot.servingProfile {
+                    Text("\(profile.options.decodingTitle) · expert memory \(profile.options.expertMemoryGB.map { "\($0.formatted()) GB" } ?? "automatic") · \(profile.options.contextTokens.formatted()) tokens")
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
         if case .endpoint(let slot, _, _) = row {
             LabeledContent("Loading") {
@@ -777,22 +1336,24 @@ struct ServeView: View {
             .help(ServingInspectorPresentation.caption(.loadOnRequest))
             if slot.usesJIT { residencyRows(slot) }
         }
-        fleetCoResidencyBudgetBar
+        fleetCoResidencyBudgetBar(modelIndex: modelIndex)
         if let service = ServingWorkspacePresentation.service(row) {
-            ServingServiceDetails(service: service, inventory: inventory)
+            ServingServiceDetails(service: service, inventory: appHost.servingInventory)
             if service.canUnload {
-                Button(ServingInventoryPresentation.unloadTitle(for: service)) { Task { await inventory.prepare(.unload, service: service) } }
-                    .disabled(inventory.isChanging || !inventory.mayChange(service))
+                Button(ServingInventoryPresentation.unloadTitle(for: service)) { Task { await appHost.servingInventory.prepare(.unload, service: service) } }
+                    .disabled(structural.isChanging || !appHost.servingInventory.mayChange(service))
             }
         }
         Divider()
         HStack(spacing: WorkbenchSpacing.sm) {
             if case .endpoint(let slot, _, _) = row, slot.usesJIT {
-                Button("Review memory policy…") { memoryReviewSlot = slot }
+                Button("Review memory policy…") { present(.memory(slot)) }
                     .disabled(endpoint.isUnloading || slot.splashPresetName != nil)
                     .accessibilityIdentifier("endpoint-memory-review")
             }
-            Button("Model router…") { showFleetRouter = true }
+            let selectedRouterSlotID: UUID? = if case .endpoint(let slot, _, _) = row { slot.id } else { nil }
+            Button("Fleet router…") { present(.router(selectedSlotID: selectedRouterSlotID)) }
+                .help("Export fleet-router.yaml for all running role endpoints across your serving fleet.")
             loginItemSection
         }
         .controlSize(.small)
@@ -801,6 +1362,16 @@ struct ServeView: View {
     private func openServerSetup() {
         showsServerSetup = true; workspaceSelection = nil
         actionError = nil
+        requireAPIKey = (endpoint.fleet.frontDoor != nil)
+        let initial = suggestedPort
+        endpointPortText = String(initial)
+        endpointPortError = nil
+        Task {
+            let free = await endpoint.allocateFreeInternalPort()
+            if showsServerSetup, endpointPortText == String(initial) {
+                endpointPortText = String(free)
+            }
+        }
     }
 
     private func focusShownModel() {
@@ -827,16 +1398,12 @@ struct ServeView: View {
             workspaceSelection = id
         } else if workspaceSelection == nil { workspaceSelection = workspaceRows.first?.id }
         showsServerSetup = false
-        if request.showDoctor { showsSourceIssues = true }
+        if request.showDoctor { present(.sources) }
         appHost.handoffs.finish(request, as: .openServing)
     }
 
-    private func synchronizeConnectionPort() {
-        if let row = selectedWorkspaceRow, case .endpoint(let slot, _, _) = row { connectionPort = String(slot.port) }
-    }
-
-    private func reviewConnectionPort(_ slot: EndpointSlot) {
-        guard let port = Int(connectionPort), ServingPortBounds.range.contains(port),
+    private func reviewConnectionPort(_ slot: EndpointSlot, portText: String) {
+        guard let port = Int(portText), ServingPortBounds.range.contains(port),
               !endpoint.fleet.slots.contains(where: { $0.id != slot.id && $0.port == port }) else {
             actionError = "Choose an unused endpoint port from \(ServingPortBounds.range.lowerBound) to \(ServingPortBounds.range.upperBound)."; return
         }
@@ -846,71 +1413,94 @@ struct ServeView: View {
     private func portReviewSheet(_ review: ServingPortReview) -> some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             Text("Change endpoint port?").font(WorkbenchTypography.cardTitle)
-            Text("Port \(review.slot.port) → \(review.port). Update connected apps to use the new address.")
+            Text(review.slot.enabled
+                ? "Port \(review.slot.port) → \(review.port). Changing ports restarts this endpoint. Update connected apps to use the new address."
+                : "Port \(review.slot.port) → \(review.port). Update connected apps to use the new address.")
             HStack {
                 Button("Cancel") { portReview = nil }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Save port") {
+                Button(review.slot.enabled ? "Save & restart" : "Save port") {
                     Task {
-                        guard endpoint.fleet.slots.contains(review.slot), !review.slot.enabled,
+                        guard endpoint.fleet.slots.contains(review.slot),
                               endpoint.pendingStops[review.slot.id] == nil,
-                              !runningServers.contains(where: { $0.port == review.slot.port || $0.port == review.port }),
-                              !endpoint.fleet.slots.contains(where: { $0.id != review.slot.id && $0.port == review.port }) else {
-                            actionError = "Endpoint or port changed. Review the port again."; portReview = nil; return
+                              !review.slot.enabled || changes.mayStop(review.slot),
+                              !endpoint.fleet.slots.contains(where: { $0.id != review.slot.id && $0.port == review.port }),
+                              !runningServers.contains(where: { $0.port == review.port }) else {
+                            actionError = "Endpoint or port changed, or target port is in use. Review the port again."; portReview = nil; return
                         }
-                        await endpoint.updateSlot(id: review.slot.id, modelPath: review.slot.modelPath, port: review.port, role: review.slot.role)
-                        synchronizeConnectionPort(); portReview = nil
+                        if review.slot.enabled {
+                            if !(await endpoint.changeSlotPortRestart(id: review.slot.id, to: review.port)) {
+                                actionError = endpoint.lastError
+                            }
+                        } else {
+                            if runningServers.contains(where: { $0.port == review.slot.port }) {
+                                actionError = "A server is still running on this port. Stop it or review again."; portReview = nil; return
+                            }
+                            await endpoint.updateSlot(id: review.slot.id, modelPath: review.slot.modelPath, port: review.port, role: review.slot.role)
+                        }
+                        portReview = nil
                     }
-                }.buttonStyle(.workbenchPrimary)
+                }.buttonStyle(.workbenchPrimary).disabled(endpoint.isChanging)
             }
         }.padding(WorkbenchSpacing.lg).frame(width: WorkbenchSize.MediaReuse.reviewWidth)
     }
 
-    private var sourceIssuesSheet: some View {
-        VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-            HStack {
-                Text("Serving Doctor").font(WorkbenchTypography.cardTitle)
-                Spacer()
-                Button("Recheck connections") { Task { await inventory.refresh(refreshHosts: true) } }.disabled(inventory.isRefreshing)
-                Button("Done") { showsSourceIssues = false }.keyboardShortcut(.cancelAction)
-            }
-            Text("Recheck connections before retrying model removal. Running services and saved sources are listed separately in Serving and Model Sources.")
-                .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
-            ScrollView {
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-                    let attentionRows = servingRows.filter { ServingWorkspacePresentation.attentionReason($0) != nil }
-                    if inventory.snapshot.sourceErrors.isEmpty && attentionRows.isEmpty { Text("No connection issues reported.") }
-                    ForEach(attentionRows) { row in
-                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                            Text(ServingWorkspacePresentation.name(row, models: models)).font(WorkbenchTypography.label)
-                            if let reason = ServingWorkspacePresentation.attentionReason(row) {
-                                Text(reason).font(WorkbenchTypography.secondary).textSelection(.enabled)
-                            }
-                            Button("Open endpoint") {
-                                workspaceSelection = row.id; showsServerSetup = false; showsSourceIssues = false
-                            }
-                        }
-                    }
-                    ForEach(inventory.snapshot.sourceErrors.keys.sorted(), id: \.self) { source in
-                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                            Text(inventory.sourceName(source)).font(WorkbenchTypography.label).textSelection(.enabled)
-                            Text(inventory.snapshot.sourceErrors[source] ?? "Unavailable").font(WorkbenchTypography.secondary).textSelection(.enabled)
-                        }
+    private func sourceIssuesSheet(
+        rows: [ServingRow],
+        structural: ServingInventoryCoordinator.StructuralState
+    ) -> some View {
+        let inventory = appHost.servingInventory
+        let endpoints = rows.compactMap { row -> ServingDoctorSheet.Finding? in
+            guard let reason = ServingWorkspacePresentation.attentionReason(row, states: endpoint.slotStates) else { return nil }
+            var fixTitle: String? = nil
+            var fixAction: (() -> Void)? = nil
+            if case .endpoint(let slot, _, _) = row {
+                fixTitle = "Restart"
+                fixAction = {
+                    panel = nil
+                    actionError = nil
+                    Task {
+                        _ = await endpoint.restartSlot(id: slot.id)
+                        actionError = endpoint.lastError
                     }
                 }
             }
-            HStack {
-                Button("Model Sources") { showsSourceIssues = false; onRouteSelection(.sources) }
-                Button("Health") { showsSourceIssues = false; onRouteSelection(.health) }
+            return .init(
+                id: row.id,
+                title: ServingWorkspacePresentation.name(row, models: models),
+                detail: reason,
+                openEndpoint: {
+                    workspaceSelection = row.id
+                    showsServerSetup = false
+                    panel = nil
+                },
+                fixTitle: fixTitle,
+                fixAction: fixAction
+            )
+        }
+        func findings(_ details: [String: String]) -> [ServingDoctorSheet.Finding] {
+            details.sorted { $0.key < $1.key }.map {
+                .init(id: $0.key, title: inventory.sourceName($0.key), detail: $0.value)
             }
-        }.padding(WorkbenchSpacing.lg).frame(minWidth: WorkbenchSize.Run.memoryPopoverWidth, idealWidth: WorkbenchSize.windowDefaultWidth / 2, minHeight: WorkbenchSize.Serving.promptMaximum * 2)
+        }
+        return ServingDoctorSheet(
+            issues: endpoints + findings(structural.snapshot.sourceErrors),
+            detectedServers: findings(structural.snapshot.protectedDiscoveries),
+            isRefreshing: structural.isRefreshing,
+            recheck: { Task { await inventory.refresh(refreshHosts: true) } },
+            openSources: { panel = nil; onRouteSelection(.sources) },
+            openHealth: { panel = nil; onRouteSelection(.health) },
+            done: { panel = nil }
+        )
     }
 
     private var shownPath: String? {
         RunPresentation.shownModelPath(workflow: modelWorkflow.workflow, selectedModelPath: appHost.selectedModelPath)
     }
 
-    private var visibleActionError: String? { actionError ?? inventory.actionError(for: .window) ?? endpoint.lastError }
+    private func visibleActionError(structural: ServingInventoryCoordinator.StructuralState) -> String? {
+        actionError ?? structural.actionError(for: .window) ?? endpoint.lastError
+    }
 
     /// A sheet binding that stays empty while this route is hidden, so a retained page never presents.
     private func gated<Value>(_ binding: Binding<Value?>) -> Binding<Value?> {
@@ -919,8 +1509,14 @@ struct ServeView: View {
 
     private func closePrompt() {
         guard let presentation = promptPresentation else { return }
-        endpointTest.close(presentationID: presentation.id)
+        appHost.endpointTest.close(presentationID: presentation.id)
         promptPresentation = nil
+    }
+
+    private func reopenPrompt() {
+        guard isRouteActive, promptPresentation == nil,
+              let request = appHost.handoffs.take(.reopenPromptTest) else { return }
+        promptPresentation = appHost.endpointTest.reopenActivity(id: request.activityID)
     }
 
     private func designedState(symbol: String, text: String) -> some View {
@@ -960,8 +1556,9 @@ struct ServeView: View {
 
     private var modePicker: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
-            ViewThatFits(in: .horizontal) {
+            if effectiveViewportWidth >= 560 {
                 HStack(spacing: WorkbenchSpacing.sm) { modeSelector; modeCaption }
+            } else {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) { modeSelector; modeCaption }
             }
         }
@@ -1092,9 +1689,15 @@ struct ServeView: View {
         }
     }
 
-    private func loadSplashPresets() async {
-        do { splashPresets = try await appHost.api.splashPresets(); splashPresetError = nil }
-        catch { splashPresetError = AppHost.render(error) }
+    private func loadSplashPresets(force: Bool = false) async {
+        guard force || !loadedSplashPresets else { return }
+        do {
+            splashPresets = try await appHost.api.splashPresets()
+            loadedSplashPresets = true
+            splashPresetError = nil
+        } catch {
+            splashPresetError = AppHost.render(error)
+        }
     }
 
     private var selectedSplashPreset: SplashPreset? {
@@ -1102,7 +1705,9 @@ struct ServeView: View {
     }
 
     private var inferenceContext: ServingInferenceContext {
-        let selectedRuntime = mode == .startNow ? runtime : ServingInferenceContext.savedEndpointOverride(model: selectedModel, presetSelected: selectedSplashPreset != nil, profile: modelWorkflow.servingProfile)
+        let selectedRuntime = (mode == .startNow || runtime != "auto")
+            ? runtime
+            : ServingInferenceContext.savedEndpointOverride(model: selectedModel, presetSelected: selectedSplashPreset != nil, profile: modelWorkflow.servingProfile)
         return ServingInferenceContext.resolve(model: selectedModel, override: selectedRuntime, profile: modelWorkflow.servingProfile, chip: appHost.hardwareProfile.chip)
     }
 
@@ -1162,8 +1767,8 @@ struct ServeView: View {
     @ViewBuilder
     private var inferenceSettings: some View {
         ServingInferenceControls(options: $inferenceOptions, context: inferenceContext, allowRequestDefaults: mode == .saveEndpoint && newSlotLoadOnRequest,
-                                 showsAcceleration: mode != .saveEndpoint)
-            .disabled(modelWorkflow.isServeSubmissionInFlight || profiles.activeID != nil)
+                                 showsAcceleration: mode != .saveEndpoint, modelPath: selectedModel?.item.path)
+            .modifier(ServeProfileActivityGate(profiles: appHost.servingProfiles, serveInFlight: modelWorkflow.isServeSubmissionInFlight))
         if mode == .saveEndpoint && newSlotLoadOnRequest && requireAPIKey && selectedSplashPreset == nil && modelWorkflow.servingProfile == nil && !inferenceContext.isStrata && !inferenceContext.isSplash {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
                 HStack(spacing: WorkbenchSpacing.sm) {
@@ -1192,17 +1797,21 @@ struct ServeView: View {
                     .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
             }
         }
-        if mode == .saveEndpoint && ServingInferenceContext.supportsSavedSplashPreset(model: selectedModel, profile: modelWorkflow.servingProfile) {
+        if mode == .saveEndpoint && (runtime == "splash" || inferenceContext.isSplash || ServingInferenceContext.supportsSavedSplashPreset(model: selectedModel, profile: modelWorkflow.servingProfile)) {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                HStack {
+                HStack(spacing: WorkbenchSpacing.xs) {
                     Picker("Splash preset", selection: $selectedSplashPresetName) {
                         Text("Default settings").tag("")
                         ForEach(splashPresets) { preset in Text(preset.name).tag(preset.name) }
                     }
-                    Button("New preset…") { showingSplashEditor = true }
+                    if let preset = selectedSplashPreset {
+                        Button("Edit…") { present(.splashEditor(existing: preset, slotID: nil)) }
+                    }
+                    Button("New preset…") { present(.splashEditor(existing: nil, slotID: nil)) }
                 }
                 if let preset = selectedSplashPreset {
                     Text(preset.summary).font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if let splashPresetError { InlineMessage(kind: .warning, text: splashPresetError) }
             }
@@ -1241,6 +1850,7 @@ struct ServeView: View {
                 Text("Text · MLX-LM").tag("mlx_lm")
                 Text("Vision · MLX-VLM").tag("mlx-vlm")
                 Text("Text · Splash").tag("splash")
+                Text("Text · Strata").tag("strata")
             }
             .frame(width: WorkbenchSize.Run.runtimeWidth)
             .disabled(modelWorkflow.servingProfile != nil)
@@ -1320,16 +1930,15 @@ struct ServeView: View {
 
     // MARK: - Endpoints
 
-    /// Smallest port from the default that no slot claims yet.
+    /// Smallest internal port not claimed by any slot or the Workbench API.
     private var suggestedPort: Int {
-        var candidate = EndpointConfig.defaultPort
-        let used = Set(endpoint.fleet.slots.map(\.port))
-        while used.contains(candidate) { candidate += 1 }
-        return candidate
+        var used = Set(endpoint.fleet.slots.map(\.port))
+        if let doorPort = endpoint.fleet.frontDoor?.port { used.insert(doorPort) }
+        return (49152...60999).first(where: { !used.contains($0) }) ?? EndpointConfig.defaultPort
     }
 
     private var servingRows: [ServingRow] {
-        ServingRows.build(slots: endpoint.fleet.slots, servers: modelWorkflow.servers, snapshot: inventory.snapshot)
+        ServingRows.build(slots: endpoint.fleet.slots, snapshot: appHost.servingInventory.structural.snapshot)
     }
 
     private func openExistingEndpoint(_ expected: ServerInfo) async {
@@ -1338,7 +1947,7 @@ struct ServeView: View {
         defer { openingExistingEndpoint = false }
         let workflowID = modelWorkflow.workflow.id
         let modelPath = modelWorkflow.workflow.completedModelPath
-        await inventory.refresh()
+        await appHost.servingInventory.refresh()
         guard isRouteActive, modelWorkflow.workflow.id == workflowID,
               modelWorkflow.workflow.completedModelPath == modelPath else { return }
         guard let row = ServingRows.existingEndpoint(expected, in: servingRows) else {
@@ -1349,20 +1958,22 @@ struct ServeView: View {
 
     private func refreshServing() async {
         await modelWorkflow.refreshServers()
-        await inventory.refresh(refreshHosts: true)
+        await appHost.servingInventory.refresh(refreshHosts: true)
         await refreshAgentMemoryBudget()
     }
 
     private func refreshAgentMemoryBudget() async {
-        agentMemoryBudget = try? await appHost.api.agentMemoryBudget()
+        let budget = try? await appHost.api.agentMemoryBudget()
+        guard !Task.isCancelled else { return }
+        agentMemoryBudget = budget
     }
 
-    private var fleetBudgetSummary: FleetFitAdvisor.BudgetSummary? {
+    private func fleetBudgetSummary(modelIndex: LibraryModelIndex) -> FleetFitAdvisor.BudgetSummary? {
         let enabledSlots = endpoint.fleet.slots.filter { $0.enabled && !$0.modelPath.isEmpty }
         guard !enabledSlots.isEmpty, let memory = appHost.resources.memory else { return nil }
         let estimates = enabledSlots.map { slot -> FleetFitAdvisor.Estimate in
-            let model = RunModels.model(for: slot.modelPath, in: models)
-            let server = modelWorkflow.servers.first(where: { $0.port == slot.port })
+            let model = modelIndex.model(for: slot.modelPath)
+            let server = ServingInventoryPresentation.liveServer(for: slot, in: appHost.servingInventory.structural.snapshot)
             let modality = FleetFitAdvisor.modality(for: model, server: server, role: slot.role)
             let residency: FleetFitAdvisor.Residency
             if let presetName = slot.splashPresetName,
@@ -1394,8 +2005,8 @@ struct ServeView: View {
     }
 
     @ViewBuilder
-    private var fleetCoResidencyBudgetBar: some View {
-        if let summary = fleetBudgetSummary {
+    private func fleetCoResidencyBudgetBar(modelIndex: LibraryModelIndex) -> some View {
+        if let summary = fleetBudgetSummary(modelIndex: modelIndex) {
             let tint: Color = {
                 switch summary.verdict {
                 case .fits: return WorkbenchColor.success
@@ -1439,11 +2050,16 @@ struct ServeView: View {
             .padding(WorkbenchSpacing.sm)
             .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
             .accessibilityIdentifier("serving-coresidency-budget-bar")
+            .task(id: isRouteActive) {
+                // This read starts an engine process. Only the visible budget
+                // bar needs it, including when the first slot becomes enabled.
+                if isRouteActive { await refreshAgentMemoryBudget() }
+            }
         }
     }
 
     private func refreshDiscovery() async {
-        if appHost.liveServicesStarted { await inventory.refresh(refreshHosts: true) }
+        if appHost.liveServicesStarted { await appHost.servingInventory.refresh(refreshHosts: false) }
     }
 
     @ViewBuilder
@@ -1460,9 +2076,9 @@ struct ServeView: View {
     }
 
     @ViewBuilder
-    private func taskButton(_ server: ServerInfo) -> some View {
+    private func taskButton(_ server: ServerInfo, modelIndex: LibraryModelIndex) -> some View {
         if (try? ServedTaskOrigin(server: server)) != nil,
-           models.contains(where: { $0.readiness == .ready && Quarantine.resolve($0.item.path) == Quarantine.resolve(server.path!) }) {
+           modelIndex.containsReadyResolvedPath(server.path) {
             Button("Run a task…") { inspectorScroll = .tasks }
                 .buttonStyle(.bordered).controlSize(.small)
                 .disabled(modelWorkflow.serversError != nil)
@@ -1471,16 +2087,17 @@ struct ServeView: View {
     }
 
     private func returnToUse(_ request: UseServerReviewRequest) async {
+        let workspace = appHost.useWorkspace
         do {
-            if useWorkspace.selected?.id != request.sessionID { try await useWorkspace.select(id: request.sessionID) }
+            if workspace.selected?.id != request.sessionID { try await workspace.select(id: request.sessionID) }
             let candidates = modelWorkflow.servers.filter { server in
                 guard UseChatClient.matches(server, modelPath: request.modelPath) else { return false }
-                return useWorkspace.selected?.mode == .tasks ? (try? ServedTaskOrigin(server: server)) != nil : UseChatClient.supports(server)
+                return workspace.selected?.mode == .tasks ? (try? ServedTaskOrigin(server: server)) != nil : UseChatClient.supports(server)
             }
-            if candidates.count == 1, let current = candidates.first { try await useWorkspace.setEndpoint(current) }
+            if candidates.count == 1, let current = candidates.first { try await workspace.setEndpoint(current) }
             appHost.handoffs.finish(request, as: .returnToUse)
             onRouteSelection(.use)
-        } catch { useWorkspace.showError(error); onRouteSelection(.use) }
+        } catch { workspace.showError(error); onRouteSelection(.use) }
     }
 
     private func revealModel(_ path: String) {
@@ -1490,35 +2107,39 @@ struct ServeView: View {
     }
 
     @ViewBuilder
-    private func promptButtons(_ server: ServerInfo, name: String) -> some View {
+    private func promptButtons(_ server: ServerInfo, name: String, modelIndex: LibraryModelIndex) -> some View {
         useButton(server)
-        taskButton(server)
+        taskButton(server, modelIndex: modelIndex)
         if EndpointTestCoordinator.supports(server) {
-        Button("Try a prompt…") { promptPresentation = endpointTest.open(server) }
-            .buttonStyle(.bordered).controlSize(.small)
-            .disabled(!EndpointTestCoordinator.supports(server) || modelWorkflow.serversError != nil
-                      || appHost.occupancy.blocksStop(server) || endpointTest.isSending || endpointTest.presentationID != nil)
-            .accessibilityIdentifier("run-try-prompt-\(server.port ?? 0)")
-            .accessibilityLabel("Try a prompt with \(name) on port \(String(server.port ?? 0))")
-            .help("Send one prompt to this endpoint. Load-on-request endpoints may load the model.")
+            ServeTryPromptButton(
+                endpointTest: appHost.endpointTest,
+                server: server,
+                name: name,
+                blocked: modelWorkflow.serversError != nil || appHost.occupancy.blocksStop(server)
+            ) { presentation in
+                promptPresentation = presentation
+            }
         }
-        if let request = ClientWiringRequest.forServer(server) {
-            Button("Configure clients…") {
-                guard modelWorkflow.serversError == nil else { return }
-                appHost.handoffs.send(request, as: .wireClient)
-                inspectorScroll = .access
+        if WireEndpoint(server: server) != nil {
+            Button("Connect app…") {
+                present(.clientSetup(server))
             }
             .buttonStyle(.bordered).controlSize(.small)
             .disabled(modelWorkflow.serversError != nil)
             .accessibilityIdentifier("run-configure-clients-\(server.port ?? 0)")
-            .accessibilityLabel("Configure clients for \(name) on port \(server.port ?? 0)")
-            .help("Select this endpoint in Clients. Preview and confirm before changing client configuration.")
+            .accessibilityLabel("Connect an app to \(name) on port \(server.port ?? 0)")
         }
     }
 
-    private func slotMenu(_ slot: EndpointSlot, server: ServerInfo?, service: ServingServiceObservation?, name: String) -> some View {
+    private func slotMenu(
+        _ slot: EndpointSlot,
+        server: ServerInfo?,
+        service: ServingServiceObservation?,
+        name: String,
+        structural: ServingInventoryCoordinator.StructuralState
+    ) -> some View {
         Menu {
-            slotMenuItems(slot, server: server, service: service, includeCopyURL: isCompact)
+            slotMenuItems(slot, server: server, service: service, structural: structural, includeCopyURL: isCompact)
         } label: {
             Image(systemName: "ellipsis.circle")
         }
@@ -1532,8 +2153,14 @@ struct ServeView: View {
 
     /// The endpoint's commands, shared by the overflow menu and the row's context menu.
     @ViewBuilder
-    private func slotMenuItems(_ slot: EndpointSlot, server: ServerInfo?, service: ServingServiceObservation?, includeCopyURL: Bool) -> some View {
-        let connection = ServedModelsSelection.connection(slot: slot, state: endpoint.slotStates[slot.id], servers: modelWorkflow.servers)
+    private func slotMenuItems(
+        _ slot: EndpointSlot,
+        server: ServerInfo?,
+        service: ServingServiceObservation?,
+        structural: ServingInventoryCoordinator.StructuralState,
+        includeCopyURL: Bool
+    ) -> some View {
+        let connection = ServedModelsSelection.connection(slot: slot, state: endpoint.slotStates[slot.id], server: server)
         Group {
             if includeCopyURL {
                 Button("Copy base URL") { ServedModelsSelection.copy("http://127.0.0.1:\(slot.port)/v1") }
@@ -1547,13 +2174,13 @@ struct ServeView: View {
             if slot.usesJIT {
                 Button("Memory management…") { inspectorScroll = .load }
             }
-            if server?.runtime == "splash" || slot.splashPresetName != nil {
-                Button("Splash presets…") { splashPresetSlot = slot }
+            if slot.runtime == "splash" || server?.runtime == "splash" || slot.splashPresetName != nil {
+                Button("Splash presets…") { present(.splashPreset(slot)) }
                     .disabled(endpoint.pendingStops[slot.id] != nil)
             }
             Button("Inference settings…") { inspectorScroll = .inference }
                 .disabled(endpoint.pendingStops[slot.id] != nil)
-                .help("Review inference settings. Stop the endpoint before changing them.")
+                .help("Review and edit inference settings (restarts running endpoints).")
             if let connection { Button("Copy model ID") { ServedModelsSelection.copy(connection.modelName) } }
             else if slot.apiKeySHA256 != nil, let server {
                 Button("Copy model ID") { ServedModelsSelection.copy(server.modelIdentity) }
@@ -1570,19 +2197,35 @@ struct ServeView: View {
             }
             Button(slot.apiKeySHA256 == nil ? "Protect with Workbench key…" : "Disable authentication…") {
                 prepareAuthentication(slot, required: slot.apiKeySHA256 == nil)
-            }.disabled(slot.enabled).help("Stop this endpoint before changing authentication.")
-            if modelWorkflow.servers.contains(where: { $0.port == slot.port && $0.runtime == "tasks" }) {
+            }.disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                .help("Changes to authentication on a running endpoint trigger a restart.")
+            if server?.runtime == "tasks" {
                 Button("Copy jobs URL") { ServedModelsSelection.copy("http://127.0.0.1:\(slot.port)/v1/tasks") }
             }
             if let service, service.canUnload {
-                Button("Unload model…") { Task { await inventory.prepare(.unload, service: service) } }
-                    .disabled(inventory.isChanging || !inventory.mayChange(service))
+                Button("Unload model…") { Task { await appHost.servingInventory.prepare(.unload, service: service) } }
+                    .disabled(structural.isChanging || !appHost.servingInventory.mayChange(service))
             }
-            if models.contains(where: { $0.item.path == slot.modelPath || $0.outputPaths.contains(slot.modelPath) }) {
+            Button("Restart server") {
+                actionError = nil
+                Task {
+                    _ = await endpoint.recoverSlot(id: slot.id)
+                    actionError = endpoint.lastError
+                }
+            }
+            .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+            if let logPath = server?.logPath ?? endpoint.lastLogPath(for: slot.id),
+               FileManager.default.fileExists(atPath: logPath) {
+                Button("Reveal server log") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: logPath)])
+                }
+            }
+            if appHost.libraryIndex.model(at: slot.modelPath) != nil {
                 Button("Show in Library") { revealModel(slot.modelPath) }
             }
             Divider()
-            Button("Remove…", role: .destructive) { prepare(slot: slot, remove: true) }
+            Button("Remove server…", role: .destructive) { reviewServerRemoval(slot) }
+                .disabled(endpoint.isChanging)
                 .help("Remove this endpoint. Model files stay in Library.")
         }
     }
@@ -1593,13 +2236,29 @@ struct ServeView: View {
         let policy = slot.memoryPolicy ?? endpoint.slotMemoryPolicies[slot.id] ?? .legacy
         let residency = EndpointResidency(policy)
         Group {
-            if slot.splashPresetName != nil {
-                Text("Memory settings come from the selected Splash preset. Review another preset to change them.")
-                    .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+            if let presetName = slot.splashPresetName {
+                HStack(spacing: WorkbenchSpacing.sm) {
+                    Text("Managed by preset “\(presetName)”.")
+                        .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                    if let existing = splashPresets.first(where: { $0.name == presetName }) {
+                        Button("Edit preset…") { present(.splashEditor(existing: existing, slotID: slot.id)) }
+                            .buttonStyle(.bordered).controlSize(.small)
+                    }
+                    Button("Use endpoint defaults") {
+                        actionError = nil
+                        Task {
+                            _ = await endpoint.setSlotSplashPreset(id: slot.id, preset: nil)
+                            actionError = endpoint.lastError
+                        }
+                    }
+                    .buttonStyle(.borderless).controlSize(.small)
+                    .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+                }
             }
             LabeledContent("Residency") {
-                ViewThatFits(in: .horizontal) {
+                if effectiveViewportWidth >= 600 {
                     HStack(spacing: WorkbenchSpacing.xs) { residencyPickers(slot, policy: policy, residency: residency) }
+                } else {
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) { residencyPickers(slot, policy: policy, residency: residency) }
                 }
             }
@@ -1684,26 +2343,36 @@ struct ServeView: View {
             designedState(symbol: "square.stack.3d.up.slash", text: "Endpoint cap reached (\(EndpointFleetConfig.maxSlots)). Remove one to add another.")
         } else {
             let unverified = selectedModel.map { !appHost.isModelVerified($0.item.path) } ?? false
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: WorkbenchSpacing.lg) {
-                    addEndpointLoadColumn.frame(width: 320, alignment: .topLeading)
-                    VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) { inferenceSettings }
-                        .frame(minWidth: 420, maxWidth: 620, alignment: .topLeading)
-                }
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-                    addEndpointLoadColumn
-                    inferenceSettings
-                }
-            }
+            endpointSetupControls
             if unverified {
                 InlineMessage(kind: .warning, text: "This model has not passed verification. Confirm only if you intend to serve it unverified.")
             }
             HStack(spacing: WorkbenchSpacing.xs) {
                 Spacer(minLength: WorkbenchSpacing.xs)
-                Button(unverified ? "Add unverified endpoint…" : "Add endpoint…") { prepareAddEndpoint() }
-                    .buttonStyle(.workbenchPrimary)
-                    .disabled(!presentation.canAddEndpoint || endpoint.isChanging || !comparison.hasLoadedHistory || inferenceOptions.validationError != nil || (modelWorkflow.servingProfile.map { !$0.hasPassedVerification } ?? false))
-                    .help(presentation.addEndpointBlockedReason ?? "Review and add the model shown above as a saved endpoint.")
+                ServeAddEndpointButton(
+                    title: unverified ? "Add unverified endpoint…" : "Add endpoint…",
+                    helpText: presentation.addEndpointBlockedReason ?? "Review and add the model shown above as a saved endpoint.",
+                    comparison: appHost.comparison,
+                    baseDisabled: !presentation.canAddEndpoint || endpoint.isChanging || inferenceOptions.validationError != nil || (modelWorkflow.servingProfile.map { !$0.hasPassedVerification } ?? false)
+                ) {
+                    prepareAddEndpoint()
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var endpointSetupControls: some View {
+        if layout.fitsSetupColumns {
+            HStack(alignment: .top, spacing: WorkbenchSpacing.lg) {
+                addEndpointLoadColumn.frame(width: RunLayout.loadColumnWidth, alignment: .topLeading)
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) { inferenceSettings }
+                    .frame(minWidth: RunLayout.inferenceColumnMinimum, maxWidth: 620, alignment: .topLeading)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+                addEndpointLoadColumn
+                inferenceSettings
             }
         }
     }
@@ -1712,29 +2381,91 @@ struct ServeView: View {
     private var addEndpointLoadColumn: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             addEndpointLoadCard
-            ServingExperimentalCard(options: $inferenceOptions, context: inferenceContext)
-                .disabled(modelWorkflow.isServeSubmissionInFlight || profiles.activeID != nil)
+            ServingExperimentalCard(
+                options: $inferenceOptions,
+                context: inferenceContext,
+                activeSplashPresetName: selectedSplashPreset?.name,
+                activeStrataProfileName: modelWorkflow.servingProfile?.name,
+                onEditSplashPreset: (mode == .saveEndpoint && (runtime == "splash" || inferenceContext.isSplash || ServingInferenceContext.supportsSavedSplashPreset(model: selectedModel, profile: modelWorkflow.servingProfile))) ? {
+                    present(.splashEditor(existing: selectedSplashPreset, slotID: nil))
+                } : nil
+            )
+            .modifier(ServeProfileActivityGate(profiles: appHost.servingProfiles, serveInFlight: modelWorkflow.isServeSubmissionInFlight))
+        }
+    }
+
+    private var availableNewSlotRoles: [ServingRole] {
+        guard let model = selectedModel else { return [] }
+        return ServingRole.allCases.filter { role in
+            !endpoint.fleet.slots.contains { $0.role == role } && ServingRolesPresentation.accepts(role, model)
         }
     }
 
     private var addEndpointLoadCard: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-            Label("Load", systemImage: "memorychip").font(WorkbenchTypography.cardTitle)
-            addEndpointPortAndRole
+            Label("Load & identity", systemImage: "memorychip").font(WorkbenchTypography.cardTitle)
+            LabeledContent("Runtime") {
+                Picker("Runtime", selection: $runtime) {
+                    Text("Automatic").tag("auto")
+                    Text("Splash").tag("splash")
+                    Text("MLX-LM").tag("mlx_lm")
+                    Text("MLX-VLM").tag("mlx-vlm")
+                    Text("Strata").tag("strata")
+                }
+                .labelsHidden()
+                .disabled(modelWorkflow.servingProfile != nil)
+                .accessibilityIdentifier("serve-new-slot-runtime")
+            }
+            if !availableNewSlotRoles.isEmpty {
+                LabeledContent("Role") {
+                    Picker("Role", selection: $newSlotRole) {
+                        Text("Unassigned").tag(ServingRole?.none)
+                        ForEach(availableNewSlotRoles) { role in
+                            Text(role.title).tag(Optional(role))
+                        }
+                    }
+                    .labelsHidden()
+                    .onChange(of: newSlotRole) { _, _ in
+                        endpointPortText = String(suggestedPort)
+                    }
+                    .accessibilityIdentifier("serve-new-slot-role")
+                }
+            }
+            let apiPort = endpoint.fleet.frontDoor?.port ?? ServingRole.workbenchAPIDefaultPort
+            Text("Served via Workbench API (http://127.0.0.1:\(apiPort)/v1)")
+                .font(WorkbenchTypography.secondary)
+                .foregroundStyle(WorkbenchColor.muted)
+            DisclosureGroup("Internal backend port") {
+                addEndpointPortAndRole
+            }
+            .font(WorkbenchTypography.secondary)
             if let endpointPortError {
                 Text(endpointPortError).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.failure)
             }
             addEndpointLoadToggle
             if newSlotLoadOnRequest {
-                Text("After each request").font(WorkbenchTypography.label)
-                Picker("After each request", selection: $keepModelLoaded) {
-                    Text("Release weights").tag(false)
-                    Text("Keep loaded").tag(true)
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                    Text("Residency").font(WorkbenchTypography.label)
+                    Picker("Residency", selection: Binding(get: { newSlotResidency.kind }, set: { kind in
+                        newSlotResidency = EndpointResidency(kind, from: newSlotResidency.applied(to: .automatic))
+                    })) {
+                        ForEach(EndpointResidency.Kind.allCases) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden()
+                    .accessibilityIdentifier("serve-model-residency")
+                    if case .unloadAfterIdle(let seconds) = newSlotResidency {
+                        Picker("Idle unload", selection: Binding(get: { seconds }, set: { value in
+                            newSlotResidency = .unloadAfterIdle(seconds: value)
+                        })) {
+                            ForEach(EndpointResidency.idleChoices, id: \.self) { Text(EndpointResidency.duration($0)).tag($0) }
+                        }
+                        .labelsHidden()
+                    }
                 }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .accessibilityIdentifier("serve-model-residency")
-                .help("Release weights after each request, or keep them loaded between requests.")
+                .disabled(selectedSplashPreset != nil)
+                .help(selectedSplashPreset != nil
+                      ? "Residency is controlled by the selected Splash preset."
+                      : "Release weights after each request, unload after idle time, or keep weights resident.")
             }
             Toggle("Require API key", isOn: $requireAPIKey)
                 .toggleStyle(.checkbox)
@@ -1753,6 +2484,7 @@ struct ServeView: View {
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
                 .frame(width: WorkbenchSize.Run.portField)
+                .onChange(of: endpointPortText) { _, _ in endpointPortError = nil }
         }
     }
 
@@ -1763,29 +2495,66 @@ struct ServeView: View {
             .help("Start a reachable endpoint now; load the selected local model on the first inference request.")
     }
 
-    /// A port the user may give a new endpoint: 1024 to 65535, unused by any endpoint or server.
-    static func isUsablePort(_ port: Int, slots: [EndpointSlot], servers: [ServerInfo]) -> Bool {
-        (1024...65535).contains(port) && !slots.contains { $0.port == port } && !servers.contains { $0.port == port }
+    /// A port the user may give a new endpoint: 1024 to 65535, unused by any endpoint, live server, or reserved front door.
+    nonisolated static func isUsablePort(_ port: Int, slots: [EndpointSlot], servers: [ServerInfo], reservedPorts: Set<Int> = []) -> Bool {
+        (1024...65535).contains(port) && !reservedPorts.contains(port) && !slots.contains { $0.port == port } && !servers.contains { $0.port == port }
+    }
+
+    /// Returns `preferred` when available, otherwise the first free port starting near canonical role ports.
+    nonisolated static func nextUsablePort(preferred: Int, slots: [EndpointSlot], servers: [ServerInfo], reservedPorts: Set<Int> = []) -> Int? {
+        if isUsablePort(preferred, slots: slots, servers: servers, reservedPorts: reservedPorts) { return preferred }
+        if preferred < 65535, let above = ((preferred + 1)...65535).first(where: { isUsablePort($0, slots: slots, servers: servers, reservedPorts: reservedPorts) }) {
+            return above
+        }
+        if preferred > 8091, let nearRole = (8091..<preferred).first(where: { isUsablePort($0, slots: slots, servers: servers, reservedPorts: reservedPorts) }) {
+            return nearRole
+        }
+        let lowerBound = min(preferred, 8091)
+        if lowerBound > 1024 {
+            return (1024..<lowerBound).first(where: { isUsablePort($0, slots: slots, servers: servers, reservedPorts: reservedPorts) })
+        }
+        return nil
     }
 
     private var changes: EndpointChanges { EndpointChanges(appHost: appHost) }
 
     private func prepareAddEndpoint() {
-        switch changes.reviewAdd(model: selectedModel, portText: endpointPortText, suggestedPort: suggestedPort, role: nil,
-                                 loadOnRequest: newSlotLoadOnRequest, keepLoaded: keepModelLoaded, requireKey: requireAPIKey, inference: inferenceOptions, profile: modelWorkflow.servingProfile, splashPreset: inferenceContext.isSplash ? selectedSplashPreset : nil) {
+        let keepLoaded: Bool
+        if case .keepLoaded = newSlotResidency { keepLoaded = true } else { keepLoaded = false }
+        let chosenRuntime = runtime == "auto" ? nil : runtime
+        let explicitPolicy = newSlotLoadOnRequest && (runtime == "splash" ? selectedSplashPreset == nil : true)
+            ? newSlotResidency.applied(to: .automatic)
+            : nil
+        switch changes.reviewAdd(model: selectedModel, portText: endpointPortText, suggestedPort: suggestedPort, role: newSlotRole,
+                                 runtime: chosenRuntime, loadOnRequest: newSlotLoadOnRequest, keepLoaded: keepLoaded,
+                                 memoryPolicy: explicitPolicy, requireKey: requireAPIKey, inference: inferenceOptions,
+                                 profile: modelWorkflow.servingProfile,
+                                 splashPreset: (runtime == "splash" || inferenceContext.isSplash || ServingInferenceContext.supportsSavedSplashPreset(model: selectedModel, profile: modelWorkflow.servingProfile)) ? selectedSplashPreset : nil) {
         case .noModel, .chooseRole: return
         case .portRejected(let message): endpointPortError = message
         case .review(let review): endpointPortError = nil; action = review
         }
     }
 
-    /// Reviews a new endpoint for a role on that role's canonical port.
+    /// Reviews a new endpoint for a role, automatically selecting a free internal port or reusing an existing unassigned slot.
     private func chooseModel(for role: ServingRole, _ model: LibraryModel) {
-        switch changes.reviewAdd(model: model, portText: "", suggestedPort: endpoint.fleet.port(for: role), role: role,
-                                 loadOnRequest: true, keepLoaded: false, requireKey: false) {
-        case .noModel, .chooseRole: return
-        case .portRejected(let message): actionError = message
-        case .review(let review): actionError = nil; action = review
+        roleSplashPresetName = ""
+        if let existing = endpoint.fleet.slots.first(where: { $0.role == nil && ServedModelsSelection.matches($0, model: model) }) {
+            actionError = nil
+            Task {
+                await endpoint.updateSlot(id: existing.id, modelPath: existing.modelPath, port: existing.port, role: role)
+                actionError = endpoint.lastError
+            }
+            return
+        }
+        Task {
+            let port = await endpoint.allocateFreeInternalPort()
+            switch changes.reviewAdd(model: model, portText: "", suggestedPort: port, role: role,
+                                     loadOnRequest: true, keepLoaded: false, requireKey: endpoint.fleet.frontDoor != nil) {
+            case .noModel, .chooseRole: return
+            case .portRejected(let message): actionError = message
+            case .review(let review): actionError = nil; action = review
+            }
         }
     }
 
@@ -1803,15 +2572,44 @@ struct ServeView: View {
         action = changes.review(slot: slot, remove: remove)
     }
 
+    private func reviewServerRemoval(_ slot: EndpointSlot) {
+        guard !endpoint.isChanging else { return }
+        actionError = nil
+        prepare(slot: slot, remove: true)
+    }
+
     private func confirmation(_ pending: EndpointChangeReview) -> some View {
-        VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-            Text(pending.remove ? "Remove endpoint?" : pending.slot == nil ? "Add this endpoint?" : pending.swapTo != nil ? "Change this endpoint's model?" : "Start this endpoint?")
+        let canChooseRolePreset = pending.slot == nil && pending.role != nil && pending.loadOnRequest
+            && pending.splashPreset == nil && !splashPresets.isEmpty
+            && ServingInferenceContext.supportsSavedSplashPreset(model: pending.model, profile: pending.profile)
+        var reviewed = pending
+        if canChooseRolePreset {
+            reviewed.splashPreset = splashPresets.first { $0.name == roleSplashPresetName }
+        }
+        let loadingDescription: String
+        if reviewed.splashPreset != nil {
+            loadingDescription = "Loads on request with the preset’s memory settings."
+        } else if pending.loadOnRequest {
+            loadingDescription = pending.keepLoaded
+                ? "Loads on request and stays loaded."
+                : "Loads on request and releases weights after each request."
+        } else {
+            loadingDescription = "Always loaded."
+        }
+        return VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
+            Text(pending.remove ? "Remove server?" : pending.slot == nil ? "Add this endpoint?" : pending.swapTo != nil ? "Change this endpoint's model?" : "Start this endpoint?")
                 .font(WorkbenchTypography.cardTitle)
             Text(pending.model?.displayName ?? pending.slot?.modelPath ?? "Model").textSelection(.enabled)
-            Text(verbatim: pending.remove ? "Its endpoint will stop. Model files stay in Library."
-                 : "Other apps can connect to http://127.0.0.1:\(pending.port)/v1.")
+            if let slot = pending.slot, pending.swapTo != nil {
+                Text(slot.enabled
+                     ? "Workbench will restart the endpoint on port \(pending.port) with this model."
+                     : "Save this model for the next time the endpoint starts on port \(pending.port).")
+            } else {
+                Text(verbatim: pending.remove ? "Remove the saved server on port \(pending.port). Workbench tries to stop the endpoint if it is running. Model files stay in Library."
+                     : "Other apps can connect to http://127.0.0.1:\(pending.port)/v1.")
+            }
             if !pending.remove && pending.slot == nil {
-                Text(verbatim: "\(pending.role.map { "Role: \($0.title). " } ?? "")\(pending.loadOnRequest ? (pending.keepLoaded ? "Loads on request and stays loaded." : "Loads on request and releases weights after each request.") : "Always loaded.")")
+                Text(verbatim: "\(pending.role.map { "Role: \($0.title). " } ?? "")\(loadingDescription)")
                     .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
                 if pending.requireKey {
                     Text("Only clients with a new API key can use inference. The endpoint stays on loopback; the key is saved in Keychain.")
@@ -1824,16 +2622,33 @@ struct ServeView: View {
             if !pending.remove, pending.slot == nil {
                 Text(pending.inference.summary).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                 if let profile = pending.profile { Text("Profile: \(profile.name) · \(profile.options.decodingTitle)").font(WorkbenchTypography.secondary) }
-                if let preset = pending.splashPreset { Text("Splash preset: \(preset.name) · \(preset.summary)").font(WorkbenchTypography.secondary) }
+                if canChooseRolePreset {
+                    Picker("Serving runtime", selection: $roleSplashPresetName) {
+                        Text("Automatic").tag("")
+                        ForEach(splashPresets) { preset in
+                            Text("Splash · \(preset.name)").tag(preset.name)
+                        }
+                    }
+                    .accessibilityIdentifier("serving-role-runtime")
+                }
+                if let preset = reviewed.splashPreset {
+                    Text(preset.summary).font(WorkbenchTypography.secondary)
+                }
             }
             if pending.unverified { InlineMessage(kind: .warning, text: "This model has not passed verification. Confirm only if you intend to serve it unverified.") }
             if let warning = pending.memoryWarning { InlineMessage(kind: .warning, text: warning) }
             HStack {
                 Button("Cancel") { action = nil }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Button(pending.remove ? "Remove endpoint" : pending.swapTo != nil ? (pending.unverified ? "Change to unverified model" : "Change model") : pending.slot != nil ? "Start endpoint" : pending.unverified ? "Add unverified endpoint" : "Add endpoint") {
-                    Task { await apply(pending) }
-                }.buttonStyle(.workbenchPrimary).disabled(endpoint.isChanging)
+                if pending.remove {
+                    Button("Remove server", role: .destructive) { Task { await apply(pending) } }
+                        .disabled(endpoint.isChanging)
+                        .accessibilityIdentifier("serving-confirm-remove-server")
+                } else {
+                    Button(pending.swapTo != nil ? (pending.unverified ? "Change to unverified model" : "Change model") : pending.slot != nil ? "Start endpoint" : pending.unverified ? "Add unverified endpoint" : "Add endpoint") {
+                        Task { await apply(reviewed) }
+                    }.buttonStyle(.workbenchPrimary).disabled(endpoint.isChanging)
+                }
             }
         }.padding(WorkbenchSpacing.lg).frame(width: 460)
     }
@@ -1852,9 +2667,9 @@ struct ServeView: View {
     }
 
     private func prepareAuthentication(_ slot: EndpointSlot, required: Bool) {
-        if required, endpoint.fleet.frontDoor == nil { showsKeyWizard = true; return }
+        if required, endpoint.fleet.frontDoor == nil { present(.keyWizard); return }
         Task {
-            do { authenticationReview = try await endpoint.previewAuthentication(slot: slot, required: required) }
+            do { authenticationReview = try await endpoint.previewAuthentication(slot: slot, required: required, allowRunning: true) }
             catch { actionError = AppHost.render(error) }
         }
     }
@@ -1897,12 +2712,14 @@ struct ServeView: View {
             Text("Endpoint: 127.0.0.1:\(review.slot.port)").textSelection(.enabled)
             Text(review.keySHA256 == nil ? "Any local client will be able to use this endpoint after you start it."
                  : "Clients holding the Workbench key can use this endpoint directly or through the Workbench API. Previous keys for this endpoint stop working.")
-            Text("The endpoint stays stopped. Model files stay in place.")
+            Text(review.restartsRunningEndpoint
+                 ? "Saving restarts this endpoint on 127.0.0.1:\(review.slot.port). Model files stay in place."
+                 : "The endpoint stays stopped. Model files stay in place.")
                 .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
             HStack {
                 Button("Cancel") { authenticationReview = nil }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Save authentication") {
+                Button(review.restartsRunningEndpoint ? "Save & restart" : "Save authentication") {
                     Task {
                         if await endpoint.confirmAuthentication(review) { authenticationReview = nil }
                         actionError = endpoint.lastError
@@ -1987,7 +2804,8 @@ struct ServeView: View {
         let slots = endpoint.fleet.slots.filter(\.enabled)
         guard plans.count == slots.count, !plans.isEmpty else { return false }
         return zip(plans, slots).allSatisfy { plan, slot in
-            plan.slot == slot && plan.agentPath == agentRootPath && plan.fleetURL == endpoint.fleetFileURL
+            plan.slot == slot && plan.effectiveSlot == endpoint.effectiveSlot(slot)
+                && plan.agentPath == agentRootPath && plan.fleetURL == endpoint.fleetFileURL
         }
     }
 
@@ -1995,16 +2813,12 @@ struct ServeView: View {
         loginBusy = true; loginItemMessage = nil; loginFitOverride = false
         defer { loginBusy = false }
         do {
-            let slots = endpoint.fleet.slots.filter(\.enabled)
-            guard !slots.isEmpty else { throw WorkflowEvidenceError.invalid("Enable an endpoint before installing its login item.") }
-            var plans: [LoginItemPlan] = []
+            let plans = try await endpoint.loginItemPlans(api: appHost.api)
             var texts: [String] = []
-            for slot in slots {
-                let plan = try await appHost.api.loginItemPlan(slot: slot, fleetURL: endpoint.fleetFileURL)
+            for plan in plans {
                 let plist = try await WorkbenchIO.perform { Result { try LaunchAgentManager().plistPreview(plan: plan) } }.get()
-                let name = URL(fileURLWithPath: slot.modelPath).lastPathComponent
-                plans.append(plan)
-                texts.append("Endpoint \(slot.port) · \(name)\n\(plist)")
+                let name = URL(fileURLWithPath: plan.slot.modelPath).lastPathComponent
+                texts.append("Endpoint \(plan.slot.port) · \(name)\n\(plist)")
             }
             try Task.checkCancellation()
             guard loginPlansAreCurrent(plans) else {
@@ -2027,15 +2841,29 @@ struct ServeView: View {
             return
         }
         loginBusy = true
+        let reviewedPlist = loginPlist
         Task {
-            let result = await WorkbenchIO.perform { Result { try LaunchAgentManager().install(plans: plans) } }
+            defer { loginBusy = false }
             do {
-                try result.get()
+                let current = try await endpoint.loginItemPlans(api: appHost.api)
+                guard current == plans, loginPlansAreCurrent(plans) else {
+                    throw WorkflowEvidenceError.invalid("Endpoint settings changed. Open the login preview again.")
+                }
+                try await WorkbenchIO.perform { Result {
+                    let manager = LaunchAgentManager()
+                    let texts = try current.map { plan in
+                        let name = URL(fileURLWithPath: plan.slot.modelPath).lastPathComponent
+                        return "Endpoint \(plan.slot.port) · \(name)\n" + (try manager.plistPreview(plan: plan))
+                    }
+                    guard texts.joined(separator: "\n\n") == reviewedPlist else {
+                        throw WorkflowEvidenceError.invalid("The launch context changed. Open the login preview again.")
+                    }
+                    try manager.install(plans: current)
+                } }.get()
                 endpoint.markLoginItemInstalled(true)
                 loginItemMessageIsError = false; loginItemMessage = "Login item installed."
                 showLoginItemPreview = false
             } catch { loginItemMessageIsError = true; loginItemMessage = AppHost.render(error) }
-            loginBusy = false
         }
     }
 }
@@ -2064,8 +2892,10 @@ struct EndpointChangeReview: Identifiable {
     let slot: EndpointSlot?
     let port: Int
     let role: ServingRole?
+    var runtime: String? = nil
     let loadOnRequest: Bool
     let keepLoaded: Bool
+    var memoryPolicy: EndpointMemoryPolicy? = nil
     let requireKey: Bool
     let memoryWarning: String?
     let unverified: Bool
@@ -2098,17 +2928,22 @@ struct EndpointChanges {
 
     private var models: [LibraryModel] { appHost.librarySnapshot?.models ?? [] }
 
-    /// Workbench's servers plus the local servers other tools run, whose ports a new endpoint must not take.
+    /// Live servers whose ports a new endpoint must not take. Stopped or stale receipts do not hold ports.
     var occupiedServers: [ServerInfo] {
-        appHost.modelWorkflow.servers + appHost.servingInventory.snapshot.services.compactMap(\.server)
+        appHost.servingInventory.snapshot.liveServers
     }
 
-    func reviewAdd(model: LibraryModel?, portText: String, suggestedPort: Int, role: ServingRole?, loadOnRequest: Bool,
-                   keepLoaded: Bool, requireKey: Bool, inference: LocalInferenceOptions = .init(), profile: ServingProfile? = nil, splashPreset: SplashPreset? = nil) -> AddOutcome {
+    private var reservedPorts: Set<Int> {
+        appHost.endpoint.fleet.frontDoor.map { Set([$0.port]) } ?? []
+    }
+
+    func reviewAdd(model: LibraryModel?, portText: String, suggestedPort: Int, role: ServingRole?, runtime: String? = nil, loadOnRequest: Bool,
+                   keepLoaded: Bool, memoryPolicy: EndpointMemoryPolicy? = nil, requireKey: Bool, inference: LocalInferenceOptions = .init(), profile: ServingProfile? = nil, splashPreset: SplashPreset? = nil) -> AddOutcome {
         guard let model else { return .noModel }
         if let error = inference.validationError { return .portRejected(error) }
         if splashPreset != nil && (!loadOnRequest || profile != nil) { return .portRejected("Splash presets require a load-on-request endpoint.") }
-        if inference.sharedPrefixCacheRequested && !ServeLaunch.sharedPrefixCacheIsLegal(runtime: "mlx_lm", jit: loadOnRequest, hasAPIKey: requireKey, hasSplashPreset: splashPreset != nil, hasServingProfile: profile != nil, options: inference) {
+        let launchRuntime = profile?.effectiveRuntime ?? (splashPreset != nil ? "splash" : (runtime ?? "mlx_lm"))
+        if inference.sharedPrefixCacheRequested && !ServeLaunch.sharedPrefixCacheIsLegal(runtime: launchRuntime, jit: loadOnRequest, hasAPIKey: requireKey, hasSplashPreset: splashPreset != nil, hasServingProfile: profile != nil, options: inference) {
             return .portRejected("Shared prefix cache requires a keyed MLX-LM load-on-request endpoint with a 16–2048 MiB budget and no incompatible options.")
         }
         if let profile, !profile.hasPassedVerification || profile.modelPath != model.item.path {
@@ -2116,16 +2951,16 @@ struct EndpointChanges {
         }
         let text = portText.trimmingCharacters(in: .whitespacesAndNewlines)
         let port = text.isEmpty ? suggestedPort : (Int(text) ?? 0)
-        guard ServeView.isUsablePort(port, slots: appHost.endpoint.fleet.slots, servers: occupiedServers) else {
+        guard ServeView.isUsablePort(port, slots: appHost.endpoint.fleet.slots, servers: occupiedServers, reservedPorts: reservedPorts) else {
             return .portRejected("Choose a port from 1024 to 65535 that no endpoint or server uses.")
         }
-        return .review(EndpointChangeReview(model: model, slot: nil, port: port, role: role, loadOnRequest: loadOnRequest,
-            keepLoaded: keepLoaded, requireKey: requireKey, memoryWarning: memoryWarning(for: model.item.path),
+        return .review(EndpointChangeReview(model: model, slot: nil, port: port, role: role, runtime: runtime, loadOnRequest: loadOnRequest,
+            keepLoaded: keepLoaded, memoryPolicy: memoryPolicy, requireKey: requireKey, memoryWarning: memoryWarning(for: model.item.path),
             unverified: !appHost.isModelVerified(model.item.path), remove: false, inference: inference, profile: profile, splashPreset: splashPreset))
     }
 
     func review(slot: EndpointSlot, remove: Bool) -> EndpointChangeReview {
-        EndpointChangeReview(model: models.first { $0.item.path == slot.modelPath || $0.outputPaths.contains(slot.modelPath) },
+        EndpointChangeReview(model: appHost.libraryIndex.model(at: slot.modelPath),
             slot: slot, port: slot.port, role: slot.role, loadOnRequest: slot.usesJIT, keepLoaded: false, requireKey: false,
             memoryWarning: remove ? nil : memoryWarning(for: slot.modelPath),
             unverified: !remove && !appHost.isModelVerified(slot.modelPath), remove: remove)
@@ -2134,7 +2969,7 @@ struct EndpointChanges {
     /// Reviews moving an endpoint to another model on the same port.
     func reviewSwap(slot: EndpointSlot, to model: LibraryModel) -> EndpointChangeReview {
         EndpointChangeReview(model: model, slot: slot, port: slot.port, role: slot.role, loadOnRequest: slot.usesJIT,
-            keepLoaded: false, requireKey: false, memoryWarning: memoryWarning(for: model.item.path),
+            keepLoaded: false, requireKey: false, memoryWarning: slot.enabled ? memoryWarning(for: model.item.path) : nil,
             unverified: !appHost.isModelVerified(model.item.path), remove: false, swapTo: model)
     }
 
@@ -2174,41 +3009,56 @@ struct EndpointChanges {
                 return endpoint.lastError.map(Confirmation.refused) ?? .completed
             }
             if let target = review.swapTo {
-                if let refusal = stopRefusal(slot) { return .refused(refusal) }
+                if slot.enabled, let refusal = stopRefusal(slot) { return .refused(refusal) }
+                guard endpoint.pendingStops[slot.id] == nil else {
+                    return .refused("Retry the pending server stop before changing its model.")
+                }
                 guard ServedModelsSelection.canConfirm(model: target, models: models),
-                      ServedModelsSelection.candidates(models: models, slots: endpoint.fleet.slots.filter { $0.id != slot.id }, query: "")
+                      ServingRolesPresentation.replacements(for: slot, models: models, slots: endpoint.fleet.slots, query: "")
                           .contains(where: { $0.item.path == target.item.path }) else {
                     return .refused("The model changed; review it again.")
                 }
-                guard review.memoryWarning == memoryWarning(for: target.item.path) else { return .refused("Memory conditions changed; review the endpoint again.") }
+                guard !slot.enabled || review.memoryWarning == memoryWarning(for: target.item.path) else { return .refused("Memory conditions changed; review the endpoint again.") }
                 guard review.unverified == !appHost.isModelVerified(target.item.path) else { return .refused("Verification changed; review the endpoint again.") }
-                if !overrideMemory, let hold = memoryHold(for: target.item.path) { return .memoryHold(hold) }
+                if slot.enabled, !overrideMemory, let hold = memoryHold(for: target.item.path) { return .memoryHold(hold) }
                 await endpoint.swapSlot(id: slot.id, to: target.item.path, allowUnverified: review.unverified)
-                if let error = endpoint.lastError, endpoint.fleet.slots.first(where: { $0.id == slot.id })?.modelPath != target.item.path {
-                    return .refused(error)
+                guard endpoint.fleet.slots.first(where: { $0.id == slot.id })?.modelPath == target.item.path else {
+                    return .refused(endpoint.lastError ?? "The endpoint model could not be saved.")
+                }
+                if !slot.enabled { return .completed }
+                if endpoint.pendingStops[slot.id] != nil {
+                    return .refused(endpoint.lastError ?? "Retry stopping the previous server.")
                 }
                 return startResult(slotID: slot.id)
             }
             guard review.memoryWarning == memoryWarning(for: slot.modelPath) else { return .refused("Memory conditions changed; review the endpoint again.") }
             guard review.unverified == !appHost.isModelVerified(slot.modelPath) else { return .refused("Verification changed; review the endpoint again.") }
             if !overrideMemory, let hold = memoryHold(for: slot.modelPath) { return .memoryHold(hold) }
-            guard await endpoint.setSlotEnabled(id: slot.id, true) else {
-                return .refused(endpoint.lastError ?? "The endpoint could not be enabled.")
+            if slot.role != review.role {
+                await endpoint.updateSlot(id: slot.id, modelPath: slot.modelPath, port: slot.port, role: review.role)
+                if let error = endpoint.lastError { return .refused(error) }
+            }
+            if !(endpoint.fleet.slots.first(where: { $0.id == slot.id })?.enabled ?? false) {
+                guard await endpoint.setSlotEnabled(id: slot.id, true) else {
+                    return .refused(endpoint.lastError ?? "The endpoint could not be enabled.")
+                }
             }
             return startResult(slotID: slot.id)
         }
         guard let model = review.model, ServedModelsSelection.canConfirm(model: model, models: models),
               ServedModelsSelection.candidates(models: models, slots: endpoint.fleet.slots, query: "").contains(where: { $0.item.path == model.item.path }),
-              ServeView.isUsablePort(review.port, slots: endpoint.fleet.slots, servers: occupiedServers),
+              ServeView.isUsablePort(review.port, slots: endpoint.fleet.slots, servers: occupiedServers, reservedPorts: reservedPorts),
               review.memoryWarning == memoryWarning(for: model.item.path),
               review.unverified == !appHost.isModelVerified(model.item.path) else {
             return .refused("Model, port or memory conditions changed; review the endpoint again.")
         }
         if !overrideMemory, let hold = memoryHold(for: model.item.path) { return .memoryHold(hold) }
-        let slotID = await endpoint.addSlot(modelPath: model.item.path, port: review.port, role: review.role, allowUnverified: review.unverified,
-            loadOnRequest: review.loadOnRequest,
-            memoryPolicy: review.loadOnRequest ? EndpointMemoryPolicy(idleTimeoutSeconds: 0, keepLoaded: review.keepLoaded,
-                minimumHeadroomGB: 2, releaseAfterRequest: !review.keepLoaded) : nil,
+        let policy = review.loadOnRequest
+            ? (review.memoryPolicy ?? EndpointMemoryPolicy(idleTimeoutSeconds: 0, keepLoaded: review.keepLoaded,
+                                                           minimumHeadroomGB: 2, releaseAfterRequest: !review.keepLoaded))
+            : nil
+        let slotID = await endpoint.addSlot(modelPath: model.item.path, port: review.port, role: review.role, runtime: review.runtime,
+            allowUnverified: review.unverified, loadOnRequest: review.loadOnRequest, memoryPolicy: policy,
             requireAPIKey: review.requireKey, inference: review.inference, profile: review.profile, splashPreset: review.splashPreset)
         guard let slotID else { return .refused(endpoint.lastError ?? "The endpoint could not be saved.") }
         return startResult(slotID: slotID)
@@ -2222,7 +3072,7 @@ struct EndpointChanges {
     private func startResult(slotID: UUID) -> Confirmation {
         let endpoint = appHost.endpoint
         switch endpoint.slotStates[slotID] {
-        case .degraded(let reason):
+        case .degraded(let reason), .statusUnavailable(let reason):
             return .refused(reason)
         case .modelMismatch(let served, let port):
             return .refused(EndpointState.modelMismatch(servedModel: served, port: port).summary)
@@ -2236,117 +3086,140 @@ struct EndpointChanges {
 
 private struct SplashPresetEditor: View {
     let api: WorkbenchAPI
+    var existing: SplashPreset? = nil
     let saved: (SplashPreset) async -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
+    @State private var name: String
     @State private var start = SplashTuning.StartingPoint.balanced
-    @State private var tuning = SplashTuning()
-    @State private var thinkingBudget = ""
-    @State private var cacheQuota = ""
-    @State private var memory = ""
-    @State private var context = ""
-    @State private var headroom = "2"
-    @State private var idle = "300"
-    @State private var executionWait = ""
-    @State private var keepLoaded = false
-    @State private var releaseAfterRequest = false
-    @State private var pressure = true
+    @State private var tuning: SplashTuning
+    @State private var memoryGB: Double?
+    @State private var contextTokens: Int?
+    @State private var headroomGB: Double
+    @State private var residency: EndpointResidency
+    @State private var executionWaitSeconds: Double?
+    @State private var unloadUnderPressure: Bool
     @State private var busy = false
     @State private var error: String?
 
+    init(api: WorkbenchAPI, existing: SplashPreset? = nil, saved: @escaping (SplashPreset) async -> Void) {
+        self.api = api
+        self.existing = existing
+        self.saved = saved
+        _name = State(initialValue: existing?.name ?? "")
+        _tuning = State(initialValue: existing?.tuning ?? SplashTuning())
+        _memoryGB = State(initialValue: existing?.memoryGB)
+        _contextTokens = State(initialValue: existing?.contextTokens)
+        _headroomGB = State(initialValue: existing?.headroomGB ?? 2)
+        if let existing {
+            if existing.releaseAfterRequest == true {
+                _residency = State(initialValue: .releaseAfterRequest)
+            } else if existing.keepLoaded {
+                _residency = State(initialValue: .keepLoaded)
+            } else {
+                _residency = State(initialValue: .unloadAfterIdle(seconds: existing.idleSeconds))
+            }
+        } else {
+            _residency = State(initialValue: .unloadAfterIdle(seconds: 300))
+        }
+        _executionWaitSeconds = State(initialValue: existing?.executionWaitSeconds.map(Double.init))
+        _unloadUnderPressure = State(initialValue: existing?.unloadUnderPressure ?? true)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-            Text("New Splash preset").font(WorkbenchTypography.cardTitle)
+            Text(existing == nil ? "New Splash preset" : "Edit Splash preset").font(WorkbenchTypography.cardTitle)
             Form {
                 Section {
-                    TextField("Name", text: $name)
-                    Picker("Start from", selection: $start) {
-                        ForEach(SplashTuning.StartingPoint.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .onChange(of: start) { _, point in
-                        tuning = point.tuning
-                        thinkingBudget = point.tuning.thinkingBudget.map(String.init) ?? ""
-                        cacheQuota = ""
-                    }
-                    Text(start.detail).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
-                }
-                Section("Decoding") {
-                    choice("Verify draft rows", $tuning.verifyRows, [("auto", "Adaptive, faster"), ("all", "Every row, repeatable")])
-                    Picker("Reasoning effort", selection: $tuning.reasoningEffort) {
-                        Text("Each request sets it").tag(String?.none)
-                        ForEach(SplashTuning.efforts, id: \.self) { effort in
-                            Text(effort == "none" ? "None, thinking off" : effort.capitalized).tag(String?.some(effort))
+                    if existing == nil {
+                        TextField("Name", text: $name)
+                        Picker("Start from", selection: $start) {
+                            ForEach(SplashTuning.StartingPoint.allCases) { Text($0.rawValue).tag($0) }
                         }
+                        .onChange(of: start) { _, point in
+                            tuning = point.tuning
+                        }
+                        Text(start.detail).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+                    } else {
+                        LabeledContent("Name", value: name)
                     }
-                    TextField("Thinking budget in tokens (optional)", text: $thinkingBudget)
                 }
-                Section("Cache") {
-                    choice("KV cache", $tuning.kvFormat, [("int8", "int8, half the memory"), ("bf16", "bf16, full precision")])
-                    choice("Cached states", $tuning.cachedStates, [("int8", "int8 codes"), ("exact", "Exact")])
-                    Toggle("Keep the SSD cache across restarts", isOn: Binding(
-                        get: { tuning.persistentCache == true }, set: { tuning.persistentCache = $0 ? true : nil }))
-                    TextField("SSD cache quota in GB (optional, 0 turns it off)", text: $cacheQuota)
-                }
-                Section("Limits") {
-                    TextField("Maximum memory in GB (optional)", text: $memory)
-                    TextField("Maximum context tokens (optional)", text: $context)
+                Section {
+                    SplashPresetTuningControls(tuning: $tuning, memoryGB: $memoryGB, contextTokens: $contextTokens)
                 }
                 Section("Residency") {
-                    TextField("Headroom reserve in GB", text: $headroom)
-                    TextField("Idle timeout in seconds", text: $idle).disabled(keepLoaded || releaseAfterRequest)
-                    TextField("Execution wait in seconds (optional, 0–3600)", text: $executionWait)
-                    Toggle("Keep loaded", isOn: $keepLoaded).onChange(of: keepLoaded) { _, value in
-                        if value { pressure = false; releaseAfterRequest = false }
+                    Picker("Residency", selection: Binding(get: { residency.kind }, set: { kind in
+                        let currentPolicy = EndpointMemoryPolicy(idleTimeoutSeconds: 300, keepLoaded: false, minimumHeadroomGB: headroomGB)
+                        residency = EndpointResidency(kind, from: residency.applied(to: currentPolicy))
+                        if case .keepLoaded = residency { unloadUnderPressure = false }
+                    })) {
+                        ForEach(EndpointResidency.Kind.allCases) { Text($0.title).tag($0) }
                     }
-                    Toggle("Release weights after each request", isOn: $releaseAfterRequest).onChange(of: releaseAfterRequest) { _, value in
-                        if value { keepLoaded = false }
+                    if case .unloadAfterIdle(let seconds) = residency {
+                        Picker("Idle timeout", selection: Binding(get: { seconds }, set: { value in
+                            residency = .unloadAfterIdle(seconds: value)
+                        })) {
+                            let choices = EndpointResidency.idleChoices + (EndpointResidency.idleChoices.contains(seconds) ? [] : [seconds])
+                            ForEach(choices, id: \.self) { Text(EndpointResidency.duration($0)).tag($0) }
+                        }
                     }
-                    Toggle("Unload under memory pressure", isOn: $pressure).disabled(keepLoaded)
+                    LabeledContent("Headroom reserve") {
+                        Picker("Headroom reserve", selection: $headroomGB) {
+                            ForEach([0.0, 1.0, 2.0, 4.0, 8.0, 16.0] + ([0.0, 1.0, 2.0, 4.0, 8.0, 16.0].contains(headroomGB) ? [] : [headroomGB]), id: \.self) { value in
+                                Text("\(value.formatted()) GB").tag(value)
+                            }
+                        }.labelsHidden().fixedSize()
+                    }
+                    ServingOptionalValueRow(title: "Execution wait",
+                                            help: "Wait up to this many seconds for host compute before rejecting a queued request (0–3,600 s).",
+                                            value: $executionWaitSeconds,
+                                            range: 0...3600, step: 30, start: 60, unit: "seconds", unsetText: "Off",
+                                            identifier: "splash-preset-execution-wait")
+                    Toggle("Unload under memory pressure", isOn: $unloadUnderPressure)
+                        .disabled(residency.kind == .keepLoaded)
                 }
             }.formStyle(.grouped)
             if let error { InlineMessage(kind: .warning, text: error) }
             HStack {
-                Button("Cancel") { dismiss() }
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
                 Spacer()
-                Button("Save preset") { Task { await save() } }.buttonStyle(.workbenchPrimary).disabled(busy)
+                Button(existing == nil ? "Save preset" : "Update preset") { Task { await save() } }
+                    .buttonStyle(.workbenchPrimary).disabled(busy || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-        }.padding(WorkbenchSpacing.lg).frame(width: 540, height: 640)
-    }
-
-    private func choice(_ title: String, _ selection: Binding<String?>, _ options: [(value: String, label: String)]) -> some View {
-        Picker(title, selection: selection) {
-            Text("Splash default").tag(String?.none)
-            ForEach(options, id: \.value) { option in Text(option.label).tag(String?.some(option.value)) }
         }
+        .padding(WorkbenchSpacing.lg)
+        .frame(minWidth: 560, idealWidth: 620, minHeight: 540, idealHeight: 680)
+        .interactiveDismissDisabled(busy)
     }
 
     private func save() async {
-        guard let reserve = Double(headroom), let seconds = Int(idle),
-              memory.isEmpty || Double(memory) != nil, context.isEmpty || Int(context) != nil,
-              thinkingBudget.isEmpty || Int(thinkingBudget) != nil, cacheQuota.isEmpty || Double(cacheQuota) != nil,
-              executionWait.isEmpty || Int(executionWait) != nil else {
-            error = "Enter numbers for the values you set, a headroom reserve, and an idle timeout."; return
+        if let problem = tuning.problem { error = problem; return }
+        if let memoryGB, !ServingRuntimeBounds.splashMemoryGB.contains(memoryGB) {
+            error = "Memory ceiling must be \(ServingRuntimeText.range(ServingRuntimeBounds.splashMemoryGB, unit: "GB"))."; return
         }
-        if let wait = Int(executionWait), !(0...3600).contains(wait) {
+        if let contextTokens, !ServingRuntimeBounds.splashContextTokens.contains(contextTokens) {
+            error = "Context limit must be \(ServingRuntimeText.range(ServingRuntimeBounds.splashContextTokens, unit: "tokens"))."; return
+        }
+        if let wait = executionWaitSeconds, !(0...3600).contains(Int(wait.rounded())) {
             error = "Execution wait must be between 0 and 3,600 seconds."; return
         }
-        var chosen = tuning
-        chosen.thinkingBudget = Int(thinkingBudget)
-        chosen.maxCacheDiskGB = Double(cacheQuota)
-        if let problem = chosen.problem { error = problem; return }
-        var values: [String: Any] = ["min_headroom_gb": reserve, "idle_timeout": seconds,
-                                     "keep_loaded": keepLoaded, "unload_under_pressure": pressure]
-        if releaseAfterRequest { values["release_after_request"] = true }
-        if let wait = Int(executionWait) { values["execution_wait_seconds"] = wait }
-        if let value = Double(memory) { values["splash_max_memory_gb"] = value }
-        if let value = Int(context) { values["splash_max_context_tokens"] = value }
-        values.merge(chosen.settings) { _, tuned in tuned }
-        guard let preset = SplashPreset(name: name, settings: values) else {
-            error = "Set a limit or a Splash setting; with none, choose Default settings instead."; return
+        let policy = residency.applied(to: EndpointMemoryPolicy(idleTimeoutSeconds: 300, keepLoaded: false, minimumHeadroomGB: headroomGB))
+        var values: [String: Any] = [
+            "min_headroom_gb": headroomGB,
+            "idle_timeout": policy.idleTimeoutSeconds,
+            "keep_loaded": policy.keepLoaded,
+            "unload_under_pressure": policy.keepLoaded ? false : unloadUnderPressure,
+        ]
+        if policy.releaseAfterRequest == true { values["release_after_request"] = true }
+        if let wait = executionWaitSeconds { values["execution_wait_seconds"] = Int(wait.rounded()) }
+        if let memoryGB { values["splash_max_memory_gb"] = memoryGB }
+        if let contextTokens { values["splash_max_context_tokens"] = contextTokens }
+        values.merge(tuning.settings) { _, tuned in tuned }
+        guard let preset = SplashPreset(name: name.trimmingCharacters(in: .whitespacesAndNewlines), settings: values) else {
+            error = "Set a Splash limit, cache, or decoding option before saving a preset."; return
         }
         busy = true
         defer { busy = false }
-        do { try await api.saveSplashPreset(preset); await saved(preset); dismiss() }
+        do { try await api.saveSplashPreset(preset, replace: existing != nil); await saved(preset); dismiss() }
         catch { self.error = AppHost.render(error) }
     }
 }
@@ -2360,29 +3233,88 @@ private struct EndpointProfileSheet: View {
     @State private var review: EndpointServingProfileReview?
     @State private var error: String?
     @State private var busy = false
+    @State private var creatingProfile = false
+    @State private var copyTarget: ServingProfile?
 
-    private var choices: [ServingProfile] {
-        profiles.profiles.filter { $0.modelPath == slot.modelPath && $0.hasPassedVerification }
+    private var modelProfiles: [ServingProfile] {
+        profiles.profiles.filter { $0.modelPath == slot.modelPath }
+    }
+    private var verifiedChoices: [ServingProfile] {
+        modelProfiles.filter(\.hasPassedVerification)
+    }
+    private var currentSlot: EndpointSlot {
+        endpoint.fleet.slots.first { $0.id == slot.id } ?? slot
+    }
+    private var highlightedProfile: ServingProfile? {
+        selected.flatMap { id in modelProfiles.first { $0.id == id } }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-            Text("Serving profile").font(WorkbenchTypography.cardTitle)
-            Text("Endpoint on port \(slot.port)")
+            HStack {
+                Text("Strata serving profiles").font(WorkbenchTypography.cardTitle)
+                Spacer()
+                Button("New profile…") { creatingProfile = true }
+                    .disabled(busy || profiles.activeID != nil)
+            }
+            Text("Endpoint on port \(String(currentSlot.port))\(currentSlot.enabled ? " · Running" : " · Stopped")")
+                .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             Picker("Profile", selection: $selected) {
                 Text("Runtime defaults").tag(Optional<UUID>.none)
-                ForEach(choices) { profile in Text(profile.name).tag(Optional(profile.id)) }
+                ForEach(modelProfiles) { profile in
+                    Text(profile.hasPassedVerification ? profile.name : "\(profile.name) (Unverified)")
+                        .tag(Optional(profile.id))
+                }
             }.onChange(of: selected) { _, _ in review = nil; error = nil }
-            if review != nil { Text("Confirm the launch settings for this stopped endpoint. It will not start automatically.").font(WorkbenchTypography.secondary) }
+            if let profile = highlightedProfile {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                    Text("\(profile.options.decodingTitle) · expert memory \(profile.options.expertMemoryGB.map { "\($0.formatted()) GB" } ?? "automatic") · \(profile.options.contextTokens.formatted()) tokens")
+                        .font(WorkbenchTypography.secondary)
+                    Text(profile.hasPassedVerification ? "Verified for this model and runtime." : "Verification is required before applying this profile.")
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(profile.hasPassedVerification ? WorkbenchColor.success : WorkbenchColor.warning)
+                    HStack(spacing: WorkbenchSpacing.sm) {
+                        Button(profiles.activeID == profile.id ? "Verifying…" : (profile.hasPassedVerification ? "Re-verify" : "Verify profile now")) {
+                            Task { await profiles.verify(id: profile.id); error = profiles.lastError }
+                        }
+                        .disabled(busy || profiles.activeID != nil)
+                        Button("Customize copy…") { copyTarget = profile }
+                            .disabled(busy || profiles.activeID != nil)
+                    }
+                    .controlSize(.small)
+                }
+                .padding(WorkbenchSpacing.sm)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+            } else {
+                Text("Uses the engine's automatic Strata decoding, expert memory, and context defaults.")
+                    .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+            }
+            if currentSlot.enabled {
+                InlineMessage(kind: .info, text: "Stop this endpoint to apply a profile change, then start it again.")
+            }
+            if review != nil {
+                Text("Confirm the launch settings for this stopped endpoint. It will stay stopped until you start it.")
+                    .font(WorkbenchTypography.secondary)
+            }
             if let error { InlineMessage(kind: .error, text: error) }
             HStack {
-                Button("Cancel") { dismiss() }
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
-                if let review {
+                if currentSlot.enabled {
+                    Button("Stop endpoint") {
+                        Task {
+                            busy = true
+                            await endpoint.setSlotEnabled(id: currentSlot.id, false)
+                            error = endpoint.lastError
+                            busy = false
+                        }
+                    }.disabled(busy || endpoint.isChanging)
+                } else if let review {
                     Button("Save profile") {
                         Task {
                             busy = true
-                            if let profile = review.profile, !choices.contains(profile) {
+                            if let profile = review.profile, !verifiedChoices.contains(profile) {
                                 error = "The verified profile changed. Review it again."
                                 self.review = nil
                             } else if await endpoint.confirmSlotProfile(review) { dismiss() }
@@ -2395,22 +3327,40 @@ private struct EndpointProfileSheet: View {
                         Task {
                             busy = true
                             do {
-                                let profile = selected.flatMap { id in choices.first { $0.id == id } }
-                                guard selected == nil || profile != nil else { throw WorkflowEvidenceError.invalid("The verified profile is no longer available.") }
-                                review = try await endpoint.previewSlotProfile(slot: slot, profile: profile)
+                                let profile = selected.flatMap { id in verifiedChoices.first { $0.id == id } }
+                                guard selected == nil || profile != nil else {
+                                    throw WorkflowEvidenceError.invalid("Verify the selected profile before applying it.")
+                                }
+                                review = try await endpoint.previewSlotProfile(slot: currentSlot, profile: profile)
                                 error = nil
                             } catch { self.error = AppHost.render(error) }
                             busy = false
                         }
-                    }.buttonStyle(.workbenchPrimary).disabled(busy)
+                    }
+                    .buttonStyle(.workbenchPrimary)
+                    .disabled(busy || (highlightedProfile?.hasPassedVerification == false))
                 }
             }
-        }.padding(WorkbenchSpacing.lg).frame(width: 460)
+        }
+        .padding(WorkbenchSpacing.lg)
+        .frame(minWidth: 500, idealWidth: 540)
         .onAppear {
             let current = endpoint.effectiveSlot(slot).servingProfile?.id
-            selected = choices.contains(where: { $0.id == current }) ? current : nil
+            selected = modelProfiles.contains(where: { $0.id == current }) ? current : nil
         }
-        .interactiveDismissDisabled(busy)
+        .sheet(isPresented: $creatingProfile) {
+            CreateServingProfileSheet(profiles: profiles, modelPath: slot.modelPath) { created in
+                selected = created.id
+                review = nil
+            }
+        }
+        .sheet(item: $copyTarget) { profile in
+            ServingProfileCopySheet(profiles: profiles, profile: profile) { copy in
+                selected = copy.id
+                review = nil
+            }
+        }
+        .interactiveDismissDisabled(busy || profiles.activeID != nil)
     }
 }
 
@@ -2418,6 +3368,7 @@ private struct SplashPresetApplySheet: View {
     let slot: EndpointSlot
     @ObservedObject var endpoint: EndpointSupervisor
     let api: WorkbenchAPI
+    var onEditPreset: ((SplashPreset?) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var presets: [SplashPreset] = []
     @State private var selected = ""
@@ -2425,16 +3376,37 @@ private struct SplashPresetApplySheet: View {
     @State private var error: String?
     @State private var busy = false
 
+    private var selectedPreset: SplashPreset? {
+        presets.first { $0.name == selected }
+    }
+    private var isLiveSplash: Bool {
+        if case .running = endpoint.slotStates[slot.id] { return slot.enabled }
+        return false
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
-            Text("Splash preset").font(WorkbenchTypography.cardTitle)
-            Text("Endpoint on port \(slot.port)")
+            HStack {
+                Text("Splash preset").font(WorkbenchTypography.cardTitle)
+                Spacer()
+                if let onEditPreset {
+                    if let selectedPreset {
+                        Button("Edit…") { dismiss(); onEditPreset(selectedPreset) }
+                    }
+                    Button("New preset…") { dismiss(); onEditPreset(nil) }
+                }
+            }
+            Text("Endpoint on port \(String(slot.port))").font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             Picker("Preset", selection: $selected) {
-                Text("Choose a preset").tag("")
+                Text("Default settings (no preset)").tag("")
                 ForEach(presets) { preset in Text(preset.name).tag(preset.name) }
-            }.onChange(of: selected) { _, _ in review = nil }
-            if let preset = presets.first(where: { $0.name == selected }) {
+            }.onChange(of: selected) { _, _ in review = nil; error = nil }
+            if let preset = selectedPreset {
                 Text(preset.summary).font(WorkbenchTypography.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Clears any active Splash preset and uses the endpoint's own residency and memory settings.")
+                    .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             }
             if review != nil {
                 Text("The endpoint will restart with these settings. Requests must be idle when you confirm.")
@@ -2442,17 +3414,28 @@ private struct SplashPresetApplySheet: View {
             }
             if let error { InlineMessage(kind: .warning, text: error) }
             HStack {
-                Button("Cancel") { dismiss() }
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
                 if let review {
                     Button("Apply preset") {
                         Task { busy = true; if await endpoint.confirmSplashPreset(review) { dismiss() } else { error = endpoint.lastError }; busy = false }
                     }.buttonStyle(.workbenchPrimary).disabled(busy)
+                } else if selected.isEmpty || !isLiveSplash {
+                    Button(selected.isEmpty ? "Clear preset" : (slot.enabled ? "Apply & restart" : "Save preset")) {
+                        Task {
+                            busy = true
+                            if await endpoint.setSlotSplashPreset(id: slot.id, preset: selectedPreset) { dismiss() }
+                            else { error = endpoint.lastError }
+                            busy = false
+                        }
+                    }.buttonStyle(.workbenchPrimary).disabled(busy || (selected.isEmpty && slot.splashPresetName == nil))
                 } else {
                     Button("Review change") { Task { await prepare() } }.buttonStyle(.workbenchPrimary).disabled(busy || selected.isEmpty)
                 }
             }
-        }.padding(WorkbenchSpacing.lg).frame(width: 460)
+        }
+        .padding(WorkbenchSpacing.lg)
+        .frame(minWidth: 480, idealWidth: 520)
         .task {
             do { presets = try await api.splashPresets(); selected = slot.splashPresetName ?? "" }
             catch { self.error = AppHost.render(error) }
@@ -2460,43 +3443,30 @@ private struct SplashPresetApplySheet: View {
     }
 
     private func prepare() async {
-        guard let preset = presets.first(where: { $0.name == selected }) else { return }
+        guard let preset = selectedPreset else { return }
         busy = true; defer { busy = false }
         do { review = try await endpoint.previewSplashPreset(slot: slot, preset: preset); error = nil }
         catch { self.error = AppHost.render(error) }
     }
 }
 
-private struct ServeViewLifecycleModifier<Runtime: Equatable, Mode: Equatable>: ViewModifier {
-    let isRouteActive: Bool
-    let selectedSplashPresetName: String
-    let newSlotLoadOnRequest: Bool
-    let requireAPIKey: Bool
-    let selectedModelPath: String?
-    let servers: [ServerInfo]
-    let serversError: String?
-    let inferenceOptions: LocalInferenceOptions
-    let runtime: Runtime
-    let mode: Mode
-    let servingProfile: ServingProfile?
-    let portText: String
+private struct ServeReturnToUseButton: View {
+    @ObservedObject var useWorkspace: UseWorkspaceCoordinator
+    let action: () async -> Void
 
+    var body: some View {
+        Button("Return to Use") { Task { await action() } }
+            .disabled(!useWorkspace.canChange)
+    }
+}
+
+private struct ServeViewLifecycleTaskModifier: ViewModifier {
+    let isRouteActive: Bool
     let onTask: () async -> Void
     let onRouteTask: () async -> Void
-    let onSplashPresetChanged: (String) -> Void
-    let onLoadOnRequestChanged: (Bool) -> Void
-    let onRequireAPIKeyChanged: (Bool) -> Void
-    let onSelectedModelChanged: () -> Void
-    let onServersChanged: ([ServerInfo]) -> Void
-    let onServersErrorChanged: (String?) -> Void
     let onRouteActiveChanged: (Bool) -> Void
-    let onDisappear: () -> Void
-    let onInferenceOptionsChanged: () -> Void
-    let onRuntimeChanged: () -> Void
-    let onModeChanged: (Mode) -> Void
-    let onServingProfileChanged: () -> Void
-    let onPortChanged: () -> Void
     let onAppear: () -> Void
+    let onDisappear: () -> Void
 
     func body(content: Content) -> some View {
         content
@@ -2505,19 +3475,180 @@ private struct ServeViewLifecycleModifier<Runtime: Equatable, Mode: Equatable>: 
                 guard isRouteActive else { return }
                 await onRouteTask()
             }
-            .onChange(of: selectedSplashPresetName) { _, name in onSplashPresetChanged(name) }
-            .onChange(of: newSlotLoadOnRequest) { _, enabled in onLoadOnRequestChanged(enabled) }
-            .onChange(of: requireAPIKey) { _, required in onRequireAPIKeyChanged(required) }
+            .onChange(of: isRouteActive) { _, active in onRouteActiveChanged(active) }
+            .onAppear(perform: onAppear)
+            .onDisappear(perform: onDisappear)
+    }
+}
+
+private struct ServeViewServerSyncModifier: ViewModifier {
+    let selectedModelPath: String?
+    let servers: [ServerInfo]
+    let serversError: String?
+    let onSelectedModelChanged: () -> Void
+    let onServersChanged: ([ServerInfo]) -> Void
+    let onServersErrorChanged: (String?) -> Void
+
+    func body(content: Content) -> some View {
+        content
             .onChange(of: selectedModelPath) { _, _ in onSelectedModelChanged() }
             .onChange(of: servers) { _, value in onServersChanged(value) }
             .onChange(of: serversError) { _, value in onServersErrorChanged(value) }
-            .onChange(of: isRouteActive) { _, active in onRouteActiveChanged(active) }
-            .onDisappear(perform: onDisappear)
+    }
+}
+
+private struct ServeViewFormSyncModifier<Runtime: Equatable, Mode: Equatable>: ViewModifier {
+    let selectedSplashPresetName: String
+    let newSlotLoadOnRequest: Bool
+    let requireAPIKey: Bool
+    let inferenceOptions: LocalInferenceOptions
+    let runtime: Runtime
+    let mode: Mode
+    let servingProfile: ServingProfile?
+    let portText: String
+
+    let onSplashPresetChanged: (String) -> Void
+    let onLoadOnRequestChanged: (Bool) -> Void
+    let onRequireAPIKeyChanged: (Bool) -> Void
+    let onInferenceOptionsChanged: () -> Void
+    let onRuntimeChanged: () -> Void
+    let onModeChanged: (Mode) -> Void
+    let onServingProfileChanged: () -> Void
+    let onPortChanged: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: selectedSplashPresetName) { _, name in onSplashPresetChanged(name) }
+            .onChange(of: newSlotLoadOnRequest) { _, enabled in onLoadOnRequestChanged(enabled) }
+            .onChange(of: requireAPIKey) { _, required in onRequireAPIKeyChanged(required) }
             .onChange(of: inferenceOptions) { _, _ in onInferenceOptionsChanged() }
             .onChange(of: runtime) { _, _ in onRuntimeChanged() }
             .onChange(of: mode) { _, value in onModeChanged(value) }
             .onChange(of: servingProfile) { _, _ in onServingProfileChanged() }
             .onChange(of: portText) { _, _ in onPortChanged() }
-            .onAppear(perform: onAppear)
+    }
+}
+
+private struct ServingPortControl: View {
+    let slot: EndpointSlot
+    let isDisabled: Bool
+    let onReview: (String) -> Void
+    @State private var portText: String
+
+    init(slot: EndpointSlot, isDisabled: Bool, onReview: @escaping (String) -> Void) {
+        self.slot = slot
+        self.isDisabled = isDisabled
+        self.onReview = onReview
+        _portText = State(initialValue: String(slot.port))
+    }
+
+    var body: some View {
+        HStack(spacing: WorkbenchSpacing.xxs) {
+            TextField("Port", text: $portText).labelsHidden().textFieldStyle(.roundedBorder)
+                .multilineTextAlignment(.trailing).monospacedDigit().frame(width: 64)
+                .accessibilityLabel("Port").accessibilityIdentifier("serving-endpoint-port")
+            Button("Change…") { onReview(portText) }
+                .disabled(isDisabled || Int(portText) == slot.port)
+        }
+        .help(slot.splashPresetName != nil ? "Review the Splash preset before changing this port." : ServingInspectorPresentation.caption(.port))
+        .onChange(of: slot.port) { _, port in
+            portText = String(port)
+        }
+    }
+}
+
+private struct ServeEndpointToggleButton: View {
+    let slot: EndpointSlot
+    @ObservedObject var endpoint: EndpointSupervisor
+    @ObservedObject var comparison: ComparisonCoordinator
+    let mayStop: Bool
+    let onStop: () -> Void
+    let onStart: () -> Void
+
+    var body: some View {
+        Button(slot.enabled ? "Stop server" : "Start server…") {
+            if slot.enabled { onStop() }
+            else { onStart() }
+        }
+        .buttonStyle(.workbenchPrimary)
+        .disabled(slot.enabled ? !mayStop : (endpoint.isChanging || !comparison.hasLoadedHistory))
+        .accessibilityIdentifier("serving-toggle-server")
+    }
+}
+
+private struct ServeAddEndpointButton: View {
+    let title: String
+    let helpText: String
+    @ObservedObject var comparison: ComparisonCoordinator
+    let baseDisabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(title, action: action)
+            .buttonStyle(.workbenchPrimary)
+            .disabled(baseDisabled || !comparison.hasLoadedHistory)
+            .help(helpText)
+    }
+}
+
+private struct ServeProfileActivityGate: ViewModifier {
+    @ObservedObject var profiles: ServingProfileCoordinator
+    let serveInFlight: Bool
+
+    func body(content: Content) -> some View {
+        content.disabled(serveInFlight || profiles.activeID != nil)
+    }
+}
+
+private struct ServeTryPromptButton: View {
+    @ObservedObject var endpointTest: EndpointTestCoordinator
+    let server: ServerInfo
+    let name: String
+    let blocked: Bool
+    let onOpen: (EndpointTestPresentation?) -> Void
+
+    var body: some View {
+        Button("Try a prompt…") { onOpen(endpointTest.open(server)) }
+            .buttonStyle(.bordered).controlSize(.small)
+            .disabled(!EndpointTestCoordinator.supports(server) || blocked || endpointTest.isSending || endpointTest.presentationID != nil)
+            .accessibilityIdentifier("run-try-prompt-\(server.port ?? 0)")
+            .accessibilityLabel("Try a prompt with \(name) on port \(String(server.port ?? 0))")
+            .help("Send one prompt to this endpoint. Load-on-request endpoints may load the model.")
+    }
+}
+
+private struct ServeTailnetAddressField: View {
+    @ObservedObject var tailnet: TailnetSharingCoordinator
+    let port: Int?
+
+    var body: some View {
+        if let address = tailnet.sharedAddress(port: port) {
+            ServingConnectionField(title: "Tailscale URL", value: address, identifier: "serving-copy-tailnet-url", compact: true)
+        }
+    }
+}
+
+private struct ServeQuickConnectDisclosure: View {
+    @ObservedObject var frontDoor: FrontDoorCoordinator
+    let target: QuickConnectTarget
+    let server: ServerInfo?
+    @State private var isExpanded = false
+
+    private var frontDoorTarget: QuickConnectTarget? {
+        guard let server,
+              let listener = frontDoor.listening,
+              let target = QuickConnectTarget.frontDoor(listener, server: server),
+              !frontDoor.collisions.contains(where: { $0.modelName == target.modelID }) else { return nil }
+        return target
+    }
+
+    var body: some View {
+        DisclosureGroup("Connection examples", isExpanded: $isExpanded) {
+            if isExpanded {
+                QuickConnectStrip(target: target, frontDoorTarget: frontDoorTarget)
+                    .padding(.top, WorkbenchSpacing.sm)
+            }
+        }
+        .accessibilityIdentifier("serving-connection-examples")
     }
 }

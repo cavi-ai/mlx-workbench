@@ -229,11 +229,13 @@ final class ModelWorkflowCoordinator: ObservableObject {
         servePreviewHash = nil
         servePreviewIntent = nil
         inferenceEvidence = []
-        switch ModelWorkflowResolver.destination(for: source, library: snapshot, qBits: qBits) {
+        let precision = SourcePrecision.parse(quantization: source.quantization, filename: source.path, isMLX: false)
+        let effectiveBits = precision?.bestAllowedBits(preferred: qBits, among: source.qBits ?? [4, 8]) ?? qBits
+        switch ModelWorkflowResolver.destination(for: source, library: snapshot, qBits: effectiveBits) {
         case .reuseExisting(let model):
             let exactPath = preferredModelPath(
                 model,
-                preferred: ModelWorkflowResolver.sameDirectoryOutputURL(for: source, qBits: qBits).path
+                preferred: ModelWorkflowResolver.sameDirectoryOutputURL(for: source, qBits: effectiveBits).path
             )
             replace(
                 makeWorkflow(
@@ -278,13 +280,15 @@ final class ModelWorkflowCoordinator: ObservableObject {
         servePreviewHash = nil
         servePreviewIntent = nil
         inferenceEvidence = []
-        let bits = qBits
+        let localPrecision = downloadedPath.flatMap { SourcePrecision.inspectLocalCheckpoint(at: $0, fileManager: fileManager) }
+        let bits = localPrecision?.bestAllowedBits(preferred: qBits, among: intake.qBits ?? [4, 8]) ?? qBits
         let output = Self.repoOutputPath(directory: outputDirectory, repo: intake.source.repo, subfolder: intake.source.subfolder, qBits: bits)
         var record = repoRecord(repo: intake.source.repo, subfolder: intake.source.subfolder, backend: intake.backend ?? "mlx-lm", output: output)
         record.estimatedOutputBytes = intake.estimatedOutputBytes
         record.modelType = intake.modelType
         record.allowedBits = intake.qBits
         record.localSourcePath = downloadedPath
+        record.sourceQuantization = localPrecision?.label
         replace(record)
     }
 
@@ -300,13 +304,28 @@ final class ModelWorkflowCoordinator: ObservableObject {
     func selectPrecision(_ qBits: Int) {
         guard workflow.allowedBits?.contains(qBits) ?? [4, 8].contains(qBits),
               workflow.state == .inspectingSource || workflow.state == .failed || workflow.state == .existingModelFound else { return }
+        if let precision = currentSourcePrecision(), !precision.isAllowed(targetBits: qBits) {
+            return
+        }
         if workflow.sourceRepo != nil { selectRepoBits(qBits); return }
         guard let source = selectedSource ?? restoredSource() else { return }
         let decision = ModelWorkflowResolver.destination(for: source, library: selectedSnapshot, qBits: qBits, fileManager: fileManager, now: now())
         switch decision {
         case .available(let url): update(state: .inspectingSource, outputPath: url.path, message: "Ready to preview conversion.", errorMessage: .some(nil), clearPreviewHash: true)
         case .blocked(let url, let reason): failDestination(destination: url.path, reason: reason)
-        case .reuseExisting: break
+        case .reuseExisting(let existing):
+            let exactPath = preferredModelPath(
+                existing,
+                preferred: ModelWorkflowResolver.sameDirectoryOutputURL(for: source, qBits: qBits).path
+            )
+            update(
+                state: .existingModelFound,
+                outputPath: exactPath,
+                completedModelPath: exactPath,
+                message: "An equivalent MLX model is already available.",
+                errorMessage: .some(nil),
+                clearPreviewHash: true
+            )
         }
     }
 
@@ -373,6 +392,12 @@ final class ModelWorkflowCoordinator: ObservableObject {
             await fail("The selected GGUF source is unavailable for validation.")
             return
         }
+        if let precision = SourcePrecision.parse(quantization: source.quantization ?? workflow.sourceQuantization, filename: source.path, isMLX: false),
+           !precision.isAllowed(targetBits: qBits),
+           let reason = precision.disabledReason(for: qBits) {
+            await fail(reason)
+            return
+        }
         let output = safeOutputOverride(out) ?? ModelWorkflowResolver.sameDirectoryOutputURL(for: source, qBits: qBits).path
         switch ModelWorkflowResolver.destination(
             for: source,
@@ -417,7 +442,17 @@ final class ModelWorkflowCoordinator: ObservableObject {
                 }
                 message = "Preview includes \(name) and is ready for confirmation."
             }
-            update(state: .readyToConfirm, outputPath: output, previewHash: hash, message: message, errorMessage: .some(nil))
+            let advisory = (response["quantization_advisory"] as? [String: Any]).flatMap(EngineQuantizationAdvisory.init(dictionary:))
+            let reportedQuant = (response["source"] as? [String: Any])?["quantization"] as? String
+            update(
+                state: .readyToConfirm,
+                outputPath: output,
+                previewHash: hash,
+                message: message,
+                errorMessage: .some(nil),
+                sourceQuantization: reportedQuant,
+                quantizationAdvisory: .some(advisory)
+            )
         } catch {
             guard workflow.id == requestedID else { return }
             await fail("Conversion preview failed: \(AppHost.render(error))")
@@ -519,23 +554,55 @@ final class ModelWorkflowCoordinator: ObservableObject {
     }
 
     private func previewRepo(_ repo: String, backend: String, qBits: Int, out: String?) async {
+        let requested = workflow
         let directory = URL(fileURLWithPath: workflow.outputPath).deletingLastPathComponent().path
         let output = safeOutputOverride(out) ?? Self.repoOutputPath(directory: directory, repo: repo, subfolder: workflow.subfolder, qBits: qBits)
+        var detectedPrecision = currentSourcePrecision()
+        if detectedPrecision == nil, let localPath = workflow.localSourcePath, !localPath.isEmpty {
+            let manager = fileManager
+            detectedPrecision = try? await WorkbenchIO.perform {
+                Result { SourcePrecision.inspectLocalCheckpoint(at: localPath, fileManager: manager) }
+            }.get()
+            guard workflow == requested else { return }
+        }
+        if let precision = detectedPrecision, !precision.isAllowed(targetBits: qBits),
+           let reason = precision.disabledReason(for: qBits) {
+            await fail(reason)
+            return
+        }
         guard !fileManager.fileExists(atPath: canonicalPath(output)) else {
             failDestination(destination: output, reason: "The destination already exists; pick another output directory.")
             return
         }
         conversionPreviewQBits = qBits
         conversionPreviewOutput = output
-        update(state: .previewingConversion, outputPath: output, message: "Preparing conversion preview.", errorMessage: .some(nil))
+        update(
+            state: .previewingConversion,
+            outputPath: output,
+            message: "Preparing conversion preview.",
+            errorMessage: .some(nil),
+            sourceQuantization: detectedPrecision?.label,
+            clearPreviewHash: true
+        )
+        let previewing = workflow
         do {
             let response = WorkbenchAPI.unwrapPlan(try await api.convertRepoPreview(repoRequest(repo, backend: backend, qBits: qBits, output: output)))
+            guard workflow == previewing else { return }
             guard let hash = response.string("preview_hash"), !hash.isEmpty else {
                 await fail("Conversion preview did not include a preview hash.")
                 return
             }
-            update(state: .readyToConfirm, outputPath: output, previewHash: hash, message: "Preview ready for confirmation.", errorMessage: .some(nil))
+            let advisory = (response["quantization_advisory"] as? [String: Any]).flatMap(EngineQuantizationAdvisory.init(dictionary:))
+            update(
+                state: .readyToConfirm,
+                outputPath: output,
+                previewHash: hash,
+                message: "Preview ready for confirmation.",
+                errorMessage: .some(nil),
+                quantizationAdvisory: .some(advisory)
+            )
         } catch {
+            guard workflow == previewing else { return }
             await fail("Conversion preview failed: \(AppHost.render(error))")
         }
     }
@@ -741,7 +808,7 @@ final class ModelWorkflowCoordinator: ObservableObject {
         do {
             let owned = try await api.serveStatus()
             guard workflow.id == workflowID, workflow.completedModelPath == model else { return false }
-            if showsServers(request) { servers = owned }
+            if showsServers(request), servers != owned { servers = owned }
             let ownedMatches = owned.filter { serverRunsModel($0, model) }
             if !ownedMatches.isEmpty {
                 existingServers = ownedMatches
@@ -843,18 +910,17 @@ final class ModelWorkflowCoordinator: ObservableObject {
         return await refreshServingStatus()
     }
 
-    /// Read-only: replaces `servers` from `serve status`. It never touches
-    /// conversion jobs, workflow records, verification or any serve action.
+    var serveObservations: (() async throws -> [ServerInfo])?
+
     func refreshServers() async {
         let request = nextServersRequest()
         do {
-            let snapshot = try await api.serveStatus()
+            let snapshot = try await (serveObservations ?? api.serveStatus)()
             guard !Task.isCancelled, showsServers(request) else { return }
-            servers = snapshot
-            serversError = nil
+            applyServersSnapshot(snapshot)
         } catch {
             guard !Task.isCancelled, !(error is CancellationError), showsServers(request) else { return }
-            serversError = "Serving status unavailable: \(AppHost.render(error))"
+            applyServersError("Serving status unavailable: \(AppHost.render(error))")
         }
     }
 
@@ -863,14 +929,23 @@ final class ModelWorkflowCoordinator: ObservableObject {
         let request = nextServersRequest()
         do {
             let snapshot = try await api.serveStatus()
-            if showsServers(request) { servers = snapshot; serversError = nil }
+            if showsServers(request) { applyServersSnapshot(snapshot) }
             return true
         } catch {
             if !Task.isCancelled, !(error is CancellationError), showsServers(request) {
-                serversError = "Serving status unavailable: \(AppHost.render(error))"
+                applyServersError("Serving status unavailable: \(AppHost.render(error))")
             }
             return false
         }
+    }
+
+    private func applyServersSnapshot(_ snapshot: [ServerInfo]) {
+        if servers != snapshot { servers = snapshot }
+        if serversError != nil { serversError = nil }
+    }
+
+    private func applyServersError(_ message: String) {
+        if serversError != message { serversError = message }
     }
 
     private func nextServersRequest() -> Int {
@@ -1086,10 +1161,32 @@ final class ModelWorkflowCoordinator: ObservableObject {
 
     private func safeOutputOverride(_ output: String?) -> String? {
         guard let output else { return nil }
-        let candidate = URL(fileURLWithPath: NSString(string: output).expandingTildeInPath).standardizedFileURL
-        let sourceDirectory = URL(fileURLWithPath: workflow.sourcePath).standardizedFileURL.deletingLastPathComponent()
-        guard candidate.deletingLastPathComponent() == sourceDirectory else { return nil }
+        let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.unicodeScalars.contains(where: { $0.value < 32 }) else { return nil }
+        let expanded = NSString(string: trimmed).expandingTildeInPath
+        guard expanded.hasPrefix("/") else { return nil }
+        let candidate = URL(fileURLWithPath: expanded).standardizedFileURL
+        let name = candidate.lastPathComponent
+        guard candidate.pathComponents.count > 2, !name.isEmpty, name != ".", name != ".." else { return nil }
+        let parent = candidate.deletingLastPathComponent()
+        if !workflow.sourcePath.hasPrefix("hf://") {
+            let sourceDirectory = URL(fileURLWithPath: workflow.sourcePath).standardizedFileURL.deletingLastPathComponent()
+            if parent == sourceDirectory { return candidate.path }
+        }
+        if !workflow.outputPath.isEmpty {
+            let defaultDirectory = URL(fileURLWithPath: workflow.outputPath).standardizedFileURL.deletingLastPathComponent()
+            if parent == defaultDirectory { return candidate.path }
+        }
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: parent.path, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }
         return candidate.path
+    }
+
+    private func currentSourcePrecision() -> SourcePrecision? {
+        if let source = selectedSource {
+            return SourcePrecision.parse(quantization: source.quantization ?? workflow.sourceQuantization, filename: source.path, isMLX: false)
+        }
+        return SourcePrecision.parse(quantization: workflow.sourceQuantization, filename: workflow.localSourcePath ?? workflow.sourcePath, isMLX: false)
     }
 
     private func restoredSource() -> ModelItem? {
@@ -1102,7 +1199,7 @@ final class ModelWorkflowCoordinator: ObservableObject {
             shard: nil,
             modelKey: workflow.sourceModelKey,
             architecture: nil,
-            quantization: nil,
+            quantization: workflow.sourceQuantization,
             parameters: nil,
             structure: nil,
             signature: workflow.sourceSignature,
@@ -1127,12 +1224,12 @@ final class ModelWorkflowCoordinator: ObservableObject {
     private func failDestination(destination: String, reason: String) {
         update(
             state: .failed,
+            outputPath: destination,
             previewHash: nil,
             message: .some(reason),
             errorMessage: .some(reason),
             clearPreviewHash: true
         )
-        _ = destination
     }
 
     private func canonicalPath(_ path: String) -> String {
@@ -1166,6 +1263,7 @@ final class ModelWorkflowCoordinator: ObservableObject {
         )
         record.allowedBits = source.qBits
         record.expectedProjectorPath = expectedProjectorPath
+        record.sourceQuantization = source.quantization ?? SourcePrecision.parse(quantization: nil, filename: source.path, isMLX: false)?.label
         return record
     }
 
@@ -1209,6 +1307,8 @@ final class ModelWorkflowCoordinator: ObservableObject {
         message: String?? = nil,
         errorMessage: String?? = nil,
         lastKnownAgentState: String? = nil,
+        sourceQuantization: String? = nil,
+        quantizationAdvisory: EngineQuantizationAdvisory?? = nil,
         clearPreviewHash: Bool = false
     ) {
         let next = updatedRecord(
@@ -1222,6 +1322,8 @@ final class ModelWorkflowCoordinator: ObservableObject {
             message: message,
             errorMessage: errorMessage,
             lastKnownAgentState: lastKnownAgentState,
+            sourceQuantization: sourceQuantization,
+            quantizationAdvisory: quantizationAdvisory,
             clearPreviewHash: clearPreviewHash
         )
         replace(next)
@@ -1239,6 +1341,8 @@ final class ModelWorkflowCoordinator: ObservableObject {
         message: String?? = nil,
         errorMessage: String?? = nil,
         lastKnownAgentState: String? = nil,
+        sourceQuantization: String? = nil,
+        quantizationAdvisory: EngineQuantizationAdvisory?? = nil,
         clearPreviewHash: Bool = false
     ) async -> Bool {
         let base = record ?? workflow
@@ -1253,6 +1357,8 @@ final class ModelWorkflowCoordinator: ObservableObject {
             message: message,
             errorMessage: errorMessage,
             lastKnownAgentState: lastKnownAgentState,
+            sourceQuantization: sourceQuantization,
+            quantizationAdvisory: quantizationAdvisory,
             clearPreviewHash: clearPreviewHash
         )
         return await save(next, makeCurrent: workflow.id == base.id)
@@ -1269,10 +1375,13 @@ final class ModelWorkflowCoordinator: ObservableObject {
         message: String?? = nil,
         errorMessage: String?? = nil,
         lastKnownAgentState: String? = nil,
+        sourceQuantization: String? = nil,
+        quantizationAdvisory: EngineQuantizationAdvisory?? = nil,
         clearPreviewHash: Bool = false
     ) -> ConversionWorkflow {
         let nextMessage = message.map { $0 } ?? base.message
         let nextErrorMessage = errorMessage.map { $0 } ?? base.errorMessage
+        let nextAdvisory = clearPreviewHash ? nil : (quantizationAdvisory.map { $0 } ?? base.quantizationAdvisory)
         return ConversionWorkflow(
             id: base.id,
             sourcePath: base.sourcePath,
@@ -1297,7 +1406,9 @@ final class ModelWorkflowCoordinator: ObservableObject {
             localSourcePath: base.localSourcePath,
             reclaimSourceAfterVerification: base.reclaimSourceAfterVerification,
             allowedBits: base.allowedBits,
-            expectedProjectorPath: base.expectedProjectorPath
+            expectedProjectorPath: base.expectedProjectorPath,
+            sourceQuantization: sourceQuantization ?? base.sourceQuantization,
+            quantizationAdvisory: nextAdvisory
         )
     }
 

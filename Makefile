@@ -29,7 +29,7 @@ DOCS_EPOCH   ?= $(shell git show -s --format=%ct $(DOCS_COMMIT))
 DOCS_RELEASE_DIR ?= .release
 
 .PHONY: help mac-only install setup agent-bootstrap venv _pkgs install-convert pip-audit _audit_pkgs deps \
-	start run test test-live-scan test-swift test-native-ui test-swift-live-scan accept-native-gguf accept-native-mlx accept-native-training open check check-convert doctor clean clean-venv \
+	start run test e2e-contract-test test-functional test-ui test-live-scan test-swift test-native-ui test-swift-live-scan accept-native-gguf accept-native-mlx accept-native-training accept-release-contract accept-release-e2e open check check-convert doctor clean clean-venv \
 	docs-test docs-build docs-verify docs-release version-bump dmg build-swift-dist build-swift-devid
 
 help:
@@ -49,6 +49,9 @@ help:
 	row "make install-app" "build, sign and replace /Applications/MLX Workbench.app"; \
 	hdr "Test"; \
 	row "make test" "Python compatibility and contract tests"; \
+	row "make e2e-contract-test" "fast Swift <-> mlx-agent CLI, schema, and loopback front-door contract tests"; \
+	row "make test-functional" "Python and Swift single-port contract and functional tests"; \
+	row "make test-ui" "Swift UI/UX layout, remodel, and DesignLint tests (separated from functional tests)"; \
 	row "make test-swift" "unit tests for Swift app"; \
 	row "make test-native-ui" "isolated macOS VM UI tests; NATIVE_UI_BASE_VM names a prepared Tart VM"; \
 	row "make test-live-scan" "validate live model bytes against configured filesystem paths"; \
@@ -61,6 +64,8 @@ help:
 	hdr "Docs & release"; \
 	row "make docs-test" "release documentation contract tests"; \
 	row "make accept-release-candidate" "RELEASE_DMG=/absolute/path/candidate.dmg — validate signed installation and runtime sources"; \
+	row "make accept-release-contract" "pinned-engine CLI and loopback acceptance"; \
+	row "make accept-release-e2e" "RUNTIME_MANIFEST=/absolute/path/runtime.json — contract and real-model release evidence"; \
 	row "make docs-build" "build deterministic versioned documentation"; \
 	row "make docs-verify" "verify the versioned documentation"; \
 	row "make docs-release" "create the release archive and checksum"; \
@@ -184,6 +189,47 @@ start run open: run-swift
 test:
 	$(PYTHON) -m unittest discover -s tests -t .
 
+e2e-contract-test:
+	$(PYTHON) -m unittest tests.test_swift_mlx_agent_contract -v
+
+test-functional: mac-only
+	$(PYTHON) -m unittest discover -s tests/functional -t . -v
+	@xcodebuild -skipPackagePluginValidation -project mlx-mac/mlx-mac.xcodeproj -scheme mlx-workbench \
+		-configuration Debug -destination 'platform=macOS' \
+		-derivedDataPath $(MLX_SWIFT_DD) \
+		-only-testing:mlx-workbenchTests/RealFunctionalTests \
+		-only-testing:mlx-workbenchTests/CrossBoundaryE2ETests \
+		test
+
+test-ui: mac-only
+	@xcodebuild -skipPackagePluginValidation -project mlx-mac/mlx-mac.xcodeproj -scheme mlx-workbench \
+		-configuration Debug -destination 'platform=macOS' \
+		-derivedDataPath $(MLX_SWIFT_DD) \
+		-only-testing:mlx-workbenchTests/DesignLintTests \
+		-only-testing:mlx-workbenchTests/LibraryViewTests \
+		-only-testing:mlx-workbenchTests/HomeNextActionTests \
+		-only-testing:mlx-workbenchTests/OverviewPresentationTests \
+		-only-testing:mlx-workbenchTests/SettingsPresentationTests \
+		-only-testing:mlx-workbenchTests/ActivityRemodelTests \
+		-only-testing:mlx-workbenchTests/AdoptRemodelTests \
+		-only-testing:mlx-workbenchTests/ClientsRemodelTests \
+		-only-testing:mlx-workbenchTests/CompareRemodelTests \
+		-only-testing:mlx-workbenchTests/DiscoverRemodelTests \
+		-only-testing:mlx-workbenchTests/HealthRemodelTests \
+		-only-testing:mlx-workbenchTests/IntakeRemodelTests \
+		-only-testing:mlx-workbenchTests/LMStudioRemodelTests \
+		-only-testing:mlx-workbenchTests/LabRemodelTests \
+		-only-testing:mlx-workbenchTests/LibraryRemodelTests \
+		-only-testing:mlx-workbenchTests/RunRemodelTests \
+		-only-testing:mlx-workbenchTests/TrainingRemodelTests \
+		test
+
+accept-release-contract: mac-only
+	@$(PYTHON) -m scripts.release_e2e --contract-only --derived-data "$(MLX_SWIFT_DD)"
+
+accept-release-e2e: mac-only
+	@$(PYTHON) -m scripts.release_e2e --manifest "$(RUNTIME_MANIFEST)" --derived-data "$(MLX_SWIFT_DD)"
+
 .PHONY: install-strata
 install-strata: mac-only
 	$(PYTHON) scripts/install-strata.py
@@ -216,7 +262,11 @@ accept-native-gguf accept-native-mlx accept-native-training:
 		/*) ;; \
 		*) echo "RUNTIME_MANIFEST is required and must be an absolute path" >&2; exit 2 ;; \
 	esac
-	@$(PYTHON) scripts/native_gguf_acceptance.py --manifest "$(RUNTIME_MANIFEST)" --source-format $(if $(filter accept-native-mlx accept-native-training,$@),mlx,gguf) $(if $(filter accept-native-training,$@),--workflow training,)
+	@$(PYTHON) scripts/native_gguf_acceptance.py --manifest "$(RUNTIME_MANIFEST)" \
+		--source-format $(if $(filter accept-native-mlx accept-native-training,$@),mlx,gguf) \
+		$(if $(filter accept-native-training,$@),--workflow training,) \
+		$(if $(NATIVE_EVIDENCE_INDEX),--evidence-index "$(NATIVE_EVIDENCE_INDEX)",) \
+		$(if $(NATIVE_MANIFEST_SHA256),--manifest-sha256 "$(NATIVE_MANIFEST_SHA256)",)
 
 docs-test:
 	$(PYTHON) -m unittest tests.test_release_docs -v
@@ -285,13 +335,15 @@ build-swift-dist: prepare-runtime-bundle
 	@xcodebuild -skipPackagePluginValidation -project mlx-mac/mlx-mac.xcodeproj -scheme mlx-workbench \
 		-configuration Release -arch arm64 \
 		-derivedDataPath $(MLX_DIST_DD) $(DIST_IDENTITY) $(RUNTIME_BUNDLE_SETTINGS) \
-		OTHER_SWIFT_FLAGS='$$(inherited) -DMLX_WORKBENCH_DISTRIBUTION' build
+		DEPLOYMENT_POSTPROCESSING=YES DEPLOYMENT_LOCATION=NO \
+		ENABLE_CODE_COVERAGE=NO OTHER_SWIFT_FLAGS='$$(inherited) -DMLX_WORKBENCH_DISTRIBUTION' build
 
 # Developer ID archives use an installed certificate identity. Only notarization
 # uses App Store Connect authentication; archiving never provisions certificates.
 DEVELOPER_TEAM ?=
 DEVELOPER_ID_IDENTITY ?=
 NOTARY_ATTEMPTS ?= 40
+NOTARY_PROFILE ?=
 MLX_DIST_ARCHIVE   = $(MLX_DIST_DD)/mlx-workbench.xcarchive
 MLX_DIST_NOTARIZED = $(MLX_DIST_DD)/notarized/mlx-workbench.app
 ASC_KEY_PATH  ?=
@@ -318,7 +370,8 @@ build-swift-devid: prepare-runtime-bundle
 		DEVELOPMENT_TEAM="$(DEVELOPER_TEAM)" CODE_SIGN_STYLE=Manual \
 		CODE_SIGN_IDENTITY="$(DEVELOPER_ID_IDENTITY)" ENABLE_HARDENED_RUNTIME=YES \
 		CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO $(DIST_IDENTITY) $(RUNTIME_BUNDLE_SETTINGS) \
-		OTHER_SWIFT_FLAGS='$$(inherited) -DMLX_WORKBENCH_DISTRIBUTION'
+		DEPLOYMENT_POSTPROCESSING=YES \
+		ENABLE_CODE_COVERAGE=NO OTHER_SWIFT_FLAGS='$$(inherited) -DMLX_WORKBENCH_DISTRIBUTION'
 	@xcodebuild -exportArchive -archivePath "$(MLX_DIST_ARCHIVE)" \
 		-exportOptionsPlist "$(MLX_DIST_DD)/ExportOptions.plist" \
 		-exportPath "$(MLX_DIST_DD)/upload" $(XCODE_AUTH)
@@ -350,11 +403,34 @@ dmg: $(if $(DEVELOPER_TEAM),build-swift-devid,build-swift-dist)
 		ditto "$(MLX_DIST_APP)" "$(DMG_DIR)/stage/$(DMG_APP)" && \
 		codesign --force --deep --sign - "$(DMG_DIR)/stage/$(DMG_APP)"; \
 	fi
+	# Coverage symbols can embed the build machine's absolute source paths.
+	@if LC_ALL=C grep -aFq -e "$(CURDIR)/" -e '___profc_/' \
+		"$(DMG_DIR)/stage/$(DMG_APP)/Contents/MacOS/mlx-workbench"; then \
+		echo "Distribution contains local build paths" >&2; exit 1; \
+	else test "$$?" -eq 1; fi
 	@ln -s /Applications "$(DMG_DIR)/stage/Applications"
-	@hdiutil create -volname "$(DMG_VOLUME)" \
-		-srcfolder "$(DMG_DIR)/stage" \
-		-format UDZO -ov -fs HFS+J \
-		"$(DMG_OUTPUT)"
+	@set -e; \
+		work=$$(mktemp -d "$(DMG_DIR)/.image.XXXXXX"); \
+		image="$$work/candidate.dmg"; \
+		trap 'rm -f "$$image"; rmdir "$$work"' EXIT; \
+		hdiutil create -volname "$(DMG_VOLUME)" -srcfolder "$(DMG_DIR)/stage" \
+			-format UDZO -fs HFS+J "$$image"; \
+		if [ -n "$(DEVELOPER_TEAM)" ]; then \
+			codesign --sign "$(DEVELOPER_ID_IDENTITY)" --timestamp \
+				--identifier com.cavi.mlxworkbench.dmg "$$image"; \
+			if [ -n "$(ASC_KEY_PATH)" ]; then \
+				set -- --key "$(ASC_KEY_PATH)" --key-id "$(ASC_KEY_ID)" --issuer "$(ASC_ISSUER_ID)"; \
+			elif [ -n "$(NOTARY_PROFILE)" ]; then \
+				set -- --keychain-profile "$(NOTARY_PROFILE)"; \
+			else \
+				echo "Disk image notarization requires an App Store Connect API key or NOTARY_PROFILE." >&2; exit 2; \
+			fi; \
+			xcrun notarytool submit "$$image" "$$@" --wait --timeout 20m --no-progress; \
+			xcrun stapler staple "$$image"; \
+			xcrun stapler validate "$$image"; \
+			codesign --verify --strict "$$image"; \
+		fi; \
+		mv -f "$$image" "$(DMG_OUTPUT)"
 	@rm -rf "$(DMG_DIR)/stage"
 	@echo "DMG ready: $(DMG_OUTPUT)"
 

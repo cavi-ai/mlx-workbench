@@ -1484,6 +1484,99 @@ final class InferenceTaskTests: XCTestCase {
     }
 
     @MainActor
+    func testBoundedLegacyHistoryClearsUnknownOnlyWhenItCoversTheStart() async throws {
+        for (coversStart, completeActiveList) in [(true, false), (false, false), (false, true)] {
+            let formatter = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+            let timestamp = formatter.format(Date().addingTimeInterval(coversStart ? -3600 : 3600))
+                .replacingOccurrences(of: "Z", with: "+00:00")
+            let json = Self.publicSummary
+                .replacingOccurrences(of: "2026-10-17T12:00:00+00:00", with: timestamp)
+                .replacingOccurrences(of: "\"starting\"", with: "\"failed\"")
+            let record = try JSONDecoder().decode(TaskRecord.self, from: Data(json.utf8))
+            let api = FakeInferenceTaskAPI(record: record, capabilities: Self.taskCapabilities, startUnknown: true,
+                                           listedRecords: [record], historyHasMore: true, activeRecords: completeActiveList ? [] : nil)
+            let coordinator = InferenceTaskCoordinator(api: api, artifactRoot: URL(fileURLWithPath: "/tasks"))
+            await coordinator.beginActiveTaskRecovery()?.value
+            XCTAssertNil(coordinator.activity.statusError)
+            XCTAssertEqual(coordinator.activity.recoveryCoverageNote == nil, completeActiveList)
+
+            let model = Self.libraryModel(type: .classification, path: record.modelPath)
+            await coordinator.start(kind: .classification, model: model)
+            XCTAssertTrue(coordinator.startOutcomeUnknown)
+            let submissionID = try XCTUnwrap(coordinator.activity.submission?.id)
+            XCTAssertFalse(coordinator.allowAnotherSubmission(afterReview: submissionID))
+            await coordinator.refreshRecent()
+
+            let reconciliationIsComplete = coversStart || completeActiveList
+            XCTAssertEqual(coordinator.startOutcomeUnknown, !reconciliationIsComplete)
+            XCTAssertEqual(coordinator.canStart, reconciliationIsComplete)
+            XCTAssertEqual(coordinator.activity.submission != nil, !reconciliationIsComplete)
+            XCTAssertNil(coordinator.activity.statusError)
+            if reconciliationIsComplete {
+                XCTAssertNil(coordinator.error)
+                XCTAssertNil(coordinator.reviewableUncertainSubmissionID)
+            } else {
+                XCTAssertTrue(coordinator.error?.contains("does not reach the attempted start") == true)
+                XCTAssertEqual(coordinator.reviewableUncertainSubmissionID, submissionID)
+                XCTAssertFalse(coordinator.allowAnotherSubmission(afterReview: UUID()))
+                XCTAssertTrue(coordinator.allowAnotherSubmission(afterReview: submissionID))
+                XCTAssertTrue(coordinator.canStart)
+            }
+            let requests = await api.startEvidence()
+            XCTAssertEqual(requests.count, 1)
+        }
+    }
+
+    @MainActor
+    func testOneOffStartRejectsRepeatWhileAcceptedRecordIsActive() async throws {
+        let record = try JSONDecoder().decode(TaskRecord.self, from: Data(Self.publicSummary.utf8))
+        let api = FakeInferenceTaskAPI(record: record, capabilities: Self.taskCapabilities)
+        let coordinator = InferenceTaskCoordinator(api: api, artifactRoot: URL(fileURLWithPath: "/tasks"))
+        let model = Self.libraryModel(type: .classification, path: record.modelPath)
+
+        await coordinator.start(kind: .classification, model: model)
+        await coordinator.start(kind: .classification, model: Self.libraryModel(type: .classification, path: "/Models/another"))
+
+        let started = await api.startEvidence()
+        XCTAssertEqual(started.count, 1)
+        XCTAssertFalse(coordinator.canStart)
+        XCTAssertEqual(coordinator.activity.records.map(\.id), [record.id])
+    }
+
+    @MainActor
+    func testCancelBeforeOneOffSubmissionDoesNotCallTheEngineMutation() async throws {
+        let record = try JSONDecoder().decode(TaskRecord.self, from: Data(Self.publicSummary.utf8))
+        let api = FakeInferenceTaskAPI(record: record, capabilities: Self.taskCapabilities, gateFirstCapabilities: true)
+        let coordinator = InferenceTaskCoordinator(api: api, artifactRoot: URL(fileURLWithPath: "/tasks"))
+        let attempt = Task { await coordinator.start(kind: .classification, model: Self.libraryModel(type: .classification, path: record.modelPath)) }
+        await api.waitForFirstCapabilities()
+        coordinator.requestCancelDuringStart()
+        await api.releaseFirstCapabilities()
+        await attempt.value
+
+        let started = await api.startEvidence()
+        let cancelled = await api.cancelledIDs()
+        XCTAssertTrue(started.isEmpty)
+        XCTAssertTrue(cancelled.isEmpty)
+    }
+
+    @MainActor
+    func testSelectingFailedOrCancelledTasksSkipsResultRead() async throws {
+        for state in ["failed", "cancelled"] {
+            let json = Self.publicSummary.replacingOccurrences(of: "\"starting\"", with: "\"\(state)\"")
+            let record = try JSONDecoder().decode(TaskRecord.self, from: Data(json.utf8))
+            let api = FakeInferenceTaskAPI(record: record, capabilities: Self.taskCapabilities, listedRecords: [record])
+            let coordinator = InferenceTaskCoordinator(api: api, artifactRoot: URL(fileURLWithPath: "/tasks"))
+            await coordinator.refreshRecent()
+            await coordinator.selectTask(id: record.id)
+
+            let resultIDs = await api.resultRequestIDs()
+            XCTAssertEqual(coordinator.selectedTask?.id, record.id)
+            XCTAssertTrue(resultIDs.isEmpty, "A \(state) task has no success result to read")
+        }
+    }
+
+    @MainActor
     func testCancelIntentIsClearedWhenCapabilitiesRejectOrFailBeforeStart() async throws {
         let rejected = try JSONDecoder().decode(TaskCapabilities.self, from: Data(#"{"schema":"task-capabilities/1","request_schema":"task-request/1","run_schema":"task-run/1","tasks":[]}"#.utf8))
         let activeRecord = try JSONDecoder().decode(TaskRecord.self, from: Data(Self.publicSummary.utf8))
@@ -1513,18 +1606,22 @@ final class InferenceTaskTests: XCTestCase {
     @MainActor
     func testCancelDuringStartUsesOnlyTheReturnedTaskID() async throws {
         let record = try JSONDecoder().decode(TaskRecord.self, from: Data(Self.publicSummary.utf8))
-        let api = FakeInferenceTaskAPI(record: record, capabilities: Self.taskCapabilities, gateFirstCapabilities: true)
+        let gate = InferenceTaskGate("the start request was sent")
+        let api = FakeInferenceTaskAPI(record: record, capabilities: Self.taskCapabilities, startGate: gate)
         let coordinator = InferenceTaskCoordinator(api: api, artifactRoot: URL(fileURLWithPath: "/tasks"))
         coordinator.classificationDraft.state = "Refund request"
         coordinator.classificationDraft.questions[0].instructions = "Choose the correct team"
-        let attempt = Task { await coordinator.start(kind: .classification, model: Self.libraryModel(type: .classification)) }
-        await api.waitForFirstCapabilities()
+        let attempt = Task { await coordinator.start(kind: .classification, model: Self.libraryModel(type: .classification, path: record.modelPath)) }
+        await fulfillment(of: [gate.reached], timeout: 2)
+        let submission = coordinator.activity.submission
         coordinator.requestCancelDuringStart()
-        await api.releaseFirstCapabilities()
+        await gate.release()
         await attempt.value
 
         let cancelledIDs = await api.cancelledIDs()
         XCTAssertEqual(cancelledIDs, [record.id])
+        XCTAssertEqual(submission.flatMap { coordinator.activity.acceptedTaskIDs[$0.id] }, record.id)
+        XCTAssertNil(coordinator.activity.submission)
     }
 
     @MainActor
@@ -1583,12 +1680,12 @@ final class InferenceTaskTests: XCTestCase {
         await coordinator.selectTask(id: record.id)
 
         let selectedID = coordinator.selectedTask?.id
-        let readError = coordinator.readError
+        let readError = coordinator.selectedStatusError
         XCTAssertEqual(selectedID, record.id)
         XCTAssertNotNil(readError)
         await api.allowStatusReads()
         await coordinator.refresh(id: record.id)
-        let recoveredError = coordinator.readError
+        let recoveredError = coordinator.selectedStatusError
         XCTAssertNil(recoveredError)
     }
 
@@ -1601,22 +1698,23 @@ final class InferenceTaskTests: XCTestCase {
         await api.failListReads()
         await coordinator.refreshRecent()
         let staleRows = coordinator.recent
-        let readError = coordinator.readError
+        let readError = coordinator.historyError
         XCTAssertEqual(staleRows.map(\.id), [record.id])
         XCTAssertNotNil(readError)
         await api.allowListReads()
         await coordinator.refreshRecent()
         let recoveredRows = coordinator.recent
-        let recoveredError = coordinator.readError
+        let recoveredError = coordinator.historyError
         XCTAssertEqual(recoveredRows.map(\.id), [record.id])
         XCTAssertNil(recoveredError)
     }
 
     @MainActor
-    func testPollingStopsAfterExplicitDeactivation() async throws {
+    func testServedPollingStopsAfterExplicitDeactivation() async throws {
         let record = try JSONDecoder().decode(TaskRecord.self, from: Data(Self.publicSummary.utf8))
         let api = FakeInferenceTaskAPI(record: record, capabilities: Self.taskCapabilities, listedRecords: [record])
-        let coordinator = InferenceTaskCoordinator(api: api, artifactRoot: URL(fileURLWithPath: "/tasks"), pollInterval: .milliseconds(1))
+        let coordinator = InferenceTaskCoordinator(api: api, artifactRoot: URL(fileURLWithPath: "/tasks"),
+                                                   pollInterval: .milliseconds(1), clearsUncertainStartOnRefresh: false)
         await coordinator.refreshRecent()
         await coordinator.selectTask(id: record.id)
         let callsBeforePolling = await api.statusCallCount()
@@ -1633,6 +1731,210 @@ final class InferenceTaskTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(20))
         let callsAfterStop = await api.statusCallCount()
         XCTAssertEqual(callsAfterStop, callsAtStop)
+    }
+
+    @MainActor
+    func testFailedActiveDiscoveryCanRetryAndStopsReadingAfterRecovery() async throws {
+        let active = try JSONDecoder().decode(TaskRecord.self, from: Data(Self.publicSummary.utf8))
+        let api = FakeInferenceTaskAPI(record: active, capabilities: Self.taskCapabilities, listedRecords: [active])
+        let coordinator = InferenceTaskCoordinator(api: api, artifactRoot: URL(fileURLWithPath: "/tasks"))
+        await api.failListReads()
+        await coordinator.beginActiveTaskRecovery()?.value
+        XCTAssertNotNil(coordinator.activity.statusError)
+        XCTAssertTrue(coordinator.activeModelPaths.isEmpty)
+
+        await api.allowListReads()
+        await coordinator.retryFailedActiveTaskDiscovery()
+        XCTAssertNil(coordinator.activity.statusError)
+        XCTAssertEqual(coordinator.activity.records.map(\.id), [active.id])
+        XCTAssertEqual(coordinator.activeModelPaths, [active.modelPath])
+
+        await coordinator.retryFailedActiveTaskDiscovery()
+        let discoveryReads = await api.activeInventoryReadCount()
+        XCTAssertEqual(discoveryReads, 2)
+    }
+
+    @MainActor
+    func testRecoveredOneOffPollsWithoutSelectionAndCoalescesManualRefreshUntilTerminal() async throws {
+        let active = try JSONDecoder().decode(TaskRecord.self, from: Data(Self.publicSummary.utf8))
+        let failedJSON = Self.publicSummary.replacingOccurrences(of: "\"starting\"", with: "\"failed\"")
+        let failed = try JSONDecoder().decode(TaskRecord.self, from: Data(failedJSON.utf8))
+        let gate = InferenceTaskGate("the recovered job was polled")
+        let api = FakeInferenceTaskAPI(record: failed, capabilities: Self.taskCapabilities, activeRecords: [active], statusGate: gate)
+        let coordinator = InferenceTaskCoordinator(api: api, artifactRoot: URL(fileURLWithPath: "/tasks"), pollInterval: .milliseconds(5))
+
+        await coordinator.beginActiveTaskRecovery()?.value
+        XCTAssertNil(coordinator.selectedTask)
+        XCTAssertFalse(coordinator.canStart)
+        XCTAssertEqual(coordinator.activeModelPaths, [active.modelPath])
+        await fulfillment(of: [gate.reached], timeout: 2)
+        let manualStarted = expectation(description: "manual refresh joined the outstanding status read")
+        let manual = Task { @MainActor in
+            manualStarted.fulfill()
+            await coordinator.refresh(id: active.id)
+        }
+        await fulfillment(of: [manualStarted], timeout: 2)
+        await gate.release()
+        await manual.value
+
+        XCTAssertTrue(coordinator.canStart)
+        XCTAssertTrue(coordinator.activeModelPaths.isEmpty)
+        XCTAssertNil(coordinator.selectedTask)
+        XCTAssertEqual(coordinator.activity.records.first?.state, .failed)
+        try await Task.sleep(for: .milliseconds(30))
+        let statusCalls = await api.statusCallCount()
+        let results = await api.resultRequestIDs()
+        XCTAssertEqual(statusCalls, 1)
+        XCTAssertTrue(results.isEmpty)
+    }
+
+    @MainActor
+    func testLateActiveStatusCannotUndoAnExactCancellation() async throws {
+        let active = try JSONDecoder().decode(TaskRecord.self, from: Data(Self.publicSummary.utf8))
+        let cancelledJSON = Self.publicSummary.replacingOccurrences(of: "\"starting\"", with: "\"cancelled\"")
+        let cancelled = try JSONDecoder().decode(TaskRecord.self, from: Data(cancelledJSON.utf8))
+        let gate = InferenceTaskGate("the old status read was outstanding before cancellation")
+        let api = FakeInferenceTaskAPI(record: active, capabilities: Self.taskCapabilities, listedRecords: [active],
+                                       statusGate: gate, cancelResponse: cancelled)
+        let coordinator = InferenceTaskCoordinator(api: api, artifactRoot: URL(fileURLWithPath: "/tasks"))
+        await coordinator.refreshRecent()
+
+        let read = Task { await coordinator.refresh(id: active.id) }
+        await fulfillment(of: [gate.reached], timeout: 2)
+        await coordinator.cancel(id: active.id)
+        await gate.release()
+        await read.value
+
+        XCTAssertEqual(coordinator.activity.records.first?.state, .cancelled)
+        XCTAssertTrue(coordinator.canStart)
+        XCTAssertNil(coordinator.selectedTask)
+        let cancelledIDs = await api.cancelledIDs()
+        let resultIDs = await api.resultRequestIDs()
+        XCTAssertEqual(cancelledIDs, [active.id])
+        XCTAssertTrue(resultIDs.isEmpty)
+    }
+
+    @MainActor
+    func testLateInspectionKeepsTheNewerTaskSelection() async throws {
+        let fixture = try ArtifactFixture()
+        defer { fixture.remove() }
+        let json = Data(#"{"answers":{}}"#.utf8)
+        let file = try fixture.write("result.json", data: json)
+        let artifact = fixture.reference(file, data: json)
+        let succeeded = try Self.taskRecord(id: fixture.taskID, kind: "classification", state: "succeeded",
+                                            modelPath: "/Models/laya", request: artifact)
+        let failedJSON = Self.publicSummary
+            .replacingOccurrences(of: fixture.taskID, with: "22222222-2222-4222-8222-222222222222")
+            .replacingOccurrences(of: "\"starting\"", with: "\"failed\"")
+        let failed = try JSONDecoder().decode(TaskRecord.self, from: Data(failedJSON.utf8))
+        let response = TaskResultResponse(task: succeeded, artifact: artifact, inline: false, result: nil)
+        let gate = InferenceTaskGate("the original selection was reading its result")
+        let api = FakeInferenceTaskAPI(record: succeeded, capabilities: Self.taskCapabilities, listedRecords: [succeeded, failed],
+                                       resultResponse: response, resultGate: gate)
+        let coordinator = InferenceTaskCoordinator(api: api, artifactRoot: fixture.root)
+        await coordinator.refreshRecent()
+
+        let inspection = Task { await coordinator.selectTask(id: succeeded.id) }
+        await fulfillment(of: [gate.reached], timeout: 2)
+        await coordinator.selectTask(id: failed.id)
+        XCTAssertEqual(coordinator.selectedTask?.state, .failed)
+        await gate.release()
+        await inspection.value
+
+        XCTAssertEqual(coordinator.selectedTask?.id, failed.id)
+        XCTAssertNil(coordinator.selectedResult)
+        XCTAssertNil(coordinator.verifiedResult)
+        XCTAssertNil(coordinator.resultReadError)
+    }
+
+    func testTaskStatusDecodesOptionalProgressWithoutChangingOwnershipState() async throws {
+        let valid = #"{"schema":"task-progress/1","phase":"generating","completed_steps":3,"total_steps":8,"elapsed_seconds":1.5}"#
+        let finalizing = #"{"schema":"task-progress/1","phase":"finalizing","completed_steps":8,"total_steps":8,"elapsed_seconds":4.25}"#
+        let invalid = [
+            valid.replacingOccurrences(of: "task-progress/1", with: "task-progress/2"),
+            valid.replacingOccurrences(of: "generating", with: "finalizing"),
+            valid.replacingOccurrences(of: "\"completed_steps\":3", with: "\"completed_steps\":9"),
+            valid.replacingOccurrences(of: "1.5", with: "-1.5"),
+            "[]", "null",
+        ]
+        let cases: [(String, TaskProgress.Phase?)] = [(valid, .generating), (finalizing, .finalizing)] + invalid.map { ($0, nil) }
+        for (payload, expectedPhase) in cases {
+            let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/fixture", taskEnvelopeCommand: { _, _, _ in
+                let envelope = #"{"status":"ok","data":{"task":\#(Self.publicSummary),"progress":\#(payload)}}"#
+                return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(envelope.utf8)) as? [String: Any])
+            })
+            let record = try await api.taskStatus(id: "11111111-1111-4111-8111-111111111111")
+            XCTAssertEqual(record.state, .starting)
+            XCTAssertEqual(record.progress?.phase, expectedPhase)
+            if expectedPhase == .generating {
+                XCTAssertEqual(record.progress?.completedSteps, 3)
+                XCTAssertEqual(record.progress?.totalSteps, 8)
+                XCTAssertEqual(record.progress?.elapsedSeconds, 1.5)
+            }
+        }
+    }
+
+    @MainActor
+    func testSettledActivityRetainsTheLastReportedProgressAfterATelemetryGap() async throws {
+        let json = Self.publicSummary.replacingOccurrences(of: "\"starting\"", with: "\"running\"")
+        let running = try JSONDecoder().decode(TaskRecord.self, from: Data(json.utf8))
+        var reported = running
+        let progress = #"{"schema":"task-progress/1","phase":"generating","completed_steps":3,"total_steps":8,"elapsed_seconds":1.5}"#
+        reported.progress = try JSONDecoder().decode(TaskProgress.self, from: Data(progress.utf8))
+        let completed = try JSONDecoder().decode(TaskRecord.self,
+            from: Data(json.replacingOccurrences(of: "\"running\"", with: "\"succeeded\"").utf8))
+        let api = FakeInferenceTaskAPI(record: reported, capabilities: Self.taskCapabilities, listedRecords: [running])
+        let coordinator = InferenceTaskCoordinator(api: api, artifactRoot: URL(fileURLWithPath: "/tasks"))
+        await coordinator.refreshRecent()
+        await coordinator.refresh(id: running.id)
+        XCTAssertEqual(coordinator.activity.records.first?.progress?.completedSteps, 3)
+
+        await api.setStatusResponse(running)
+        await coordinator.refresh(id: running.id)
+        XCTAssertNil(coordinator.activity.records.first?.progress)
+
+        await api.setStatusResponse(completed)
+        await coordinator.refresh(id: running.id)
+        XCTAssertEqual(coordinator.activity.records.first?.state, .succeeded)
+        XCTAssertEqual(coordinator.activity.records.first?.progress, reported.progress)
+        XCTAssertTrue(coordinator.canStart)
+    }
+
+    func testActiveListFallsBackOnlyForTheLegacyCLIOptionRejection() async throws {
+        let fixture = try ArtifactFixture()
+        defer { fixture.remove() }
+        let scripts = fixture.root.appendingPathComponent("scripts", isDirectory: true)
+        try FileManager.default.createDirectory(at: scripts, withIntermediateDirectories: true)
+        let script = scripts.appendingPathComponent("mlx-agent")
+        let mode = fixture.root.appendingPathComponent("mode")
+        let source = """
+        import pathlib, sys
+        assert sys.argv[1:3] == ['task', 'list']
+        if '--active' in sys.argv:
+            mode = (pathlib.Path(__file__).parent.parent / 'mode').read_text()
+            if mode == 'legacy':
+                sys.stderr.write('usage: mlx-agent ' + ('subcommand ' * 60) + '\\n')
+                sys.stderr.write('mlx-agent: error: unrecognized arguments: --active\\n')
+            elif mode == 'malformed':
+                print('{')
+                sys.stderr.write('usage: mlx-agent task list\\nmlx-agent: error: unrecognized arguments: --active\\n')
+            else:
+                sys.stderr.write('authentication failed: unrecognized arguments: --active\\n')
+            sys.exit(2)
+        print('{"status":"ok","data":{"tasks":[],"has_more":true}}')
+        """
+        try source.write(to: script, atomically: true, encoding: .utf8)
+        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: fixture.root.path, taskStateDirectory: fixture.root)
+        try "legacy".write(to: mode, atomically: true, encoding: .utf8)
+        let legacy = try await api.taskActiveList()
+        XCTAssertTrue(legacy.hasMore)
+        XCTAssertTrue(legacy.tasks.isEmpty)
+
+        for failure in ["auth", "malformed"] {
+            try failure.write(to: mode, atomically: true, encoding: .utf8)
+            do { _ = try await api.taskActiveList(); XCTFail("\(failure) must not trigger compatibility fallback") }
+            catch BridgeError.skillOutputUnreadable { }
+        }
     }
 
     @MainActor
@@ -1972,6 +2274,25 @@ final class InferenceTaskTests: XCTestCase {
     private static let publicSummary = #"{"schema":"task-run/1","id":"11111111-1111-4111-8111-111111111111","kind":"classification","state":"starting","model_path":"/Models/laya","created_at":"2026-10-17T12:00:00+00:00","started_at":null,"completed_at":null,"cancel_requested":false,"identity":{"backend":"mlx-embeddings","backend_version":"1.0.0","engine_version":"0.7.0","python_version":"3.12.0","model_fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"request":{"path":"/tasks/artifacts/11111111-1111-4111-8111-111111111111/request.json","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bytes":100},"result":null,"error":null,"supervisor":null,"execution":null,"execution_unresolved":false}"#
 }
 
+private actor InferenceTaskGate {
+    let reached: XCTestExpectation
+    private var released = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    init(_ description: String) { reached = XCTestExpectation(description: description) }
+
+    func pause() async {
+        reached.fulfill()
+        if !released { await withCheckedContinuation { waiter = $0 } }
+    }
+
+    func release() {
+        released = true
+        waiter?.resume()
+        waiter = nil
+    }
+}
+
 private actor FakeInferenceTaskAPI: InferenceTaskAPI {
     enum FirstCapabilityOutcome { case rejected, failed }
 
@@ -1982,11 +2303,19 @@ private actor FakeInferenceTaskAPI: InferenceTaskAPI {
     private let firstCapabilityOutcome: FirstCapabilityOutcome?
     private let gateFirstCapabilities: Bool
     private let listedRecords: [TaskRecord]
+    private let historyHasMore: Bool
+    private let activeRecords: [TaskRecord]?
     private var statusFails: Bool
+    private var statusResponse: TaskRecord?
     private var listFails = false
     private let resultResponse: TaskResultResponse?
+    private let startGate: InferenceTaskGate?
+    private let statusGate: InferenceTaskGate?
+    private let resultGate: InferenceTaskGate?
+    private let cancelResponse: TaskRecord?
     private var requests: [TaskRequest] = []
     private var resultIDs: [String] = []
+    private var activeInventoryReads = 0
     private var capabilityCalls = 0
     private var firstCapabilitiesReached = false
     private var firstCapabilitiesWaiter: CheckedContinuation<Void, Never>?
@@ -1998,8 +2327,10 @@ private actor FakeInferenceTaskAPI: InferenceTaskAPI {
 
     init(record: TaskRecord, capabilities: TaskCapabilities, startUnknown: Bool = false,
          firstCapabilities: TaskCapabilities? = nil, firstCapabilityOutcome: FirstCapabilityOutcome? = nil,
-         gateFirstCapabilities: Bool = false, listedRecords: [TaskRecord] = [], statusFails: Bool = false,
-         resultResponse: TaskResultResponse? = nil) {
+         gateFirstCapabilities: Bool = false, listedRecords: [TaskRecord] = [], historyHasMore: Bool = false, statusFails: Bool = false,
+         resultResponse: TaskResultResponse? = nil, activeRecords: [TaskRecord]? = nil,
+         startGate: InferenceTaskGate? = nil, statusGate: InferenceTaskGate? = nil, resultGate: InferenceTaskGate? = nil,
+         cancelResponse: TaskRecord? = nil) {
         self.record = record
         self.capabilities = capabilities
         self.startUnknown = startUnknown
@@ -2007,8 +2338,14 @@ private actor FakeInferenceTaskAPI: InferenceTaskAPI {
         self.firstCapabilityOutcome = firstCapabilityOutcome
         self.gateFirstCapabilities = gateFirstCapabilities
         self.listedRecords = listedRecords
+        self.historyHasMore = historyHasMore
+        self.activeRecords = activeRecords
         self.statusFails = statusFails
         self.resultResponse = resultResponse
+        self.startGate = startGate
+        self.statusGate = statusGate
+        self.resultGate = resultGate
+        self.cancelResponse = cancelResponse
     }
 
     func taskCapabilities() async throws -> TaskCapabilities {
@@ -2030,25 +2367,33 @@ private actor FakeInferenceTaskAPI: InferenceTaskAPI {
     func setCapabilities(_ value: TaskCapabilities) { capabilities = value }
     func taskStart(_ request: TaskRequest) async throws -> TaskRecord {
         requests.append(request)
+        if requests.count == 1 { await startGate?.pause() }
         if startUnknown { throw TaskStartOutcomeUnknown() }
         return record
     }
     func taskStatus(id: String) async throws -> TaskRecord {
         statusCalls += 1
         if statusCalls > statusWaitAfter { statusWaiter?.resume(); statusWaiter = nil }
+        if statusCalls == 1 { await statusGate?.pause() }
         if statusFails { throw TaskProtocolError.unsupportedCapability }
-        return record
+        return statusResponse ?? record
     }
     func taskList(limit: Int) async throws -> TaskPage {
         if listFails { throw TaskProtocolError.unsupportedCapability }
-        return TaskPage(tasks: listedRecords, hasMore: false)
+        return TaskPage(tasks: listedRecords, hasMore: historyHasMore)
+    }
+    func taskActiveList() async throws -> TaskPage {
+        activeInventoryReads += 1
+        if let activeRecords { return TaskPage(tasks: activeRecords, hasMore: false) }
+        return try await taskList(limit: 100)
     }
     func taskResult(id: String) async throws -> TaskResultResponse {
         resultIDs.append(id)
+        if resultIDs.count == 1 { await resultGate?.pause() }
         guard let resultResponse else { throw TaskProtocolError.unsupportedCapability }
         return resultResponse
     }
-    func taskCancel(id: String) async throws -> TaskRecord { cancelled.append(id); return record }
+    func taskCancel(id: String) async throws -> TaskRecord { cancelled.append(id); return cancelResponse ?? record }
     func taskVerifyModel(id: String) async throws -> TaskModelVerification {
         TaskModelVerification(id: id, modelPath: record.modelPath, modelFingerprint: "test", matches: true)
     }
@@ -2066,6 +2411,8 @@ private actor FakeInferenceTaskAPI: InferenceTaskAPI {
         await withCheckedContinuation { statusWaiter = $0 }
     }
     func statusCallCount() -> Int { statusCalls }
+    func activeInventoryReadCount() -> Int { activeInventoryReads }
+    func setStatusResponse(_ record: TaskRecord) { statusResponse = record }
     func allowStatusReads() { statusFails = false }
     func failListReads() { listFails = true }
     func allowListReads() { listFails = false }
@@ -2154,4 +2501,101 @@ private struct ArtifactFixture {
 
 private extension Data {
     var sha256Hex: String { SHA256.hash(data: self).map { String(format: "%02x", $0) }.joined() }
+}
+
+extension InferenceTaskTests {
+    private func reviewedTask(_ fixture: ArtifactFixture, request: TaskRequest, payload: JSONValue,
+                              cancelled: Bool = false) throws -> TaskRecord {
+        let data = try JSONEncoder().encode(request)
+        let requestURL = try fixture.write("request.json", data: data)
+        let record = try Self.taskRecord(id: fixture.taskID, kind: request.kind.wireValue, state: "succeeded",
+                                         modelPath: request.modelPath, request: fixture.reference(requestURL, data: data))
+        let result = try JSONEncoder().encode(payload)
+        let resultURL = try fixture.write("result.json", data: result)
+        let reference = fixture.reference(resultURL, data: result)
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any])
+        fields["result"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(reference))
+        fields["cancel_requested"] = cancelled
+        return try JSONDecoder().decode(TaskRecord.self, from: JSONSerialization.data(withJSONObject: fields))
+    }
+
+    @MainActor
+    func testClassificationRecipeReopensChecksChoicesAndRejectsChangedInput() async throws {
+        let fixture = try ArtifactFixture()
+        defer { fixture.remove() }
+        let question = ClassificationQuestionDraft(name: "route", instructions: "Choose team", type: .choice,
+                                                   options: ["billing", "support"])
+        let request = try ClassificationDraft(state: "Refund request", questions: [question]).request(modelPath: "/Models/router")
+        let payload = JSONValue.object(["answers": .object(["route": .object(["choice": .string("billing")])])])
+        let record = try reviewedTask(fixture, request: request, payload: payload)
+        let response = TaskResultResponse(task: record, artifact: try XCTUnwrap(record.result), inline: true, result: payload)
+        let api = FakeInferenceTaskAPI(record: record, capabilities: Self.taskCapabilities, resultResponse: response)
+        let coordinator = InferenceTaskCoordinator(api: api, artifactRoot: fixture.root)
+        await coordinator.inspect(id: record.id)
+        let input = try await coordinator.reviewInput(for: record)
+        let correct = TaskReview(evidence: input.evidence, question: "route", expected: "billing", rating: nil)
+        let wrong = TaskReview(evidence: input.evidence, question: "route", expected: "support", rating: nil)
+        XCTAssertEqual(try input.verdict(correct), "Match · billing")
+        XCTAssertTrue(try input.verdict(wrong).hasPrefix("Mismatch"))
+        let file = fixture.root.appendingPathComponent("reviews.json")
+        try await TaskReviewStore(file: file).save(correct, for: input, replacing: nil)
+        let restored = try await TaskReviewStore(file: file).load(for: input)
+        XCTAssertEqual(restored, correct)
+        do {
+            try await TaskReviewStore(file: file).save(wrong, for: input, replacing: nil)
+            XCTFail("Overwrote another review")
+        } catch TaskRecipeError.stale {}
+        let recipe = TaskRecipe(request, question: "route", expected: "billing")
+        let bytes = try recipe.encoded()
+        XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains(request.modelPath))
+        let decoded = try TaskRecipe.decode(bytes, kind: .classification, modelPath: "/Models/other")
+        try coordinator.stageRecipe(decoded, modelPath: "/Models/other")
+        XCTAssertEqual(try coordinator.classificationDraft.request(modelPath: "/Models/other").parameters, request.parameters)
+        XCTAssertEqual(coordinator.importedClassification?.expected, "billing")
+        XCTAssertThrowsError(try TaskRecipe.decode(bytes, kind: .musicGeneration, modelPath: request.modelPath))
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        raw["ignored"] = true
+        XCTAssertThrowsError(try TaskRecipe.decode(JSONSerialization.data(withJSONObject: raw),
+                                                  kind: .classification, modelPath: request.modelPath))
+        try Data("changed".utf8).write(to: URL(fileURLWithPath: record.request.path))
+        do { _ = try await coordinator.reviewInput(for: record); XCTFail("Accepted an edited request") }
+        catch TaskArtifactVerificationError.changed {}
+    }
+
+    func testMusicReviewReopensOnlyForTheOriginalAudioAndNeverTransfersScore() async throws {
+        let fixture = try ArtifactFixture()
+        defer { fixture.remove() }
+        let request = try MusicTaskDraft(caption: "Slow piano").request(modelPath: "/Models/music")
+        let audio = Data("RIFF".utf8) + Data([40, 0, 0, 0]) + Data("WAVEfmt ".utf8)
+            + Data([16,0,0,0,1,0,1,0,64,31,0,0,128,62,0,0,2,0,16,0])
+            + Data("data".utf8) + Data([4,0,0,0,0,0,0,0])
+        let url = try fixture.write("output.wav", data: audio)
+        let reference = fixture.reference(url, data: audio)
+        let output = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(reference))
+        let payload = JSONValue.object(["output_artifact": output])
+        let task = try reviewedTask(fixture, request: request, payload: payload)
+        let input = try await TaskReviewInput.verify(task, root: fixture.root)
+        XCTAssertEqual(input.evidence.audioHash, reference.sha256)
+        let review = TaskReview(evidence: input.evidence, question: nil, expected: nil, rating: 4)
+        let urlStore = fixture.root.appendingPathComponent("reviews.json")
+        try await TaskReviewStore(file: urlStore).save(review, for: input, replacing: nil)
+        let reopened = try await TaskReviewInput.verify(task, root: fixture.root)
+        let saved = try await TaskReviewStore(file: urlStore).load(for: reopened)
+        XCTAssertEqual(saved, review)
+        XCTAssertTrue(try reopened.verdict(review).contains("4/5"))
+        let bytes = try TaskRecipe(request).encoded()
+        let recipe = try TaskRecipe.decode(bytes, kind: .musicGeneration, modelPath: request.modelPath)
+        XCTAssertEqual(try recipe.request(request.modelPath), request)
+        XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains("rating"))
+        let changed = try reviewedTask(fixture, request: MusicTaskDraft(caption: "Organ").request(modelPath: request.modelPath),
+                                       payload: payload)
+        let resumed = try await TaskReviewInput.verify(changed, root: fixture.root)
+        do { _ = try await TaskReviewStore(file: urlStore).load(for: resumed); XCTFail("Reused a stale score") }
+        catch TaskRecipeError.stale {}
+        let cancelled = try reviewedTask(fixture, request: request, payload: payload, cancelled: true)
+        do { _ = try await TaskReviewInput.verify(cancelled, root: fixture.root); XCTFail("Accepted cancellation") }
+        catch TaskRecipeError.changed {}
+        try FileManager.default.removeItem(at: url)
+        do { _ = try await TaskReviewInput.verify(task, root: fixture.root); XCTFail("Missing WAV") } catch {}
+    }
 }

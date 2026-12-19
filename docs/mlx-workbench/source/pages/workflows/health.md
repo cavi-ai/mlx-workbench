@@ -6,9 +6,9 @@
 
 **Health** leads with checks of the engine checkout, base Python environment, conversion tools and mlx-lm server (**Base runtime checks passed**, **Base conversion needs setup**, **Base serving needs setup**). It names missing components, with a command to copy or a link to the right setting. **Install Runtime…** runs `make install` in the engine checkout to install the base dependencies.
 
-These checks do not establish readiness of isolated optional backends, Strata or Splash. **Model-specific runtimes → Open Run** leads to serving preview, which checks the selected model's runtime before confirmation. A successful base check does not prove that every model can run, and a missing base component does not establish that an isolated runtime is unavailable.
+These checks do not establish readiness of isolated optional backends, Strata or Splash. **Model-specific runtimes → Open Serving** leads to serving preview, which checks the selected model's runtime before confirmation. A successful base check does not prove that every model can run, and a missing base component does not establish that an isolated runtime is unavailable.
 
-Base checks use the selected Python interpreter and the same PATH order as model operations. A missing or stalled interpreter, malformed response or excessive output leaves the checks unavailable with a reason. Checks stop their processes after a five-second probe deadline; they do not load a model.
+Base checks use the selected Python interpreter and the same PATH order as model operations. A missing or stalled interpreter, malformed response or excessive output leaves the checks unavailable with a reason. Checks stop their processes after a 15-second probe deadline; they do not load a model.
 
 Before a base installation, read-only prerequisite checks identify missing Command Line Tools, Python or uv. **Recheck prerequisites** refreshes them after setup. Install stays disabled until those checks pass, and confirmation rechecks them before starting `make`. Existing environment files are kept when repair is needed.
 
@@ -30,7 +30,7 @@ a model or prove model-specific readiness.
 
 Each successful check records its time. A failed refresh keeps the last result with an explicit stale label and the error; a successful retry replaces it. Changing the engine checkout clears the previous checkout's result. **Add from Hugging Face…** opens model intake, where missing dependencies keep their existing installation preview and confirmation. Opening Health or refreshing its status starts no installation, model download or generation.
 
-For an existing local model marked **Needs Runtime**, **Library → Repair runtime…** opens a targeted card at the top of Health. It checks the model's declared backend and offers **Review installation…** for an absent or failed optional backend. Review the package, target version, destination and download hosts, then choose **Confirm installation**. Canceling the review installs nothing. A failed attempt keeps the model selected and requires a fresh preview before retrying; unknown states require a status refresh. Built-in backends use the base runtime setup instead.
+For a local model with a file signature marked **Needs Runtime**, **Library → Repair runtime…** opens its backend review in Health. **Review installation…** shows the package, version, destination and download hosts. **Confirm installation** starts the install. Retry failures with a fresh review, and refresh unknown status. Built-in backends use base runtime setup.
 
 **Return to model** rescans the library and reveals the original model with its refreshed readiness. A failed scan or changed model keeps the recovery card open with an error. Installing a backend does not verify or start the model, and this repair does not download model weights. Run and verification retain their separate checks and confirmation steps.
 
@@ -40,7 +40,7 @@ It also counts verified models whose verification still matches this environment
 
 | Finding | Meaning |
 |---|---|
-| Incomplete download | A Hugging Face cache entry that never finished; reclaim it in [Reclaim](reclaim.md) |
+| Incomplete download | A Hugging Face cache entry flagged by Doctor. Workbench inspects each entry locally to distinguish intact revision-pinned downloads (safe to keep), stale attempts that already have a complete copy in Library, and partial or broken downloads, showing disk size and direct **Reveal**, **Show in Library**, **Re-download…** and **Move to Trash…** actions (plus batch cleanup to macOS Trash and a direct link to [Disk space](reclaim.md)) |
 | Client config names a missing model | A wired client points at a model that is gone |
 | Wired file changed after wiring | A client config differs from what the wiring wrote |
 | Wired file missing | A client config the wiring wrote no longer exists |
@@ -52,14 +52,26 @@ Doctor checks explicit client configuration files and Workbench’s receipt dire
 
 ## Activity recovery
 
-When Activity cannot read conversion, study, training, queue or server status,
-the error offers **Retry status** and **Open Health**. Retry reads only the affected source and refreshes its existing
+When Activity cannot read conversion, queue or server status, the error offers
+**Retry status** and **Open Health**. Activity also shows study and training
+status errors when it has a job to track. Open **Experiments** or **Training**
+to check setup and discovery for those workflows. Retry reads only the affected source and refreshes its existing
 records without resubmitting jobs. Normal conversion-completion reconciliation,
 including its fresh scan and verification gate, still applies. Repeated retries are disabled while
 the read is in progress. Health opens the existing engine and runtime checks;
 installation still requires its separate confirmation.
 
-Activity shows in-flight work and recent conversions first; older conversion, training and study records are available in their history sections. While Workbench runs, active conversions are checked every five seconds from any page. After a failed read, the last known state stays visible and checks continue every 20 seconds until one succeeds. Use **Refresh** in Activity to check at once.
+Activity shows active inference and the latest completed inference above older
+inference history. Choose **Open result** on a completed task to read its
+transcript, play or preview its output, or export the result for that task.
+Clicking a task in the toolbar opens its row in Activity.
+
+Activity also shows in-flight work and recent conversions. Older conversion,
+training and study records are available in their history sections. While
+Workbench runs, active conversions are checked every five seconds from any
+page. After a failed read, the last known state stays visible and checks
+continue every 20 seconds until one succeeds. Use **Refresh** in Activity to
+check at once.
 
 Previously loaded jobs remain visible when a status read fails. Those records
 may have changed since the last successful read. A successful retry replaces

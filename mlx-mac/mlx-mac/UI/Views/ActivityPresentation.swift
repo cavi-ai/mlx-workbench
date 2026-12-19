@@ -24,6 +24,213 @@ enum ActivityFormat {
         formatter.timeStyle = .short
         return formatter.string(from: date)
     }
+
+    static func duration(_ seconds: TimeInterval, roundUp: Bool = false) -> String? {
+        guard seconds.isFinite, seconds >= 0,
+              let whole = Int(exactly: seconds.rounded(roundUp ? .up : .down)) else { return nil }
+        return ConversionProgressReader.elapsedText(seconds: whole)
+    }
+}
+
+// MARK: - Inference
+
+enum ActivityInferenceID: Hashable {
+    case submission(UUID)
+    case task(String)
+    case prompt(UUID)
+
+    func resolved(using acceptedTaskIDs: [UUID: String]) -> Self {
+        guard case let .submission(id) = self, let taskID = acceptedTaskIDs[id] else { return self }
+        return .task(taskID)
+    }
+
+    var accessibilityID: String {
+        switch self {
+        case .submission(let id): "activity-inference-submission-\(id)"
+        case .task(let id): "activity-inference-task-\(id)"
+        case .prompt(let id): "activity-inference-prompt-\(id)"
+        }
+    }
+}
+
+struct ActivityInferenceRow: Identifiable, Equatable {
+    enum Tone { case working, attention, failed, settled }
+
+    let id: ActivityInferenceID
+    let title: String
+    let shortTitle: String
+    let model: String
+    let modelIdentity: String
+    let status: String
+    let tone: Tone
+    let message: String?
+    let startedAt: Date?
+    let endedAt: Date?
+    let isActive: Bool
+    let statusUnavailable: Bool
+    let progress: TaskProgress?
+    let promptMetrics: EndpointTestMetrics?
+    let port: Int?
+    let canCancelPrompt: Bool
+    let resultTaskID: String?
+    private let allowsRemainingEstimate: Bool
+
+    init(submission: InferenceTaskSubmission) {
+        id = .submission(submission.id)
+        (title, shortTitle) = Self.titles(for: submission.kind)
+        modelIdentity = submission.modelPath
+        model = RunModels.name(for: submission.modelPath, model: nil)
+        status = submission.outcomeUnknown ? "Start unconfirmed" : "Submitting"
+        tone = submission.outcomeUnknown ? .attention : .working
+        message = submission.outcomeUnknown ? "Workbench is checking whether the engine accepted this task." : nil
+        startedAt = submission.startedAt
+        endedAt = nil
+        isActive = true
+        statusUnavailable = submission.outcomeUnknown
+        progress = nil
+        promptMetrics = nil
+        port = nil
+        canCancelPrompt = false
+        resultTaskID = nil
+        allowsRemainingEstimate = false
+    }
+
+    init(task: TaskRecord, statusUnavailable: Bool) {
+        id = .task(task.id)
+        (title, shortTitle) = Self.titles(for: task.kind)
+        modelIdentity = task.modelPath
+        model = RunModels.name(for: task.modelPath, model: nil)
+        startedAt = ConversionProgressReader.date(fromAgentTimestamp: task.createdAt)
+            ?? ConversionProgressReader.date(fromAgentTimestamp: task.startedAt)
+        endedAt = ConversionProgressReader.date(fromAgentTimestamp: task.completedAt)
+        isActive = task.state.isActive
+        self.statusUnavailable = (statusUnavailable && isActive) || task.executionUnresolved
+        progress = task.progress
+        allowsRemainingEstimate = task.state == .running && !task.cancelRequested && !self.statusUnavailable
+        promptMetrics = nil
+        port = nil
+        canCancelPrompt = false
+        resultTaskID = task.state == .succeeded && task.result != nil && !task.executionUnresolved ? task.id : nil
+
+        if self.statusUnavailable {
+            status = "Status unconfirmed"
+            tone = .attention
+            message = task.executionUnresolved ? "Engine execution could not be confirmed."
+                : "The latest engine status is unavailable. Showing the last reported values."
+        } else {
+            let phase: (String, Tone) = switch task.state {
+            case .starting: (task.cancelRequested ? "Cancel requested" : "Starting", .working)
+            case .running: (task.cancelRequested ? "Cancel requested" : Self.runningStatus(task.progress), .working)
+            case .succeeded: ("Completed", .settled)
+            case .failed: ("Failed", .failed)
+            case .cancelled: ("Cancelled", .settled)
+            case .unsupported: ("Status unavailable", .attention)
+            }
+            (status, tone) = phase
+            message = task.error?.message
+        }
+    }
+
+    init(prompt: EndpointTestActivity) {
+        id = .prompt(prompt.id)
+        title = "Prompt test"
+        shortTitle = "Prompt"
+        model = prompt.model
+        modelIdentity = prompt.model
+        startedAt = prompt.startedAt
+        endedAt = prompt.endedAt
+        isActive = prompt.state.isActive
+        statusUnavailable = false
+        progress = nil
+        promptMetrics = prompt.metrics
+        port = prompt.port
+        canCancelPrompt = isActive && prompt.state != .cancelling
+        resultTaskID = nil
+        allowsRemainingEstimate = false
+
+        let phase: (String, Tone, String?) = switch prompt.state {
+        case .checkingEndpoint: ("Checking endpoint", .working, nil)
+        case .waitingForAnswer: ("Waiting for answer", .working, nil)
+        case .checkingResponse: ("Checking response", .working, nil)
+        case .cancelling: ("Cancel requested", .working, nil)
+        case .completed(let outcome): (outcome, .settled, nil)
+        case .endpointChanged: ("Endpoint changed", .attention, "The selected endpoint could not be confirmed.")
+        case .failed: ("Prompt test failed", .failed, nil)
+        case .stoppedWaiting: ("Stopped waiting", .attention, "The server may still be finishing the request.")
+        case .cancelledBeforeSend: ("Cancelled before sending", .settled, nil)
+        }
+        (status, tone, message) = phase
+    }
+
+    func elapsed(at now: Date) -> TimeInterval? {
+        guard let startedAt, let end = endedAt ?? (isActive ? now : nil) else { return nil }
+        return max(0, end.timeIntervalSince(startedAt))
+    }
+
+    var stepsPerSecond: Double? {
+        guard let progress, progress.elapsedSeconds > 0, progress.completedSteps > 0 else { return nil }
+        let rate = Double(progress.completedSteps) / progress.elapsedSeconds
+        return rate.isFinite && rate > 0 ? rate : nil
+    }
+
+    var remainingPercent: Int? {
+        guard let progress, progress.phase == .generating, allowsRemainingEstimate else { return nil }
+        let outstanding = progress.totalSteps - progress.completedSteps
+        let fraction = Double(outstanding) / Double(progress.totalSteps)
+        return outstanding == 0 ? 0 : max(1, Int((fraction * 100).rounded()))
+    }
+
+    var estimatedRemaining: TimeInterval? {
+        guard let progress, let rate = stepsPerSecond, allowsRemainingEstimate, progress.phase == .generating,
+              progress.totalSteps > progress.completedSteps else { return nil }
+        let remaining = Double(progress.totalSteps - progress.completedSteps) / rate
+        return remaining.isFinite ? remaining : nil
+    }
+
+    private static func runningStatus(_ progress: TaskProgress?) -> String {
+        switch progress?.phase {
+        case .generating: "Generating"
+        case .finalizing: "Finalizing"
+        case nil: "Running"
+        }
+    }
+
+    private static func titles(for kind: TaskKind) -> (String, String) {
+        switch kind {
+        case .imageUnderstanding: ("Image understanding", "Image")
+        case .videoUnderstanding: ("Video understanding", "Video")
+        default: (kind.modelTaskType?.title ?? "Inference", kind.modelTaskType?.kindTitle ?? "Inference")
+        }
+    }
+}
+
+struct ActivityInferenceRows {
+    let active: [ActivityInferenceRow]
+    let recent: [ActivityInferenceRow]
+
+    init(tasks: InferenceTaskActivitySnapshot, activePrompt: EndpointTestActivity?, recentPrompts: [EndpointTestActivity]) {
+        active = Self.current(tasks: tasks, activePrompt: activePrompt)
+        let settledTasks = tasks.records.filter { !$0.state.isActive }.map { ActivityInferenceRow(task: $0, statusUnavailable: false) }
+        recent = (settledTasks + recentPrompts.filter { $0.id != activePrompt?.id }.map(ActivityInferenceRow.init(prompt:)))
+            .sorted { ($0.endedAt ?? $0.startedAt ?? .distantPast) > ($1.endedAt ?? $1.startedAt ?? .distantPast) }
+    }
+
+    static func current(tasks: InferenceTaskActivitySnapshot, activePrompt: EndpointTestActivity?) -> [ActivityInferenceRow] {
+        var current = tasks.records.filter { $0.state.isActive }
+            .map { ActivityInferenceRow(task: $0, statusUnavailable: tasks.unavailableTaskIDs.contains($0.id)) }
+        if let submission = tasks.submission { current.append(ActivityInferenceRow(submission: submission)) }
+        if let activePrompt { current.append(ActivityInferenceRow(prompt: activePrompt)) }
+        return current.sorted { ($0.startedAt ?? .distantPast) > ($1.startedAt ?? .distantPast) }
+    }
+
+    func presentedRecent(focused: ActivityInferenceID?, resumable: ActivityInferenceID?) -> (
+        featured: ActivityInferenceRow?, history: [ActivityInferenceRow]
+    ) {
+        let featured = recent.first { $0.id == focused } ?? recent.first
+        let included = Set(recent.prefix(8).map(\.id))
+        let history = recent.filter { $0.id != featured?.id && (included.contains($0.id) || $0.id == resumable) }
+        return (featured, history)
+    }
 }
 
 // MARK: - Stage track
@@ -224,6 +431,12 @@ enum ActivityJobPriority {
 
     static func training(_ job: TrainingJob) -> Bool {
         !["done", "cancelled"].contains(job.state)
+    }
+
+    /// Workspace setup and discovery errors belong to their own workflow
+    /// until Activity has a job whose status could be affected.
+    static func statusError(_ error: String?, hasKnownWork: Bool) -> String? {
+        hasKnownWork ? error : nil
     }
 }
 

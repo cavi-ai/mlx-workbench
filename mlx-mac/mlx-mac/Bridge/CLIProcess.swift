@@ -165,9 +165,9 @@ struct CLIProcess {
         }
         let root = expandedURL(normalizedPath)
         let script = root.appendingPathComponent("scripts/mlx-agent")
-        var isDirectory = ObjCBool(false)
-        guard FileManager.default.fileExists(atPath: script.path, isDirectory: &isDirectory),
-              !isDirectory.boolValue,
+        var info = stat()
+        guard lstat(script.path, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG,
               FileManager.default.isReadableFile(atPath: script.path) else {
             throw BridgeError.agentNotFound
         }
@@ -181,9 +181,9 @@ struct CLIProcess {
         }
         let root = expandedURL(normalizedPath)
         let script = root.appendingPathComponent("scripts/mlx-agent")
-        var isDirectory = ObjCBool(false)
-        guard FileManager.default.fileExists(atPath: script.path, isDirectory: &isDirectory),
-              !isDirectory.boolValue else {
+        var info = stat()
+        guard lstat(script.path, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG else {
             return (false, root.path, script.path, "scripts/mlx-agent is missing (init the vendor submodule?).")
         }
         guard FileManager.default.isReadableFile(atPath: script.path) else {
@@ -197,7 +197,8 @@ struct CLIProcess {
     /// Run one mlx-agent subcommand and return its unwrapped `data` payload.
     func run(agentPath: String, argv: [String], isScout: Bool = false,
              timeout: TimeInterval? = nil, cancellation: CLIInvocationCancellation? = nil,
-             preserveEnvelope: Bool = false, onChildLaunched: (() -> Void)? = nil) throws -> [String: Any] {
+             preserveEnvelope: Bool = false, useWorker: Bool = true,
+             onChildLaunched: (() -> Void)? = nil) throws -> [String: Any] {
         if cancellation?.isRequested == true { throw CancellationError() }
         let script = try cliScript(agentPath: agentPath)
         let time = timeout ?? (isScout ? scoutTimeout : defaultTimeout)
@@ -213,18 +214,34 @@ struct CLIProcess {
         // The agent resolves sibling executables (e.g. mlx_lm.convert) via
         // PATH; put the running interpreter's directory first so a uv-tool
         // or Homebrew install of a different version cannot shadow it.
-        var environment = ProcessInfo.processInfo.environment
+        // Forward only an explicit allowlist of safe environment variables
+        // so PYTHONPATH / VIRTUAL_ENV / parent secrets cannot leak into .venv.
         let pythonDirectory = pythonURL.deletingLastPathComponent().path
-        environment["PATH"] = pythonDirectory + ":" + (environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+        let environment = Self.agentEnvironment(pythonDirectory: pythonDirectory)
 
-        if AgentWorker.handles(argv), onChildLaunched == nil,
+        #if DEBUG
+        let capturesScan = argv.starts(with: ["convert", "scan"]) && Self.scanCaptureDirectory() != nil
+        #else
+        let capturesScan = false
+        #endif
+
+        let discoveryStart = LibraryRefreshTiming.enabled && argv.starts(with: ["convert", "scan"])
+            ? DispatchTime.now().uptimeNanoseconds : nil
+        if useWorker, !capturesScan, AgentWorker.handles(argv), onChildLaunched == nil,
            let reply = try worker.run(python: pythonURL, agentRoot: script.deletingLastPathComponent().deletingLastPathComponent(),
                 argv: Array(command[2...]), environment: environment, deadline: deadline, cancellation: cancellation, registry: registry) {
             if cancellation?.isRequested == true { throw CancellationError() }
             if reply.stdout.count >= Self.maxOutputBytes { throw BridgeError.skillOutputTooLarge }
-            let envelope = parseEnvelope(reply.stdout, stderr: String(decoding: reply.stderr, as: UTF8.self))
-            if preserveEnvelope { return envelope }
-            return try unwrap(envelope)
+            LibraryRefreshTiming.commandFinished(since: discoveryStart)
+            let stderrText = String(decoding: reply.stderr, as: UTF8.self)
+            return try evaluateResponse(
+                exitReason: .exit,
+                exitStatus: Int32(reply.exitCode),
+                stdoutData: reply.stdout,
+                stderrText: stderrText,
+                argv: argv,
+                preserveEnvelope: preserveEnvelope
+            )
         }
 
         if cancellation?.isRequested == true { throw CancellationError() }
@@ -268,8 +285,10 @@ struct CLIProcess {
             try process.run()
             onChildLaunched?()
         } catch {
-            // No child was spawned; the pipes never reach EOF, so close the
-            // read handles to unblock the drain threads before waiting.
+            // No child was spawned; close both ends of the pipes so the
+            // drain threads observe EOF and exit immediately.
+            try? stdout.fileHandleForWriting.close()
+            try? stderr.fileHandleForWriting.close()
             try? stdout.fileHandleForReading.close()
             try? stderr.fileHandleForReading.close()
             launchError = error
@@ -279,6 +298,12 @@ struct CLIProcess {
         let group = launchError == nil ? AgentProcessGroup(pid: process.processIdentifier) : nil
         if let group, !registry.register(group) {
             AgentProcessGroup.stop([group], grace: terminationGrace)
+            _ = exited.wait(timeout: .now() + 5)
+            if drained.wait(timeout: .now() + 2) == .timedOut {
+                try? stdout.fileHandleForReading.close()
+                try? stderr.fileHandleForReading.close()
+                _ = drained.wait(timeout: .now() + 3)
+            }
             throw CancellationError()
         }
         defer { if let group { registry.unregister(group) } }
@@ -289,7 +314,11 @@ struct CLIProcess {
             guard cancelled || ProcessInfo.processInfo.systemUptime >= deadline else { return }
             if let group { AgentProcessGroup.stop([group], grace: terminationGrace) }
             if !didExit { _ = exited.wait(timeout: .now() + 5) }
-            _ = drained.wait(timeout: .now() + 5)
+            if drained.wait(timeout: .now() + 2) == .timedOut {
+                try? stdout.fileHandleForReading.close()
+                try? stderr.fileHandleForReading.close()
+                _ = drained.wait(timeout: .now() + 3)
+            }
             if cancelled { throw CancellationError() }
             throw BridgeError.skillTimeout
         }
@@ -309,7 +338,7 @@ struct CLIProcess {
         let stderrData = stderrCapture.data
 
         #if DEBUG
-        if launchError == nil, Array(argv.prefix(2)) == ["convert", "scan"] {
+        if launchError == nil, capturesScan {
             try? Self.captureScan(process: process, agentPath: agentPath, command: command,
                                   start: captureStart, stdout: stdoutCapture, stderr: stderrCapture)
         }
@@ -322,10 +351,16 @@ struct CLIProcess {
             throw BridgeError.skillOutputTooLarge
         }
 
+        LibraryRefreshTiming.commandFinished(since: discoveryStart)
         let stderrText = String(decoding: stderrData, as: UTF8.self)
-        let envelope = parseEnvelope(stdoutData, stderr: stderrText)
-        if preserveEnvelope { return envelope }
-        return try unwrap(envelope)
+        return try evaluateResponse(
+            exitReason: process.terminationReason,
+            exitStatus: process.terminationStatus,
+            stdoutData: stdoutData,
+            stderrText: stderrText,
+            argv: argv,
+            preserveEnvelope: preserveEnvelope
+        )
     }
 
     #if DEBUG
@@ -340,14 +375,18 @@ struct CLIProcess {
         let stdoutTruncated, stderrTruncated: Bool
     }
 
-    private static func captureScan(process: Process, agentPath: String, command: [String], start: Date,
-                                    stdout: (data: Data, tooLarge: Bool), stderr: (data: Data, tooLarge: Bool)) throws {
+    private static func scanCaptureDirectory() -> URL? {
         guard let path = ProcessInfo.processInfo.environment["MLX_WORKBENCH_SCAN_CAPTURE_DIR"],
-              path.hasPrefix("/") else { return }
-        let directory = URL(fileURLWithPath: path, isDirectory: true)
+              path.hasPrefix("/") else { return nil }
         var info = stat()
         guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR,
-              info.st_uid == getuid(), (info.st_mode & 0o077) == 0 else { return }
+              info.st_uid == getuid(), (info.st_mode & 0o077) == 0 else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    private static func captureScan(process: Process, agentPath: String, command: [String], start: Date,
+                                    stdout: (data: Data, tooLarge: Bool), stderr: (data: Data, tooLarge: Bool)) throws {
+        guard let directory = scanCaptureDirectory() else { return }
         let formatter = ISO8601DateFormatter()
         let record = ScanCapture(executable: command[0], cwd: FileManager.default.currentDirectoryPath,
                                  agentPath: agentPath, argv: Array(command.dropFirst()), pid: process.processIdentifier,
@@ -367,6 +406,7 @@ struct CLIProcess {
     /// draining into a discarded chunk until EOF so the child cannot deadlock
     /// on macOS's 64 KiB pipe buffer.
     private static func collect(handle: FileHandle, cap: Int) -> (Data, Bool) {
+        defer { try? handle.close() }
         var data = Data()
         var tooLarge = false
         while true {
@@ -389,17 +429,197 @@ struct CLIProcess {
         return (data, tooLarge)
     }
 
-    private func parseEnvelope(_ data: Data, stderr: String) -> [String: Any] {
-        guard !data.isEmpty,
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            let detail = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            return ["__mlx_cli_response_unreadable": true, "status": "error", "error": [
-                "code": "skill_output_unreadable",
-                "message": detail.isEmpty ? "The agent did not return JSON." : String(detail.prefix(400)),
-                "remediation": "Run the same command by hand in the mlx-agent checkout to see the failure.",
-            ]]
+    private static let allowedEnvKeys: Set<String> = [
+        "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "SHELL",
+        "LANG", "NO_COLOR",
+        "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
+        "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+        "http_proxy", "https_proxy", "no_proxy", "all_proxy",
+    ]
+    private static let allowedEnvPrefixes: [String] = [
+        "LC_", "XDG_", "HF_", "HUGGINGFACE_", "MLX_",
+    ]
+    private static let scrubbedEnvKeys: Set<String> = [
+        "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV",
+    ]
+
+    static func agentEnvironment(
+        from source: [String: String] = ProcessInfo.processInfo.environment,
+        pythonDirectory: String
+    ) -> [String: String] {
+        var environment: [String: String] = [:]
+        for (key, value) in source {
+            guard !scrubbedEnvKeys.contains(key) else { continue }
+            if allowedEnvKeys.contains(key) || allowedEnvPrefixes.contains(where: { key.hasPrefix($0) }) {
+                environment[key] = value
+            }
         }
-        return object
+        let existingPath = environment["PATH"]
+        let basePath = (existingPath?.isEmpty == false) ? existingPath! : "/usr/bin:/bin:/usr/sbin:/sbin"
+        environment["PATH"] = pythonDirectory + ":" + basePath
+        return environment
+    }
+
+    private func evaluateResponse(
+        exitReason: Process.TerminationReason,
+        exitStatus: Int32,
+        stdoutData: Data,
+        stderrText: String,
+        argv: [String],
+        preserveEnvelope: Bool
+    ) throws -> [String: Any] {
+        let parsed = Self.extractEnvelope(from: stdoutData)
+        if argv.starts(with: ["task", "list", "--active"]), stdoutData.isEmpty,
+           exitReason == .exit, exitStatus == 2,
+           stderrText.hasPrefix("usage: "),
+           stderrText.split(whereSeparator: \.isNewline).last?.hasSuffix(": error: unrecognized arguments: --active") == true {
+            var envelope = Self.unreadableEnvelope(stderr: stderrText, stdout: stdoutData, exitReason: exitReason, exitStatus: exitStatus)
+            envelope["__mlx_cli_task_active_list_unsupported"] = true
+            if preserveEnvelope { return envelope }
+            return try unwrap(envelope)
+        }
+
+        if exitReason != .exit || exitStatus != 0 {
+            if let parsed, (parsed["status"] as? String) == "error" {
+                if preserveEnvelope { return parsed }
+                return try unwrap(parsed)
+            }
+            if exitReason == .exit, exitStatus == 2,
+               let parsed, (parsed["status"] as? String) == "ok",
+               (parsed["data"] as? [String: Any])?["requires_confirmation"] as? Bool == true {
+                if preserveEnvelope { return parsed }
+                return try unwrap(parsed)
+            }
+            if parsed == nil, preserveEnvelope {
+                return Self.unreadableEnvelope(stderr: stderrText, stdout: stdoutData, exitReason: exitReason, exitStatus: exitStatus)
+            }
+            throw Self.nonZeroExitError(
+                exitReason: exitReason,
+                exitStatus: exitStatus,
+                stdoutData: stdoutData,
+                stderrText: stderrText,
+                parsedEnvelope: parsed
+            )
+        }
+
+        let envelope = parsed ?? Self.unreadableEnvelope(stderr: stderrText, stdout: stdoutData, exitReason: exitReason, exitStatus: exitStatus)
+        if preserveEnvelope { return envelope }
+        return try unwrap(envelope)
+    }
+
+    static func extractEnvelope(from data: Data) -> [String: Any]? {
+        guard !data.isEmpty else { return nil }
+        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            return object
+        }
+        let text = String(decoding: data, as: UTF8.self)
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        var closingIndices: [Int] = []
+        for index in lines.indices.reversed() {
+            let trimmed = lines[index].trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            if trimmed.hasPrefix("{") && trimmed.hasSuffix("}"),
+               let object = try? JSONSerialization.jsonObject(with: Data(trimmed.utf8)) as? [String: Any],
+               isEnvelopeObject(object) {
+                return object
+            }
+            if trimmed.hasSuffix("}") {
+                closingIndices.append(index)
+            }
+            if trimmed.hasPrefix("{"), !closingIndices.isEmpty {
+                for end in closingIndices.prefix(8) where end > index {
+                    let slice = lines[index...end].joined(separator: "\n")
+                    if let object = try? JSONSerialization.jsonObject(with: Data(slice.utf8)) as? [String: Any],
+                       isEnvelopeObject(object) {
+                        return object
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func isEnvelopeObject(_ object: [String: Any]) -> Bool {
+        object["status"] is String || object["ok"] != nil || object["error"] != nil
+    }
+
+    private static let maxDiagnosticCharacters = 4096
+
+    static func diagnosticDetail(stderr: String, stdout: Data) -> String {
+        let trimmedStderr = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw: String
+        if !trimmedStderr.isEmpty {
+            raw = trimmedStderr
+        } else {
+            raw = String(decoding: stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !raw.isEmpty else { return "" }
+        let redacted = SecretRedaction.redact(raw)
+        if redacted.count <= maxDiagnosticCharacters {
+            return redacted
+        }
+        return String(redacted.suffix(maxDiagnosticCharacters))
+    }
+
+    static func nonZeroExitError(
+        exitReason: Process.TerminationReason,
+        exitStatus: Int32,
+        stdoutData: Data,
+        stderrText: String,
+        parsedEnvelope: [String: Any]?
+    ) -> BridgeError {
+        let statusDescription = exitReason == .uncaughtSignal
+            ? "terminated with signal \(exitStatus)"
+            : "exited with status \(exitStatus)"
+        if parsedEnvelope == nil {
+            let detail = diagnosticDetail(stderr: stderrText, stdout: stdoutData)
+            let message = detail.isEmpty ? "The agent \(statusDescription) without returning JSON." : detail
+            return .remote(
+                code: "skill_output_unreadable",
+                message: message,
+                remediation: "Run the same command by hand in the mlx-agent checkout to see the failure."
+            )
+        }
+        let detail = diagnosticDetail(stderr: stderrText, stdout: Data())
+        let message = detail.isEmpty ? "The agent \(statusDescription) unexpectedly." : detail
+        return .remote(
+            code: "skill_failed",
+            message: message,
+            remediation: "Inspect the agent output and retry."
+        )
+    }
+
+    private static func unreadableEnvelope(
+        stderr: String,
+        stdout: Data,
+        exitReason: Process.TerminationReason,
+        exitStatus: Int32
+    ) -> [String: Any] {
+        let detail = diagnosticDetail(stderr: stderr, stdout: stdout)
+        let message: String
+        if !detail.isEmpty {
+            message = detail
+        } else if exitReason != .exit || exitStatus != 0 {
+            let statusDescription = exitReason == .uncaughtSignal
+                ? "terminated with signal \(exitStatus)"
+                : "exited with status \(exitStatus)"
+            message = "The agent \(statusDescription) without returning JSON."
+        } else {
+            message = "The agent did not return JSON."
+        }
+        return [
+            "__mlx_cli_response_unreadable": true,
+            "status": "error",
+            "error": [
+                "code": "skill_output_unreadable",
+                "message": message,
+                "remediation": "Run the same command by hand in the mlx-agent checkout to see the failure.",
+            ],
+        ]
+    }
+
+    private func parseEnvelope(_ data: Data, stderr: String) -> [String: Any] {
+        Self.extractEnvelope(from: data) ?? Self.unreadableEnvelope(stderr: stderr, stdout: data, exitReason: .exit, exitStatus: 0)
     }
 
     private func unwrap(_ envelope: [String: Any]) throws -> [String: Any] {

@@ -64,6 +64,7 @@ struct IntakeSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var readyPaths: Set<String> = []
     @State private var logOverride: Bool?
+    @State private var selectedQBits: Int?
 
     /// `resources` lets a render hold the window at a fixed memory budget.
     init(
@@ -83,8 +84,8 @@ struct IntakeSheet: View {
             HStack(spacing: WorkbenchSpacing.sm) {
                 TextField("https://huggingface.co/org/name", text: $intake.sourceText)
                     .textFieldStyle(.roundedBorder)
-                    .onSubmit { Task { await intake.resolve() } }
-                Button("Check") { Task { await intake.resolve() } }
+                    .onSubmit { intake.runTask { await intake.resolve() } }
+                Button("Check") { intake.runTask { await intake.resolve() } }
                     .disabled(intake.isBusy || intake.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             ScrollView {
@@ -94,7 +95,10 @@ struct IntakeSheet: View {
                         summary(resolution)
                         actions(resolution)
                         if let analysis = intake.analysis {
-                            PortAnalysisPanel(intake: intake, analysis: analysis)
+                            PortAnalysisPanel(intake: intake, analysis: analysis) {
+                                dismiss()
+                                onRouteSelection(.run)
+                            }
                         }
                     } else if intake.activity == .idle {
                         Text(IntakeActivityPresentation.idleSentence)
@@ -113,6 +117,10 @@ struct IntakeSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack {
+                if intake.isBusy {
+                    Button("Cancel", role: .destructive) { intake.cancel() }
+                        .accessibilityIdentifier("intake-cancel")
+                }
                 Spacer()
                 Button("Close") { dismiss() }
                     .keyboardShortcut(.cancelAction)
@@ -123,6 +131,9 @@ struct IntakeSheet: View {
             minWidth: WorkbenchSize.Intake.minWidth, idealWidth: WorkbenchSize.Intake.idealWidth,
             minHeight: WorkbenchSize.Intake.minHeight, idealHeight: WorkbenchSize.Intake.idealHeight
         )
+        .onChange(of: intake.resolution?.source.reference) { _, _ in
+            selectedQBits = nil
+        }
         .onChange(of: appHost.librarySnapshot?.generatedAt, initial: true) {
             readyPaths = IntakeLibraryMatch.sourcePaths(in: appHost.librarySnapshot)
         }
@@ -131,8 +142,45 @@ struct IntakeSheet: View {
         }
     }
 
+    private func availableBitWidths(for resolution: IntakeResolution) -> [Int] {
+        if let supported = resolution.qBits, !supported.isEmpty { return supported }
+        if resolution.verdict == .gguf { return [2, 3, 4, 5, 6, 8, 16, 32] }
+        if resolution.verdict == .convertible || resolution.verdict == .convertibleAfterInstall { return [4, 8] }
+        return []
+    }
+
+    private func selectedGGUFPrecision(for resolution: IntakeResolution) -> SourcePrecision? {
+        guard resolution.verdict == .gguf else { return nil }
+        return SourcePrecision.parse(quantization: nil, filename: intake.selectedGGUF ?? resolution.source.file)
+    }
+
+    private func effectiveQBits(for resolution: IntakeResolution) -> Int {
+        let choices = availableBitWidths(for: resolution)
+        let preferred: Int
+        if let selectedQBits, choices.contains(selectedQBits) {
+            preferred = selectedQBits
+        } else if choices.contains(appHost.config.qBits) {
+            preferred = appHost.config.qBits
+        } else {
+            preferred = choices.first ?? appHost.config.qBits
+        }
+        if let precision = selectedGGUFPrecision(for: resolution),
+           let allowed = precision.bestAllowedBits(preferred: preferred, among: choices) {
+            return allowed
+        }
+        return preferred
+    }
+
     private func isInLibrary(_ resolution: IntakeResolution) -> Bool {
-        IntakeLibraryMatch.path(for: resolution, readyPaths: readyPaths, selectedFile: intake.selectedGGUF) != nil
+        if IntakeLibraryMatch.path(for: resolution, readyPaths: readyPaths, selectedFile: intake.selectedGGUF) != nil {
+            return true
+        }
+        return IntakeCoordinator.existingConversion(
+            resolution,
+            qBits: effectiveQBits(for: resolution),
+            history: appHost.modelWorkflow.history,
+            readyPaths: readyPaths
+        ) != nil
     }
 
     private var logBinding: Binding<Bool> {
@@ -144,6 +192,8 @@ struct IntakeSheet: View {
         )
     }
 
+    @State private var cleanupError: String?
+
     @ViewBuilder
     private var activityLine: some View {
         if let sentence = IntakeActivityPresentation.sentence(intake.activity) {
@@ -152,7 +202,27 @@ struct IntakeSheet: View {
                 Text(sentence)
             }
         } else if case .failed(let message) = intake.activity {
-            InlineMessage(kind: .error, text: message)
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                InlineMessage(kind: .error, text: message)
+                if let incomplete = intake.incompleteDestinationPath, let resolution = intake.resolution {
+                    Button("Move incomplete folder to Trash & retry") {
+                        intake.runTask {
+                            do {
+                                cleanupError = nil
+                                try await intake.trashIncompleteDestination(incomplete, outputDir: appHost.config.outputDir)
+                                await finish(resolution)
+                            } catch {
+                                cleanupError = AppHost.render(error)
+                            }
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+                if let cleanupError {
+                    InlineMessage(kind: .error, text: cleanupError)
+                }
+            }
         }
     }
 
@@ -186,8 +256,90 @@ struct IntakeSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .combine)
+                let bits = effectiveQBits(for: resolution)
+                let bitChoices = availableBitWidths(for: resolution)
+                let ggufPrecision = selectedGGUFPrecision(for: resolution)
+                if !bitChoices.isEmpty {
+                    if resolution.verdict == .gguf {
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                            Text("Conversion precision")
+                                .font(WorkbenchTypography.label)
+                                .foregroundStyle(WorkbenchColor.muted)
+                            ReclaimFlowLayout(spacing: WorkbenchSpacing.xs, lineSpacing: WorkbenchSpacing.xs) {
+                                ForEach(bitChoices, id: \.self) { width in
+                                    let isAllowed = ggufPrecision?.isAllowed(targetBits: width) ?? true
+                                    let isSelected = bits == width
+                                    let unavailable = ggufPrecision?.shortUnavailableTag(for: width)
+                                    let disabledHelp = ggufPrecision?.disabledReason(for: width)
+                                    let widthTitle = width >= 16 ? "FP\(width)" : "\(width)-bit"
+                                    Button {
+                                        selectedQBits = width
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                                            Text(widthTitle)
+                                                .font(WorkbenchTypography.emphasis)
+                                                .foregroundStyle(isSelected ? WorkbenchColor.onAccentFill : (isAllowed ? WorkbenchColor.ink : WorkbenchColor.muted))
+                                            if let unavailable {
+                                                Text(unavailable)
+                                                    .font(WorkbenchTypography.metadata)
+                                                    .foregroundStyle(WorkbenchColor.muted)
+                                            }
+                                        }
+                                        .padding(.horizontal, WorkbenchSpacing.sm)
+                                        .padding(.vertical, WorkbenchSpacing.xs)
+                                        .background(
+                                            isSelected ? WorkbenchColor.accent : (isAllowed ? WorkbenchColor.surface : WorkbenchColor.well),
+                                            in: RoundedRectangle(cornerRadius: WorkbenchRadius.control)
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: WorkbenchRadius.control)
+                                                .stroke(isSelected ? WorkbenchColor.accent : WorkbenchColor.hairline)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(intake.isBusy || !isAllowed)
+                                    .help(disabledHelp ?? "Convert to MLX \(widthTitle)")
+                                }
+                            }
+                        }
+                    } else {
+                        Picker("Conversion precision", selection: Binding(
+                            get: { bits },
+                            set: { selectedQBits = $0 }
+                        )) {
+                            ForEach(bitChoices, id: \.self) { width in
+                                Text(width >= 16 ? "FP\(width)" : "\(width)-bit").tag(width)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .frame(maxWidth: 260, alignment: .leading)
+                        .disabled(intake.isBusy)
+                    }
+                }
+                if resolution.verdict == .gguf, let ggufPrecision, ggufPrecision.isQuantized {
+                    let targetLabel = bits >= 16 ? "FP\(bits)" : "\(bits)-bit"
+                    let betterFiles = ConversionQuantizationAdvisor.higherPrecisionGGUFFiles(
+                        selected: intake.selectedGGUF,
+                        files: resolution.files.gguf
+                    )
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                        InlineMessage(
+                            kind: .warning,
+                            text: "\(intake.selectedGGUF ?? "This GGUF") is already quantized (\(ggufPrecision.label)). Converting it to MLX \(targetLabel) re-quantizes weights and compounds quality loss. Prefer full-precision (FP16/BF16) weights or a published MLX build."
+                        )
+                        if let preferred = betterFiles.first {
+                            let preferredLabel = SourcePrecision.parse(quantization: nil, filename: preferred.name)?.badgeText ?? "higher precision"
+                            Button("Switch to \(preferred.name) (\(preferredLabel))") {
+                                intake.selectedGGUF = preferred.name
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(intake.isBusy)
+                        }
+                    }
+                }
                 ReclaimFlowLayout(spacing: WorkbenchSpacing.lg, lineSpacing: WorkbenchSpacing.sm) {
-                    ForEach(IntakePresentation.items(resolution, qBits: appHost.config.qBits)) { item in
+                    ForEach(IntakePresentation.items(resolution, qBits: bits)) { item in
                         VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
                             Text(item.figure)
                                 .font(item.isNumeric ? WorkbenchTypography.tabular : WorkbenchTypography.body)
@@ -202,12 +354,38 @@ struct IntakeSheet: View {
                     }
                 }
                 IntakeFitView(
-                    resources: resources, resolution: resolution, qBits: appHost.config.qBits,
+                    resources: resources, resolution: resolution, qBits: bits,
                     selectedGGUF: intake.selectedGGUF,
                     reserveGB: appHost.config.fitReserveGB, hardware: appHost.hardwareProfile
                 )
                 ForEach(IntakePresentation.reasonTexts(resolution), id: \.self) { text in
                     InlineMessage(kind: .warning, text: text)
+                }
+                if resolution.verdict != .alreadyMLX,
+                   let mlxBuilds = resolution.mlxConversions, !mlxBuilds.isEmpty {
+                    Divider()
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                        SectionTitle(text: "Published MLX builds available")
+                        ForEach(Array(mlxBuilds.prefix(3))) { build in
+                            HStack(alignment: .center, spacing: WorkbenchSpacing.sm) {
+                                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                                    Text(build.repo)
+                                        .font(WorkbenchTypography.emphasis)
+                                        .foregroundStyle(WorkbenchColor.ink)
+                                    Text("\(build.downloads.formatted()) downloads · ready to run without conversion")
+                                        .font(WorkbenchTypography.secondary)
+                                        .foregroundStyle(WorkbenchColor.muted)
+                                }
+                                Spacer(minLength: WorkbenchSpacing.sm)
+                                Button("Check") {
+                                    intake.open(with: build.repo)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(intake.isBusy)
+                            }
+                        }
+                    }
                 }
                 if !components.isEmpty {
                     Divider()
@@ -230,35 +408,36 @@ struct IntakeSheet: View {
         ReclaimFlowLayout(spacing: WorkbenchSpacing.sm, lineSpacing: WorkbenchSpacing.xs) {
             switch resolution.verdict {
             case .convertibleAfterInstall:
-                Button("Install \(resolution.backend ?? "backend")") { Task { await intake.installBackend() } }
+                Button("Install \(resolution.backend ?? "backend")") { intake.runTask { await intake.installBackend() } }
                     .buttonStyle(.workbenchPrimary)
                     .disabled(intake.isBusy)
             case .convertible:
-                Button("Download and prepare") { Task { await finish(resolution) } }
+                Button(isInLibrary(resolution) ? "Open in Convert" : "Download and convert") { intake.runTask { await finish(resolution) } }
                     .buttonStyle(.workbenchPrimary)
                     .disabled(intake.isBusy)
             case .alreadyMLX:
                 if let backend = resolution.backend, !resolution.backendInstalled {
-                    Button("Install \(backend)") { Task { await intake.installBackend() } }
+                    Button("Install \(backend)") { intake.runTask { await intake.installBackend() } }
                         .buttonStyle(.workbenchPrimary)
                         .disabled(intake.isBusy)
                 } else {
-                    Button(isInLibrary(resolution) ? "Show in Library" : "Download") { Task { await finish(resolution) } }
+                    Button(isInLibrary(resolution) ? "Show in Library" : "Download") { intake.runTask { await finish(resolution) } }
                         .buttonStyle(.workbenchPrimary)
                         .disabled(intake.isBusy)
                 }
             case .gguf:
                 Picker("File", selection: $intake.selectedGGUF) {
                     ForEach(resolution.files.gguf) { file in
-                        Text("\(file.name) · \(LibraryTablePresentation.byteCount(file.bytes))").tag(Optional(file.name))
+                        let precisionNote = SourcePrecision.parse(quantization: nil, filename: file.name).map { " · \($0.badgeText)" } ?? ""
+                        Text("\(file.name) · \(LibraryTablePresentation.byteCount(file.bytes))\(precisionNote)").tag(Optional(file.name))
                     }
                 }
-                .frame(maxWidth: 420)
-                Button("Download and prepare") { Task { await finish(resolution) } }
+                .frame(maxWidth: 460)
+                Button(isInLibrary(resolution) ? "Open in Convert" : "Download and convert") { intake.runTask { await finish(resolution) } }
                     .buttonStyle(.workbenchPrimary)
                     .disabled(intake.isBusy || intake.selectedGGUF == nil)
             case .unknown:
-                Button("Retry") { Task { await intake.resolve() } }
+                Button("Retry") { intake.runTask { await intake.resolve() } }
                     .disabled(intake.isBusy)
             case .blocked, .unsupported:
                 EmptyView()
@@ -268,14 +447,15 @@ struct IntakeSheet: View {
     }
 
     private func finish(_ resolution: IntakeResolution) async {
-        if let route = await appHost.reuseIntake(resolution) {
+        let bits = effectiveQBits(for: resolution)
+        if let route = await appHost.reuseIntake(resolution, qBits: bits) {
             dismiss()
             onRouteSelection(route)
             return
         }
         let directory = appHost.intakeDownloadDirectory(for: resolution)
         guard let path = await intake.download(localDir: directory) else { return }
-        if let route = await appHost.finishIntake(resolution, downloadedPath: path, selectedFile: intake.selectedGGUF) {
+        if let route = await appHost.finishIntake(resolution, downloadedPath: path, selectedFile: intake.selectedGGUF, qBits: bits) {
             dismiss()
             onRouteSelection(route)
         }

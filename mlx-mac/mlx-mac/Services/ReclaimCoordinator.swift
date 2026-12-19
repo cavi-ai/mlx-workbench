@@ -151,6 +151,7 @@ final class ReclaimCoordinator: ObservableObject {
     /// Incomplete HF-cache findings from the last cache check, with the
     /// prune preview hash when one has been previewed.
     @Published private(set) var cacheFindings: [DoctorFinding] = []
+    @Published private(set) var cacheDiagnoses: [String: HFCacheFindingDiagnosis] = [:]
     @Published private(set) var cachePruneHash: String?
     @Published private(set) var cachePruneNote: String?
 
@@ -729,6 +730,8 @@ final class ReclaimCoordinator: ObservableObject {
                         now: movedAt, fileManager: manager)
                 } }.get()
                 results.append(ReclaimMoveResult(path: item.path, destination: record.to, error: nil))
+            } catch is CancellationError {
+                break
             } catch {
                 results.append(ReclaimMoveResult(path: item.path, destination: nil, error: AppHost.render(error)))
             }
@@ -755,7 +758,67 @@ final class ReclaimCoordinator: ObservableObject {
     // MARK: - HF-cache prune (via doctor)
 
     var cacheReclaimableBytes: Int64 {
-        cacheFindings.reduce(0) { $0 + ($1.size ?? 0) }
+        cacheFindings.reduce(0) { total, finding in
+            if let size = finding.size { return total + size }
+            let key = (finding.model ?? HFRepoID.forPath(finding.path) ?? finding.path).lowercased()
+            return total + (cacheDiagnoses[key]?.totalBytes ?? 0)
+        }
+    }
+
+    func reportError(_ message: String) {
+        lastError = message
+    }
+
+    /// Hydrates cache findings and local diagnoses (for example when handed off from Health / Doctor).
+    func setCacheFindings(_ findings: [DoctorFinding], diagnoses: [String: HFCacheFindingDiagnosis]) {
+        cacheFindings = findings.filter { !$0.isDrift }
+        cacheDiagnoses = diagnoses
+        cachePruneHash = nil
+        cachePruneNote = nil
+    }
+
+    /// Moves reviewed HF cache repositories to the macOS Trash after enforcing ownership protection.
+    @discardableResult
+    func trashCacheRepositories(_ targets: [HFCacheFindingDiagnosis], hfCacheRoot: String) async -> Bool {
+        guard !isApplying else { return false }
+        if let refusal = ownershipRefusal() {
+            lastError = refusal
+            return false
+        }
+        isApplying = true
+        defer { isApplying = false }
+        let protected = protectedPaths()
+        var removedRepos = Set<String>()
+        var freedBytes: Int64 = 0
+        var errors: [String] = []
+        for target in targets {
+            guard let cachePath = target.cachePath else { continue }
+            do {
+                let result = try await WorkbenchIO.perform {
+                    Result { try Quarantine.trashCacheRepository(at: cachePath, hfCacheRoot: hfCacheRoot, protected: protected) }
+                }.get()
+                removedRepos.insert(target.repo.lowercased())
+                freedBytes += result.bytes
+            } catch {
+                errors.append("\(target.repo): \(AppHost.render(error))")
+            }
+        }
+        if !removedRepos.isEmpty {
+            cacheFindings = cacheFindings.filter { finding in
+                let key = (finding.model ?? HFRepoID.forPath(finding.path) ?? finding.path).lowercased()
+                return !removedRepos.contains(key)
+            }
+            for repo in removedRepos {
+                cacheDiagnoses.removeValue(forKey: repo)
+            }
+            cachePruneHash = nil
+            cachePruneNote = "Moved \(ReclaimFormat.count(removedRepos.count, "cache item")) (\(ReclaimFormat.byteCount(freedBytes))) to Trash."
+        }
+        if !errors.isEmpty {
+            lastError = errors.joined(separator: "\n")
+            return false
+        }
+        return true
     }
 
     /// Wiring drift is not reclaimable; only cache findings count here.

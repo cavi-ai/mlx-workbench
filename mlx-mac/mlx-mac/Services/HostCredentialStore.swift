@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Security
 import CryptoKit
@@ -11,37 +12,90 @@ enum EndpointCredentialStore {
         SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    static func generate() throws -> String {
-        var bytes = [UInt8](repeating: 0, count: 32)
-        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
-            throw WorkflowEvidenceError.invalid("A secure API key could not be generated.")
-        }
-        return "mlxw_" + bytes.map { String(format: "%02x", $0) }.joined()
+    struct KeychainBackend: @unchecked Sendable {
+        let isLive: Bool
+        let add: ([String: Any]) -> OSStatus
+        let copyMatching: ([String: Any]) -> (status: OSStatus, result: Any?)
+        let update: ([String: Any], [String: Any]) -> OSStatus
+        let delete: ([String: Any]) -> OSStatus
+        let getUserInteractionAllowed: () -> (OSStatus, Bool)
+        let setUserInteractionAllowed: (Bool) -> OSStatus
+
+        static let live = KeychainBackend(
+            isLive: true,
+            add: { SecItemAdd($0 as CFDictionary, nil) },
+            copyMatching: { query in
+                var result: CFTypeRef?
+                let status = SecItemCopyMatching(query as CFDictionary, &result)
+                return (status, result)
+            },
+            update: { query, attributes in
+                SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+            },
+            delete: { SecItemDelete($0 as CFDictionary) },
+            getUserInteractionAllowed: {
+                var allowed = DarwinBoolean(false)
+                let status = SecKeychainGetUserInteractionAllowed(&allowed)
+                return (status, allowed.boolValue)
+            },
+            setUserInteractionAllowed: { allowed in
+                SecKeychainSetUserInteractionAllowed(allowed)
+            }
+        )
     }
 
     static func save(_ token: String) throws {
-        try withoutInteraction {
+        try save(token, allowInteraction: !WorkbenchStatePaths.isHostedUnitTest())
+    }
+
+    static func save(_ token: String, allowInteraction: Bool) throws {
+        try save(token, allowInteraction: allowInteraction, backend: .live)
+    }
+
+    static func save(_ token: String, allowInteraction: Bool, backend: KeychainBackend) throws {
+        try runKeychainOperation(allowInteraction: allowInteraction, backend: backend) {
             guard (32...512).contains(token.utf8.count), token.utf8.allSatisfy({ (33...126).contains($0) }) else {
                 throw WorkflowEvidenceError.invalid("The API key must contain 32–512 printable characters without spaces.")
             }
             let hash = digest(token)
-            var item = try identity(hash)
-            item[kSecValueData as String] = Data(token.utf8)
+            let query = try identity(hash, backend: backend)
+            let value = Data(token.utf8)
+            var item = query
+            item[kSecValueData as String] = value
             item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw unavailable }
+            let addStatus = backend.add(item)
+            if addStatus == errSecDuplicateItem {
+                let updateStatus = backend.update(query, [kSecValueData as String: value])
+                if updateStatus == errSecInteractionNotAllowed { throw interactionNotAllowed }
+                guard updateStatus == errSecSuccess else { throw unavailable }
+                return
+            }
+            if addStatus == errSecInteractionNotAllowed { throw interactionNotAllowed }
+            guard addStatus == errSecSuccess else { throw unavailable }
         }
     }
 
     static func token(for hash: String) throws -> String {
-        return try withoutInteraction {
-            var query = try identity(hash)
+        try token(for: hash, backend: .live)
+    }
+
+    static func token(for hash: String, allowInteraction: Bool) throws -> String {
+        try token(for: hash, allowInteraction: allowInteraction, backend: .live)
+    }
+
+    static func token(for hash: String, allowInteraction: Bool = false, backend: KeychainBackend) throws -> String {
+        return try runKeychainOperation(allowInteraction: allowInteraction, backend: backend) {
+            var query = try identity(hash, backend: backend)
             query[kSecReturnData as String] = true
             query[kSecMatchLimit as String] = kSecMatchLimitOne
-            let context = LAContext()
-            context.interactionNotAllowed = true
-            query[kSecUseAuthenticationContext as String] = context
-            var result: CFTypeRef?
-            guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+            if !allowInteraction {
+                let context = LAContext()
+                context.interactionNotAllowed = true
+                query[kSecUseAuthenticationContext as String] = context
+            }
+            let (status, result) = backend.copyMatching(query)
+            if status == errSecInteractionNotAllowed { throw interactionNotAllowed }
+            guard status == errSecSuccess,
                   let data = result as? Data, let token = String(data: data, encoding: .utf8), digest(token) == hash else {
                 throw unavailable
             }
@@ -51,6 +105,93 @@ enum EndpointCredentialStore {
 
     static func ensurePrivateKeyFile(for hash: String) throws -> String {
         try materializePrivateKeyFile(token(for: hash)).path
+    }
+
+    static var activeAgentKeyFileURL: URL {
+        WorkbenchStatePaths.applicationSupport()
+            .appendingPathComponent("keys", isDirectory: true)
+            .appendingPathComponent("active.key")
+    }
+
+    static var activeAgentKeyShellExportCommand: String {
+        "export MLX_AGENT_API_KEY=\"$(cat \"$HOME/Library/Application Support/mlx-workbench/keys/active.key\")\""
+    }
+
+    @discardableResult
+    static func syncActiveAgentKeyFile(token: String, directory: URL? = nil) throws -> URL {
+        guard (32...512).contains(token.utf8.count), token.utf8.allSatisfy({ (33...126).contains($0) }) else {
+            throw WorkflowEvidenceError.invalid("The API key must contain 32–512 printable characters without spaces.")
+        }
+        let target = directory.map { $0.appendingPathComponent("active.key") } ?? activeAgentKeyFileURL
+        let base = target.deletingLastPathComponent()
+        let manager = FileManager.default
+        try manager.createDirectory(at: base, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        var directoryInfo = stat()
+        guard lstat(base.path, &directoryInfo) == 0,
+              directoryInfo.st_mode & S_IFMT == S_IFDIR,
+              directoryInfo.st_uid == getuid(),
+              directoryInfo.st_mode & 0o077 == 0 else {
+            throw WorkflowEvidenceError.invalid("The agent key directory must be owned by you and not group or world accessible.")
+        }
+        var existingInfo = stat()
+        if lstat(target.path, &existingInfo) == 0 {
+            guard existingInfo.st_mode & S_IFMT != S_IFLNK else {
+                throw WorkflowEvidenceError.invalid("Refusing a symbolic-link agent key file.")
+            }
+        } else if errno != ENOENT {
+            throw WorkflowEvidenceError.invalid("The agent key file location could not be verified.")
+        }
+
+        let temp = base.appendingPathComponent(".active.key.\(UUID().uuidString).tmp")
+        let fd = Darwin.open(temp.path, O_CREAT | O_EXCL | O_NOFOLLOW | O_WRONLY, 0o600)
+        guard fd >= 0 else {
+            throw WorkflowEvidenceError.invalid("Could not create a private temporary agent key file.")
+        }
+        var moved = false
+        defer {
+            if !moved { unlink(temp.path) }
+        }
+        do {
+            let bytes = Array((token + "\n").utf8)
+            var written = 0
+            while written < bytes.count {
+                let n = bytes.withUnsafeBytes { ptr in
+                    Darwin.write(fd, ptr.baseAddress!.advanced(by: written), bytes.count - written)
+                }
+                if n <= 0 {
+                    throw WorkflowEvidenceError.invalid("Failed to write the active agent key file.")
+                }
+                written += n
+            }
+            if Darwin.fchmod(fd, 0o600) != 0 || Darwin.fsync(fd) != 0 {
+                throw WorkflowEvidenceError.invalid("Failed to flush permissions on the active agent key file.")
+            }
+            Darwin.close(fd)
+        } catch {
+            Darwin.close(fd)
+            throw error
+        }
+
+        guard Darwin.rename(temp.path, target.path) == 0 else {
+            throw WorkflowEvidenceError.invalid("Could not atomically replace active.key.")
+        }
+        moved = true
+        let dirFD = Darwin.open(base.path, O_RDONLY | O_DIRECTORY)
+        if dirFD >= 0 {
+            _ = Darwin.fsync(dirFD)
+            Darwin.close(dirFD)
+        }
+        return target
+    }
+
+    @discardableResult
+    static func syncActiveAgentKeyFile(
+        for hash: String,
+        directory: URL? = nil,
+        allowInteraction: Bool = false
+    ) throws -> URL {
+        let secret = try token(for: hash, allowInteraction: allowInteraction)
+        return try syncActiveAgentKeyFile(token: secret, directory: directory)
     }
 
     private static func keyFileURL(for hash: String, directory: URL? = nil) -> URL {
@@ -92,8 +233,17 @@ enum EndpointCredentialStore {
     }
 
     static func remove(_ hash: String) throws {
-        try withoutInteraction {
-            let result = SecItemDelete(try identity(hash) as CFDictionary)
+        try remove(hash, allowInteraction: !WorkbenchStatePaths.isHostedUnitTest())
+    }
+
+    static func remove(_ hash: String, allowInteraction: Bool) throws {
+        try remove(hash, allowInteraction: allowInteraction, backend: .live)
+    }
+
+    static func remove(_ hash: String, allowInteraction: Bool, backend: KeychainBackend) throws {
+        try runKeychainOperation(allowInteraction: allowInteraction, backend: backend) {
+            let result = backend.delete(try identity(hash, backend: backend))
+            if result == errSecInteractionNotAllowed { throw interactionNotAllowed }
             guard result == errSecSuccess || result == errSecItemNotFound else { throw unavailable }
         }
         let file = keyFileURL(for: hash)
@@ -103,14 +253,20 @@ enum EndpointCredentialStore {
 
     private static let interactionLock = NSLock()
 
+    private static func runKeychainOperation<T>(allowInteraction: Bool, backend: KeychainBackend, _ operation: () throws -> T) throws -> T {
+        if allowInteraction {
+            return try operation()
+        }
+        return try withoutInteraction(backend: backend, operation)
+    }
+
     /// Legacy keychains need their own interaction fence; LAContext covers data-protection items.
-    private static func withoutInteraction<T>(_ operation: () throws -> T) throws -> T {
+    private static func withoutInteraction<T>(backend: KeychainBackend, _ operation: () throws -> T) throws -> T {
         interactionLock.lock()
         defer { interactionLock.unlock() }
-        var allowed = DarwinBoolean(false)
-        guard SecKeychainGetUserInteractionAllowed(&allowed) == errSecSuccess,
-              SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { throw unavailable }
-        defer { SecKeychainSetUserInteractionAllowed(allowed.boolValue) }
+        let (status, allowed) = backend.getUserInteractionAllowed()
+        guard status == errSecSuccess, backend.setUserInteractionAllowed(false) == errSecSuccess else { throw unavailable }
+        defer { _ = backend.setUserInteractionAllowed(allowed) }
         return try operation()
     }
 
@@ -118,8 +274,12 @@ enum EndpointCredentialStore {
         .invalid("The endpoint API key could not be read or saved in Keychain.")
     }
 
-    private static func identity(_ hash: String) throws -> [String: Any] {
-        guard !WorkbenchStatePaths.isHostedUnitTest(),
+    private static var interactionNotAllowed: WorkflowEvidenceError {
+        .invalid("Keychain denied access to the endpoint API key because user interaction was not allowed. Unlock the login keychain or grant mlx-workbench access in Keychain Access, or reset the key in Settings.")
+    }
+
+    private static func identity(_ hash: String, backend: KeychainBackend = .live) throws -> [String: Any] {
+        guard !(WorkbenchStatePaths.isHostedUnitTest() && backend.isLive),
               hash.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else { throw unavailable }
         return [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
                 kSecAttrAccount as String: hash, kSecAttrSynchronizable as String: false]

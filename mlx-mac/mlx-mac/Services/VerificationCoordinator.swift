@@ -16,12 +16,18 @@ protocol ConversionCompletionVerifying: AnyObject {
 
 @MainActor
 final class VerificationCoordinator: ObservableObject {
-    @Published private(set) var reports: [VerificationReport] = []
+    @Published private(set) var reports: [VerificationReport] = [] {
+        didSet { rebuildReportIndex() }
+    }
+    private var reportsByCanonicalPath: [String: VerificationReport] = [:]
     @Published private(set) var activeModelPath: String?
+    @Published private(set) var queuedModelPaths: [String] = []
     @Published private(set) var progressMessage: String?
     @Published private(set) var lastError: String?
     /// The canonical model path whose verification produced `lastError`.
     @Published private(set) var lastErrorModelPath: String?
+    /// Most recent verification run error keyed by canonical model path, until cleared by rerun, pass, or user dismiss.
+    @Published private(set) var errorsByCanonicalPath: [String: String] = [:]
     @Published private(set) var persistenceError: String?
     @Published private(set) var isLoadingHistory = false
 
@@ -31,6 +37,23 @@ final class VerificationCoordinator: ObservableObject {
     private let historyQueue = DispatchQueue(label: "verification-history", qos: .utility)
     private var historyLoadTask: Task<Void, Never>?
     private var hasLoadedHistory = false
+    private var queuedTargets: [(path: String, signature: String?, runtime: String?)] = []
+    private var activeTask: Task<Void, Never>?
+    private var activeRunID: UUID?
+
+    static func supportsVerification(for taskType: ModelTaskType?) -> Bool {
+        switch taskType {
+        case nil, .textLLM, .visionLanguage, .speechToText, .classification, .imageGeneration:
+            return true
+        case .embedding, .textToSpeech, .musicGeneration, .videoGeneration, .meshGeneration, .visionProjector, .speculativeDraft, .other:
+            return false
+        }
+    }
+
+    static func unsupportedReason(for taskType: ModelTaskType?) -> String? {
+        guard let taskType, !supportsVerification(for: taskType) else { return nil }
+        return "Automated verification is not available for \(taskType.title.lowercased()) models yet."
+    }
 
     /// Resolution callback into the model workflow. Set by `attach(to:)`.
     var onResolution: ((UUID, VerificationResolution) async -> Void)?
@@ -48,8 +71,16 @@ final class VerificationCoordinator: ObservableObject {
     var decide: (@Sendable (String, URL) async throws -> DecisionResult)?
     /// Renders the image canary (model path, output PNG, request); without it image models are unverifiable.
     var render: (@Sendable (String, URL, ImageRequest) async throws -> GenerationResult)?
+    /// Optional probe used for vision-language models so templates requiring reasoning aren't forced into `--thinking off`.
+    var visionProbe: ServeProbe?
     /// Sends the agent canary's requests; without it text models get no agent-readiness evidence.
     var agent: (any AgentEndpointProbing)?
+    /// Optional per-model preferred runtime (for example `"splash"` or `"strata"` when configured on an endpoint).
+    var preferredRuntime: (String) -> String? = { _ in nil }
+    /// Optional runtime-specific probe factory used when an explicit or preferred runtime is set.
+    var runtimeProbe: ((String) -> ServeProbe)?
+    /// Notified whenever a server-backed verification finishes, fails, or cancels so server lists reconcile immediately.
+    var onServerLifecycleChanged: (@MainActor () async -> Void)?
 
     init(probe: ServeProbe, store: VerificationStore, now: @escaping () -> Date = Date.init) {
         self.probe = probe
@@ -99,17 +130,68 @@ final class VerificationCoordinator: ObservableObject {
     }
 
     /// Manual re-verification for any model (no workflow record attached).
-    func verifyNow(modelPath: String, signature: String?) {
+    func verifyNow(modelPath: String, signature: String?, runtime: String? = nil) {
         guard activeModelPath == nil else {
             lastError = "Another verification is already in progress."
             lastErrorModelPath = canonical(modelPath)
             return
         }
-        run(modelPath: modelPath, signature: signature, recordID: nil)
+        run(modelPath: modelPath, signature: signature, recordID: nil, explicitRuntime: runtime)
+    }
+
+    func isQueued(_ modelPath: String) -> Bool {
+        queuedModelPaths.contains(canonical(modelPath))
+    }
+
+    /// Runs immediately when idle, otherwise appends to the sequential verification queue without duplicating.
+    func enqueue(modelPath: String, signature: String?, runtime: String? = nil) {
+        let target = canonical(modelPath)
+        guard activeModelPath != target, !queuedModelPaths.contains(target) else { return }
+        if activeModelPath == nil {
+            run(modelPath: modelPath, signature: signature, recordID: nil, explicitRuntime: runtime)
+        } else {
+            queuedTargets.append((path: modelPath, signature: signature, runtime: runtime))
+            queuedModelPaths = queuedTargets.map { canonical($0.path) }
+        }
+    }
+
+    func verifyBatch(_ targets: [(path: String, signature: String?)]) {
+        for target in targets {
+            enqueue(modelPath: target.path, signature: target.signature)
+        }
+    }
+
+    func removeFromQueue(modelPath: String) {
+        let target = canonical(modelPath)
+        queuedTargets.removeAll { canonical($0.path) == target }
+        queuedModelPaths = queuedTargets.map { canonical($0.path) }
+    }
+
+    func cancelVerification() {
+        queuedTargets.removeAll()
+        queuedModelPaths = []
+        guard let activeTask else { return }
+        activeTask.cancel()
+        progressMessage = "Cancelling verification."
+    }
+
+    func dismissError(for path: String? = nil) {
+        if let path {
+            let key = canonical(path)
+            errorsByCanonicalPath.removeValue(forKey: key)
+            if lastErrorModelPath == key {
+                lastError = nil
+                lastErrorModelPath = nil
+            }
+        } else {
+            lastError = nil
+            lastErrorModelPath = nil
+            errorsByCanonicalPath.removeAll()
+        }
     }
 
     func status(for path: String, signature: String?) -> VerificationStatus {
-        if activeModelPath == canonical(path) { return .inProgress }
+        if let activeModelPath, activeModelPath == canonical(path) { return .inProgress }
         guard let report = latestReport(for: path) else { return .unverified }
         if let signature, let reportSignature = report.modelSignature, signature != reportSignature {
             return .stale(report)
@@ -130,28 +212,92 @@ final class VerificationCoordinator: ObservableObject {
         }) else { return }
         var updated = report
         updated.outcome = .keptDespiteFailure
-        activeModelPath = canonical(report.modelPath)
+        let key = canonical(report.modelPath)
+        activeModelPath = key
         progressMessage = "Saving verification override."
-        defer { activeModelPath = nil; progressMessage = nil }
+        defer { activeModelPath = nil; progressMessage = nil; drainQueue() }
         do {
             try await persist(updated)
-            lastError = nil
+            errorsByCanonicalPath.removeValue(forKey: key)
+            if lastErrorModelPath == key {
+                lastError = nil
+                lastErrorModelPath = nil
+            }
             await onResolution?(recordID, .keptAnyway)
-        } catch { lastError = AppHost.render(error) }
+        } catch {
+            let rendered = AppHost.render(error)
+            errorsByCanonicalPath[key] = rendered
+            lastError = rendered
+            lastErrorModelPath = key
+        }
+    }
+
+    /// Explicit user override by model path for manual verifications without a workflow record.
+    func keepAnyway(modelPath: String, signature: String?) async {
+        await waitForHistory()
+        let key = canonical(modelPath)
+        guard activeModelPath == nil, hasLoadedHistory,
+              let report = latestReport(for: key),
+              report.outcome != .passed && report.outcome != .keptDespiteFailure,
+              signature == nil || report.modelSignature == nil || report.modelSignature == signature else { return }
+        if let recordID = report.workflowRecordID {
+            await keepAnyway(recordID: recordID)
+            return
+        }
+        var updated = report
+        updated.outcome = .keptDespiteFailure
+        activeModelPath = key
+        progressMessage = "Saving verification override."
+        defer { activeModelPath = nil; progressMessage = nil; drainQueue() }
+        do {
+            try await persist(updated)
+            errorsByCanonicalPath.removeValue(forKey: key)
+            if lastErrorModelPath == key {
+                lastError = nil
+                lastErrorModelPath = nil
+            }
+        } catch {
+            let rendered = AppHost.render(error)
+            errorsByCanonicalPath[key] = rendered
+            lastError = rendered
+            lastErrorModelPath = key
+        }
     }
 
     /// Why the latest verification of this model could not produce a verdict, if it could not.
     func runError(for path: String) -> String? {
-        lastErrorModelPath == canonical(path) ? lastError : nil
+        let key = canonical(path)
+        if let mapped = errorsByCanonicalPath[key] { return mapped }
+        guard let lastErrorModelPath else { return nil }
+        return lastErrorModelPath == key ? lastError : nil
     }
 
-    private func latestReport(for path: String) -> VerificationReport? {
-        let target = canonical(path)
-        return reports.first(where: { canonical($0.modelPath) == target })
+    func latestReport(for path: String) -> VerificationReport? {
+        guard !reportsByCanonicalPath.isEmpty else { return nil }
+        return reportsByCanonicalPath[canonical(path)]
+    }
+
+    private func rebuildReportIndex() {
+        var indexed: [String: VerificationReport] = [:]
+        indexed.reserveCapacity(reports.count)
+        for report in reports {
+            let key = canonical(report.modelPath)
+            if let existing = indexed[key] {
+                if report.finishedAt > existing.finishedAt {
+                    indexed[key] = report
+                }
+            } else {
+                indexed[key] = report
+            }
+        }
+        reportsByCanonicalPath = indexed
     }
 
     private func canonical(_ path: String) -> String {
-        URL(fileURLWithPath: NSString(string: path).expandingTildeInPath)
+        if path.hasPrefix("/") || path.hasPrefix("~") {
+            return HFRepoID.serveIdentity(for: path)
+        }
+        return URL(fileURLWithPath: NSString(string: path).expandingTildeInPath)
             .standardizedFileURL
             .resolvingSymlinksInPath()
             .path
@@ -184,39 +330,78 @@ extension VerificationCoordinator: ConversionCompletionVerifying {
         run(modelPath: modelPath, signature: signature, recordID: recordID)
     }
 
-    private func run(modelPath: String, signature: String?, recordID: UUID?) {
+    private func run(modelPath: String, signature: String?, recordID: UUID?, explicitRuntime: String? = nil) {
         let target = canonical(modelPath)
         let kind = taskType(modelPath)
         let speech = self.speech
         let decide = self.decide
         let render = self.render
+        let resolvedRuntime = explicitRuntime ?? preferredRuntime(modelPath)
+        let selectedProbe: ServeProbe = {
+            if let rt = resolvedRuntime, rt != "auto", let custom = runtimeProbe?(rt) {
+                return custom
+            }
+            return kind == .visionLanguage ? (visionProbe ?? probe) : probe
+        }()
         let agent = kind == .textLLM ? self.agent : nil
+        let runID = UUID()
+        activeRunID = runID
         activeModelPath = target
         switch kind {
         case .speechToText: progressMessage = "Transcribing a spoken canary sentence."
         case .classification: progressMessage = "Routing a canary support ticket."
         case .imageGeneration: progressMessage = "Rendering a canary image."
-        default: progressMessage = "Starting verification server."
+        default:
+            progressMessage = resolvedRuntime == "splash"
+                ? "Starting Splash verification server."
+                : "Starting verification server."
         }
-        lastError = nil
-        lastErrorModelPath = nil
+        errorsByCanonicalPath.removeValue(forKey: target)
+        if lastErrorModelPath == target {
+            lastError = nil
+            lastErrorModelPath = nil
+        }
 
-        Task { [probe, now] in
-            defer { activeModelPath = nil; progressMessage = nil }
+        let usesProbeServer = (kind == nil || kind == .textLLM || kind == .visionLanguage)
+        activeTask = Task { [now] in
+            defer {
+                if usesProbeServer {
+                    Task { @MainActor [weak self] in
+                        await self?.onServerLifecycleChanged?()
+                    }
+                }
+                if self.activeRunID == runID {
+                    activeTask = nil
+                    activeModelPath = nil
+                    progressMessage = nil
+                    activeRunID = nil
+                    drainQueue()
+                }
+            }
             let startedAt = now()
             do {
+                try Task.checkCancellation()
+                guard Self.supportsVerification(for: kind) else {
+                    throw WorkflowEvidenceError.invalid(Self.unsupportedReason(for: kind) ?? "Automated verification is not available for this model type.")
+                }
                 await waitForHistory()
+                try Task.checkCancellation()
                 guard hasLoadedHistory else {
                     throw WorkflowEvidenceError.invalid(persistenceError ?? "Saved verification reports are unavailable.")
                 }
                 try Task.checkCancellation()
                 let canaries: [CanaryResult]
                 let metricsEstimated: Bool
+                var loadSeconds: Double? = nil
+                var latencySeconds: Double? = nil
+                var runtime: String? = nil
                 if kind == .speechToText {
                     guard let speech else { throw SpeechCanaryError.unavailable }
                     let clip = try await speech.synthesize(SpeechCanary.phrase)
                     defer { try? FileManager.default.removeItem(at: clip) }
-                    canaries = [SpeechCanary.evaluate(try await speech.transcribe(modelPath, clip, SpeechCanary.language))]
+                    let transcription = try await speech.transcribe(modelPath, clip, SpeechCanary.language)
+                    canaries = [SpeechCanary.evaluate(transcription)]
+                    latencySeconds = transcription.seconds
                     metricsEstimated = false
                 } else if kind == .classification {
                     guard let decide else { throw DecisionCanaryError.unavailable }
@@ -224,20 +409,29 @@ extension VerificationCoordinator: ConversionCompletionVerifying {
                         .appendingPathComponent("decision-canary-\(UUID().uuidString).json")
                     try Data(DecisionCanary.request.utf8).write(to: request)
                     defer { try? FileManager.default.removeItem(at: request) }
-                    canaries = [DecisionCanary.evaluate(try await decide(modelPath, request))]
+                    let decision = try await decide(modelPath, request)
+                    canaries = [DecisionCanary.evaluate(decision)]
+                    loadSeconds = decision.loadSeconds
+                    latencySeconds = decision.seconds
                     metricsEstimated = false
                 } else if kind == .imageGeneration {
                     guard let render else { throw ImageCanaryError.unavailable }
                     let image = FileManager.default.temporaryDirectory
                         .appendingPathComponent("image-canary-\(UUID().uuidString).png")
                     defer { try? FileManager.default.removeItem(at: image) }
-                    canaries = [ImageCanary.evaluate(try await render(modelPath, image, ImageCanary.request))]
+                    let generated = try await render(modelPath, image, ImageCanary.request)
+                    canaries = [ImageCanary.evaluate(generated)]
+                    loadSeconds = generated.loadSeconds
+                    latencySeconds = generated.seconds
                     metricsEstimated = false
                 } else {
-                    let result = try await probe.run(modelPath: modelPath)
+                    let result = try await selectedProbe.run(modelPath: modelPath)
                     canaries = CanarySuite.cases.compactMap { kase -> CanaryResult? in
                         result.samples[kase.id].map { CanarySuite.evaluate(kase, sample: $0) }
                     }
+                    loadSeconds = result.startupSeconds
+                    latencySeconds = CanarySuite.medianDuration(result.samples.values.map(\.durationSeconds))
+                    runtime = result.servingEvidence?.summary ?? result.servingEvidence?.runtime
                     metricsEstimated = result.samples.values.contains(where: \.metricsEstimated)
                 }
                 let finishedAt = now()
@@ -256,10 +450,15 @@ extension VerificationCoordinator: ConversionCompletionVerifying {
                     startedAt: startedAt,
                     finishedAt: finishedAt,
                     outcome: outcome,
-                    environmentFingerprint: self.environmentFingerprint()
+                    environmentFingerprint: self.environmentFingerprint(),
+                    loadSeconds: loadSeconds,
+                    latencySeconds: latencySeconds,
+                    runtime: runtime
                 )
+                try Task.checkCancellation()
                 progressMessage = "Saving verification report."
                 try await persist(report)
+                errorsByCanonicalPath.removeValue(forKey: target)
                 onReport?(report)
                 if let recordID {
                     switch outcome {
@@ -271,11 +470,17 @@ extension VerificationCoordinator: ConversionCompletionVerifying {
                         break
                     }
                 }
-                if let agent, outcome == .passed {
-                    await recordAgentReadiness(report, agent: agent)
+                if let agent, outcome == .passed, !Task.isCancelled {
+                    await recordAgentReadiness(report, agent: agent, probe: selectedProbe)
+                }
+            } catch is CancellationError {
+                if let recordID {
+                    await onResolution?(recordID, .unavailable(reason: "Verification was cancelled."))
                 }
             } catch {
+                if Task.isCancelled { return }
                 let rendered = AppHost.render(error)
+                errorsByCanonicalPath[target] = rendered
                 lastError = rendered
                 lastErrorModelPath = target
                 if let recordID {
@@ -285,13 +490,20 @@ extension VerificationCoordinator: ConversionCompletionVerifying {
         }
     }
 
+    private func drainQueue() {
+        guard activeModelPath == nil, !queuedTargets.isEmpty else { return }
+        let next = queuedTargets.removeFirst()
+        queuedModelPaths = queuedTargets.map { canonical($0.path) }
+        run(modelPath: next.path, signature: next.signature, recordID: nil, explicitRuntime: next.runtime)
+    }
+
     /// Runs the agent canary after the task verdict is published and saves its
     /// evidence on the same report; a failure here never changes that verdict.
-    private func recordAgentReadiness(_ report: VerificationReport, agent: any AgentEndpointProbing) async {
+    private func recordAgentReadiness(_ report: VerificationReport, agent: any AgentEndpointProbing, probe selectedProbe: ServeProbe? = nil) async {
         progressMessage = "Checking agent tool calls."
         let readiness: AgentReadiness
         do {
-            readiness = try await probe.runAgentCanary(modelPath: report.modelPath, agent: agent)
+            readiness = try await (selectedProbe ?? probe).runAgentCanary(modelPath: report.modelPath, agent: agent)
         } catch {
             readiness = AgentReadiness(suiteVersion: AgentCanary.version, settings: AgentCanary.settings,
                                        contextTokens: nil, checks: [], error: AppHost.render(error))
@@ -306,9 +518,14 @@ extension VerificationCoordinator: ConversionCompletionVerifying {
         var parts = [report.outcome.summary]
         if let tps = report.tokensPerSecond {
             parts.append(String(format: "%.1f tok/s", tps) + (report.metricsEstimated ? " (estimated)" : ""))
+        } else if let latency = report.latencySeconds {
+            parts.append(String(format: "%.1fs", latency))
         }
         if let ttft = report.timeToFirstTokenSeconds {
             parts.append(String(format: "TTFT %.2fs", ttft))
+        }
+        if let load = report.loadSeconds {
+            parts.append(String(format: "load %.1fs", load))
         }
         return parts.joined(separator: " · ")
     }

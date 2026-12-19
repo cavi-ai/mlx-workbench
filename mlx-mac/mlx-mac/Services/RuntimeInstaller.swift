@@ -247,13 +247,25 @@ final class RuntimeInstaller: ObservableObject {
         let group = AgentProcessGroup(pid: process.processIdentifier)
         if !registry.register(group) { cancellation.cancel() }
         defer { if !group.isAlive { registry.unregister(group) } }
+        try? pipe.fileHandleForWriting.close()
         Thread.detachNewThread {
             let buffer = LineBuffer(onLine: onLine)
+            let readHandle = pipe.fileHandleForReading
+            let fd = readHandle.fileDescriptor
+            var chunk = [UInt8](repeating: 0, count: 16 * 1024)
             while true {
-                let data = pipe.fileHandleForReading.availableData
-                guard !data.isEmpty else { break }
-                buffer.append(data)
+                let count = chunk.withUnsafeMutableBytes { raw in
+                    Darwin.read(fd, raw.baseAddress, raw.count)
+                }
+                if count > 0 {
+                    buffer.append(Data(chunk[..<count]))
+                } else if count == 0 {
+                    break
+                } else if errno != EINTR {
+                    break
+                }
             }
+            try? readHandle.close()
             buffer.finish()
             drained.signal()
         }

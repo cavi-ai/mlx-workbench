@@ -27,6 +27,8 @@ struct ComparisonProgressControls: View {
 
 struct StrataSettingsSearchSheet: View {
     let models: [LibraryModel]
+    var availableMemoryBytes: UInt64? = nil
+    var totalMemoryBytes: UInt64? = nil
     let onUse: (LibraryModel, StrataSettingsSearchSetup) -> String?
     @Environment(\.dismiss) private var dismiss
     @State private var modelPath: String
@@ -38,8 +40,16 @@ struct StrataSettingsSearchSheet: View {
     @State private var warmEachPrompt = false
     @State private var error: String?
 
-    init(models: [LibraryModel], onUse: @escaping (LibraryModel, StrataSettingsSearchSetup) -> String?) {
-        self.models = models; self.onUse = onUse
+    init(
+        models: [LibraryModel],
+        availableMemoryBytes: UInt64? = nil,
+        totalMemoryBytes: UInt64? = nil,
+        onUse: @escaping (LibraryModel, StrataSettingsSearchSetup) -> String?
+    ) {
+        self.models = models
+        self.availableMemoryBytes = availableMemoryBytes
+        self.totalMemoryBytes = totalMemoryBytes
+        self.onUse = onUse
         _modelPath = State(initialValue: models.first?.item.path ?? "")
     }
     private var setup: StrataSettingsSearchSetup? {
@@ -54,10 +64,10 @@ struct StrataSettingsSearchSheet: View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
             Text("Find best Strata settings").font(WorkbenchTypography.cardTitle)
             Picker("Model", selection: $modelPath) {
-                ForEach(models, id: \.item.path) { model in Text(model.item.name).tag(model.item.path) }
+                ForEach(models, id: \.item.path) { model in Text(model.displayName).tag(model.item.path) }
             }
             Picker("Fixed context", selection: $context) {
-                ForEach([2048, 4096, 8192, 16384, 32768, 65536, 131072], id: \.self) { value in Text("\(value) tokens").tag(value) }
+                ForEach(SystemResourceMonitor.contextOptions, id: \.self) { value in Text("\(value.formatted()) tokens").tag(value) }
             }
             Picker("Minimize latency to", selection: $objective) {
                 ForEach(StrataSettingsSearchObjective.allCases) { Text($0.title).tag($0) }
@@ -75,6 +85,15 @@ struct StrataSettingsSearchSheet: View {
             HStack {
                 Text("Observed headroom target (GB)")
                 TextField("Headroom", text: $headroom).frame(width: 80).textFieldStyle(.roundedBorder)
+                if let totalMemoryBytes {
+                    let availableText = availableMemoryBytes.map {
+                        ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .memory) + " available · "
+                    } ?? ""
+                    let totalText = ByteCountFormatter.string(fromByteCount: Int64(totalMemoryBytes), countStyle: .memory)
+                    Text("\(availableText)\(totalText) RAM")
+                        .font(WorkbenchTypography.metadata)
+                        .foregroundStyle(WorkbenchColor.muted)
+                }
             }
             Text("Four lanes test each budget with speculation off and on, using the same prompt set and context. Use setup prepares the lanes; Run comparison starts them sequentially. Existing memory admission guards still apply.")
                 .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted).fixedSize(horizontal: false, vertical: true)
@@ -90,34 +109,37 @@ struct StrataSettingsSearchSheet: View {
                     if error == nil { dismiss() }
                 }.keyboardShortcut(.defaultAction).disabled(validation != nil || !models.contains(where: { $0.item.path == modelPath }))
             }
-        }.padding(WorkbenchSpacing.lg).frame(width: 540)
+        }.padding(WorkbenchSpacing.lg).frame(minWidth: 480, idealWidth: 540)
     }
 }
 
 // MARK: - Promote winner
 
-/// One reviewed action that chains the comparison verdict into the rest of
-/// the lifecycle: mark the winner preferred for the run's use case and,
-/// optionally, keep it serving on the always-on endpoint. Client wiring and
-/// loser reclaim stay in their own tabs, so every mutating step keeps its
-/// own preview/confirm discipline.
 struct PromoteWinnerSheet: View {
     let appHost: AppHost
     let context: QuantView.PromoteContext
-    let onPromoted: (String) -> Void
+    let onPromoted: (UUID?) -> Void
+    var onOpenServing: (() -> Void)? = nil
     @ObservedObject private var endpoint: EndpointSupervisor
     @ObservedObject private var verification: VerificationCoordinator
 
-    init(appHost: AppHost, context: QuantView.PromoteContext, onPromoted: @escaping (String) -> Void) {
+    init(
+        appHost: AppHost,
+        context: QuantView.PromoteContext,
+        onPromoted: @escaping (UUID?) -> Void,
+        onOpenServing: (() -> Void)? = nil
+    ) {
         self.appHost = appHost
         self.context = context
         self.onPromoted = onPromoted
+        self.onOpenServing = onOpenServing
         _endpoint = ObservedObject(wrappedValue: appHost.endpoint)
         _verification = ObservedObject(wrappedValue: appHost.verification)
     }
 
     @Environment(\.dismiss) private var dismiss
-    @State private var enableEndpoint = true
+    @State private var slotID: UUID?
+    @State private var review: (plan: EndpointSupervisor.RolePromotionReview, engine: String)?
     @State private var allowUnverified = false
     @State private var isApplying = false
     @State private var errorText: String?
@@ -127,8 +149,13 @@ struct PromoteWinnerSheet: View {
         ComparePresentation.displayName(for: winnerPath, models: appHost.librarySnapshot?.models ?? [])
     }
     private var winnerVerified: Bool { appHost.isModelVerified(winnerPath) }
-    private var endpointAlreadyWinner: Bool {
-        endpoint.config.enabled && endpoint.config.modelPath == winnerPath
+    private var targets: [EndpointSlot] {
+        guard let model = try? appHost.promotionCandidate(run: context.run, winner: context.winner) else { return [] }
+        let slots = endpoint.fleet.slots
+        return slots.filter { slot in
+            slot.role?.isChat == true && slot.enabled
+                && !ServingRolesPresentation.replacements(for: slot, models: [model], slots: slots, query: "").isEmpty
+        }
     }
 
     var body: some View {
@@ -144,21 +171,58 @@ struct PromoteWinnerSheet: View {
                     .font(WorkbenchTypography.secondary)
             }
 
-            endpointSection
+            Picker("Serving role", selection: $slotID) {
+                Text("No endpoint change").tag(UUID?.none)
+                ForEach(targets) { slot in
+                    Text("\(slot.role?.title ?? "Endpoint") · :\(slot.port)").tag(Optional(slot.id))
+                }
+            }
+            .accessibilityIdentifier("comparison-promotion-role")
+            .disabled(isApplying)
+            if targets.isEmpty && context.run.useCase == nil {
+                Text("No eligible enabled chat endpoint found, and this custom prompt set has no use case preference.")
+                    .font(WorkbenchTypography.secondary)
+                    .foregroundStyle(WorkbenchColor.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if slotID != nil, !winnerVerified {
+                Toggle("Allow this unverified model", isOn: $allowUnverified).disabled(isApplying)
+            }
+            if let plan = review?.plan {
+                LabeledContent("Current model", value: ComparePresentation.displayName(for: plan.previous.modelPath,
+                    models: appHost.librarySnapshot?.models ?? []))
+                LabeledContent("Endpoint", value: "127.0.0.1:\(plan.previous.port)")
+                LabeledContent("Load mode", value: plan.effective.usesJIT ? "Load on request" : "Load at startup")
+                Text("Switching stops the current server. Clients keep the same port and API key; update requests that name the previous model.")
+                    .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+            }
 
             ErrorBanner(text: errorText)
 
             HStack {
-                Button("Cancel") { dismiss() }
+                Button("Cancel") { dismiss() }.disabled(isApplying)
                     .keyboardShortcut(.cancelAction)
-                Spacer()
-                Button(isApplying ? "Promoting…" : "Promote") { Task { await confirm() } }
-                    .keyboardShortcut(.defaultAction)
+                if let onOpenServing {
+                    Button("Open in Serving…") {
+                        dismiss()
+                        onOpenServing()
+                    }
                     .disabled(isApplying)
+                }
+                Spacer()
+                Button(slotID == nil ? "Save preference" : review == nil ? "Review switch" : "Confirm switch") {
+                    Task { await apply() }
+                }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(isApplying || (slotID == nil && context.run.useCase == nil)
+                        || (slotID != nil && !winnerVerified && !allowUnverified))
             }
         }
         .padding(WorkbenchSpacing.pageInset)
-        .frame(width: 460)
+        .frame(minWidth: 440, idealWidth: 480)
+        .interactiveDismissDisabled(isApplying)
+        .onChange(of: slotID) { review = nil; errorText = nil }
+        .onChange(of: allowUnverified) { review = nil; errorText = nil }
     }
 
     private var statsLine: String {
@@ -172,70 +236,39 @@ struct PromoteWinnerSheet: View {
         return parts.isEmpty ? "Fastest measured variant in this run." : parts.joined(separator: " · ")
     }
 
-    @ViewBuilder
-    private var endpointSection: some View {
-        if endpointAlreadyWinner {
-            Label("Already the always-on endpoint model (port \(endpoint.config.port)).",
-                  systemImage: "checkmark.circle")
-                .font(WorkbenchTypography.secondary)
-        } else {
-            Toggle(isOn: $enableEndpoint) {
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                    Text("Keep it always-on")
-                        .font(WorkbenchTypography.secondary)
-                    Text(endpointCaption)
-                        .font(WorkbenchTypography.secondary)
-                        .foregroundStyle(WorkbenchColor.muted)
-                }
-            }
-            .disabled(!winnerVerified && !allowUnverified)
-
-            if !winnerVerified {
-                Toggle("Enable anyway (unverified)", isOn: $allowUnverified)
-                    .font(WorkbenchTypography.secondary)
-                    .foregroundStyle(WorkbenchColor.muted)
-                Text("This model has not passed the verification canary suite.")
-                    .font(WorkbenchTypography.secondary)
-                    .foregroundStyle(WorkbenchColor.muted)
-            }
-        }
-    }
-
-    private var endpointCaption: String {
-        if endpoint.config.enabled {
-            return "Swap the supervised endpoint to this model; port \(endpoint.config.port) stays stable for clients."
-        }
-        return "Supervise this model on the stable loopback port \(endpoint.config.port), restarting it if it crashes."
-    }
-
-    private func confirm() async {
+    private func apply() async {
+        guard !isApplying else { return }
         isApplying = true
         defer { isApplying = false }
         errorText = nil
 
-        if let useCase = context.run.useCase {
-            do { try appHost.savePreferredModel(winnerPath, for: useCase) }
-            catch { errorText = AppHost.render(error); return }
-        }
-
-        if enableEndpoint, !endpointAlreadyWinner {
-            if endpoint.config.enabled {
-                await endpoint.swap(to: winnerPath, allowUnverified: allowUnverified)
+        do {
+            let engine = review?.engine ?? appHost.config.mlxAgentPath
+            func authorize() async throws {
+                try await appHost.checkPromotionFiles(run: context.run, winner: context.winner, enginePath: engine)
+            }
+            func savePreference() throws {
+                _ = try appHost.promotionCandidate(run: context.run, winner: context.winner)
+                if let useCase = context.run.useCase { try appHost.savePreferredModel(winnerPath, for: useCase) }
+            }
+            if let plan = review?.plan {
+                try await endpoint.confirmRolePromotion(plan, allowUnverified: allowUnverified,
+                                                        authorize: authorize, savePreference: savePreference)
             } else {
-                await endpoint.enable(
-                    modelPath: winnerPath,
-                    port: endpoint.config.port,
-                    allowUnverified: allowUnverified
-                )
+                try await authorize()
+                if let slotID {
+                    let plan = try await endpoint.previewRolePromotion(slotID: slotID, modelPath: winnerPath, allowUnverified: allowUnverified)
+                    review = (plan, engine)
+                    return
+                }
+                try savePreference()
             }
-            if let lastError = endpoint.lastError {
-                errorText = lastError
-                return
-            }
+            onPromoted(slotID)
+            dismiss()
+        } catch {
+            review = nil
+            errorText = AppHost.render(error)
         }
-
-        onPromoted(winnerPath)
-        dismiss()
     }
 }
 
@@ -265,7 +298,7 @@ struct StrataComparisonControls: View {
                     Text("\(count) tokens").tag(count)
                 }
             }.fixedSize()
-            if let error = options.validationError { Text(error).foregroundStyle(.red) }
+            if let error = options.validationError { Text(error).foregroundStyle(WorkbenchColor.failure) }
             Text(helpText)
                 .font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
         }.padding(.top, WorkbenchSpacing.sm)

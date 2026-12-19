@@ -238,16 +238,24 @@ struct ModelUpdateRecord: Codable, Equatable, Identifiable {
 
 enum ModelUpdateMutation: Equatable { case download, prepare, verify, switchEndpoints, quarantinePrevious }
 
-enum ModelUpdateError: LocalizedError {
+struct ModelUpdateUpToDate: Equatable {
+    let repo: String
+    let revision: String
+    let displayName: String
+}
+
+enum ModelUpdateError: LocalizedError, Equatable {
     case invalid(String)
     case requiresPreparation
     case unavailable
+    case alreadyUpToDate(revision: String)
 
     var errorDescription: String? {
         switch self {
         case .invalid(let reason): return reason
         case .requiresPreparation: return "This revision does not declare a supported preparation recipe. The previous model will stay in place."
         case .unavailable: return "Model updates are unavailable."
+        case .alreadyUpToDate(let revision): return "This installation is already on the latest revision (\(String(revision.prefix(12))))."
         }
     }
 }

@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import Observation
 import XCTest
 
 @testable import mlx_workbench
@@ -11,9 +12,12 @@ final class ServingInventoryCoordinatorTests: XCTestCase {
         let gate = InventoryTestGate()
         let entered = expectation(description: "host refresh waiting")
         let engine = server()
+        let host = hostInventory()
         let coordinator = ServingInventoryCoordinator(managedReceipts: managedReceipts, now: { instant },
             fetchEngine: { ServingEngineSnapshot(servers: [engine]) }, fetchHosts: { _ in
-                entered.fulfill(); await gate.wait(); return ServingHostSnapshot()
+                entered.fulfill()
+                await gate.wait()
+                return ServingHostSnapshot(inventories: [host])
             }, readMemory: { _ in [:] })
         let published = expectation(description: "engine published")
         let observation = coordinator.$snapshot.dropFirst().filter { !$0.services.isEmpty }.first().sink { _ in published.fulfill() }
@@ -23,7 +27,8 @@ final class ServingInventoryCoordinatorTests: XCTestCase {
         instant = Date(timeIntervalSince1970: 200)
         gate.open()
         await refresh.value
-        XCTAssertEqual(coordinator.snapshot.services.first?.capturedAt, Date(timeIntervalSince1970: 100))
+        XCTAssertEqual(coordinator.snapshot.services.first { $0.server != nil }?.capturedAt, Date(timeIntervalSince1970: 100))
+        XCTAssertEqual(coordinator.snapshot.services.first { $0.host != nil }?.capturedAt, host.capturedAt)
         XCTAssertEqual(coordinator.snapshot.capturedAt, instant)
     }
 
@@ -133,6 +138,9 @@ final class ServingInventoryCoordinatorTests: XCTestCase {
         XCTAssertTrue(paths.contains("/models/model"))
         XCTAssertEqual(hosts.offline, [saved.id])
         XCTAssertNil(hosts.errors[saved.id])
+        let firstCachedRead = await hosts.servingSnapshot(refreshLocal: false)
+        let secondCachedRead = await hosts.servingSnapshot(refreshLocal: false)
+        XCTAssertEqual(firstCachedRead, secondCachedRead)
     }
 
     func testEngineGatewayModelListErrorDoesNotBlockRemoval() throws {
@@ -155,15 +163,44 @@ final class ServingInventoryCoordinatorTests: XCTestCase {
         }
     }
 
+    func testDetectedProtectedListenerDoesNotReportServingFailure() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = JSONStore<ModelHost>(fileURL: root.appendingPathComponent("hosts.json"))
+        let detected = ModelHost(name: "Detected server", provider: .openAICompatible, baseURL: "http://127.0.0.1:8900")
+        let saved = ModelHost(name: "Saved server", provider: .openAICompatible, baseURL: "http://127.0.0.1:8901")
+        try store.replaceAll([saved])
+        let hosts = ModelHostsCoordinator(store: store, discoverLocal: {
+            [LocalModelHost(host: detected, processID: 42)]
+        }, readToken: { _ in nil }, fetch: { _, _ in throw HostHTTPError.httpStatus(401) })
+        let engine = server()
+        let coordinator = ServingInventoryCoordinator(managedReceipts: managedReceipts,
+            fetchEngine: { ServingEngineSnapshot(servers: [engine]) },
+            fetchHosts: { await hosts.servingSnapshot(refreshLocal: $0) }, readMemory: { _ in [:] })
+
+        await coordinator.refresh(refreshHosts: true)
+
+        XCTAssertEqual(coordinator.snapshot.services.first { $0.server != nil }?.server, engine)
+        XCTAssertNil(coordinator.snapshot.sourceErrors["host:" + detected.id.uuidString])
+        XCTAssertTrue(coordinator.snapshot.protectedDiscoveries["host:" + detected.id.uuidString]?.contains("API key") == true)
+        XCTAssertTrue(coordinator.snapshot.sourceErrors["host:" + saved.id.uuidString]?.contains("Authentication was refused") == true)
+        XCTAssertTrue(hosts.knownHosts.contains(detected))
+
+        do {
+            _ = try await coordinator.pathsForRemoval()
+            XCTFail("An unverified listener must still block model removal")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Detected server"))
+        }
+    }
+
     func testRemovalNamesUnavailableSourcesAndFailsClosed() throws {
         let host = hostInventory()
         let key = "host:" + host.host.id.uuidString
         let hosts = ServingHostSnapshot(inventories: [host], errors: [key: "Connection failed"])
         XCTAssertThrowsError(try ServingInventoryCoordinator.pathsForRemoval(
             engine: ServingEngineSnapshot(servers: []), engineError: nil, hosts: hosts, managedReceipts: managedReceipts)) { error in
-            XCTAssertTrue(error.localizedDescription.contains("Local host"))
-            XCTAssertTrue(error.localizedDescription.contains("Connection failed"))
-            XCTAssertTrue(error.localizedDescription.contains("Serving"))
+            XCTAssertEqual(error.localizedDescription, "Local host (http://127.0.0.1:11434) — Connection failed")
         }
         XCTAssertThrowsError(try ServingInventoryCoordinator.pathsForRemoval(
             engine: ServingEngineSnapshot(servers: [], errors: ["engine:receipts": "Unreadable"]),
@@ -519,7 +556,11 @@ final class ServingInventoryCoordinatorTests: XCTestCase {
             fetchHosts: { _ in ServingHostSnapshot(inventories: [inventory], processIDs: [inventory.host.id: 99]) },
             readMemory: { pids in requestedPIDs = pids.sorted(); return [10: 100, 110: 200, 99: 300] })
         await coordinator.refresh()
+        var publications = 0
+        let subscription = coordinator.$snapshot.dropFirst().sink { _ in publications += 1 }
+        defer { subscription.cancel() }
         await coordinator.refresh()
+        XCTAssertEqual(publications, 1)
         XCTAssertEqual(requestedPIDs, [10, 99, 110])
         XCTAssertEqual(coordinator.processMemory, [10: 100, 110: 200, 99: 300])
         XCTAssertEqual(coordinator.processMemoryCapturedAt, capturedAt)
@@ -546,6 +587,100 @@ final class ServingInventoryCoordinatorTests: XCTestCase {
         XCTAssertEqual(mutations, 1)
         XCTAssertNil(coordinator.actionReview)
         XCTAssertFalse(coordinator.isChanging)
+    }
+
+    func testIdleBackgroundTicksWithUnchangedStateEmitZeroRedundantPublications() async {
+        var instant = Date(timeIntervalSince1970: 100)
+        let observed = server(pid: 10)
+        let inventory = hostInventory()
+        var memoryReading = [10: UInt64(100), 110: 200, 99: 300]
+        let coordinator = ServingInventoryCoordinator(
+            managedReceipts: managedReceipts,
+            now: { instant },
+            fetchEngine: { ServingEngineSnapshot(servers: [observed]) },
+            fetchHosts: { _ in ServingHostSnapshot(inventories: [inventory], processIDs: [inventory.host.id: 99]) },
+            readMemory: { _ in memoryReading }
+        )
+
+        await coordinator.refreshForTick(elapsed: .seconds(10))
+
+        var objectChanges = 0
+        var snapshotPublications = 0
+        var memoryPublications = 0
+        var memoryTimestampPublications = 0
+        var refreshingPublications = 0
+
+        let subscriptions = [
+            coordinator.objectWillChange.sink { _ in objectChanges += 1 },
+            coordinator.$snapshot.dropFirst().sink { _ in snapshotPublications += 1 },
+            coordinator.$processMemory.dropFirst().sink { _ in memoryPublications += 1 },
+            coordinator.$processMemoryCapturedAt.dropFirst().sink { _ in memoryTimestampPublications += 1 },
+            coordinator.$isRefreshing.dropFirst().sink { _ in refreshingPublications += 1 }
+        ]
+        defer { subscriptions.forEach { $0.cancel() } }
+
+        for step in 1...4 {
+            instant = Date(timeIntervalSince1970: 100 + Double(step * 10))
+            await coordinator.refreshForTick(elapsed: .seconds(10))
+        }
+
+        XCTAssertEqual(objectChanges, 0)
+        XCTAssertEqual(snapshotPublications, 0)
+        XCTAssertEqual(memoryPublications, 0)
+        XCTAssertEqual(memoryTimestampPublications, 0)
+        XCTAssertEqual(refreshingPublications, 0)
+
+        memoryReading[10] = 150
+        instant = Date(timeIntervalSince1970: 150)
+        await coordinator.refreshForTick(elapsed: .seconds(10))
+
+        XCTAssertEqual(snapshotPublications, 0)
+        XCTAssertEqual(memoryPublications, 1)
+        XCTAssertEqual(memoryTimestampPublications, 1)
+        XCTAssertEqual(coordinator.processMemory[10], 150)
+        XCTAssertEqual(coordinator.processMemoryCapturedAt, instant)
+    }
+
+    func testStructuralStateIgnoresProcessMemoryTicksButTracksStructuralChanges() async {
+        var instant = Date(timeIntervalSince1970: 100)
+        var engineServers = [server(pid: 10)]
+        let inventory = hostInventory()
+        var memoryReading = [10: UInt64(100), 110: 200, 99: 300]
+        let coordinator = ServingInventoryCoordinator(
+            managedReceipts: managedReceipts,
+            now: { instant },
+            fetchEngine: { ServingEngineSnapshot(servers: engineServers) },
+            fetchHosts: { _ in ServingHostSnapshot(inventories: [inventory], processIDs: [inventory.host.id: 99]) },
+            readMemory: { _ in memoryReading }
+        )
+
+        await coordinator.refreshForTick(elapsed: .seconds(10))
+
+        var structuralInvalidations = 0
+        withObservationTracking {
+            _ = coordinator.structural.snapshot
+            _ = coordinator.structural.isRefreshing
+            _ = coordinator.structural.isChanging
+            _ = coordinator.structural.actionError(for: .window)
+        } onChange: {
+            structuralInvalidations += 1
+        }
+
+        memoryReading[10] = 250
+        instant = Date(timeIntervalSince1970: 120)
+        await coordinator.refreshForTick(elapsed: .seconds(10))
+
+        XCTAssertEqual(coordinator.processMemory[10], 250)
+        XCTAssertEqual(coordinator.processMemoryCapturedAt, instant)
+        XCTAssertEqual(structuralInvalidations, 0)
+        XCTAssertEqual(coordinator.structural.snapshot, coordinator.snapshot)
+
+        engineServers = [server(pid: 11)]
+        instant = Date(timeIntervalSince1970: 130)
+        await coordinator.refreshForTick(elapsed: .seconds(10))
+
+        XCTAssertGreaterThanOrEqual(structuralInvalidations, 1)
+        XCTAssertEqual(coordinator.structural.snapshot, coordinator.snapshot)
     }
 }
 

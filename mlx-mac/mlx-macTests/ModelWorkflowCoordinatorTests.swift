@@ -958,6 +958,45 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
         XCTAssertTrue(coordinator.servers.isEmpty, "a newer reply still replaces the shown one")
     }
 
+    @MainActor
+    func testIdenticalServeStatusPollsEmitZeroRedundantPublications() async {
+        let running = ServerInfo(path: "/models/m", runtime: "mlx_lm", port: 8080, pid: 1, state: "running")
+        let changed = ServerInfo(path: "/models/m", runtime: "mlx_lm", port: 8081, pid: 2, state: "running")
+        let actor = StatusRepliesSequence([
+            [running],
+            [running],
+            [running],
+            [changed]
+        ])
+        let api = ModelWorkflowAPI(
+            convertPreview: { _, _, _ in [:] },
+            convertStart: { _, _, _, _ in [:] },
+            convertStatus: { [] },
+            servePreview: { _, _, _ in [:] },
+            serveStart: { _, _, _, _ in [:] },
+            serveStatus: { await actor.next() },
+            serveStop: { _ in [:] }
+        )
+        let coordinator = ModelWorkflowCoordinator(api: api, persistence: ModelWorkflowPersistence(load: { [] }, upsert: { _ in }))
+
+        await coordinator.waitForHistory()
+        await coordinator.refreshServers()
+        XCTAssertEqual(coordinator.servers, [running])
+
+        var objectChanges = 0
+        let subscription = coordinator.objectWillChange.sink { _ in objectChanges += 1 }
+        defer { subscription.cancel() }
+
+        await coordinator.refreshServers()
+        let refreshed = await coordinator.refreshServingStatus()
+        XCTAssertTrue(refreshed)
+        XCTAssertEqual(objectChanges, 0)
+
+        await coordinator.refreshServers()
+        XCTAssertGreaterThanOrEqual(objectChanges, 1)
+        XCTAssertEqual(coordinator.servers, [changed])
+    }
+
     func testPreparingToServeAVerifiedRecordKeepsItVerified() async throws {
         let store = makeStore()
         let snapshot = snapshotWithEquivalentMLX()
@@ -1247,6 +1286,71 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
         )
     }
 
+    func testPreviewRepoHonorsExplicitOutputOverride() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("workflow-repo-out-\(UUID().uuidString)", isDirectory: true)
+        let defaultDir = tempRoot.appendingPathComponent("default-out", isDirectory: true)
+        let customDir = tempRoot.appendingPathComponent("custom-out", isDirectory: true)
+        try FileManager.default.createDirectory(at: defaultDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: customDir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let customTarget = customDir.appendingPathComponent("Chosen-MLX-4bit").path
+        let capturedOutputs = WorkflowEventLog()
+        var workflowAPI = ModelWorkflowAPI(
+            convertPreview: { _, _, _ in ["preview_hash": "preview-1"] },
+            convertStart: { _, _, _, _ in ["receipt": "receipt-1"] },
+            convertStatus: { [] },
+            servePreview: { _, _, _ in ["preview_hash": "serve-hash"] },
+            serveStart: { _, _, _, _ in ["receipt": "serve-receipt"] },
+            serveStatus: { [] },
+            serveStop: { _ in [:] }
+        )
+        workflowAPI.convertRepoPreview = { request in
+            await capturedOutputs.record(request.output ?? "")
+            return ["preview_hash": "hash-repo-out"]
+        }
+        let coordinator = await MainActor.run {
+            ModelWorkflowCoordinator(api: workflowAPI, persistence: .live(store: makeStore()))
+        }
+        let intakeJSON = """
+        {
+          "schema": "1",
+          "source": {"input": "org/repo", "repo": "org/repo", "revision": "main", "file": null, "subfolder": null, "url": "https://huggingface.co/org/repo"},
+          "verdict": "convertible",
+          "reasons": [],
+          "backend": "mlx_lm",
+          "backend_installed": true,
+          "model_type": "qwen2",
+          "components": [],
+          "task": null,
+          "custom_code": false,
+          "gated": false,
+          "library_name": null,
+          "pipeline_tag": null,
+          "transformers_version": null,
+          "bytes": 1024,
+          "download_bytes": 1024,
+          "estimated_output_bytes": null,
+          "q_bits": [4, 8],
+          "recipe": null,
+          "files": {"safetensors": 1, "gguf": [], "python": []},
+          "warnings": []
+        }
+        """
+        let resolution = try JSONDecoder().decode(IntakeResolution.self, from: Data(intakeJSON.utf8))
+        await MainActor.run {
+            coordinator.inspect(intake: resolution, outputDirectory: defaultDir.path, qBits: 4, snapshot: nil)
+        }
+        await coordinator.preview(qBits: 4, out: customTarget)
+        let recorded = await capturedOutputs.values
+        XCTAssertEqual(recorded, [customTarget])
+        await MainActor.run {
+            XCTAssertEqual(coordinator.workflow.outputPath, customTarget)
+            XCTAssertEqual(coordinator.workflow.state, .readyToConfirm)
+        }
+    }
+
     private enum TestError: LocalizedError {
         case replacementFailed
         case offline
@@ -1332,5 +1436,18 @@ private actor WorkflowEventLog {
 
     func record(_ value: String) {
         values.append(value)
+    }
+}
+
+private actor StatusRepliesSequence {
+    private var replies: [[ServerInfo]]
+
+    init(_ replies: [[ServerInfo]]) {
+        self.replies = replies
+    }
+
+    func next() -> [ServerInfo] {
+        guard !replies.isEmpty else { return [] }
+        return replies.removeFirst()
     }
 }

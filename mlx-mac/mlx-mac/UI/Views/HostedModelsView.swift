@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct HostedModelsView: View {
+    @Environment(\.isRouteActive) private var isRouteActive
     let appHost: AppHost
     @ObservedObject private var hosts: ModelHostsCoordinator
     @ObservedObject private var hostedComparison: HostedComparisonCoordinator
@@ -145,7 +146,7 @@ struct HostedModelsView: View {
             Label(hosts.refreshing.contains(host.id) ? "Refreshing…" : "Refresh", systemImage: "arrow.clockwise")
         }
         .disabled(hosts.refreshing.contains(host.id))
-        .keyboardShortcut("r", modifiers: [.command, .shift])
+        .keyboardShortcut(isRouteActive ? KeyboardShortcut("r", modifiers: [.command, .shift]) : nil)
         .accessibilityIdentifier("refresh-model-host")
     }
 
@@ -460,7 +461,12 @@ struct ModelHostEditor: View {
     @State private var token = ""
     @State private var replaceToken = false
     @State private var error: String?
+    @State private var confirmingRemove = false
     @StateObject private var connectionCheck = ModelHostConnectionCheck()
+
+    private var isExistingHost: Bool {
+        coordinator.hosts.contains { $0.id == host.id }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
@@ -473,10 +479,16 @@ struct ModelHostEditor: View {
                     }
                 TextField("Name", text: $host.name).accessibilityIdentifier("model-host-name")
                 TextField("Server URL", text: $host.baseURL).accessibilityIdentifier("model-host-url")
-                Toggle("Replace saved API token", isOn: $replaceToken)
-                if replaceToken { SecureField("API token (optional)", text: $token) }
+                if isExistingHost {
+                    Toggle("Replace saved API token", isOn: $replaceToken)
+                    if replaceToken { SecureField("API token (optional)", text: $token) }
+                } else {
+                    SecureField("API token (optional)", text: $token)
+                }
             }.formStyle(.grouped)
-            Text("Local servers only. Tokens are stored in Keychain; leaving the replacement token blank removes it.")
+            Text(isExistingHost
+                 ? "Local servers only. Tokens are stored in Keychain; leaving the replacement token blank removes it."
+                 : "Local servers only. Tokens are stored in Keychain when provided.")
                 .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
             if let message = host.validationMessage {
                 Label(message, systemImage: "exclamationmark.circle")
@@ -486,8 +498,9 @@ struct ModelHostEditor: View {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
                 HStack {
                     Button("Test connection") {
-                        let host = host, token = token, replaceToken = replaceToken
-                        connectionCheck.check { try await coordinator.checkConnection(host, token: token, replaceToken: replaceToken) }
+                        let host = host, token = token
+                        let shouldReplace = isExistingHost ? replaceToken : !token.isEmpty
+                        connectionCheck.check { try await coordinator.checkConnection(host, token: token, replaceToken: shouldReplace) }
                     }
                     .disabled(host.validationMessage != nil || connectionCheck.isChecking)
                     .accessibilityIdentifier("test-model-host-connection")
@@ -514,15 +527,30 @@ struct ModelHostEditor: View {
             }.font(WorkbenchTypography.secondary)
             ErrorBanner(text: error)
             HStack {
+                if isExistingHost {
+                    Button("Remove provider…", role: .destructive) { confirmingRemove = true }
+                        .accessibilityIdentifier("remove-model-host")
+                }
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Save host") {
-                    do { try coordinator.save(host, token: token, replaceToken: replaceToken); onSaved(host); dismiss() }
+                    let shouldReplace = isExistingHost ? replaceToken : !token.isEmpty
+                    do { try coordinator.save(host, token: token, replaceToken: shouldReplace); onSaved(host); dismiss() }
                     catch { self.error = AppHost.render(error) }
                 }.keyboardShortcut(.defaultAction).buttonStyle(.workbenchPrimary)
                     .disabled(host.validationMessage != nil || connectionCheck.isChecking)
             }
-        }.padding(WorkbenchSpacing.pageInset).frame(width: 500, height: 540)
+        }.padding(WorkbenchSpacing.pageInset)
+            .frame(minWidth: 480, idealWidth: 520, minHeight: 500, idealHeight: 560)
+            .confirmationDialog("Remove \"\(host.name)\"?", isPresented: $confirmingRemove) {
+                Button("Remove provider", role: .destructive) {
+                    do { try coordinator.remove(host.id); dismiss() }
+                    catch { self.error = AppHost.render(error) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Removes the saved provider connection and any Keychain token. Running local servers are untouched.")
+            }
             .onChange(of: host) { _, _ in connectionCheck.invalidate(); error = nil }
             .onChange(of: token) { _, _ in connectionCheck.invalidate(); error = nil }
             .onChange(of: replaceToken) { _, _ in connectionCheck.invalidate(); error = nil }

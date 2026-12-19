@@ -2,7 +2,13 @@
 
 ## Overview
 
-The app opens on Library. The sidebar's **Models** group lists **All models** and one row per kind of model (Chat, Vision, Speech, Image and video, Music and 3D, Embedding and other) with its count; choosing a kind filters the table to it. After **To convert**, which filters the table to sources awaiting conversion, the group lists Model sources, Discover, Convert and Disk space. Overview and Use sit above it without a heading; Serving, Studio and System follow, and Studio and System collapse, showing the total of their pages' counts beside the name. ⌘1 through ⌘9 open the first nine pages in sidebar order (Overview, Use, Library, Model sources, Discover, Convert, Disk space, Serving and Clients), and ⌘0 opens Settings. **Overview**, the first sidebar page, leads with a **Model budget** instrument for this Mac, offers one **Next step** action and shows the **Flight path** of the model chosen in Library: how far it has come from source to ready. **Watch alerts** appear here; see [Health and alerts](health.md).
+Workbench reuses engine processes for read-only checks. After 90 seconds without a request,
+an idle process exits. The next check starts it again. Running scans, model servers and
+conversion jobs keep running.
+
+- **Workspaces** opens Library (the default), Serving, Compare and Activity (⌘1–⌘4). Select **Library** to clear the model-kind filter.
+- **Models** lists model kinds and **To convert** above Model sources, Discover, Convert and Disk space. ⌘5–⌘9 open Overview, Use, Model sources, Discover and Convert; ⌘0 opens Settings.
+- **Overview** shows the Mac's model budget, the selected model's progress and [Watch alerts](health.md).
 
 The **Next step** follows the model selected in Library: ready supported models open
 Run for a serve preview, sources needing conversion open Convert, and other task
@@ -14,9 +20,15 @@ navigate or stage a preview; they never start conversion, installation or servin
 
 ## Library
 
-**Library** lists the GGUF and MLX models under your configured roots. The output directory is scanned as an MLX root unless another root already reaches it. The list groups models by family by default. **View options** changes the grouping, filters by readiness and quantization, and offers **View as table** for sortable columns. Workbench remembers these choices.
+**Library** lists the GGUF and MLX models under your configured roots. The output directory is scanned as an MLX root unless another root already reaches it. Library defaults to table view with customizable, persistent columns and sort order; **View options** beside search switches between table and list, sets **Sort by** and **Columns**, groups by family, list or type, and filters by readiness, verification state, available updates or quantization. **Verify** runs checks on the selected model or opens a batch sheet for unverified and stale models (queued sequentially with **Cancel** support), and **Check updates** checks Hugging Face for newer releases. Workbench remembers these choices.
 
 The search field searches name, path, key and evidence, plus each model's type, sidebar category and use cases: "Image and video", "speech", "tts", "stt", "vlm", "embedding" or "3D" finds those models. Paste a Hugging Face link there and press Return, or choose **Add**, to open intake for that model; **Add** with no link opens intake empty. Opening intake does not download a model.
+
+The sidebar counts and the **Serving** model picker update together when a scan finishes. During a refresh, both keep the last successful scan. A model can move to a different category or become unavailable for serving even if its folder stays the same.
+
+Switch directly between **Library** (⌘1) and **Serving** (⌘2) to keep the current source, search and filters in place. When you switch, the field you were editing stops accepting input. Press ⌘F in Library to resume searching. Opening a different workspace releases the two pages.
+
+In a flat list, use ↑ and ↓ to move between models and update the inspector. Short searches in small lists can filter the rows already on screen. Families with multiple variants keep their disclosure controls. Backspacing can restore a recent result when the scan, filters, grouping, sort order and fit context still match. While a search is pending, the previous result stays visible with its actions disabled. The new rows and selection appear together.
 
 The **Source** menu offers **All local models** and each saved model host, including Ollama, LM Studio and ComfyUI. Host choices use their saved identity and show their provider; connections with matching names and providers include their address to distinguish them. Adding, editing or removing a saved connection updates the menu. **Hosted models** opens host selection and connection setup. The separate **Local files** group contains **LM Studio files**.
 
@@ -32,16 +44,19 @@ In table view, the columns are:
 | Type | What the model produces: **Text**, **Vision**, **Image**, **Video**, **Music**, **Voice**, **Transcription**, **3D**, **Embedding** or **Classifier**; a family of several kinds reads **Mixed**. A flask marks a model with experimental inference, named in its tooltip |
 | Size | Bytes on disk |
 | Fits | A bar for the share of the memory budget the model needs at the selected context; the tooltip says **Fits**, **Tight** or **Won't fit** against current available memory |
-| State | **Serving** while a local server runs the model. For other ready models, the canary verdict for the current files: **Verified**, **Failed checks**, **Verify again** after the files changed, **Verifying…**, or **Ready** when never verified. Otherwise the readiness, such as **Needs Conversion** or **Needs Runtime** when the backend that runs the model (mlx-audio, mlx-vlm, …) is not installed |
-| Quant | Declared bits or quant type; hidden until shown from the column header menu |
-| Modified | Newest file change on disk, including MLX folders and Hugging Face cache snapshots; hidden until shown from the column header menu |
+| Verified | **Serving** while a local server runs the model; **Queued** while waiting in the verification queue; otherwise the canary verdict (**Verified**, **Failed checks**, **Kept anyway**, **Verify again**, **Verifying…**, **Unchecked**) or readiness (**Needs Conversion**, **Needs Runtime**, …) |
+| Role | The serving role assigned to the model, if any |
+| Update | Whether a newer upstream release was detected on Hugging Face (**Update…** opens the update review sheet) |
+| Quant | Declared bits or quant type; configurable from **View options → Columns** or the column header menu |
+| Source | Where the model lives (**Managed**, **HF Cache**, **LM Studio** or **Local**); configurable from **View options → Columns** or the column header menu |
+| Modified | Newest file change on disk, including MLX folders and Hugging Face cache snapshots; configurable from **View options → Columns** or the column header menu |
 
 Columns collapse as the window narrows. On a wide window, model details appear alongside the list and can be hidden with **Inspector**. In a narrow window, select a model to open its details sheet. The footer gives the model count, storage and reclaimable space. **Refresh** rescans; a failed scan offers **Retry scan**.
 Managed downloads display their repository, checkpoint and shortened revision in Library and Served Models.
 
 Scans stay within the selected model locations and managed output folder. A missing or unreadable root is reported separately while readable roots keep their results. Empty root lists do not enable automatic searches of other model folders.
 
-Model-folder metadata is read in the background. The previous inventory stays visible until the complete replacement is ready; a cancelled refresh cannot publish its result. Repeated refresh requests do not start overlapping scans.
+Opening Library during startup shares the initial scan. **Refresh** reads the folders again, including model changes inside existing folders. The table and inspector stay visible while Workbench prepares the updated rows in the background. Their actions pause briefly while the rows, selection and footer update together. A cancelled refresh keeps the previous inventory. Repeated requests never run overlapping scans.
 The last successful inventory stays visible during retries. A retry clears the
 previous scan error while it runs. If scanning times out repeatedly, check the
 model folders in **Settings** for unavailable drives or unnecessarily broad folders.
@@ -53,15 +68,16 @@ Opening intake does not download a model. If search or filters hide existing mod
 
 ### Model details
 
-The inspector names the model with its type, quantization and size. Ready chat
-models offer **Chat** to open a persistent conversation; ready task models offer
-**Use** for their typed task workspace. **Serve** opens the server preview and
+The inspector groups the model’s type, quantization, size, readiness and next
+action. It shows known runtime or backend information and explains why a model
+needs preparation. Ready chat models offer **Chat** to open a persistent
+conversation. Ready task models offer **Use** for their typed task workspace.
+**Serve** opens the server preview and
 **Compare** selects the model for comparison. See [Use models](use.md).
 
 **Memory** shows the model against this Mac's budget and the space left at the
 selected context. **Measured** lists the recorded speed, whether the canary suite
-verified the current files, and the port of a server running the model; **Verify
-now** sits beside an unverified ready model.
+verified the current files (offering **Verify now**, **Queue**, **Cancel** and **Keep anyway** controls for unverified or failed models, and moving **Re-verify** inside the expanded **Verification** disclosure once verified), **Upstream** update status (**Check updates…** / **Review update…**, automatically clearing stale update badges when a check confirms the model is current), and the port of a server running the model. **Verification** honors a configured **Splash** or **Strata** endpoint runtime automatically, offers **Verify with Splash** for text or vision architectures without a built-in MLX-LM/MLX-VLM backend, retries transient server preload responses, surfaces server HTTP error messages directly, and stops temporary verification servers on completion, error, or cancellation.
 
 **Inference** lists the runtimes and options the model can use beyond its default,
 each with where to choose it. Experimental ones carry a flask:
@@ -81,14 +97,14 @@ eligibility when Run or a task previews the work.
 
 In wide windows, the first selected model opens the inspector beside the table.
 In compact windows, selecting a model opens its details in a sheet. Use
-**Inspector** in the toolbar or ⌥⌘I to hide or show details. A ready task model's
+**Inspector** beside search or ⌥⌘I to hide or show details. A ready task model's
 panel sits directly under **Use**, **Serve** and **Compare**, ahead of **Memory**,
 **Measured** and **Inference**; each inference option reads name, description, then
 its action. A vision-language model's image task folds under **Run a task**. Expand **Model details** for paths,
 runtime and other technical facts, including a speculative-decoding drafter's
 target. The inspector also holds:
 
-- **Repair runtime…**, for models whose declared backend is missing: review and explicitly confirm its installation in Health, then **Return to model** to refresh readiness and reveal the same model. No model download or execution starts from this navigation.
+- **Repair runtime…** reviews a missing backend for a model with a file signature. **Return to model** rescans and opens the same model.
 
 - **Model lineage**: a provenance timeline of source, converted, verified, benchmarked, served, wired and quarantined events, built from the records the app already keeps. Each event lists its details as labeled rows. Events whose model signature no longer matches are dimmed. Export it as Markdown or JSON.
 - **Measured performance**: throughput and first-token latency aggregated from past comparisons. Classification models list their completed classification comparisons, newest first: the prompt set, when it ran, the share of expected answers this model matched and every other lane's share, including System One models from Hosted & mixed runs. **Review** opens a local run in Compare.
@@ -98,7 +114,7 @@ target. The inspector also holds:
 - **Generate music**, for ready music models: caption, optional lyrics, duration, steps and seed, with playback of completed audio.
 - **Transcribe audio** and **Speak text**, for ready speech models: transcription from a selected local audio file, or text-to-speech with optional voice, speed and language settings.
 
-Models needing conversion offer **Prepare to run** as the main action. **Verify
+Models needing conversion offer **Convert to MLX** as the main action. **Verify
 now** runs the canary suite for a ready model; when a run cannot reach a
 verdict, the **Verification** section says why. For a text LLM it
 also lists **Agent tools**: the protocols the model is agent-ready for and each
@@ -113,10 +129,14 @@ restart on **Confirm and save**; **Clear defaults** removes them. See
 
 ### Local inference tasks
 
+For completed classification and music tasks, [reuse a task recipe](use.md#reuse-a-task-recipe)
+to carry the inputs into another draft or record a review of the verified result.
+
+
 **Run on** selects a **One-off run** or a running typed model server. Both use
 these task forms. Choosing a destination retains the draft and starts no work.
 A server run uses that endpoint's existing model worker and memory policy;
-it never launches a separate one-off worker. **Run a task…** in Run opens the
+it never launches a separate one-off worker. **Run a task…** in Serving opens the
 same form with that server selected.
 
 Server jobs show their engine-owned job folder. Verified history stays bound
@@ -137,6 +157,27 @@ Choose a ready model and fill its task form in the inspector. **Start** submits
 one task to the engine and shows its ID and state. Editing inputs does not run
 the model. If the engine is busy or its backend is unavailable, the form keeps
 your inputs and shows the error.
+
+For a one-off run, the **Activity** button in the window toolbar shows the
+current state and elapsed time even after you leave the inspector. Select it
+to see the run in Activity. When the engine reports generation steps,
+Workbench shows completed steps and the measured step rate when available.
+Activity estimates the percentage and time remaining while a current report
+shows generation in progress. Runs without step counters still show elapsed time.
+
+Workbench keeps **Start** unavailable while it knows a one-off run is
+starting or running. When status is slow or unavailable, Workbench also
+checks the engine's recent task records for a completed outcome. Activity
+keeps showing the last known state until it confirms the outcome. If a status
+check fails, use **Retry inference status** to check again. If startup discovery fails,
+the Activity toolbar's **Refresh** also retries discovery. A failed task
+shows the engine's recorded error. A successful task can open its verified result.
+
+If a one-off start loses its response, refresh **Recent tasks** before trying
+again. When the engine's history is too short to confirm the start, review the
+visible jobs and use **Allow another submission…** once no known job is active.
+Confirmation re-enables **Start** for an explicit retry.
+
 If the selected engine does not support the task, **Open Health…** takes you to
 the setup assistant action. In the assistant, **Use bundled engine…** offers an
 explicit preparation and confirmation step. Your task inputs stay in the form; try **Start** again after
@@ -231,11 +272,10 @@ Start checks the selected kind's request and run schemas. An incompatible
 contract identifies the affected kind or schema and retains your draft while
 you select a compatible engine in Health.
 
-**Recent tasks** in the inspector shows the selected model's tasks. The Library
-toolbar also opens Recent tasks independently of model selection, so recorded
-results remain accessible when their model is no longer in the Library. At
-narrow widths, find Recent tasks in the toolbar's overflow menu. The
-list contains at most the engine's 100 most recent records. Failed refreshes
+**Recent tasks** in the inspector shows the selected model's tasks. Choose
+**Recent tasks** beside search to see recorded results even when their model
+is no longer in the Library. The list contains at most the engine's 100 most
+recent records. Failed refreshes
 label the last known data and offer Retry.
 
 The engine retains accepted inputs, task records and output files; agents
@@ -291,7 +331,7 @@ reuse telemetry. Exporting a request does not copy model weights or input media.
 
 Right-click a model to open its available actions. **Use** opens a work session, and **Serve…** opens the serving setup for a ready model. **Manage serving** opens its linked service in Serving when the target is unambiguous. For a single eligible service, **Unload model…** opens the existing review before releasing its weights. Models that need conversion or runtime repair offer those actions instead.
 
-**Move to Trash…** reviews the model and its path before moving it to macOS Trash. Confirmation rechecks its identity, folders and serving ownership. If removal is unavailable, open **Serving Doctor** or expand **Details** to inspect the reason. Recheck connections, resolve any remaining issues, then retry removal yourself. Trash keeps the disk space until you empty it. For quarantine with restore, use [Reclaim](reclaim.md).
+**Move to Trash…** reviews the model and its path before moving it to macOS Trash. Confirmation rechecks its identity, folders and serving ownership. If removal is unavailable, open **Serving Doctor** or expand **Details** to inspect the reason. Recheck connections, resolve any remaining issues, then retry removal yourself. Trash keeps the disk space until you empty it. For quarantine with restore, use [Disk space](reclaim.md).
 
 ### Task types
 
