@@ -56,7 +56,7 @@ git submodule update --init --recursive
 make install
 ```
 
-`make install` creates a project `.venv` with Python 3.12, installs the pinned `requirements.txt` (torch, transformers 4, gguf, mlx-lm, accelerate) and the engine's `requirements-lab.txt`, then runs `make check`. Re-run it at any time to refresh the environment. `make pip-audit` audits the pinned packages against the OSV database.
+`make install` creates a project `.venv` with Python 3.12 and installs the pinned engine's conversion, serving and lab dependencies. Older engine revisions use Workbench's `requirements.txt` for conversion and serving. Re-run `make install` to refresh the environment. `make pip-audit` audits the selected dependency pins against the OSV database.
 
 The engine is the vendored submodule at `vendor/mlx-agent`, pinned to a tested revision. If Settings or `MLX_AGENT_HOME` already names a usable engine checkout, `make install` uses that one and leaves the submodule alone.
 

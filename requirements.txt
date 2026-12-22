@@ -1,6 +1,4 @@
-# Convert/serve runtime for the local .venv. Installed by `make install`
-# (uv preferred, pip fallback). Pins match the versions validated together on
-# Apple Silicon; `make pip-audit` checks this environment against the OSV DB.
+# Runtime pins for the engine revision that predates its runtime manifest.
 torch==2.14.0
 transformers==4.57.6
 gguf==0.19.0

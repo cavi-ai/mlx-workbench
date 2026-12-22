@@ -109,6 +109,20 @@ class MakefileStopTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(lab, result.stdout, target)
 
+    def test_install_and_audit_use_engine_runtime_manifest_when_available(self):
+        requirements = "vendor/mlx-agent/src/mlx_agent/resources/runtime-requirements.txt"
+        for target in ("_pkgs", "pip-audit"):
+            with self.subTest(target=target):
+                result = subprocess.run(
+                    ["make", "-n", target, "VENV_PY=/nonexistent/python",
+                     f"ENGINE_RUNTIME_REQUIREMENTS={requirements}"],
+                    cwd=ROOT, capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"-r {requirements}", result.stdout)
+                self.assertNotIn("-r requirements.txt", result.stdout)
+                self.assertNotIn("--ignore-vuln", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,14 +14,13 @@ VENV_PYTHON ?= 3.12
 
 RUN_DIR := .run
 LAUNCHER := scripts/mlx-workbench
-# transformers 5 writes nested rope_parameters; mlx-lm 0.31 expects the
-# top-level rope_theta key in GGUF→HF intermediates. Pin transformers 4.
-# Exact pins live in requirements.txt (versions validated together on
-# Apple Silicon); `make install` installs from that file plus the agent's
-# lab requirements, which the native app's Training and lab operations import.
+# The older engine pin predates the runtime manifest. Use its validated pins
+# until the engine pin bot lands a revision that owns the runtime requirements.
+ENGINE_RUNTIME_REQUIREMENTS ?= $(wildcard vendor/mlx-agent/src/mlx_agent/resources/runtime-requirements.txt)
 LAB_REQUIREMENTS := vendor/mlx-agent/requirements-lab.txt
-CONVERT_PKGS := -r requirements.txt -r $(LAB_REQUIREMENTS)
-CONVERT_PKGS_LOOSE := torch 'transformers<5' gguf mlx-lm accelerate
+PIP_AUDIT_PIN := $(shell grep -E '^pip-audit==' requirements.txt)
+RUNTIME_PKGS := -r $(or $(ENGINE_RUNTIME_REQUIREMENTS),requirements.txt) -r $(LAB_REQUIREMENTS)
+CONVERT_PKGS := $(RUNTIME_PKGS) $(if $(ENGINE_RUNTIME_REQUIREMENTS),$(PIP_AUDIT_PIN))
 DOCS_VERSION := $(shell $(PYTHON) -c 'from mlx_workbench import __version__; print(__version__)')
 DOCS_TAG     := v$(DOCS_VERSION)
 DOCS_COMMIT  ?= $(shell git rev-parse HEAD)
@@ -134,7 +133,6 @@ install-convert deps: mac-only venv
 	@$(MAKE) --no-print-directory check-convert
 
 BACKEND_LOCKS := $(wildcard vendor/mlx-agent/src/mlx_agent/resources/backends/*.lock)
-PIP_AUDIT_PIN := $(shell grep -E '^pip-audit==' requirements.txt)
 PIP_AUDIT_VERSION := $(patsubst pip-audit==%,%,$(PIP_AUDIT_PIN))
 
 pip-audit: venv
@@ -143,19 +141,19 @@ pip-audit: venv
 		$(MAKE) --no-print-directory _audit_pkgs; \
 	fi
 	@"$(VENV_PY)" -m pip_audit --version
-	@"$(VENV_PY)" -m pip_audit --no-deps -r requirements.txt -r $(LAB_REQUIREMENTS) --progress-spinner off \
+	@"$(VENV_PY)" -m pip_audit --no-deps $(RUNTIME_PKGS) --progress-spinner off \
 		$(PIP_AUDIT_IGNORES)
 	@status=0; for lock in $(BACKEND_LOCKS); do \
 		echo "pip-audit $$lock"; \
 		"$(VENV_PY)" -m pip_audit --no-deps --disable-pip --require-hashes -r "$$lock" --progress-spinner off || status=1; \
 	done; exit $$status
 
-# Accepted risk: the transformers 4.x pin is required by mlx-lm's GGUF→HF
-# path (transformers 5 writes incompatible rope keys). These advisories have
-# no 4.x fix; drop the ignores and re-run `make pip-audit` when the pin moves.
+# Accepted risk for the older engine pin's Transformers 4 environment.
+ifeq ($(ENGINE_RUNTIME_REQUIREMENTS),)
 PIP_AUDIT_IGNORES := --ignore-vuln PYSEC-2025-217 --ignore-vuln PYSEC-2026-2290 \
 	--ignore-vuln PYSEC-2026-2288 --ignore-vuln PYSEC-2026-2289 \
 	--ignore-vuln PYSEC-2026-3929 --ignore-vuln PYSEC-2026-4174
+endif
 
 _audit_pkgs:
 	@if command -v uv >/dev/null 2>&1; then \

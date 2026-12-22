@@ -28,7 +28,7 @@ The engine owns the experiment database and conversion queue. Experiment artifac
 
 ## Dependencies
 
-`make install` installs exact pins from `requirements.txt` and the engine's lab requirements. Optional backends install into isolated environments from hash-locked requirement files. `make pip-audit` checks all of them against the OSV database. The transformers 4.x pin is required by mlx-lm's GGUF conversion path; its accepted advisories are listed explicitly in the `Makefile`.
+`make install` installs the exact runtime and lab pins for the selected engine. Optional backends install into isolated environments from hash-locked requirement files. `make pip-audit` checks the selected pins and backend locks against the OSV database. The `Makefile` lists the accepted Transformers 4 advisories for older engine revisions.
 
 ## App updates
 
