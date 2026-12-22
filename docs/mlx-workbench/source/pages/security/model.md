@@ -28,7 +28,7 @@ The engine owns the experiment database and conversion queue. Experiment artifac
 
 ## Dependencies
 
-`make install` installs the exact runtime and lab pins for the selected engine. Optional backends install into isolated environments from hash-locked requirement files. `make pip-audit` checks the selected pins and backend locks against the OSV database. The `Makefile` lists the accepted Transformers 4 advisories for older engine revisions.
+`make install` reads conversion and serving pins from the pinned engine's `runtime-requirements.txt` and lab pins from its `requirements-lab.txt`. Optional backends install into isolated environments from hash-locked requirement files. `make pip-audit` checks these pins and backend locks against the OSV database.
 
 ## App updates
 

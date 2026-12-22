@@ -1,10 +1,2 @@
-# Runtime pins for the engine revision that predates its runtime manifest.
-torch==2.14.0
-transformers==4.57.6
-gguf==0.19.0
-mlx==0.31.1
-mlx-lm==0.29.1
-accelerate==1.15.0
-
-# Audit tooling (used by `make pip-audit`, not imported at runtime).
+# Workbench tooling. The pinned MLX Agent supplies the runtime requirements.
 pip-audit==2.7.3

@@ -15,7 +15,8 @@ import tempfile
 
 REQUIRED = {"Makefile", "requirements.txt", "LICENSE", "mlx_workbench/__init__.py",
             "mlx_workbench/config.py", "mlx_workbench/deps.py", "vendor/mlx-agent/LICENSE",
-            "vendor/mlx-agent/scripts/mlx-agent", "vendor/mlx-agent/src/mlx_agent/__init__.py"}
+            "vendor/mlx-agent/scripts/mlx-agent", "vendor/mlx-agent/src/mlx_agent/__init__.py",
+            "vendor/mlx-agent/src/mlx_agent/resources/runtime-requirements.txt"}
 
 
 def safe_path(root, name):

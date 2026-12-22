@@ -96,32 +96,17 @@ class MakefileStopTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("mlx-agent already configured: {0}".format(agent), result.stdout)
 
-    def test_install_and_audit_cover_the_agent_lab_requirements(self):
-        lab = "-r vendor/mlx-agent/requirements-lab.txt"
-        for target in ("_pkgs", "pip-audit"):
-            result = subprocess.run(
-                ["make", "-n", target, "VENV_PY=/nonexistent/python"],
-                cwd=ROOT,
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn(lab, result.stdout, target)
-
-    def test_install_and_audit_use_engine_runtime_manifest_when_available(self):
+    def test_install_and_audit_use_the_pinned_engine_requirements(self):
         requirements = "vendor/mlx-agent/src/mlx_agent/resources/runtime-requirements.txt"
         for target in ("_pkgs", "pip-audit"):
             with self.subTest(target=target):
                 result = subprocess.run(
-                    ["make", "-n", target, "VENV_PY=/nonexistent/python",
-                     f"ENGINE_RUNTIME_REQUIREMENTS={requirements}"],
+                    ["make", "-n", target, "VENV_PY=/nonexistent/python"],
                     cwd=ROOT, capture_output=True, text=True, timeout=10,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f"-r {requirements}", result.stdout)
-                self.assertNotIn("-r requirements.txt", result.stdout)
-                self.assertNotIn("--ignore-vuln", result.stdout)
+                self.assertIn("-r vendor/mlx-agent/requirements-lab.txt", result.stdout)
 
 
 if __name__ == "__main__":

@@ -16,7 +16,8 @@ class RuntimeBundleTests(unittest.TestCase):
         self.output = Path(self.temp.name) / "bundles"
         self.files = ["Makefile", "requirements.txt", "LICENSE", "mlx_workbench/__init__.py",
                       "mlx_workbench/config.py", "mlx_workbench/deps.py", "vendor/mlx-agent/LICENSE",
-                      "vendor/mlx-agent/scripts/mlx-agent", "vendor/mlx-agent/src/mlx_agent/__init__.py"]
+                      "vendor/mlx-agent/scripts/mlx-agent", "vendor/mlx-agent/src/mlx_agent/__init__.py",
+                      "vendor/mlx-agent/src/mlx_agent/resources/runtime-requirements.txt"]
         for name in self.files:
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -58,6 +59,8 @@ class RuntimeBundleTests(unittest.TestCase):
             module.create_bundle(self.root, self.output, [*self.files, "../outside"], "a" * 40)
         with self.assertRaises(ValueError):
             module.create_bundle(self.root, self.output, self.files[1:], "a" * 40)
+        with self.assertRaises(ValueError):
+            module.create_bundle(self.root, self.output, self.files[:-1], "a" * 40)
         target = self.root / "requirements.txt"
         target.unlink()
         target.symlink_to(self.root / "LICENSE")

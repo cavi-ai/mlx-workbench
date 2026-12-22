@@ -14,13 +14,10 @@ VENV_PYTHON ?= 3.12
 
 RUN_DIR := .run
 LAUNCHER := scripts/mlx-workbench
-# The older engine pin predates the runtime manifest. Use its validated pins
-# until the engine pin bot lands a revision that owns the runtime requirements.
-ENGINE_RUNTIME_REQUIREMENTS ?= $(wildcard vendor/mlx-agent/src/mlx_agent/resources/runtime-requirements.txt)
+ENGINE_RUNTIME_REQUIREMENTS := vendor/mlx-agent/src/mlx_agent/resources/runtime-requirements.txt
 LAB_REQUIREMENTS := vendor/mlx-agent/requirements-lab.txt
 PIP_AUDIT_PIN := $(shell grep -E '^pip-audit==' requirements.txt)
-RUNTIME_PKGS := -r $(or $(ENGINE_RUNTIME_REQUIREMENTS),requirements.txt) -r $(LAB_REQUIREMENTS)
-CONVERT_PKGS := $(RUNTIME_PKGS) $(if $(ENGINE_RUNTIME_REQUIREMENTS),$(PIP_AUDIT_PIN))
+INSTALL_REQUIREMENTS := -r $(ENGINE_RUNTIME_REQUIREMENTS) -r $(LAB_REQUIREMENTS) -r requirements.txt
 DOCS_VERSION := $(shell $(PYTHON) -c 'from mlx_workbench import __version__; print(__version__)')
 DOCS_TAG     := v$(DOCS_VERSION)
 DOCS_COMMIT  ?= $(shell git rev-parse HEAD)
@@ -120,12 +117,12 @@ venv: mac-only
 
 _pkgs:
 	@echo "Installing into $$($(VENV_PY) -c 'import sys; print(sys.executable)')"
-	@echo "Packages: $(CONVERT_PKGS)"
+	@echo "Packages: $(INSTALL_REQUIREMENTS)"
 	@if command -v uv >/dev/null 2>&1; then \
-		uv pip install --python "$(VENV_PY)" $(CONVERT_PKGS); \
+		uv pip install --python "$(VENV_PY)" $(INSTALL_REQUIREMENTS); \
 	else \
 		"$(VENV_PY)" -m pip install --upgrade pip; \
-		"$(VENV_PY)" -m pip install $(CONVERT_PKGS); \
+		"$(VENV_PY)" -m pip install $(INSTALL_REQUIREMENTS); \
 	fi
 
 install-convert deps: mac-only venv
@@ -141,19 +138,11 @@ pip-audit: venv
 		$(MAKE) --no-print-directory _audit_pkgs; \
 	fi
 	@"$(VENV_PY)" -m pip_audit --version
-	@"$(VENV_PY)" -m pip_audit --no-deps $(RUNTIME_PKGS) --progress-spinner off \
-		$(PIP_AUDIT_IGNORES)
+	@"$(VENV_PY)" -m pip_audit --no-deps $(INSTALL_REQUIREMENTS) --progress-spinner off
 	@status=0; for lock in $(BACKEND_LOCKS); do \
 		echo "pip-audit $$lock"; \
 		"$(VENV_PY)" -m pip_audit --no-deps --disable-pip --require-hashes -r "$$lock" --progress-spinner off || status=1; \
 	done; exit $$status
-
-# Accepted risk for the older engine pin's Transformers 4 environment.
-ifeq ($(ENGINE_RUNTIME_REQUIREMENTS),)
-PIP_AUDIT_IGNORES := --ignore-vuln PYSEC-2025-217 --ignore-vuln PYSEC-2026-2290 \
-	--ignore-vuln PYSEC-2026-2288 --ignore-vuln PYSEC-2026-2289 \
-	--ignore-vuln PYSEC-2026-3929 --ignore-vuln PYSEC-2026-4174
-endif
 
 _audit_pkgs:
 	@if command -v uv >/dev/null 2>&1; then \
