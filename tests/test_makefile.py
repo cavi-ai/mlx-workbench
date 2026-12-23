@@ -3,6 +3,7 @@ import sys
 import unittest
 import os
 import json
+import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -64,9 +65,11 @@ class MakefileStopTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("mlx-agent OK: {0}".format(agent), result.stdout)
 
-    def test_agent_bootstrap_does_not_clone_when_configured_agent_is_healthy(self):
+    def test_agent_bootstrap_does_not_run_git_from_a_runtime_payload(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
+            shutil.copyfile(ROOT / "Makefile", root / "Makefile")
+            shutil.copytree(ROOT / "mlx_workbench", root / "mlx_workbench")
             agent = root / "external-mlx-agent"
             script = agent / "scripts" / "mlx-agent"
             script.parent.mkdir(parents=True)
@@ -86,7 +89,7 @@ class MakefileStopTests(unittest.TestCase):
 
             result = subprocess.run(
                 ["make", "agent-bootstrap"],
-                cwd=ROOT,
+                cwd=root,
                 capture_output=True,
                 text=True,
                 env=environment,

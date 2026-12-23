@@ -24,7 +24,7 @@ DOCS_COMMIT  ?= $(shell git rev-parse HEAD)
 DOCS_EPOCH   ?= $(shell git show -s --format=%ct $(DOCS_COMMIT))
 DOCS_RELEASE_DIR ?= .release
 
-.PHONY: help mac-only install setup agent-bootstrap venv _pkgs install-convert pip-audit _audit_pkgs deps \
+.PHONY: help mac-only install setup agent-bootstrap _engine_sources venv _pkgs install-convert pip-audit _audit_pkgs deps \
 	start run test e2e-contract-test test-functional test-ui test-live-scan test-swift test-native-ui test-swift-live-scan accept-native-gguf accept-native-mlx accept-native-training accept-release-contract accept-release-e2e open check check-convert doctor clean clean-venv \
 	docs-test docs-build docs-verify docs-release version-bump dmg build-swift-dist build-swift-devid
 
@@ -85,15 +85,18 @@ install setup: mac-only agent-bootstrap
 	@echo ""
 	@echo "Install complete. Next:  make start"
 
-agent-bootstrap:
+_engine_sources:
+	@if [ -e .git ]; then \
+		git submodule update --init --checkout --recursive -- vendor/mlx-agent; \
+	fi
+
+agent-bootstrap: _engine_sources
 	@agent_path="$$($(PYTHON) -c 'from mlx_workbench import config; print(config.load()["mlx_agent_path"])')"; \
 	if [ -n "$$agent_path" ] && [ -f "$$agent_path/scripts/mlx-agent" ]; then \
 		echo "mlx-agent already configured: $$agent_path"; \
-	elif [ -n "$$agent_path" ]; then \
-		echo "configured mlx_agent_path has no scripts/mlx-agent: $$agent_path" >&2; \
-		exit 1; \
 	else \
-		git submodule update --init --recursive; \
+		echo "mlx-agent CLI missing at configured mlx_agent_path: $$agent_path" >&2; \
+		exit 1; \
 	fi
 
 venv: mac-only
@@ -125,14 +128,14 @@ _pkgs:
 		"$(VENV_PY)" -m pip install $(INSTALL_REQUIREMENTS); \
 	fi
 
-install-convert deps: mac-only venv
+install-convert deps: mac-only venv _engine_sources
 	@$(MAKE) --no-print-directory _pkgs
 	@$(MAKE) --no-print-directory check-convert
 
-BACKEND_LOCKS := $(wildcard vendor/mlx-agent/src/mlx_agent/resources/backends/*.lock)
+BACKEND_LOCKS = $(wildcard vendor/mlx-agent/src/mlx_agent/resources/backends/*.lock)
 PIP_AUDIT_VERSION := $(patsubst pip-audit==%,%,$(PIP_AUDIT_PIN))
 
-pip-audit: venv
+pip-audit: venv _engine_sources
 	@command -v uv >/dev/null 2>&1 && echo "uv found; using uv pip install" || true
 	@if [ "$$("$(VENV_PY)" -m pip_audit --version 2>/dev/null)" != "pip-audit $(PIP_AUDIT_VERSION)" ]; then \
 		$(MAKE) --no-print-directory _audit_pkgs; \

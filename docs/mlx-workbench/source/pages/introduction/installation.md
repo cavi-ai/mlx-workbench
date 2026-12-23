@@ -58,7 +58,7 @@ make install
 
 `make install` creates a project `.venv` with Python 3.12 and installs conversion, serving and lab dependencies from the pinned MLX Agent revision. Re-run `make install` to refresh the environment. `make pip-audit` audits the same dependency pins against the OSV database.
 
-The engine is the vendored submodule at `vendor/mlx-agent`, pinned to a tested revision. If Settings or `MLX_AGENT_HOME` already names a usable engine checkout, `make install` uses that one and leaves the submodule alone.
+`make install` updates `vendor/mlx-agent` to the revision recorded by Workbench before installing its dependencies. Settings or `MLX_AGENT_HOME` can still select the engine Workbench runs.
 
 Open the app and set **Settings → Engine → mlx-agent checkout** to the checkout's `vendor/mlx-agent`. The Setup Assistant checks the engine, runtime and model folders. Distribution builds contain no build-machine source path; the app uses the selected checkout's `.venv` for conversion and serving. When the runtime is missing, **Install Runtime…** runs `make install` in that checkout.
 

@@ -1,6 +1,9 @@
 import importlib.util
 import json
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -52,6 +55,28 @@ class RuntimeBundleTests(unittest.TestCase):
         self.assertNotEqual(first, second)
         self.assertTrue(first.is_dir())
         self.assertEqual(module.resolve_bundle(self.output), second)
+
+    def test_copy_replaces_a_valid_previous_bundle_without_the_engine_manifest(self):
+        module = self.module()
+        source = module.create_bundle(self.root, self.output, self.files, "a" * 40)
+        destination = self.root.parent / "Runtime"
+        shutil.copytree(source, destination)
+        runtime_requirements = self.files[-1]
+        (destination / runtime_requirements).unlink()
+        metadata_file = destination / "manifest.json"
+        metadata = json.loads(metadata_file.read_text())
+        metadata["files"] = [f for f in metadata["files"] if f["path"] != runtime_requirements]
+        metadata_file.write_text(json.dumps(metadata))
+
+        with self.assertRaisesRegex(ValueError, "missing required sources"):
+            module.verify_bundle(destination)
+
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "copy", "--source", str(source), "--output", str(destination)],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(module.verify_bundle(destination), module.verify_bundle(source))
 
     def test_links_traversal_missing_sources_and_forged_metadata_are_refused(self):
         module = self.module()
