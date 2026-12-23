@@ -883,90 +883,15 @@ struct ServeView: View {
                                 .font(WorkbenchTypography.secondary)
                                 .accessibilityIdentifier("serving-attention-reason")
                                 if case .endpoint(let slot, _, _) = row {
-                                    let logPath = server?.logPath ?? endpoint.lastLogPath(for: slot.id)
-                                    let needsBackendHelp = reason.localizedCaseInsensitiveContains("backend")
-                                        || reason.localizedCaseInsensitiveContains("architecture")
-                                        || reason.localizedCaseInsensitiveContains("unsupported")
-                                    let canSwitchToSplash = needsBackendHelp && !slot.isTrainedAdapter && slot.runtime != "splash"
-                                    let primaryActions = Group {
-                                        if canSwitchToSplash {
-                                            Button("Switch to Splash & restart") {
-                                                actionError = nil
-                                                Task {
-                                                    _ = await endpoint.updateSlotRuntime(id: slot.id, runtime: "splash")
-                                                    actionError = endpoint.lastError
-                                                }
-                                            }
-                                            .buttonStyle(.borderedProminent)
-                                            .controlSize(.small)
-                                            .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
-                                            .accessibilityIdentifier("serving-switch-splash")
-                                        }
-                                        Button("Restart server") {
-                                            actionError = nil
-                                            Task {
-                                                _ = await endpoint.recoverSlot(id: slot.id)
-                                                actionError = endpoint.lastError
-                                            }
-                                        }
-                                        .buttonStyle(.borderedProminent)
-                                        .controlSize(.small)
-                                        .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
-                                        .accessibilityIdentifier("serving-restart-server")
-                                        if slot.enabled {
-                                            Button("Disable") {
-                                                actionError = nil
-                                                Task {
-                                                    await endpoint.setSlotEnabled(id: slot.id, false)
-                                                    actionError = endpoint.lastError
-                                                }
-                                            }
-                                            .buttonStyle(.bordered)
-                                            .controlSize(.small)
-                                            .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
-                                            .accessibilityIdentifier("serving-disable-server")
-                                        }
-                                    }
-                                    let secondaryActions = Group {
-                                        if let logPath {
-                                            Button("Reveal log") {
-                                                let url = URL(fileURLWithPath: logPath)
-                                                if FileManager.default.fileExists(atPath: logPath) {
-                                                    NSWorkspace.shared.activateFileViewerSelecting([url])
-                                                } else {
-                                                    NSWorkspace.shared.open(url.deletingLastPathComponent())
-                                                }
-                                            }
-                                            .buttonStyle(.bordered)
-                                            .controlSize(.small)
-                                            .accessibilityIdentifier("serving-reveal-log")
-                                        }
-                                        if needsBackendHelp {
-                                            Button("Open Health") {
-                                                onRouteSelection(.health)
-                                            }
-                                            .buttonStyle(.bordered)
-                                            .controlSize(.small)
-                                            .accessibilityIdentifier("serving-open-health")
-                                        }
-                                        Button("Remove…", role: .destructive) {
-                                            reviewServerRemoval(slot)
-                                        }
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.small)
-                                        .disabled(endpoint.isChanging)
-                                        .accessibilityIdentifier("serving-attention-remove-server")
-                                    }
-                                    ViewThatFits(in: .horizontal) {
-                                        HStack(spacing: WorkbenchSpacing.xs) {
-                                            primaryActions
-                                            secondaryActions
-                                        }
-                                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                                            HStack(spacing: WorkbenchSpacing.xs) { primaryActions }
-                                            HStack(spacing: WorkbenchSpacing.xs) { secondaryActions }
-                                        }
-                                    }
+                                    ServingRecoveryActions(
+                                        slot: slot,
+                                        reason: reason,
+                                        logPath: server?.logPath ?? endpoint.lastLogPath(for: slot.id),
+                                        endpoint: endpoint,
+                                        onError: { actionError = $0 },
+                                        onOpenHealth: { onRouteSelection(.health) },
+                                        onRemove: { reviewServerRemoval(slot) }
+                                    )
                                 }
                             }
                             .padding(WorkbenchSpacing.sm)

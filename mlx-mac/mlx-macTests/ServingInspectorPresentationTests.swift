@@ -2,6 +2,25 @@ import XCTest
 @testable import mlx_workbench
 
 final class ServingInspectorPresentationTests: XCTestCase {
+    func testFailedSlotRecoveryActionsStayAvailable() {
+        var slot = EndpointSlot(enabled: true, port: 8100, modelPath: "/models/a")
+        XCTAssertEqual(
+            ServingInspectorPresentation.recoveryActions(slot: slot, reason: "server failed to stay up", logPath: "/tmp/serve.log"),
+            [.restart, .disable, .revealLog, .remove]
+        )
+        XCTAssertEqual(
+            ServingInspectorPresentation.recoveryActions(slot: slot, reason: "unsupported architecture", logPath: nil),
+            [.switchToSplash, .restart, .disable, .openHealth, .remove]
+        )
+        slot.enabled = false
+        slot.runtime = "splash"
+        XCTAssertEqual(
+            ServingInspectorPresentation.recoveryActions(slot: slot, reason: "backend failed", logPath: "/tmp/serve.log"),
+            [.restart, .revealLog, .openHealth, .remove]
+        )
+        XCTAssertEqual(ServingInspectorPresentation.recoveryActions(slot: slot, reason: nil, logPath: "/tmp/serve.log"), [])
+    }
+
     func testAdvertisedContextRequiresOneMatchingModelWithConsistentLimits() throws {
         let response = Data(#"{"data":[{"id":"model-a","context_length":65536,"max_model_len":65536},{"id":"model-b","max_model_len":32768},{"id":"model-c","context_length":32,"max_model_len":16},{"id":"model-d","max_model_len":0},{"id":"duplicate","max_model_len":128},{"id":"duplicate","max_model_len":256}]}"#.utf8)
         let inventory = try JSONDecoder().decode(AdvertisedModelContext.self, from: response)
