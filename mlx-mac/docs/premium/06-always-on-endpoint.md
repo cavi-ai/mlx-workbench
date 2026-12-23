@@ -46,6 +46,8 @@ surface. Clients always find *something* on the port.
 
 ```
 Services/EndpointSupervisor.swift      — desired state ↔ authoritative state
+Services/EndpointFleetPersistence.swift — stamp-cached fleet load and drift-checked save
+Services/EndpointReconciler.swift      — timer pass and per-slot start/readback
 Services/LaunchAgentManager.swift      — plist preview/confirm/install/remove
 UI/MenuBar/MenuBarController.swift     — MenuBarExtra scene
 Models/EndpointModels.swift
