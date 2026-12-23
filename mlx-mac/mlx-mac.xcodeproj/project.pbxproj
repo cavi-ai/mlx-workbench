@@ -702,6 +702,8 @@
 		27FPB001 /* EndpointFleetPersistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27FP0001 /* EndpointFleetPersistence.swift */; };
 		27ER0001 /* EndpointReconciler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = EndpointReconciler.swift; path = Services/EndpointReconciler.swift; sourceTree = "<group>"; };
 		27ERB001 /* EndpointReconciler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27ER0001 /* EndpointReconciler.swift */; };
+		27MR0001 /* ManagedModelRecordsCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ManagedModelRecordsCoordinator.swift; path = Services/ManagedModelRecordsCoordinator.swift; sourceTree = "<group>"; };
+		27MRB001 /* ManagedModelRecordsCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27MR0001 /* ManagedModelRecordsCoordinator.swift */; };
 		27FF0001 /* FleetFitAdvisor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FleetFitAdvisor.swift; path = Services/FleetFitAdvisor.swift; sourceTree = "<group>"; };
 		27FFB001 /* FleetFitAdvisor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27FF0001 /* FleetFitAdvisor.swift */; };
 		27FR0001 /* FleetRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FleetRouter.swift; path = Services/FleetRouter.swift; sourceTree = "<group>"; };
@@ -1084,6 +1086,7 @@
 				MUPMPF1 /* ModelUpdatePreparationModels.swift */,
 				MIDAPF1 /* AppHostModelUpdates.swift */,
 				MIDSTF1 /* ManagedModelInstallStore.swift */,
+				27MR0001 /* ManagedModelRecordsCoordinator.swift */,
 				24FREF05E /* WatchModels.swift */,
 				24FREF05F /* WatchCoordinator.swift */,
 				24FREF061 /* FitModels.swift */,
@@ -1796,6 +1799,7 @@
 				MUPMPB1 /* ModelUpdatePreparationModels.swift in Sources */,
 				MIDAPB1 /* AppHostModelUpdates.swift in Sources */,
 				MIDSTB1 /* ManagedModelInstallStore.swift in Sources */,
+				27MRB001 /* ManagedModelRecordsCoordinator.swift in Sources */,
 				24BBLD060 /* WatchModels.swift in Sources */,
 				24BBLD061 /* WatchCoordinator.swift in Sources */,
 				24BBLD063 /* FitModels.swift in Sources */,

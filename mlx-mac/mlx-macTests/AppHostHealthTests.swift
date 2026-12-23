@@ -23,6 +23,43 @@ private final class LockedRoots: @unchecked Sendable {
 
 final class AppHostHealthTests: XCTestCase {
     @MainActor
+    func testHostedStartLiveServicesRefusesLiveWork() {
+        let app = AppHost(config: Config.defaults(ggufRoots: []), agentHealth: .notConfigured, runtimeReport: .checking)
+        XCTAssertNil(app.startLiveServices(environment: ["XCTestConfigurationFilePath": "/tmp/session.xctestconfiguration"]))
+        XCTAssertFalse(app.liveServicesStarted)
+        XCTAssertFalse(app.watch.isMonitoring)
+        XCTAssertFalse(app.endpoint.isMonitoring)
+        XCTAssertFalse(app.resources.isMonitoring)
+    }
+
+    @MainActor
+    func testManagedModelRecordRefreshPublishesStoreRecords() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("apphost-managed-records-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ManagedModelInstallStore(store: JSONStore(fileURL: root.appendingPathComponent("managed.json")))
+        let install = ManagedModelInstall(
+            repo: "owner/model",
+            revision: String(repeating: "a", count: 40),
+            path: root.appendingPathComponent("managed/owner/model").path,
+            signature: "weights",
+            installedAt: Date(timeIntervalSince1970: 10)
+        )
+        try await store.record(install)
+        let app = AppHost(
+            config: Config.defaults(ggufRoots: []),
+            agentHealth: .notConfigured,
+            runtimeReport: .checking,
+            managedModels: store
+        )
+        XCTAssertEqual(app.managedModelRecords, [])
+        await app.refreshManagedModelRecords()
+        XCTAssertEqual(app.managedModelRecords, [install])
+        XCTAssertEqual(app.managedModelRecordsCoordinator.records, [install])
+    }
+
+    @MainActor
     func testManagedStorageRemainsInTheReviewedCleanupScope() {
         var config = Config.defaults(ggufRoots: [])
         config.mlxRoots = ["/external/mlx"]

@@ -15,6 +15,7 @@ and is versioned independently; its pin follows mlx-agent `main`.
 ### Changed
 
 - EndpointSupervisor keeps the serving interface while fleet persistence and slot reconcile live in EndpointFleetPersistence and EndpointReconciler.
+- AppHost keeps startLiveServices as the launch entry while managed-model record publication lives in ManagedModelRecordsCoordinator.
 
 ### Fixed
 
