@@ -125,7 +125,8 @@ class AppHost {
     /// Hugging Face intake sheet state (verdict, backend install, downloads).
     let intake: IntakeCoordinator
     let managedModels: ManagedModelInstallStore
-    var managedModelRecords: [ManagedModelInstall] = []
+    let managedModelRecordsCoordinator: ManagedModelRecordsCoordinator
+    var managedModelRecords: [ManagedModelInstall] { managedModelRecordsCoordinator.records }
     let modelUpdates = ModelUpdateCoordinator(api: .unavailable)
     let modelUpdateCaptures = ModelUpdateCaptures()
     let trainedAdapters: TrainedAdapterServingCoordinator
@@ -207,6 +208,7 @@ class AppHost {
         self.runtimeProbe = runtimeProbe
         self.cli = cli
         self.managedModels = managedModels ?? ManagedModelInstallStore()
+        self.managedModelRecordsCoordinator = ManagedModelRecordsCoordinator(store: self.managedModels)
         self.catalogStore = catalogStore
         self.catalogClient = catalogClient
         self.catalogTTL = catalogTTL
@@ -800,9 +802,7 @@ class AppHost {
     }
 
     func refreshManagedModelRecords() async {
-        if let records = try? await managedModels.records() {
-            managedModelRecords = records
-        }
+        await managedModelRecordsCoordinator.refresh()
     }
 
     func refreshWorkflowStatus(jobs: [Job]? = nil) async {

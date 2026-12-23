@@ -169,6 +169,7 @@ Behavior detail for each area is in the operator guide; this lists owners.
   `ModelUpdateCoordinator`, `AppHostModelUpdates`, `AppHostModelUpdateSources`
   and `AppHostModelUpdatePreparation`; downloads and conversion completion
   remain engine-owned, and `ManagedModelInstallStore` records source evidence.
+  `ManagedModelRecordsCoordinator` publishes those records for Library, Discover, and Scout.
 - Compare file checks run on the ComparisonFiles serial queue. ComparisonMediaIndex
   resolves cells from the current run. WorkflowEvidenceStore serializes imports.
 - Workflow evidence: `WorkflowReport` (schema 1) in `workflow-evidence.json`,
