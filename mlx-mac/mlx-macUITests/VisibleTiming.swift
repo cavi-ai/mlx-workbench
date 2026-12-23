@@ -154,6 +154,8 @@ struct LibraryRefreshTiming: Sendable {
         return timing
     }
 
+    static func testing() -> Self { Self(id: 0) }
+
     func mark(_ phase: Phase) {
         print("WB_REFRESH \(id) \(phase.rawValue) \(DispatchTime.now().uptimeNanoseconds)")
         fflush(stdout)

@@ -1,9 +1,9 @@
 import Foundation
 import CoreFoundation
 
-/// One item in the web UI's durable convert queue, shown read-only in the
-/// native app. Field contract mirrors mlx_workbench/convert_queue.py and is
-/// pinned by tests/fixtures/convert-queue.json on both sides.
+/// One item in a conversion-queue snapshot. Field contract mirrors
+/// mlx_workbench/convert_queue.py and is pinned by
+/// tests/fixtures/convert-queue.json on both sides.
 struct WebQueueItem: Equatable, Sendable, Identifiable {
     enum Kind: String, Sendable {
         case gguf, repo
@@ -32,13 +32,11 @@ struct WebQueueItem: Equatable, Sendable, Identifiable {
     let failure: Failure?
 }
 
-/// Read-only loader for the web UI's durable convert queue.
+/// Read-only parser for a conversion-queue snapshot.
 ///
-/// The web server is the single writer; the native app never mutates this
-/// file. A missing file is an empty snapshot, not an error — the web UI may
-/// simply never have queued anything. An invalid file is preserved by the
-/// web UI itself (convert-queue.json.N.corrupt); here it surfaces as a
-/// problem string so the view can say "unreadable" instead of lying.
+/// The engine owns the live queue. A missing file is an empty snapshot, not
+/// an error. An invalid file surfaces as a problem string so the view can
+/// say "unreadable" instead of lying.
 enum WebConvertQueue {
     struct Snapshot: Equatable, Sendable {
         let items: [WebQueueItem]

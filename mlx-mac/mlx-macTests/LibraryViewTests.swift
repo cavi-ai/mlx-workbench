@@ -6,6 +6,55 @@ import XCTest
 @testable import mlx_workbench
 
 final class LibraryViewTests: XCTestCase {
+    @MainActor
+    func testStaleLibraryDrawDoesNotClearRefreshTiming() {
+        let host = AppHost(
+            config: Config(
+                schemaVersion: Config.SCHEMA_VERSION,
+                ggufRoots: ["/models"],
+                mlxRoots: ["/mlx"],
+                outputDir: "/mlx",
+                mlxAgentPath: "/tmp/vendor/mlx-agent",
+                quarantineDir: "/quarantine",
+                qBits: 4,
+                signatures: true,
+                host: "127.0.0.1",
+                port: 8765,
+                verificationEnabled: true,
+                watchEnabled: true,
+                fitReserveGB: 4,
+                reclaimStaleDays: 60,
+                comparisonMaxTokens: 512
+            ),
+            runtimeReport: RuntimeReport(
+                convert: ConvertStatus(
+                    ok: true,
+                    modules: [:],
+                    executables: [:],
+                    missingModules: [],
+                    missingExecutables: [],
+                    install: "make install",
+                    message: "Convert dependencies ready."
+                ),
+                serve: ServeStatus(
+                    ok: true,
+                    executables: [:],
+                    missingExecutables: [],
+                    install: "make install",
+                    message: "Serve runtime ready."
+                ),
+                install: "make install",
+                ok: true
+            )
+        )
+        host.beginLibraryRefreshTimingForTesting()
+        XCTAssertNotNil(host.libraryRefreshTiming)
+        host.recordLibraryDraw(version: host.librarySnapshotVersion &+ 1)
+        XCTAssertNotNil(host.libraryRefreshTiming)
+        host.recordLibraryDraw(version: host.librarySnapshotVersion)
+        XCTAssertNil(host.libraryRefreshTiming)
+    }
+
     func testProjectionWorkerDropsCancelledQueriesAndReindexesSameSizeScans() async {
         let worker = LibraryProjectionWorker()
         let original = makeSnapshot()
