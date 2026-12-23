@@ -54,7 +54,7 @@ Empty study and training sections are omitted. Their status failures stay visibl
 - **Retry** reuses the reviewed plan. Moving a queued item with ↑ and ↓ does not approve a new plan.
 - Failed launches keep their error and remediation.
 
-The engine owns the shared conversion queue. It is collapsed when empty; queued records or a queue error keep it visible. **Import existing queue** adopts a `convert-queue.json` from an earlier Workbench installation into that engine queue. Import preserves the source file and an exact backup, and refuses invalid state.
+The engine owns the shared conversion queue. It is collapsed when empty; queued records or a queue error keep it visible. **Import existing queue** adopts a `convert-queue.json` from an earlier Workbench installation into that engine queue. Stop the previous queue worker before importing so it cannot start conversions from the preserved source queue. Import preserves the source file and an exact backup, and refuses invalid state.
 
 ## Clean up the source
 

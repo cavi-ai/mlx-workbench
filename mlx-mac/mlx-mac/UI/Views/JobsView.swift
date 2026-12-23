@@ -332,7 +332,7 @@ struct JobsView: View {
         .sheet(item: $queueImport) { plan in
             VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
                 Text("Import queued conversions").font(WorkbenchTypography.title)
-                Text("Import this queue into the engine conversion queue. The source remains untouched and an exact backup is retained.")
+                Text("Stop the previous queue worker before importing. Import this queue into the engine conversion queue. The source remains untouched and an exact backup is retained.")
                 Text(plan.source).textSelection(.enabled)
                 Text("\(plan.count) queued records · SHA-256 \(plan.digest)").textSelection(.enabled)
                 HStack {

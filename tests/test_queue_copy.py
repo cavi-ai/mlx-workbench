@@ -9,6 +9,7 @@ class QueueCopyTests(unittest.TestCase):
     def test_jobs_import_describes_the_engine_queue(self):
         text = (ROOT / "mlx-mac/mlx-mac/UI/Views/JobsView.swift").read_text(encoding="utf-8")
         self.assertIn("Import this queue into the engine conversion queue.", text)
+        self.assertIn("Stop the previous queue worker before importing", text)
         self.assertNotIn("web server", text)
         self.assertNotIn("web UI", text)
 
@@ -21,8 +22,8 @@ class QueueCopyTests(unittest.TestCase):
     def test_operator_docs_describe_engine_queue_import(self):
         prepare = (ROOT / "docs/mlx-workbench/source/pages/workflows/prepare.md").read_text(encoding="utf-8")
         state = (ROOT / "docs/mlx-workbench/source/pages/reference/state.md").read_text(encoding="utf-8")
-        self.assertNotIn("stop the former server", prepare)
-        self.assertNotIn("Stop the former server", state)
+        self.assertIn("Stop the previous queue worker before importing", prepare)
+        self.assertIn("Stop the previous queue worker before importing", state)
         self.assertIn("engine queue", prepare)
         self.assertIn("engine queue", state)
 

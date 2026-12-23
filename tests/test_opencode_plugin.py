@@ -19,6 +19,7 @@ class _ModelsHandler(BaseHTTPRequestHandler):
     expected_auth = None
 
     def do_GET(self):
+        self.server.request_received.set()
         if self.path != "/v1/models":
             self.send_error(404)
             return
@@ -48,6 +49,7 @@ class OpenCodePluginTests(unittest.TestCase):
         self.state = self.home / "Library" / "Application Support" / "mlx-workbench"
         (self.state / "keys").mkdir(parents=True)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), _ModelsHandler)
+        self.server.request_received = threading.Event()
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.port = self.server.server_address[1]
@@ -118,14 +120,13 @@ class OpenCodePluginTests(unittest.TestCase):
         self.assertEqual(door["apiKey"], key)
         self.assertEqual(door["routes"], [{"id": "chat-model", "context": 4096, "vision": True}])
 
-    def test_digest_mismatch_lists_nothing(self):
+    def test_digest_mismatch_skips_route_request(self):
         key = "b" * 32
         digest = hashlib.sha256(key.encode()).hexdigest()
         (self.state / "keys" / f"{digest}.key").write_text("c" * 32, encoding="utf-8")
         self.write_fleet(digest)
-        _ModelsHandler.expected_auth = None
-        _ModelsHandler.payload = {"data": [{"id": "chat-model"}]}
         self.assertIsNone(self.run_front_door())
+        self.assertFalse(self.server.request_received.is_set())
 
     def test_missing_port_lists_nothing(self):
         (self.state / "endpoint-fleet.json").write_text(json.dumps({"frontDoor": {}}), encoding="utf-8")
