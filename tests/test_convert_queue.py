@@ -478,6 +478,7 @@ class ConvertQueueTests(unittest.TestCase):
             "label": "/a.gguf",
             "state": "queued",
             "failure": None,
+            "require_completion": True,
         }])
         self.assertEqual(len(commands), 1)
         self.assertIn("status", commands[0])
@@ -647,13 +648,16 @@ class ConvertQueueTests(unittest.TestCase):
             "gguf", "b" * 64, 4, path="/starting.gguf", out="/out",
         )
         items = queue.snapshot()
-        items[1] = dict(items[1], state="starting")
+        attempt_id = "a" * 32
+        items[1] = dict(items[1], state="starting", attempt_id=attempt_id)
         convert_queue.QueueStore(state_path).save(items)
         receipt_path.write_text(json.dumps({
             "preview_hash": "b" * 64,
             "source": {"kind": "gguf", "path": "/starting.gguf"},
             "q_bits": 4,
             "out": "/out",
+            "require_completion": True,
+            "attempt_id": attempt_id,
         }), encoding="utf-8")
         queue = convert_queue.ConvertQueue(path=state_path)
         runner = SequenceRunner([

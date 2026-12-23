@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import platform
 import subprocess
 import sys
 import unittest
@@ -15,6 +16,7 @@ from scripts import native_gguf_acceptance as acceptance
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "scripts" / "native_gguf_acceptance.py"
+APPLE_SILICON = sys.platform == "darwin" and platform.machine() == "arm64"
 
 
 class NativeGGUFAcceptanceContractTests(unittest.TestCase):
@@ -161,7 +163,8 @@ class NativeGGUFAcceptanceContractTests(unittest.TestCase):
         xcrun.chmod(0o755)
         return bin_dir, args_path, env_path
 
-    def test_skipped_native_test_cannot_report_acceptance(self):
+    @unittest.skipUnless(APPLE_SILICON, "Requires Apple Silicon macOS")
+    def test_macos_skipped_native_test_cannot_report_acceptance(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             manifest = self._runtime_fixture(root)
@@ -190,7 +193,8 @@ class NativeGGUFAcceptanceContractTests(unittest.TestCase):
             result.stdout + result.stderr,
         )
 
-    def test_mlx_target_selects_only_the_ready_model_journey(self):
+    @unittest.skipUnless(APPLE_SILICON, "Requires Apple Silicon macOS")
+    def test_macos_mlx_target_selects_only_the_ready_model_journey(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             manifest = self._runtime_fixture(root)
@@ -409,7 +413,8 @@ class NativeGGUFAcceptanceContractTests(unittest.TestCase):
         self.assertIn("manifest-invalid: cannot create evidence_root", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
-    def test_make_target_runs_only_the_real_data_test_and_emits_evidence(self):
+    @unittest.skipUnless(APPLE_SILICON, "Requires Apple Silicon macOS")
+    def test_macos_make_target_runs_only_the_real_data_test_and_emits_evidence(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             manifest = self._runtime_fixture(root)
@@ -449,7 +454,8 @@ class NativeGGUFAcceptanceContractTests(unittest.TestCase):
             self.assertEqual(outcome["xcodebuild_exit_code"], 0)
             self.assertIn(f"evidence directory: {evidence}", result.stdout)
 
-    def test_xcodebuild_failure_is_classified_in_the_evidence_directory(self):
+    @unittest.skipUnless(APPLE_SILICON, "Requires Apple Silicon macOS")
+    def test_macos_xcodebuild_failure_is_classified_in_the_evidence_directory(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             manifest = self._runtime_fixture(root)

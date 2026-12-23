@@ -41,7 +41,7 @@ class PipAuditTargetTests(unittest.TestCase):
             stub.write_text(STUB.format(python=sys.executable))
             stub.chmod(0o755)
             result = subprocess.run(
-                ["make", "--no-print-directory", "pip-audit", f"VENV_PY={stub}",
+                ["make", "--no-print-directory", "-o", "venv", "pip-audit", f"VENV_PY={stub}",
                  "BACKEND_LOCKS=" + " ".join(str(lock) for lock in locks)],
                 cwd=ROOT, env=dict(os.environ, STUB_PIP_AUDIT_VERSION=pin),
                 capture_output=True, text=True, timeout=60,

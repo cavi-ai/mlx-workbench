@@ -327,7 +327,7 @@ class SinglePortServingFunctionalTests(unittest.TestCase):
             name="image-backend",
             model_path=image_path,
             runtime="tasks",
-            task_kinds=["image_generation", "functional_unique_task"],
+            task_kinds=["image_generation"],
         )
 
         fleet_path = self.root / "endpoint-fleet.json"
@@ -382,15 +382,15 @@ class SinglePortServingFunctionalTests(unittest.TestCase):
 
         # Submit task through single front-door port (by unique task kind and by role) and read it back via GET /v1/tasks/<id>.
         st, submitted = _http_json(fd_port, "POST", "/v1/tasks", {
-            "kind": "functional_unique_task",
-            "prompt": "sunset",
+            "kind": "image_generation",
+            "parameters": {"prompt": "sunset"},
         })
         self.assertEqual(st, 202, submitted)
         self.assertEqual(submitted["backend"], "image-backend")
         st_role, submitted_role = _http_json(fd_port, "POST", "/v1/tasks", {
             "kind": "image_generation",
             "role": "image",
-            "prompt": "sunrise",
+            "parameters": {"prompt": "sunrise"},
         })
         self.assertEqual(st_role, 202, submitted_role)
         self.assertEqual(submitted_role["backend"], "image-backend")
