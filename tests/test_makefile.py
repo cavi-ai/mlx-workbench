@@ -3,17 +3,20 @@ import sys
 import unittest
 import os
 import json
+import platform
 import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
 ROOT = Path(__file__).resolve().parents[1]
+APPLE_SILICON = sys.platform == "darwin" and platform.machine() == "arm64"
 
 
 class MakefileStopTests(unittest.TestCase):
 
-    def test_install_stops_after_environment_creation_failure(self):
+    @unittest.skipUnless(APPLE_SILICON, "Requires Apple Silicon macOS")
+    def test_macos_install_stops_after_environment_creation_failure(self):
         for executable in ("uv", "python3.12"):
             with self.subTest(executable=executable), TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -39,7 +42,8 @@ class MakefileStopTests(unittest.TestCase):
                 self.assertNotIn("venv created:", result.stdout)
                 self.assertNotIn("Installing into", result.stdout)
 
-    def test_check_accepts_a_healthy_agent_from_the_configured_external_checkout(self):
+    @unittest.skipUnless(APPLE_SILICON, "Requires Apple Silicon macOS")
+    def test_macos_check_accepts_a_healthy_agent_from_the_configured_external_checkout(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             agent = root / "external-mlx-agent"

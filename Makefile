@@ -24,7 +24,7 @@ DOCS_COMMIT  ?= $(shell git rev-parse HEAD)
 DOCS_EPOCH   ?= $(shell git show -s --format=%ct $(DOCS_COMMIT))
 DOCS_RELEASE_DIR ?= .release
 
-.PHONY: help mac-only install setup agent-bootstrap _engine_sources venv _pkgs install-convert pip-audit _audit_pkgs deps \
+.PHONY: help mac-only install setup agent-bootstrap _engine_sources venv _pkgs install-convert pip-audit _audit_pkgs deps test-macos \
 	start run test e2e-contract-test test-functional test-ui test-live-scan test-swift test-native-ui test-swift-live-scan accept-native-gguf accept-native-mlx accept-native-training accept-release-contract accept-release-e2e open check check-convert doctor clean clean-venv \
 	docs-test docs-build docs-verify docs-release version-bump dmg build-swift-dist build-swift-devid
 
@@ -178,6 +178,9 @@ start run open: run-swift
 
 test:
 	$(PYTHON) -m unittest discover -s tests -t .
+
+test-macos: mac-only
+	$(PYTHON) -m unittest discover -s tests -t . -k test_macos_
 
 e2e-contract-test:
 	$(PYTHON) -m unittest tests.test_swift_mlx_agent_contract -v

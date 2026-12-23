@@ -66,7 +66,8 @@ jobs:
   python-and-docs:
     needs: [pin-guard, merged-pr]
     if: ${{ !failure() && !cancelled() && needs.merged-pr.outputs.tested != 'true' }}
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Check out source
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -74,37 +75,24 @@ jobs:
           persist-credentials: false
           submodules: true
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
-          version: "0.13.13"
-          enable-cache: false
-
-      # uv-managed Python avoids slow loopback reverse DNS on hosted macOS.
-      - name: Create the engine environment
-        run: make venv
-        env:
-          UV_MANAGED_PYTHON: "1"
-          UV_VENV_SEED: "1"
+          python-version: "3.12"
 
       - name: Set up Node.js
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
         with:
           node-version: 24.18.1
 
-      - name: Run unit tests
+      - name: Run Python and documentation tests
         run: make test
-
-      - name: Audit Python dependencies
-        run: make pip-audit
-
-      - name: Run release documentation contract tests
-        run: make docs-test
 
   swift:
     needs: [pin-guard, merged-pr]
     if: ${{ !failure() && !cancelled() && needs.merged-pr.outputs.tested != 'true' }}
     runs-on: macos-latest
+    timeout-minutes: 25
     steps:
       - name: Check out source
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -120,13 +108,22 @@ jobs:
 
       # Engine-backed tests run mlx-agent with the repository's .venv interpreter.
       - name: Create the engine environment
+        id: runtime
         run: make venv
         env:
           UV_MANAGED_PYTHON: "1"
           UV_VENV_SEED: "1"
 
+      - name: Run Apple Silicon Python tests
+        run: make test-macos
+
       - name: Run Swift unit tests
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
         run: make test-swift
+
+      - name: Audit Python dependencies
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
+        run: make pip-audit
 
   merge-engine-pin:
     needs: [python-and-docs, swift]

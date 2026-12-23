@@ -278,7 +278,7 @@ class DmgTargetTests(unittest.TestCase):
         self.assertIn("#file", guarded.group(2))
 
     @unittest.skipUnless(Path("/usr/bin/hdiutil").exists(), "Requires macOS disk image tools.")
-    def test_unsigned_image_is_rejected_before_installation(self):
+    def test_macos_unsigned_image_is_rejected_before_installation(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / "source"

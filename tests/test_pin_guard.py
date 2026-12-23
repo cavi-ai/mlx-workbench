@@ -96,8 +96,8 @@ class PinGuardTests(unittest.TestCase):
 
     def test_unrelated_change_passes(self):
         def tune_a_gate():
-            self.edit(".github/workflows/pr.yml", "        run: make docs-test",
-                      "        run: make docs-test\n        timeout-minutes: 20")
+            self.edit(".github/workflows/pr.yml", "        run: make test\n",
+                      "        run: make test\n        timeout-minutes: 20\n")
         result = self.pull_request("ci/docs-timeout", tune_a_gate)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

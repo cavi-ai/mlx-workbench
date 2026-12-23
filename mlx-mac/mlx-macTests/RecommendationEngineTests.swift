@@ -461,6 +461,7 @@ final class RecommendationEngineTests: XCTestCase {
             now: { self.fixtureNow },
             watch: makeFixedEnvironmentWatch()
         )
+        await host.comparison.waitForHistory()
         host.librarySnapshot = makeSnapshot(models: [first, second], memoryBytes: 16_000)
         host.catalog = .current(
             makeCatalogSnapshot(
@@ -530,6 +531,7 @@ final class RecommendationEngineTests: XCTestCase {
             now: { self.fixtureNow },
             watch: makeFixedEnvironmentWatch()
         )
+        await host.comparison.waitForHistory()
         host.librarySnapshot = makeSnapshot(models: [first], memoryBytes: 16_000)
         host.catalog = .current(
             makeCatalogSnapshot(
