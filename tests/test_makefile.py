@@ -3,6 +3,7 @@ import sys
 import unittest
 import os
 import json
+import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -64,9 +65,11 @@ class MakefileStopTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("mlx-agent OK: {0}".format(agent), result.stdout)
 
-    def test_agent_bootstrap_does_not_clone_when_configured_agent_is_healthy(self):
+    def test_agent_bootstrap_does_not_run_git_from_a_runtime_payload(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
+            shutil.copyfile(ROOT / "Makefile", root / "Makefile")
+            shutil.copytree(ROOT / "mlx_workbench", root / "mlx_workbench")
             agent = root / "external-mlx-agent"
             script = agent / "scripts" / "mlx-agent"
             script.parent.mkdir(parents=True)
@@ -86,7 +89,7 @@ class MakefileStopTests(unittest.TestCase):
 
             result = subprocess.run(
                 ["make", "agent-bootstrap"],
-                cwd=ROOT,
+                cwd=root,
                 capture_output=True,
                 text=True,
                 env=environment,
@@ -96,18 +99,17 @@ class MakefileStopTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("mlx-agent already configured: {0}".format(agent), result.stdout)
 
-    def test_install_and_audit_cover_the_agent_lab_requirements(self):
-        lab = "-r vendor/mlx-agent/requirements-lab.txt"
+    def test_install_and_audit_use_the_pinned_engine_requirements(self):
+        requirements = "vendor/mlx-agent/src/mlx_agent/resources/runtime-requirements.txt"
         for target in ("_pkgs", "pip-audit"):
-            result = subprocess.run(
-                ["make", "-n", target, "VENV_PY=/nonexistent/python"],
-                cwd=ROOT,
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn(lab, result.stdout, target)
+            with self.subTest(target=target):
+                result = subprocess.run(
+                    ["make", "-n", target, "VENV_PY=/nonexistent/python"],
+                    cwd=ROOT, capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"-r {requirements}", result.stdout)
+                self.assertIn("-r vendor/mlx-agent/requirements-lab.txt", result.stdout)
 
 
 if __name__ == "__main__":

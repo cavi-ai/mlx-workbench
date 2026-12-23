@@ -14,21 +14,17 @@ VENV_PYTHON ?= 3.12
 
 RUN_DIR := .run
 LAUNCHER := scripts/mlx-workbench
-# transformers 5 writes nested rope_parameters; mlx-lm 0.31 expects the
-# top-level rope_theta key in GGUF→HF intermediates. Pin transformers 4.
-# Exact pins live in requirements.txt (versions validated together on
-# Apple Silicon); `make install` installs from that file plus the agent's
-# lab requirements, which the native app's Training and lab operations import.
+ENGINE_RUNTIME_REQUIREMENTS := vendor/mlx-agent/src/mlx_agent/resources/runtime-requirements.txt
 LAB_REQUIREMENTS := vendor/mlx-agent/requirements-lab.txt
-CONVERT_PKGS := -r requirements.txt -r $(LAB_REQUIREMENTS)
-CONVERT_PKGS_LOOSE := torch 'transformers<5' gguf mlx-lm accelerate
+PIP_AUDIT_PIN := $(shell grep -E '^pip-audit==' requirements.txt)
+INSTALL_REQUIREMENTS := -r $(ENGINE_RUNTIME_REQUIREMENTS) -r $(LAB_REQUIREMENTS) -r requirements.txt
 DOCS_VERSION := $(shell $(PYTHON) -c 'from mlx_workbench import __version__; print(__version__)')
 DOCS_TAG     := v$(DOCS_VERSION)
 DOCS_COMMIT  ?= $(shell git rev-parse HEAD)
 DOCS_EPOCH   ?= $(shell git show -s --format=%ct $(DOCS_COMMIT))
 DOCS_RELEASE_DIR ?= .release
 
-.PHONY: help mac-only install setup agent-bootstrap venv _pkgs install-convert pip-audit _audit_pkgs deps \
+.PHONY: help mac-only install setup agent-bootstrap _engine_sources venv _pkgs install-convert pip-audit _audit_pkgs deps \
 	start run test e2e-contract-test test-functional test-ui test-live-scan test-swift test-native-ui test-swift-live-scan accept-native-gguf accept-native-mlx accept-native-training accept-release-contract accept-release-e2e open check check-convert doctor clean clean-venv \
 	docs-test docs-build docs-verify docs-release version-bump dmg build-swift-dist build-swift-devid
 
@@ -89,15 +85,18 @@ install setup: mac-only agent-bootstrap
 	@echo ""
 	@echo "Install complete. Next:  make start"
 
-agent-bootstrap:
+_engine_sources:
+	@if [ -e .git ]; then \
+		git submodule update --init --checkout --recursive -- vendor/mlx-agent; \
+	fi
+
+agent-bootstrap: _engine_sources
 	@agent_path="$$($(PYTHON) -c 'from mlx_workbench import config; print(config.load()["mlx_agent_path"])')"; \
 	if [ -n "$$agent_path" ] && [ -f "$$agent_path/scripts/mlx-agent" ]; then \
 		echo "mlx-agent already configured: $$agent_path"; \
-	elif [ -n "$$agent_path" ]; then \
-		echo "configured mlx_agent_path has no scripts/mlx-agent: $$agent_path" >&2; \
-		exit 1; \
 	else \
-		git submodule update --init --recursive; \
+		echo "mlx-agent CLI missing at configured mlx_agent_path: $$agent_path" >&2; \
+		exit 1; \
 	fi
 
 venv: mac-only
@@ -121,41 +120,32 @@ venv: mac-only
 
 _pkgs:
 	@echo "Installing into $$($(VENV_PY) -c 'import sys; print(sys.executable)')"
-	@echo "Packages: $(CONVERT_PKGS)"
+	@echo "Packages: $(INSTALL_REQUIREMENTS)"
 	@if command -v uv >/dev/null 2>&1; then \
-		uv pip install --python "$(VENV_PY)" $(CONVERT_PKGS); \
+		uv pip install --python "$(VENV_PY)" $(INSTALL_REQUIREMENTS); \
 	else \
 		"$(VENV_PY)" -m pip install --upgrade pip; \
-		"$(VENV_PY)" -m pip install $(CONVERT_PKGS); \
+		"$(VENV_PY)" -m pip install $(INSTALL_REQUIREMENTS); \
 	fi
 
-install-convert deps: mac-only venv
+install-convert deps: mac-only venv _engine_sources
 	@$(MAKE) --no-print-directory _pkgs
 	@$(MAKE) --no-print-directory check-convert
 
-BACKEND_LOCKS := $(wildcard vendor/mlx-agent/src/mlx_agent/resources/backends/*.lock)
-PIP_AUDIT_PIN := $(shell grep -E '^pip-audit==' requirements.txt)
+BACKEND_LOCKS = $(wildcard vendor/mlx-agent/src/mlx_agent/resources/backends/*.lock)
 PIP_AUDIT_VERSION := $(patsubst pip-audit==%,%,$(PIP_AUDIT_PIN))
 
-pip-audit: venv
+pip-audit: venv _engine_sources
 	@command -v uv >/dev/null 2>&1 && echo "uv found; using uv pip install" || true
 	@if [ "$$("$(VENV_PY)" -m pip_audit --version 2>/dev/null)" != "pip-audit $(PIP_AUDIT_VERSION)" ]; then \
 		$(MAKE) --no-print-directory _audit_pkgs; \
 	fi
 	@"$(VENV_PY)" -m pip_audit --version
-	@"$(VENV_PY)" -m pip_audit --no-deps -r requirements.txt -r $(LAB_REQUIREMENTS) --progress-spinner off \
-		$(PIP_AUDIT_IGNORES)
+	@"$(VENV_PY)" -m pip_audit --no-deps $(INSTALL_REQUIREMENTS) --progress-spinner off
 	@status=0; for lock in $(BACKEND_LOCKS); do \
 		echo "pip-audit $$lock"; \
 		"$(VENV_PY)" -m pip_audit --no-deps --disable-pip --require-hashes -r "$$lock" --progress-spinner off || status=1; \
 	done; exit $$status
-
-# Accepted risk: the transformers 4.x pin is required by mlx-lm's GGUF→HF
-# path (transformers 5 writes incompatible rope keys). These advisories have
-# no 4.x fix; drop the ignores and re-run `make pip-audit` when the pin moves.
-PIP_AUDIT_IGNORES := --ignore-vuln PYSEC-2025-217 --ignore-vuln PYSEC-2026-2290 \
-	--ignore-vuln PYSEC-2026-2288 --ignore-vuln PYSEC-2026-2289 \
-	--ignore-vuln PYSEC-2026-3929 --ignore-vuln PYSEC-2026-4174
 
 _audit_pkgs:
 	@if command -v uv >/dev/null 2>&1; then \

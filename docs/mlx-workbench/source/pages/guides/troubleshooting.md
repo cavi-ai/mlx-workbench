@@ -24,7 +24,7 @@ Discovery, intake and downloads need network access and, for gated repositories,
 
 ## A conversion fails
 
-Read the error and log in Activity. `make install` restores the pinned `requirements.txt`, including `accelerate` and `transformers<5`. Unsupported architectures, missing backends and non-servable task types each have a different remedy; follow the reason in the plan instead of forcing a run. **Retry** reuses the reviewed plan.
+Read the error and log in Activity. `make install` restores the runtime dependencies for the pinned engine. Unsupported architectures, missing backends and non-servable task types each have a different remedy. Follow the reason in the plan. **Retry** reuses the reviewed plan.
 
 ## Verification fails
 

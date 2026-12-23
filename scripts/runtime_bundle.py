@@ -13,9 +13,10 @@ import subprocess
 import tempfile
 
 
-REQUIRED = {"Makefile", "requirements.txt", "LICENSE", "mlx_workbench/__init__.py",
-            "mlx_workbench/config.py", "mlx_workbench/deps.py", "vendor/mlx-agent/LICENSE",
-            "vendor/mlx-agent/scripts/mlx-agent", "vendor/mlx-agent/src/mlx_agent/__init__.py"}
+ORIGINAL_REQUIRED = {"Makefile", "requirements.txt", "LICENSE", "mlx_workbench/__init__.py",
+                     "mlx_workbench/config.py", "mlx_workbench/deps.py", "vendor/mlx-agent/LICENSE",
+                     "vendor/mlx-agent/scripts/mlx-agent", "vendor/mlx-agent/src/mlx_agent/__init__.py"}
+REQUIRED = ORIGINAL_REQUIRED | {"vendor/mlx-agent/src/mlx_agent/resources/runtime-requirements.txt"}
 
 
 def safe_path(root, name):
@@ -36,7 +37,7 @@ def safe_path(root, name):
     return path
 
 
-def manifest_data(root):
+def manifest_data(root, required):
     path = safe_path(root, "manifest.json")
     if not path.is_file() or path.stat().st_size > 4 * 1024 * 1024:
         raise ValueError("Runtime bundle manifest is missing or too large")
@@ -50,7 +51,7 @@ def manifest_data(root):
     names = [f.get("path") for f in files if isinstance(f, dict)]
     if len(names) != len(files) or not all(isinstance(n, str) for n in names) or len(set(names)) != len(names):
         raise ValueError("Invalid or duplicate runtime bundle paths")
-    if not REQUIRED.issubset(names):
+    if not required.issubset(names):
         raise ValueError("Runtime bundle is missing required sources")
     total = 0
     for record in files:
@@ -66,8 +67,8 @@ def manifest_data(root):
     return manifest, data
 
 
-def verify_bundle(root):
-    manifest, _ = manifest_data(root)
+def verify_bundle(root, *, required=REQUIRED):
+    manifest, _ = manifest_data(root, required)
     for record in manifest["files"]:
         path = safe_path(root, record["path"])
         if not path.is_file() or path.stat().st_size != record["size"]:
@@ -176,8 +177,9 @@ def main():
         (args.output / "inputs.xcfilelist").write_text(str(args.output.resolve()) + "\n")
     else:
         source = resolve_bundle(args.source)
-        if args.output.exists():
-            verify_bundle(args.output)
+        if args.output.exists() or args.output.is_symlink():
+            # Previous builds can be replaced after verifying their original source list.
+            verify_bundle(args.output, required=ORIGINAL_REQUIRED)
             shutil.rmtree(args.output)
         shutil.copytree(source, args.output)
         verify_bundle(args.output)

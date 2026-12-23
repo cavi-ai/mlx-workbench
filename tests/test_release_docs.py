@@ -378,7 +378,7 @@ class ReleaseDocsContractTests(unittest.TestCase):
             "process group",
             "preview",
             "receipts",
-            "requirements.txt",
+            "runtime-requirements.txt",
             "make pip-audit",
             "symbolic links",
         )
