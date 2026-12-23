@@ -102,7 +102,7 @@ Behavior detail for each area is in the operator guide; this lists owners.
   per-task canaries in `Models/VerificationModels.swift`; source cleanup:
   `ConvertedSourceCleanup`.
 - Run and endpoints: `ServingInspector` (`UI/Views/ServingInspector.swift`) owns the selected endpoint's form sections and captions; `ServedModelsView` and `MenuBarView` share `EndpointSupervisor` (fleet in `endpoint-fleet.json`,
-  JIT gateway, memory policy, source-bound acceleration settings). `ServeLaunch` decides which runtime,
+  JIT gateway, memory policy, source-bound acceleration settings). `EndpointFleetPersistence` owns stamp-cached fleet load and drift-checked save; `EndpointReconciler` owns the timer pass and per-slot start/readback. `ServeLaunch` decides which runtime,
   Splash preset, and memory policy may be combined. Transient endpoint prompts (`EndpointTestCoordinator`,
   `EndpointTestSheet`, existing bounded `OpenAIEndpointProber`), `FitAdvisor`, `FleetFitAdvisor`, role router
   via `mlx-agent fleet render/apply`, `LaunchAgentManager` (RunAtLoad only).
