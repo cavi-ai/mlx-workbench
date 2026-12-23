@@ -5,10 +5,6 @@ extension ComparisonViewLogic {
     static func showsImageInspection(_ run: ComparisonRun) -> Bool {
         run.effectiveMode.outputKind == .image && run.state == .completed
     }
-
-    static func imageClips(for run: ComparisonRun, store: ComparisonOutputStore, promptID: String) -> [OutputClip] {
-        outputClips(for: run, store: store, promptID: promptID, kind: .image)
-    }
 }
 
 struct ImageInspectionSelection: Identifiable {

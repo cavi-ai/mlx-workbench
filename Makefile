@@ -141,11 +141,24 @@ pip-audit: venv _engine_sources
 		$(MAKE) --no-print-directory _audit_pkgs; \
 	fi
 	@"$(VENV_PY)" -m pip_audit --version
-	@"$(VENV_PY)" -m pip_audit --no-deps $(INSTALL_REQUIREMENTS) --progress-spinner off
-	@status=0; for lock in $(BACKEND_LOCKS); do \
+	@set -e; \
+	mkdir -p "$(RUN_DIR)"; \
+	reports=$$(mktemp -d "$(RUN_DIR)/dependency-audit.XXXXXX"); \
+	echo "Dependency audit reports: $$reports"; \
+	audit() { \
+		local report="$$1" status=0; shift; \
+		"$(VENV_PY)" -m pip_audit --no-deps --progress-spinner off --format json "$$@" \
+			> "$$reports/$$report.json" || status=$$?; \
+		echo "$$status" > "$$reports/$$report.status"; \
+	}; \
+	test -n '$(BACKEND_LOCKS)' || { echo 'No backend locks found' >&2; exit 1; }; \
+	echo 'pip-audit Workbench runtime'; \
+	audit runtime $(INSTALL_REQUIREMENTS); \
+	for lock in $(BACKEND_LOCKS); do \
 		echo "pip-audit $$lock"; \
-		"$(VENV_PY)" -m pip_audit --no-deps --disable-pip --require-hashes -r "$$lock" --progress-spinner off || status=1; \
-	done; exit $$status
+		audit "$${lock##*/}" --disable-pip --require-hashes -r "$$lock"; \
+	done; \
+	"$(VENV_PY)" scripts/validate_dependency_audits.py "$$reports" runtime $(BACKEND_LOCKS)
 
 _audit_pkgs:
 	@if command -v uv >/dev/null 2>&1; then \

@@ -6,10 +6,6 @@ extension ComparisonViewLogic {
     static func showsVideoInspection(_ run: ComparisonRun) -> Bool {
         run.effectiveMode.outputKind == .video && run.state == .completed
     }
-
-    static func videoClips(for run: ComparisonRun, store: ComparisonOutputStore, promptID: String) -> [OutputClip] {
-        outputClips(for: run, store: store, promptID: promptID, kind: .video)
-    }
 }
 
 /// Owns only the viewer's players. Async load/seek completions cannot restart a closed viewer.

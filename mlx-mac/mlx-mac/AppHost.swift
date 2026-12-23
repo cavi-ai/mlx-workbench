@@ -50,6 +50,10 @@ class AppHost {
         libraryRefreshTiming = nil
     }
 
+    func beginLibraryRefreshTimingForTesting() {
+        libraryRefreshTiming = LibraryRefreshTiming.testing()
+    }
+
     private(set) var librarySnapshotVersion: UInt64 = 0
     private(set) var libraryIndex = LibraryModelIndex(models: [])
 

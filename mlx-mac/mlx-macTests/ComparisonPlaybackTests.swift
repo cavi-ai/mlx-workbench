@@ -230,9 +230,7 @@ extension ComparisonMediaTests {
         XCTAssertEqual(files.clips["first"]?.map(\.modelPath), ["/a"])
         XCTAssertEqual(files.clips["second"]?.count, 2)
         XCTAssertTrue(ComparisonViewLogic.showsImageInspection(run))
-        XCTAssertEqual(ComparisonViewLogic.imageClips(for: run, store: store, promptID: "first").map(\.modelPath), ["/a"])
-        XCTAssertEqual(ComparisonViewLogic.imageClips(for: run, store: store, promptID: "second").count, 2)
-        XCTAssertTrue(ComparisonViewLogic.imageClips(for: run, store: store, promptID: "absent").isEmpty)
+        XCTAssertNil(files.clips["absent"])
         run.state = .running
         XCTAssertFalse(ComparisonViewLogic.showsImageInspection(run))
         let output = directory.appendingPathComponent("a.png")
@@ -244,9 +242,9 @@ extension ComparisonMediaTests {
         try FileManager.default.createSymbolicLink(at: output, withDestinationURL: fixture)
         let redirected = await ComparisonFiles.inspect(run, store: store)
         XCTAssertEqual(redirected.states["a.png"], .unreadable)
-        run.state = .completed; run.mode = .textToSpeech
+        run.state = .completed
+        run.mode = .textToSpeech
         XCTAssertFalse(ComparisonViewLogic.showsImageInspection(run))
-        XCTAssertTrue(ComparisonViewLogic.imageClips(for: run, store: store, promptID: "second").isEmpty)
     }
 
     @MainActor

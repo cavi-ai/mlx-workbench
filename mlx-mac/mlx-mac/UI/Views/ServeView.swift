@@ -2214,10 +2214,14 @@ struct ServeView: View {
                 }
             }
             .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
-            if let logPath = server?.logPath ?? endpoint.lastLogPath(for: slot.id),
-               FileManager.default.fileExists(atPath: logPath) {
+            if let logPath = server?.logPath ?? endpoint.lastLogPath(for: slot.id) {
                 Button("Reveal server log") {
-                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: logPath)])
+                    let url = URL(fileURLWithPath: logPath)
+                    if FileManager.default.fileExists(atPath: logPath) {
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    } else {
+                        NSWorkspace.shared.open(url.deletingLastPathComponent())
+                    }
                 }
             }
             if appHost.libraryIndex.model(at: slot.modelPath) != nil {

@@ -59,7 +59,7 @@ Conversion jobs, their queue, serving processes and training runs leave receipts
 
 ## Earlier queue files
 
-Before the engine owned the conversion queue, Workbench kept `convert-queue.json` beside its configuration or under `$XDG_STATE_HOME/mlx-workbench` (default `~/.local/state/mlx-workbench`). Those files remain explicit import sources in Activity. Stop the former server before importing; the source and an exact backup are preserved.
+Before the engine owned the conversion queue, Workbench kept `convert-queue.json` beside its configuration or under `$XDG_STATE_HOME/mlx-workbench` (default `~/.local/state/mlx-workbench`). Those files remain explicit import sources in Activity. Stop the previous queue worker before importing. Import writes the records into the engine queue and preserves the source file and an exact backup.
 
 ## Model files
 

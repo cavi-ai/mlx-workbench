@@ -23,19 +23,6 @@ enum ComparisonViewLogic {
         var id: String { modelPath }
     }
 
-    static func outputClips(for run: ComparisonRun, store: ComparisonOutputStore, promptID: String,
-                            kind: ComparisonOutputKind) -> [OutputClip] {
-        guard run.effectiveMode.outputKind == kind else { return [] }
-        return run.results.compactMap { result in
-            guard result.error == nil,
-                  let sample = result.samples.first(where: { $0.promptID == promptID }), sample.error == nil,
-                  let url = store.artifactURL(runID: run.id, artifact: sample.artifact ?? "") else { return nil }
-            var directory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &directory), !directory.boolValue,
-                  FileManager.default.isReadableFile(atPath: url.path) else { return nil }
-            return OutputClip(modelPath: result.modelPath, url: url)
-        }
-    }
     enum InputEvidence: Equatable, Sendable {
         case saved(URL), original(URL), unavailable(String)
         var url: URL? {

@@ -12,6 +12,10 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 ## [Unreleased]
 
+### Fixed
+
+- Activity queue import now describes the engine conversion queue. The unused Web Queue view is gone, Compare inspection reads cached file checks, and Serve recovery no longer probes the log path while building the view.
+
 ## [0.18.0] - 2026-12-17
 ### Added
 

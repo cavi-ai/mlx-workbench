@@ -11,7 +11,7 @@ const REFRESH_MS = 60_000
 type Route = { id: string; context?: number; vision: boolean }
 type Door = { baseURL: string; apiKey: string; routes: Route[] }
 
-async function frontDoor(): Promise<Door | undefined> {
+export async function frontDoor(): Promise<Door | undefined> {
   const fleet = JSON.parse(await readFile(join(STATE, "endpoint-fleet.json"), "utf8"))
   const door = (Array.isArray(fleet) ? fleet[0] : fleet)?.frontDoor
   const port = door?.port, digest = door?.apiKeySHA256
