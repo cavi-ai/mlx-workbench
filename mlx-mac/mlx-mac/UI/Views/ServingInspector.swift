@@ -76,7 +76,7 @@ enum ServingInspectorPresentation {
 
     /// Recovery commands for a failed or attention slot. Empty when the row is healthy.
     static func recoveryActions(slot: EndpointSlot, reason: String?, logPath: String?) -> [RecoveryAction] {
-        guard let reason, !reason.isEmpty else { return [] }
+        guard let reason else { return [] }
         var actions: [RecoveryAction] = []
         let backendHelp = needsBackendHelp(reason)
         if backendHelp && !slot.isTrainedAdapter && slot.runtime != "splash" {

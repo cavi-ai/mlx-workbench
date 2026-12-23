@@ -2,6 +2,18 @@ import XCTest
 @testable import mlx_workbench
 
 final class ServingInspectorPresentationTests: XCTestCase {
+    func testDegradedSlotKeepsRecoveryActionsWithEmptyReason() {
+        let slot = EndpointSlot(enabled: true, port: 8100, modelPath: "/models/a")
+        let reason = ServingWorkspacePresentation.attentionReason(
+            .endpoint(slot: slot, server: nil, service: nil),
+            states: [slot.id: .degraded(reason: "")]
+        )
+        XCTAssertEqual(
+            ServingInspectorPresentation.recoveryActions(slot: slot, reason: reason, logPath: "/tmp/serve.log"),
+            [.restart, .disable, .revealLog, .remove]
+        )
+    }
+
     func testFailedSlotRecoveryActionsStayAvailable() {
         var slot = EndpointSlot(enabled: true, port: 8100, modelPath: "/models/a")
         XCTAssertEqual(
