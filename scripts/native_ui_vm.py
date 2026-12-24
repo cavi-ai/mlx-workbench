@@ -22,6 +22,7 @@ RUNTIME_INSTALL_TEST = "mlx-workbenchUITests/SetupAssistantUITests/testPackagedR
 ARTIFACT_KEEP_RUNS = 5
 ARTIFACT_MAX_BYTES = 2 * 1024**3
 SHARED_TART = Path("/Applications/Tart.app/Contents/MacOS/tart")
+SHARED_BASE_VM = "workbench"
 
 
 def resolve_tart(repo, explicit=None):
@@ -597,9 +598,10 @@ def host_run(args, repo, tart, env, run_dir):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base-vm", help="Prepared local Tart VM with Xcode, an active desktop and the guest agent")
+    parser.add_argument("--base-vm", help=f"Prepared local Tart VM with Xcode, an active desktop and the guest agent (default: {SHARED_BASE_VM})")
     parser.add_argument("--tart", help="Path to the Tart executable")
-    parser.add_argument("--vm-home", default=str(Path(__file__).resolve().parent.parent / ".build/native-ui-vms"))
+    parser.add_argument("--vm-home", default=os.environ.get("TART_HOME") or str(Path.home() / ".tart"),
+                        help="Tart storage shared by every checkout (default: TART_HOME or ~/.tart)")
     parser.add_argument("--baseline-app", help="Optional preserved app for matching before captures")
     parser.add_argument("--runtime-bundle", help="Verified source payload to include before normal app code signing")
     parser.add_argument("--runtime-install-uv", help="Existing uv binary for opt-in packaged installation; downloads Python and runtime packages only inside the VM")
@@ -634,9 +636,8 @@ def main():
             parser.exit(3, "Another artifact cleanup is active; no cleanup was performed.\n")
     elif args.guest:
         guest(*args.guest)
-    elif not args.base_vm:
-        parser.error("--base-vm is required; host-desktop testing is not supported")
     else:
+        args.base_vm = args.base_vm or SHARED_BASE_VM
         host(args)
 
 

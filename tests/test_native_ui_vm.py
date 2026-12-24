@@ -307,6 +307,17 @@ class NativeUIVMTests(unittest.TestCase):
             vm.main()
         self.assertEqual(launch.call_args.args[0].ui_test, cases)
 
+    def test_runs_clone_the_shared_workbench_vm_by_default(self):
+        with tempfile.TemporaryDirectory() as home, \
+                patch.dict(vm.os.environ, {"HOME": home}), \
+                patch.object(vm.sys, "argv", ["native_ui_vm.py"]), \
+                patch.object(vm, "host") as launch:
+            vm.os.environ.pop("TART_HOME", None)
+            vm.main()
+        args = launch.call_args.args[0]
+        self.assertEqual(args.base_vm, "workbench")
+        self.assertEqual(args.vm_home, str(Path(home) / ".tart"))
+
     def test_desktop_size_is_selected_before_guest_launch(self):
         for desktop in ("1024x768", "1440x1000", "2048x1280"):
             with self.subTest(desktop=desktop), \

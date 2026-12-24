@@ -17,6 +17,7 @@ and is versioned independently; its pin follows mlx-agent `main`.
 - EndpointSupervisor keeps the serving interface while fleet persistence and slot reconcile live in EndpointFleetPersistence and EndpointReconciler.
 - AppHost keeps startLiveServices as the launch entry while managed-model record publication lives in ManagedModelRecordsCoordinator.
 - ServingInspector owns failed-slot recovery actions; ServeView keeps route selection.
+- Native UI tests clone one shared prepared Tart VM, `workbench`, from Tart's shared storage in every checkout instead of a per-checkout VM store.
 
 ### Fixed
 

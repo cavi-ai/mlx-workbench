@@ -49,7 +49,7 @@ help:
 	row "make test-functional" "Python and Swift single-port contract and functional tests"; \
 	row "make test-ui" "Swift UI/UX layout, remodel, and DesignLint tests (separated from functional tests)"; \
 	row "make test-swift" "unit tests for Swift app"; \
-	row "make test-native-ui" "isolated macOS VM UI tests; NATIVE_UI_BASE_VM names a prepared Tart VM"; \
+	row "make test-native-ui" "isolated macOS VM UI tests cloned from the shared Tart VM workbench; NATIVE_UI_BASE_VM names another"; \
 	row "make test-live-scan" "validate live model bytes against configured filesystem paths"; \
 	row "make test-swift-live-scan" "validate native app scan bytes against configured filesystem paths"; \
 	row "make accept-native-gguf" "RUNTIME_MANIFEST=/absolute/path/runtime.json — opt-in native GGUF-to-Run acceptance"; \
@@ -249,8 +249,7 @@ test-swift:
 		-derivedDataPath $(MLX_SWIFT_DD) test
 
 test-native-ui:
-	@test -n "$(NATIVE_UI_BASE_VM)" || { echo "NATIVE_UI_BASE_VM must name a prepared local Tart VM" >&2; exit 2; }
-	@$(PYTHON) scripts/native_ui_vm.py --base-vm "$(NATIVE_UI_BASE_VM)"
+	@$(PYTHON) scripts/native_ui_vm.py $(if $(NATIVE_UI_BASE_VM),--base-vm "$(NATIVE_UI_BASE_VM)")
 
 .PHONY: accept-release-candidate
 accept-release-candidate: mac-only
