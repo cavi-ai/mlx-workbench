@@ -45,7 +45,7 @@ final class AdoptPresentationTests: XCTestCase {
     func testAdoptStartAcceptsTheDiscoveryRoles() throws {
         let cli = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("vendor/mlx-agent/providers/codex/src/mlx_agent/cli.py")
+            .appendingPathComponent("vendor/mlx-agent/src/mlx_agent/cli.py")
         let source = try String(contentsOf: cli, encoding: .utf8)
         let start = try XCTUnwrap(source.range(of: #"start = actions.add_parser\("start""#, options: .regularExpression))
         let role = try XCTUnwrap(source[start.upperBound...].prefix(400).range(of: #"start.add_argument\("--role"[^\n]*choices=DISCOVERY_ROLES"#, options: .regularExpression))

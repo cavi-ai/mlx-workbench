@@ -120,7 +120,7 @@ final class LMStudioResolverTests: XCTestCase {
     func testTheSkipSetEqualsTheVendoredAgents() throws {
         let gguf = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("vendor/mlx-agent/providers/codex/src/mlx_agent/gguf.py")
+            .appendingPathComponent("vendor/mlx-agent/src/mlx_agent/gguf.py")
         let source = try String(contentsOf: gguf, encoding: .utf8)
         let block = try XCTUnwrap(source.range(of: #"(?s)_SKIP_DIRECTORIES = \{(.*?)\}"#, options: .regularExpression))
         let text = String(source[block])
