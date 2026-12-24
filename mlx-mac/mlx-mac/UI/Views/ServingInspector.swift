@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The valid loopback port range for an endpoint.
@@ -32,6 +33,61 @@ enum ServingInspectorPresentation {
     static func sections(for role: ServingRole?, typedTasks: Bool = false) -> [Section] {
         let chat = !typedTasks && (role?.isChat ?? true)
         return chat ? [.status, .load, .inference, .acceleration, .access] : [.status, .load, .access, .tasks]
+    }
+
+    enum RecoveryAction: String, Equatable, CaseIterable {
+        case switchToSplash, restart, disable, revealLog, openHealth, remove
+
+        var title: String {
+            switch self {
+            case .switchToSplash: return "Switch to Splash & restart"
+            case .restart: return "Restart server"
+            case .disable: return "Disable"
+            case .revealLog: return "Reveal log"
+            case .openHealth: return "Open Health"
+            case .remove: return "Remove…"
+            }
+        }
+
+        var accessibilityIdentifier: String {
+            switch self {
+            case .switchToSplash: return "serving-switch-splash"
+            case .restart: return "serving-restart-server"
+            case .disable: return "serving-disable-server"
+            case .revealLog: return "serving-reveal-log"
+            case .openHealth: return "serving-open-health"
+            case .remove: return "serving-attention-remove-server"
+            }
+        }
+
+        var isPrimary: Bool {
+            switch self {
+            case .switchToSplash, .restart, .disable: return true
+            case .revealLog, .openHealth, .remove: return false
+            }
+        }
+    }
+
+    static func needsBackendHelp(_ reason: String) -> Bool {
+        reason.localizedCaseInsensitiveContains("backend")
+            || reason.localizedCaseInsensitiveContains("architecture")
+            || reason.localizedCaseInsensitiveContains("unsupported")
+    }
+
+    /// Recovery commands for a failed or attention slot. Empty when the row is healthy.
+    static func recoveryActions(slot: EndpointSlot, reason: String?, logPath: String?) -> [RecoveryAction] {
+        guard let reason else { return [] }
+        var actions: [RecoveryAction] = []
+        let backendHelp = needsBackendHelp(reason)
+        if backendHelp && !slot.isTrainedAdapter && slot.runtime != "splash" {
+            actions.append(.switchToSplash)
+        }
+        actions.append(.restart)
+        if slot.enabled { actions.append(.disable) }
+        if logPath != nil { actions.append(.revealLog) }
+        if backendHelp { actions.append(.openHealth) }
+        actions.append(.remove)
+        return actions
     }
 
     /// Plain-English explanation shown on hover; it ends with the accepted range.
@@ -686,6 +742,106 @@ struct ServingInspector<Content: View>: View {
                 }.buttonStyle(.workbenchPrimary).disabled(!edited || busy || endpoint.isChanging || options.validationError != nil)
                     .accessibilityIdentifier("serve-inference-preview")
             }
+        }
+    }
+}
+
+/// Failed-slot recovery commands for the selected Serving inspector.
+struct ServingRecoveryActions: View {
+    let slot: EndpointSlot
+    let reason: String
+    let logPath: String?
+    @ObservedObject var endpoint: EndpointSupervisor
+    let onError: (String?) -> Void
+    let onOpenHealth: () -> Void
+    let onRemove: () -> Void
+
+    var body: some View {
+        let actions = ServingInspectorPresentation.recoveryActions(slot: slot, reason: reason, logPath: logPath)
+        let primary = actions.filter(\.isPrimary)
+        let secondary = actions.filter { !$0.isPrimary }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: WorkbenchSpacing.xs) {
+                actionButtons(primary)
+                actionButtons(secondary)
+            }
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                HStack(spacing: WorkbenchSpacing.xs) { actionButtons(primary) }
+                HStack(spacing: WorkbenchSpacing.xs) { actionButtons(secondary) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func actionButtons(_ actions: [ServingInspectorPresentation.RecoveryAction]) -> some View {
+        ForEach(actions, id: \.self) { action in
+            recoveryButton(action)
+        }
+    }
+
+    @ViewBuilder
+    private func recoveryButton(_ action: ServingInspectorPresentation.RecoveryAction) -> some View {
+        switch action {
+        case .switchToSplash:
+            Button(action.title) {
+                onError(nil)
+                Task {
+                    _ = await endpoint.updateSlotRuntime(id: slot.id, runtime: "splash")
+                    onError(endpoint.lastError)
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+            .accessibilityIdentifier(action.accessibilityIdentifier)
+        case .restart:
+            Button(action.title) {
+                onError(nil)
+                Task {
+                    _ = await endpoint.recoverSlot(id: slot.id)
+                    onError(endpoint.lastError)
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+            .accessibilityIdentifier(action.accessibilityIdentifier)
+        case .disable:
+            Button(action.title) {
+                onError(nil)
+                Task {
+                    await endpoint.setSlotEnabled(id: slot.id, false)
+                    onError(endpoint.lastError)
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(endpoint.isChanging || endpoint.pendingStops[slot.id] != nil)
+            .accessibilityIdentifier(action.accessibilityIdentifier)
+        case .revealLog:
+            Button(action.title) {
+                guard let logPath else { return }
+                let url = URL(fileURLWithPath: logPath)
+                if FileManager.default.fileExists(atPath: logPath) {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                } else {
+                    NSWorkspace.shared.open(url.deletingLastPathComponent())
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .accessibilityIdentifier(action.accessibilityIdentifier)
+        case .openHealth:
+            Button(action.title, action: onOpenHealth)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .accessibilityIdentifier(action.accessibilityIdentifier)
+        case .remove:
+            Button(action.title, role: .destructive, action: onRemove)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(endpoint.isChanging)
+                .accessibilityIdentifier(action.accessibilityIdentifier)
         }
     }
 }
