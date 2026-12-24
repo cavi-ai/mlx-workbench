@@ -31,20 +31,21 @@ classes reject physical-host execution before creating fixtures or launching
 the app. The VM must have Xcode, the Tart guest agent and a logged-in graphical
 session belonging to its non-root test user.
 
-Prepare a local base VM using the [Tart setup guide](https://tart.run/quick-start/),
-then run:
+Prepare one local base VM named `workbench` using the
+[Tart setup guide](https://tart.run/quick-start/), then run:
 
 ```bash
-make test-native-ui NATIVE_UI_BASE_VM=mlx-workbench-ui-base
+make test-native-ui
 ```
 
 Install Tart on `PATH` or in `/Applications/Tart.app` to share the executable
-across checkouts. Each checkout keeps its VM storage separate.
+across checkouts. Every checkout clones the same base VM from Tart's shared
+storage (`TART_HOME`, default `~/.tart`), and each run deletes its clone when
+it ends.
 
-`scripts/native_ui_vm.py` also accepts `--tart`, `--vm-home` and an optional
-`--baseline-app` for matched before/after captures. VM storage defaults to
-`.build/native-ui-vms`. Provisioning is explicit; the test command never
-downloads an image implicitly.
+`scripts/native_ui_vm.py` also accepts `--base-vm`, `--tart`, `--vm-home` and
+an optional `--baseline-app` for matched before/after captures. Provisioning is
+explicit; the test command never downloads an image implicitly.
 
 Use `--desktop-size 1024x768` to check a smaller desktop; the default is
 `1440x1000`; `2048x1280` supports wide-window checks. The runner configures and validates the guest's logical display
@@ -107,7 +108,6 @@ copies and hashes it without changing the host installation:
 ```bash
 make prepare-runtime-bundle
 python3 scripts/native_ui_vm.py \
-  --base-vm mlx-workbench-ui-base \
   --runtime-bundle .run/bundled-runtime \
   --runtime-install-uv /absolute/path/to/uv \
   --ui-test mlx-workbenchUITests/SetupAssistantUITests/testPackagedRuntimeInstallsFromCleanSetup \

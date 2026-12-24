@@ -36,7 +36,7 @@ The `Makefile` is the supported command surface. Run `make help` for the short l
 |---|---|
 | `make test` | Python compatibility and contract tests |
 | `make test-swift` | XCTest suite for the native app |
-| `make test-native-ui` | UI tests in an isolated macOS VM; `NATIVE_UI_BASE_VM` names a prepared Tart VM |
+| `make test-native-ui` | UI tests in a disposable clone of the shared prepared Tart VM `workbench`; `NATIVE_UI_BASE_VM` names another |
 | `make test-live-scan` | Opt-in, read-only check of scanned model sizes against the filesystem |
 | `make test-swift-live-scan` | The same check through the native app's scan |
 | `make accept-native-gguf RUNTIME_MANIFEST=/absolute/path/runtime.json` | Opt-in real conversion from an allowlisted local GGUF through to Run; writes per-run evidence |
