@@ -540,7 +540,7 @@ final class DiscoverStateAndControlTests: XCTestCase {
     func testRoleChoicesAreExactlyTheRolesTheVendoredAgentAccepts() throws {
         let models = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("vendor/mlx-agent/providers/codex/src/mlx_agent/models.py")
+            .appendingPathComponent("vendor/mlx-agent/src/mlx_agent/models.py")
         let source = try String(contentsOf: models, encoding: .utf8)
         let block = try XCTUnwrap(source.range(of: #"(?s)\nROLES = \[(.*?)\n\]"#, options: .regularExpression))
         let names = try NSRegularExpression(pattern: #"^\s*\("([a-z-]+)""#, options: .anchorsMatchLines)
