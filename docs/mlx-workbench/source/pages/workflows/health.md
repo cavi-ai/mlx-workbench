@@ -121,7 +121,7 @@ Failed or interrupted updates keep the previous files and alert. **Continue save
 
 ## App diagnostics
 
-**Health → Copy diagnostics** copies the newest 200 failures the app recorded since it started: client config restores, quarantine moves, endpoint starts, endpoint fleet saves, key file writes and settings saves. Each line holds the time, the area and the message, newest first. The home folder is shown as `~`. Entries never contain keys, prompts or model output.
+Health updates the diagnostics count as failures are recorded. **Health → Copy diagnostics** copies the newest 200 failures the app recorded since it started: client config restores, quarantine moves, endpoint starts, endpoint fleet saves, key file writes and settings saves. Each line holds the time, the area and the message, newest first. The home folder is shown as `~`. Entries never contain keys, prompts or model output.
 
 The same entries go to the macOS unified log under the app's bundle identifier, `com.cavi.mlxworkbench`:
 

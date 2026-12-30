@@ -50,6 +50,20 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(log.entries.last?.message, "failure 2")
     }
 
+    func testRecordingFromABackgroundTaskNotifiesObserversAfterStoringTheEntry() async {
+        let log = DiagnosticsLog()
+        let receivedCount = OSAllocatedUnfairLock(initialState: 0)
+        let observer = NotificationCenter.default.addObserver(forName: DiagnosticsLog.didRecord, object: log, queue: nil) { _ in
+            receivedCount.withLock { $0 = log.count }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        await Task.detached { log.record(.serving, "Endpoint restart failed") }.value
+
+        XCTAssertEqual(receivedCount.withLock { $0 }, 1)
+        XCTAssertEqual(log.entries.first?.message, "Endpoint restart failed")
+    }
+
     private let endpoint = WireEndpoint(baseURL: "http://127.0.0.1:8766/v1", modelName: "qwen3-8b")
 
     /// The sample client's config folder; tearDown makes it writable again.

@@ -175,6 +175,27 @@ final class EndpointFleetTests: XCTestCase {
                        ["endpoint-fleet.json", "target.json"])
     }
 
+    func testSaveMakesRecoveryAvailableWhenTheFleetBecomesUnreadable() async throws {
+        let urls = makeStoreURLs()
+        let supervisor = makeSupervisor(urls: urls)
+        await supervisor.addSlot(modelPath: "/Models/a", port: 8767)
+        let originalFleet = supervisor.fleet
+        XCTAssertEqual(originalFleet.slots.map(\.modelPath), ["/Models/a"])
+        XCTAssertNil(supervisor.fleetLoadProblem)
+
+        let corrupt = Data("not-json".utf8)
+        try corrupt.write(to: urls.fleet, options: .atomic)
+        await supervisor.addSlot(modelPath: "/Models/b", port: 8768)
+        XCTAssertNotNil(supervisor.fleetLoadProblem)
+        XCTAssertEqual(supervisor.fleet, originalFleet)
+
+        supervisor.setAsideUnreadableFleet()
+        let kept = try XCTUnwrap(supervisor.fleetFileKeptAs)
+        XCTAssertEqual(try Data(contentsOf: kept), corrupt)
+        XCTAssertNil(supervisor.fleetLoadProblem)
+        XCTAssertEqual(supervisor.fleet, .empty)
+    }
+
     // MARK: - Invariants
 
     func testDuplicatePortsAreRejected() {

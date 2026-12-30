@@ -237,7 +237,9 @@ struct ClientsPresentation: Equatable {
     var treeGroups: [ClientsTreeGroup] {
         endpoints.map { endpoint in
             ClientsTreeGroup(endpoint: endpoint, children: clients.compactMap { client in
-                client.lines.first { $0.endpointID == endpoint.id }.map { ClientsTreeGroup.Child(client: client, line: $0) }
+                let lines = client.lines.filter { $0.endpointID == endpoint.id }
+                return (lines.first { $0.kind == .otherKey } ?? lines.first { $0.kind == .live } ?? lines.first)
+                    .map { ClientsTreeGroup.Child(client: client, line: $0) }
             })
         }
     }
@@ -324,6 +326,9 @@ struct ClientsPresentation: Equatable {
                         if let target { addLine(target, .otherModel, state: states.count - 1) }
                     case .otherKey:
                         states.append(ClientsStateText(text: "Key in \(file) is not :\(port)'s current key", tone: .warning))
+                        if let target { addLine(target, .otherKey, state: states.count - 1) }
+                    case .missingKey:
+                        states.append(ClientsStateText(text: "No API key saved in \(file) for :\(port)", tone: .warning))
                         if let target { addLine(target, .otherKey, state: states.count - 1) }
                     case .ambiguous:
                         states.append(ClientsStateText(text: "Several servers on :\(port)", tone: .warning))

@@ -161,6 +161,10 @@ struct DoctorView: View {
         .onChange(of: isRouteActive, initial: true) { _, active in
             if active { readRecordedFailures() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: DiagnosticsLog.didRecord, object: appHost.diagnostics)
+            .receive(on: DispatchQueue.main)) { _ in
+            if isRouteActive { readRecordedFailures() }
+        }
         .toolbar {
             if isRouteActive {
                 ToolbarItem(placement: .primaryAction) {
@@ -194,7 +198,7 @@ struct DoctorView: View {
     }
 
     private func readRecordedFailures() {
-        recordedFailures = appHost.diagnostics.entries.count
+        recordedFailures = appHost.diagnostics.count
     }
 
     // MARK: - Findings

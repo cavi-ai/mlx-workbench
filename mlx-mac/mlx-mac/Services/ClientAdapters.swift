@@ -141,13 +141,14 @@ enum ClientAdapters {
     /// Fills a client's required key field when the endpoint has no key.
     static let unprotectedKey = "workbench"
 
-    /// Digest of a literal key read from a config; nil for an empty value or a reference.
-    /// The unprotected placeholder is a literal too: an endpoint that requires a key does not accept it.
-    static func keyDigest(_ value: Any?) -> String? {
-        guard let key = value as? String, !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !key.hasPrefix("$"), !key.hasPrefix("{"),
-              !SecretRedaction.isEnvVarReference(key) else { return nil }
-        return EndpointCredentialStore.digest(key)
+    static func configCredential(_ value: Any?) -> ClientConfigCredential {
+        guard let value, !(value is NSNull) else { return .missing }
+        guard let key = value as? String else { return .external }
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .missing }
+        guard !trimmed.hasPrefix("$"), !trimmed.hasPrefix("{"),
+              !SecretRedaction.isEnvVarReference(trimmed) else { return .external }
+        return .savedDigest(EndpointCredentialStore.digest(key))
     }
 
     static let all: [ClientAdapter] = [opencode, continue_, zed, aider, AgentClientAdapters.openclaw,
@@ -174,16 +175,16 @@ enum ClientAdapters {
                       let settings = local["settings"] as? [String: Any],
                       let baseURL = settings["baseURL"] as? String,
                       ClientEndpointURL.port(of: baseURL) != nil else { return .noWorkbenchEntry }
-                let digest = keyDigest(settings["apiKey"])
+                let credential = settings["apiKey"].map(configCredential) ?? .external
                 let prefix = "\(providerID)/"
                 var models = ((local["models"] as? [String: Any])?.keys.sorted()) ?? []
                 if let selected = config["model"] as? String {
                     guard selected.hasPrefix(prefix) else {
-                        return .notDefault([ClientConfigEntry(baseURL: baseURL, models: models, apiKeySHA256: digest)])
+                        return .notDefault([ClientConfigEntry(baseURL: baseURL, models: models, credential: credential)])
                     }
                     models = [String(selected.dropFirst(prefix.count))]
                 }
-                return .entries([ClientConfigEntry(baseURL: baseURL, models: models, apiKeySHA256: digest)])
+                return .entries([ClientConfigEntry(baseURL: baseURL, models: models, credential: credential)])
             }
         }
     ) { before, endpoint in
@@ -234,14 +235,13 @@ enum ClientAdapters {
                           let baseURL = model["apiBase"] as? String,
                           ClientEndpointURL.port(of: baseURL) != nil else { continue }
                     let name = (model["model"] as? String).map { [$0] } ?? []
-                    // Setup writes the key to the last model, so the last one on an address decides.
-                    let digest = keyDigest(model["apiKey"])
-                    if let index = entries.firstIndex(where: { $0.baseURL == baseURL }) {
+                    let credential = configCredential(model["apiKey"])
+                    if let index = entries.firstIndex(where: { $0.baseURL == baseURL && $0.credential == credential }) {
+                        let previous = entries[index].models
                         entries[index] = ClientConfigEntry(
-                            baseURL: baseURL, models: entries[index].models + name.filter { !entries[index].models.contains($0) },
-                            apiKeySHA256: digest)
+                            baseURL: baseURL, models: previous + name.filter { !previous.contains($0) }, credential: credential)
                     } else {
-                        entries.append(ClientConfigEntry(baseURL: baseURL, models: name, apiKeySHA256: digest))
+                        entries.append(ClientConfigEntry(baseURL: baseURL, models: name, credential: credential))
                     }
                 }
                 return entries.isEmpty ? .noWorkbenchEntry : .entries(entries)
@@ -274,7 +274,7 @@ enum ClientAdapters {
                 guard let baseURL = openai?["api_url"] as? String,
                       ClientEndpointURL.port(of: baseURL) != nil else { return .noWorkbenchEntry }
                 let models = ((openai?["available_models"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String }
-                return .entries([ClientConfigEntry(baseURL: baseURL, models: models)])
+                return .entries([ClientConfigEntry(baseURL: baseURL, models: models, credential: .external)])
             }
         }
     ) { before, endpoint in
@@ -312,14 +312,14 @@ enum ClientAdapters {
                   ClientEndpointURL.port(of: base) != nil else { return .noWorkbenchEntry }
             // The key is written JSON-quoted, so its line is decoded as YAML to undo escapes.
             let keyLine = lines.last { $0.hasPrefix("openai-api-key:") }
-            let digest = keyDigest(keyLine.flatMap { (try? Yams.load(yaml: $0)) as? [String: Any] }?["openai-api-key"])
+            let credential = configCredential(keyLine.flatMap { (try? Yams.load(yaml: $0)) as? [String: Any] }?["openai-api-key"])
             guard let model = yamlValue("model", in: lines) else {
-                return .entries([ClientConfigEntry(baseURL: base, models: [], apiKeySHA256: digest)])
+                return .entries([ClientConfigEntry(baseURL: base, models: [], credential: credential)])
             }
             guard model.hasPrefix("openai/") else {
-                return .notDefault([ClientConfigEntry(baseURL: base, models: [], apiKeySHA256: digest)])
+                return .notDefault([ClientConfigEntry(baseURL: base, models: [], credential: credential)])
             }
-            return .entries([ClientConfigEntry(baseURL: base, models: [String(model.dropFirst("openai/".count))], apiKeySHA256: digest)])
+            return .entries([ClientConfigEntry(baseURL: base, models: [String(model.dropFirst("openai/".count))], credential: credential)])
         }
     ) { before, endpoint in
         // Minimal top-level YAML key update: replace existing keys in place,
@@ -484,11 +484,16 @@ enum OpenCodeSetupCheck {
                 return ClientEndpointURL.port(of: entry.baseURL) == doorPort && entry.models.contains(where: frontDoor.models.contains)
             }
             let doorKey = frontDoor?.apiKeySHA256
-            if routed.contains(where: { $0.apiKeySHA256 == nil || doorKey == nil || $0.apiKeySHA256 == doorKey }) { return .ready }
+            if routed.contains(where: { $0.credential.matches(doorKey) }) { return .ready }
             let matches = entries.compactMap { ClientEndpointMatch.match($0, servers: chat) }
             if matches.contains(where: { if case .live = $0 { return true }; return false }) { return .ready }
             if let doorPort, !routed.isEmpty { return .keyChanged(port: doorPort) }
-            if let changed = matches.first(where: { if case .otherKey = $0 { return true }; return false }) {
+            if let changed = matches.first(where: {
+                switch $0 {
+                case .otherKey, .missingKey: return true
+                default: return false
+                }
+            }) {
                 return .keyChanged(port: changed.port)
             }
             return matches.first.map { .notServing(port: $0.port) } ?? .noWorkbenchEntry

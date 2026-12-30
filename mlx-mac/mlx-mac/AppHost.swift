@@ -508,12 +508,8 @@ class AppHost {
             .sink { [weak self] fleet in
                 guard let self else { return }
                 self.frontDoor.updateCollisions(slots: fleet.slots, frontDoorKeySHA256: fleet.frontDoor?.apiKeySHA256)
-                if self.liveServicesStarted, let digest = fleet.frontDoor?.apiKeySHA256 {
-                    do {
-                        try EndpointCredentialStore.syncActiveAgentKeyFile(for: digest)
-                    } catch {
-                        self.frontDoor.reportKeyFileFailure(error, path: EndpointCredentialStore.activeAgentKeyFileURL.path)
-                    }
+                if self.liveServicesStarted {
+                    self.frontDoor.syncActiveKeyFile(for: fleet.frontDoor?.apiKeySHA256)
                 }
                 if self.liveServicesStarted, let door = fleet.frontDoor,
                    !self.frontDoor.isRunning, !self.frontDoor.busy, self.frontDoor.error == nil {
@@ -1697,13 +1693,7 @@ class AppHost {
             await self.comparison.waitForHistory()
             await self.endpoint.startMonitoring(on: self.liveClock)
             await self.frontDoor.startProtected(using: self.endpoint)
-            if let digest = self.endpoint.fleet.frontDoor?.apiKeySHA256 {
-                do {
-                    try EndpointCredentialStore.syncActiveAgentKeyFile(for: digest)
-                } catch {
-                    self.frontDoor.reportKeyFileFailure(error, path: EndpointCredentialStore.activeAgentKeyFileURL.path)
-                }
-            }
+            self.frontDoor.syncActiveKeyFile(for: self.endpoint.fleet.frontDoor?.apiKeySHA256)
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled else { return }
             if self.config.watchEnabled {

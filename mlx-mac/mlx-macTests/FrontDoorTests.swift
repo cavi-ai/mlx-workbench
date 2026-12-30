@@ -99,6 +99,36 @@ final class FrontDoorTests: XCTestCase {
         await coordinator.stop()
     }
 
+    func testActiveKeyFileWarningSurvivesDigestFileCreationUntilActiveFileIsRepaired() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let activeFile = directory.appendingPathComponent("active.key")
+        let digestFile = directory.appendingPathComponent("\(digest).key")
+        try FileManager.default.createSymbolicLink(at: activeFile, withDestinationURL: digestFile)
+        let coordinator = FrontDoorCoordinator(api: Self.unusedAPI(), token: { [token] _ in token }, keyFile: { key in
+            _ = try EndpointCredentialStore.materializePrivateKeyFile(key, directory: directory)
+        }, run: { _, _ in
+            try await Task.sleep(nanoseconds: 3_600_000_000_000)
+        }, models: { _, _ in ["gemma-3"] }, portInUse: { _ in false })
+        let writeActive: (String) throws -> Void = { [token] _ in
+            _ = try EndpointCredentialStore.syncActiveAgentKeyFile(token: token, directory: directory)
+        }
+
+        coordinator.syncActiveKeyFile(for: digest, write: writeActive)
+        XCTAssertTrue(coordinator.keyFileProblem?.contains("active.key") == true)
+        await coordinator.start(FrontDoorSettings(port: 8939, apiKeySHA256: digest))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: digestFile.path))
+        XCTAssertTrue(coordinator.keyFileProblem?.contains("active.key") == true)
+
+        try FileManager.default.removeItem(at: activeFile)
+        coordinator.syncActiveKeyFile(for: digest, write: writeActive)
+        XCTAssertEqual(try String(contentsOf: activeFile, encoding: .utf8), token + "\n")
+        XCTAssertNil(coordinator.keyFileProblem)
+        await coordinator.stop()
+    }
+
     func testStartRefusesAPortInUseAndReportsAChildThatExits() async {
         let calls = FrontDoorCalls()
         func make(portInUse: Bool) -> FrontDoorCoordinator {

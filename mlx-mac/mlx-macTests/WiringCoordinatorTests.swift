@@ -316,8 +316,30 @@ final class WiringCoordinatorTests: XCTestCase {
             guard case .entries(let entries) = reading, let entry = entries.first else {
                 XCTFail("\(adapter.clientID) did not read back its config"); continue
             }
-            XCTAssertNil(entry.apiKeySHA256, adapter.clientID)
+            XCTAssertEqual(entry.credential, .external, adapter.clientID)
             XCTAssertEqual(ClientEndpointMatch.match(entry, servers: [server]), .live(port: 8766, model: "org/protected"), adapter.clientID)
+        }
+    }
+
+    func testAiderAndContinueReportAMissingKeyAfterAnOpenEndpointIsProtected() async throws {
+        let open = ServerInfo(repo: "org/protected", runtime: "mlx_lm", port: 8766, pid: 123, state: "running")
+        let protected = protectedServer(key: randomKey())
+        let home = try makeHome()
+        let continueConfig = URL(fileURLWithPath: try XCTUnwrap(ClientAdapters.continue_.configPath(home: home)))
+        try FileManager.default.createDirectory(at: continueConfig.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: continueConfig)
+        try await wire(["aider", "continue"], to: open, key: "", home: home)
+
+        for adapter in [ClientAdapters.aider, ClientAdapters.continue_] {
+            let status = ClientConfigFile.load(path: try XCTUnwrap(adapter.configPath(home: home)), adapter: adapter)
+            guard case .entries(let entries) = status.reading, let entry = entries.first else {
+                XCTFail("\(adapter.clientID) did not read back its config"); continue
+            }
+            XCTAssertEqual(ClientEndpointMatch.match(entry, servers: [open]), .live(port: 8766, model: "org/protected"))
+            XCTAssertEqual(ClientEndpointMatch.match(entry, servers: [protected]), .missingKey(port: 8766, model: "org/protected"))
+            let diagnosis = ClientSetupDiagnosis.make(clientID: adapter.clientID, status: status, servers: [protected])
+            XCTAssertTrue(diagnosis.message.contains("no saved API key"))
+            XCTAssertTrue(diagnosis.canPreview)
         }
     }
 
@@ -328,11 +350,11 @@ final class WiringCoordinatorTests: XCTestCase {
         for adapter in adapters {
             for key in [randomKey(), randomKey() + "/\"#: $"] {
                 let text = try adapter.authenticatedPlan(nil, endpoint(key), key: key)
-                XCTAssertEqual(savedKeyDigests(adapter.read(text)), [EndpointCredentialStore.digest(key)], adapter.clientID)
+                XCTAssertEqual(credentials(adapter.read(text)), [.savedDigest(EndpointCredentialStore.digest(key))], adapter.clientID)
             }
             for reference in ["${MLX_AGENT_API_KEY}", "$MLX_AGENT_API_KEY", "{env:MLX_AGENT_API_KEY}", ""] {
                 let text = try adapter.authenticatedPlan(nil, endpoint(reference), key: reference)
-                XCTAssertEqual(savedKeyDigests(adapter.read(text)), [nil], "\(adapter.clientID) \(reference)")
+                XCTAssertEqual(credentials(adapter.read(text)), [reference.isEmpty ? .missing : .external], "\(adapter.clientID) \(reference)")
             }
         }
     }
@@ -350,9 +372,9 @@ final class WiringCoordinatorTests: XCTestCase {
 
     private func randomKey() -> String { "mlxw_" + UUID().uuidString + UUID().uuidString }
 
-    private func savedKeyDigests(_ reading: ClientConfigReading) -> [String?] {
+    private func credentials(_ reading: ClientConfigReading) -> [ClientConfigCredential] {
         guard case .entries(let entries) = reading else { return [] }
-        return entries.map(\.apiKeySHA256)
+        return entries.map(\.credential)
     }
 
     private func wire(_ clientIDs: Set<String>, to server: ServerInfo, key: String, home: URL) async throws {
@@ -606,7 +628,7 @@ final class WiringCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinator.installations.map(\.clientID), ["opencode"])
         XCTAssertEqual(coordinator.readings["opencode"]?.reading,
                        .entries([ClientConfigEntry(baseURL: endpoint.baseURL, models: [endpoint.modelName],
-                                                   apiKeySHA256: EndpointCredentialStore.digest(ClientAdapters.unprotectedKey))]))
+                                                   credential: .savedDigest(EndpointCredentialStore.digest(ClientAdapters.unprotectedKey)))]))
         XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent(".config/zed").path))
         coordinator.rollback()
         XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent(".config/opencode/opencode.jsonc").path))
@@ -1412,7 +1434,7 @@ final class WiringCoordinatorTests: XCTestCase {
         }
         """
         let reading = AgentClientAdapters.openclaw.read(existing)
-        XCTAssertEqual(reading, .entries([ClientConfigEntry(baseURL: "http://127.0.0.1:8090/v1", models: ["org/existing"])]))
+        XCTAssertEqual(reading, .entries([ClientConfigEntry(baseURL: "http://127.0.0.1:8090/v1", models: ["org/existing"], credential: .external)]))
 
         let key = "mlxw_fixture_openclaw_mlxagent_0123456789"
         let endpoint = WireEndpoint(baseURL: "http://127.0.0.1:8939/v1", modelName: "gemma-3",
@@ -1429,7 +1451,7 @@ final class WiringCoordinatorTests: XCTestCase {
         let defaults = try XCTUnwrap(((parsed["agents"] as? [String: Any])?["defaults"] as? [String: Any])?["model"] as? [String: Any])
         XCTAssertEqual(defaults["primary"] as? String, "mlx-agent/gemma-3")
         XCTAssertEqual(AgentClientAdapters.openclaw.read(after),
-                       .entries([ClientConfigEntry(baseURL: "http://127.0.0.1:8939/v1", models: ["gemma-3"])]))
+                       .entries([ClientConfigEntry(baseURL: "http://127.0.0.1:8939/v1", models: ["gemma-3"], credential: .external)]))
 
         XCTAssertThrowsError(try AgentClientAdapters.openclaw.validate?("{\"mlx_agent_wire\": {}}"))
     }

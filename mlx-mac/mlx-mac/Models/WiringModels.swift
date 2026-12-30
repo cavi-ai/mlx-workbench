@@ -75,17 +75,31 @@ struct ClientInstallation: Equatable, Sendable {
 
 // MARK: - Current endpoint reading
 
+enum ClientConfigCredential: Equatable, Sendable {
+    case missing
+    case external
+    case savedDigest(String)
+
+    func matches(_ requiredDigest: String?) -> Bool {
+        guard let requiredDigest else { return true }
+        switch self {
+        case .missing: return false
+        case .external: return true
+        case .savedDigest(let digest): return digest == requiredDigest
+        }
+    }
+}
+
 /// A local endpoint one client config points at: the base URL and the model names beside it.
 struct ClientConfigEntry: Equatable, Sendable {
     let baseURL: String
     let models: [String]
-    /// Digest of the API key the entry holds; nil when it holds no literal key.
-    let apiKeySHA256: String?
+    let credential: ClientConfigCredential
 
-    init(baseURL: String, models: [String], apiKeySHA256: String? = nil) {
+    init(baseURL: String, models: [String], credential: ClientConfigCredential = .missing) {
         self.baseURL = baseURL
         self.models = models
-        self.apiKeySHA256 = apiKeySHA256
+        self.credential = credential
     }
 }
 
@@ -131,6 +145,9 @@ struct ClientSetupDiagnosis: Equatable {
                 return Self(message: "Config has a local endpoint. Server status is unavailable; check setup again.", canPreview: false)
             }
             let matches = entries.compactMap { ClientEndpointMatch.match($0, servers: servers) }
+            if matches.contains(where: { if case .missingKey = $0 { return true }; return false }) {
+                return Self(message: "Config has no saved API key for a running endpoint that requires one. Review setup to write the key.", canPreview: true)
+            }
             if matches.contains(where: { if case .otherKey = $0 { return true }; return false }) {
                 return Self(message: "Config points at a running endpoint with another API key. Review setup to write the current key.", canPreview: true)
             }
@@ -164,17 +181,17 @@ enum ClientEndpointMatch: Equatable, Sendable {
     case otherModel(port: Int, configured: String, serving: String)
     /// The server serves a model the entry names but no longer accepts the entry's saved key.
     case otherKey(port: Int, model: String)
+    case missingKey(port: Int, model: String)
     case ambiguous(port: Int)
 
     var port: Int {
         switch self {
         case .live(let port, _), .noWorkbenchServer(let port),
-             .otherModel(let port, _, _), .otherKey(let port, _), .ambiguous(let port): return port
+             .otherModel(let port, _, _), .otherKey(let port, _), .missingKey(let port, _),
+             .ambiguous(let port): return port
         }
     }
 
-    /// Exactly one running server on the entry's port serving a model the entry names is live,
-    /// unless both sides have a key digest and the digests differ.
     static func match(_ entry: ClientConfigEntry, servers: [ServerInfo]) -> ClientEndpointMatch? {
         guard let port = ClientEndpointURL.port(of: entry.baseURL) else { return nil }
         let running = servers.filter { $0.state?.lowercased() == "running" && $0.port == port }
@@ -183,7 +200,8 @@ enum ClientEndpointMatch: Equatable, Sendable {
         case 1:
             let serving = running[0].modelIdentity
             if entry.models.contains(serving) {
-                if let current = running[0].apiKeySHA256, let saved = entry.apiKeySHA256, saved != current {
+                if !entry.credential.matches(running[0].apiKeySHA256) {
+                    if entry.credential == .missing { return .missingKey(port: port, model: serving) }
                     return .otherKey(port: port, model: serving)
                 }
                 return .live(port: port, model: serving)

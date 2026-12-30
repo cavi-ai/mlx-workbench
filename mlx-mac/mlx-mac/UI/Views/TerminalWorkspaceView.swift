@@ -217,7 +217,7 @@ struct TerminalWorkspaceView: View {
         case .notServing(let port): detail = "Its Workbench provider points at port \(port), where no running chat server serves its model."
         case .keyChanged(let port):
             summary = "OpenCode can't use its Workbench models."
-            detail = "Its Workbench provider holds an API key that port \(port) no longer accepts."
+            detail = "Its Workbench provider needs the current API key for port \(port)."
         case .unreadable(let reason): detail = "Its config needs review: \(reason)."
         }
         let stopped = chat.isEmpty && !frontDoor ? " No chat server is running; start one in Serving." : ""

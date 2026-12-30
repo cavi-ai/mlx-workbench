@@ -14,7 +14,7 @@ private enum ClientsFixtures {
     /// What a reader returns after setup; `placeholderKey` is for a client whose key field setup fills for an endpoint with no key.
     static func entry(_ endpoint: WireEndpoint, placeholderKey: Bool = false) -> ClientConfigEntry {
         ClientConfigEntry(baseURL: endpoint.baseURL, models: [endpoint.modelName],
-                          apiKeySHA256: placeholderKey ? EndpointCredentialStore.digest(ClientAdapters.unprotectedKey) : nil)
+                          credential: placeholderKey ? .savedDigest(EndpointCredentialStore.digest(ClientAdapters.unprotectedKey)) : .missing)
     }
 
     static func makeHome() throws -> URL {
@@ -371,7 +371,9 @@ final class ClientsReaderTests: XCTestCase {
                         return XCTFail("\(name) did not read back its own plan for \(String(describing: before))")
                     }
                     // OpenCode's provider needs a key field, so setup fills it with the unprotected placeholder.
-                    let expected = F.entry(endpoint, placeholderKey: name == "opencode")
+                    let expected = name == "zed"
+                        ? ClientConfigEntry(baseURL: endpoint.baseURL, models: [endpoint.modelName], credential: .external)
+                        : F.entry(endpoint, placeholderKey: name == "opencode")
                     // Continue accumulates entries on other ports; the planned entry is the last one.
                     XCTAssertEqual(entries.last, expected, "\(name) \(String(describing: before))")
                     if name != "continue" { XCTAssertEqual(entries, [expected], "\(name) \(String(describing: before))") }
@@ -406,7 +408,7 @@ final class ClientsReaderTests: XCTestCase {
         let config = """
         {"language_models":{"openai":{"api_url":"http://127.0.0.1:8766/v1","available_models":[{"name":"a","max_tokens":1},{"name":"b"},{"display_name":"no name"}]}}}
         """
-        XCTAssertEqual(ClientAdapters.zed.read(config), .entries([ClientConfigEntry(baseURL: "http://127.0.0.1:8766/v1", models: ["a", "b"])]))
+        XCTAssertEqual(ClientAdapters.zed.read(config), .entries([ClientConfigEntry(baseURL: "http://127.0.0.1:8766/v1", models: ["a", "b"], credential: .external)]))
     }
 
     func testAiderReadsQuotedCommentedValuesAndFlagsNonOpenAIModels() {
@@ -424,11 +426,12 @@ final class ClientsReaderTests: XCTestCase {
         {"providers":{"mlx-agent":{"settings":{"baseURL":"http://127.0.0.1:8766/v1"},"models":{"b":{},"a":{}}}},"model":"anthropic/claude"}
         """
         XCTAssertEqual(ClientAdapters.opencode.read(config),
-            .notDefault([ClientConfigEntry(baseURL: "http://127.0.0.1:8766/v1", models: ["a", "b"])]))
+            .notDefault([ClientConfigEntry(baseURL: "http://127.0.0.1:8766/v1", models: ["a", "b"], credential: .external)]))
         let noDefault = """
         {"providers":{"mlx-agent":{"settings":{"baseURL":"http://127.0.0.1:8766/v1"},"models":{"a":{}}}}}
         """
-        XCTAssertEqual(ClientAdapters.opencode.read(noDefault), .entries([ClientConfigEntry(baseURL: "http://127.0.0.1:8766/v1", models: ["a"])]))
+        XCTAssertEqual(ClientAdapters.opencode.read(noDefault),
+                       .entries([ClientConfigEntry(baseURL: "http://127.0.0.1:8766/v1", models: ["a"], credential: .external)]))
     }
 
     func testMissingKeysAndNonLoopbackURLsCountAsNoEntry() {
@@ -668,6 +671,31 @@ final class ClientsPresentationTests: XCTestCase {
 
         let current = present(["opencode": F.status(reading)], servers: [server(digest)])
         XCTAssertEqual(current.clients[0].states, [ClientsStateText(text: "org/Qwen-first on :8766", tone: .live)])
+    }
+
+    func testContinueKeepsEachModelsKeyWhenModelsShareAnAddress() throws {
+        let base = "http://127.0.0.1:8766/v1"
+        let old = UUID().uuidString, current = UUID().uuidString
+        let config = """
+        {"models":[
+          {"provider":"openai","apiBase":"\(base)","model":"org/Qwen-first","apiKey":"\(old)"},
+          {"provider":"openai","apiBase":"\(base)","model":"org/Second","apiKey":"\(current)"}
+        ]}
+        """
+        let reading = ClientAdapters.continue_.read(config)
+        let digest = EndpointCredentialStore.digest(current)
+        let server = { (model: String) in
+            ServerInfo(path: model, runtime: "mlx_lm", port: 8766, pid: 1, state: "running", apiKeySHA256: digest)
+        }
+
+        let stale = present(["continue": F.status(reading)], servers: [server("org/Qwen-first")])
+        XCTAssertEqual(stale.clients[1].lines.map(\.kind), [.otherKey, .otherModel])
+        XCTAssertEqual(stale.placedLines.map(\.stateIndex), [0, 1])
+        XCTAssertEqual(stale.treeGroups.first?.children.first?.line.kind, .otherKey)
+
+        let live = present(["continue": F.status(reading)], servers: [server("org/Second")])
+        XCTAssertEqual(live.clients[1].lines.map(\.kind), [.otherModel, .live])
+        XCTAssertEqual(live.treeGroups.first?.children.first?.line.kind, .live)
     }
 
     func testAmbiguousPortDrawsNoLine() {

@@ -13,6 +13,7 @@ final class DiagnosticsLog: Sendable {
     }
 
     static let shared = DiagnosticsLog()
+    static let didRecord = Notification.Name("WorkbenchDiagnosticsDidRecord")
 
     private let limit: Int
     private let home: String
@@ -34,6 +35,7 @@ final class DiagnosticsLog: Sendable {
         }
         Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.mlx.workbench", category: area.rawValue)
             .error("\(text, privacy: .public)")
+        NotificationCenter.default.post(name: Self.didRecord, object: self)
     }
 
     func record(_ area: Area, _ what: String, error: Error) {
@@ -42,6 +44,8 @@ final class DiagnosticsLog: Sendable {
 
     /// Newest first.
     var entries: [Entry] { stored.withLock { $0.reversed() } }
+
+    var count: Int { stored.withLock { $0.count } }
 
     func copyText() -> String {
         entries.map { "\($0.date.formatted(.iso8601))  \($0.area.rawValue)  \($0.message)" }.joined(separator: "\n")

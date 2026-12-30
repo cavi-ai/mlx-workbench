@@ -2646,11 +2646,13 @@ final class EndpointSupervisor: ObservableObject {
         do {
             try persistence.save(candidate, matching: fleet)
             fleet = candidate
+            fleetLoadProblem = nil
             persistenceError = nil
             lastError = nil
             return true
         } catch {
             persistence.invalidateCache()
+            fleetLoadProblem = (error as? EndpointFleetPersistence.UnreadableFleet)?.problem
             diagnostics.record(.serving, "Could not save the endpoint fleet", error: error)
             persistenceError = "Endpoint fleet could not be saved: \(AppHost.render(error))"
             lastError = persistenceError

@@ -35,6 +35,13 @@ struct EndpointFleetStamp: Equatable {
 }
 
 final class EndpointFleetPersistence {
+    struct UnreadableFleet: LocalizedError {
+        let problem: String
+        var errorDescription: String? {
+            "Saved endpoint settings cannot be read. Set the file aside in Serving to start with no endpoints"
+        }
+    }
+
     let store: EndpointFleetStore
     let initialLoad: EndpointFleetLoad
     private var cached: (fleetStamp: EndpointFleetStamp, load: EndpointFleetLoad)?
@@ -67,8 +74,8 @@ final class EndpointFleetPersistence {
     /// Persist `candidate` only when the on-disk fleet still matches `current`.
     func save(_ candidate: EndpointFleetConfig, matching current: EndpointFleetConfig) throws {
         let saved = load()
-        guard saved.problem == nil else {
-            throw WorkflowEvidenceError.invalid("Saved endpoint settings cannot be read. Set the file aside in Serving to start with no endpoints")
+        if let problem = saved.problem {
+            throw UnreadableFleet(problem: problem)
         }
         guard saved.config == current else {
             throw WorkflowEvidenceError.invalid("Saved endpoint settings changed on disk. Reopen Workbench before editing them")
