@@ -61,6 +61,8 @@ Behavior detail for each area is in the operator guide; this lists owners.
   `BoundedProcessCapture` runs other commands from blocking workers with an
   output limit and a deadline, including update installation, login-item
   commands and speech-canary preparation. Async callers propagate cancellation.
+  `ChildProcess` (`Bridge/ChildProcess.swift`) owns launch, group registration, pipe draining,
+  the deadline and stop for `CLIProcess`, `AgentWorker`, `BoundedProcessCapture` and `RuntimeInstaller`.
 - Python resolution: `Services/WorkbenchPython.swift` (env → repo `.venv` →
   PATH), shared by every launcher.
 - Durable JSON state: `JSONStore` (one lock per file path shared by every

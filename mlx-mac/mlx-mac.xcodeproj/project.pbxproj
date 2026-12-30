@@ -369,7 +369,9 @@
 		24ABLD001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 24AREF001 /* Assets.xcassets */; };
 		DE0B0C2D908B432FA3F95F67 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = AE4EED57B7F44E43AE265763 /* PrivacyInfo.xcprivacy */; };
 		5A1E5E770000000000000042 /* agent-worker.py in Resources */ = {isa = PBXBuildFile; fileRef = 5A1E5E770000000000000041 /* agent-worker.py */; };
+		C0DE5D000000000000000002 /* ChildProcess.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE5D000000000000000001 /* ChildProcess.swift */; };
 		5A1E5E770000000000000044 /* AgentWorker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E5E770000000000000043 /* AgentWorker.swift */; };
+		C0DE5D000000000000000004 /* ChildProcessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE5D000000000000000003 /* ChildProcessTests.swift */; };
 		5A1E5E770000000000000046 /* AgentWorkerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E5E770000000000000045 /* AgentWorkerTests.swift */; };
 		5A1E5E770000000000000052 /* ComparisonPlaybackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E5E770000000000000051 /* ComparisonPlaybackTests.swift */; };
 		5A1E5E770000000000000054 /* ComparisonInputReuseTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E5E770000000000000053 /* ComparisonInputReuseTests.swift */; };
@@ -825,7 +827,9 @@
 		24AREF001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = Assets.xcassets; sourceTree = "<group>"; };
 		AE4EED57B7F44E43AE265763 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = PrivacyInfo.xcprivacy; path = Resources/PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		5A1E5E770000000000000041 /* agent-worker.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; name = "agent-worker.py"; path = "Resources/agent-worker.py"; sourceTree = "<group>"; };
+		C0DE5D000000000000000001 /* ChildProcess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChildProcess.swift; path = Bridge/ChildProcess.swift; sourceTree = "<group>"; };
 		5A1E5E770000000000000043 /* AgentWorker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentWorker.swift; path = Bridge/AgentWorker.swift; sourceTree = "<group>"; };
+		C0DE5D000000000000000003 /* ChildProcessTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChildProcessTests.swift; sourceTree = "<group>"; };
 		5A1E5E770000000000000045 /* AgentWorkerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentWorkerTests.swift; sourceTree = "<group>"; };
 		5A1E5E770000000000000051 /* ComparisonPlaybackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComparisonPlaybackTests.swift; sourceTree = "<group>"; };
 		5A1E5E770000000000000053 /* ComparisonInputReuseTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComparisonInputReuseTests.swift; sourceTree = "<group>"; };
@@ -1228,6 +1232,7 @@
 				AE4EED57B7F44E43AE265763 /* PrivacyInfo.xcprivacy */,
 				5A1E5E770000000000000041 /* agent-worker.py */,
 				5A1E5E770000000000000043 /* AgentWorker.swift */,
+				C0DE5D000000000000000001 /* ChildProcess.swift */,
 				24IREF001 /* Info.plist */,
 
 			);
@@ -1293,6 +1298,7 @@
 				24FREF069 /* HFRepoIDTests.swift */,
 				5A1E5E770000000000000033 /* RouteHandoffsTests.swift */,
 				5A1E5E770000000000000045 /* AgentWorkerTests.swift */,
+				C0DE5D000000000000000003 /* ChildProcessTests.swift */,
 				5A1E5E770000000000000051 /* ComparisonPlaybackTests.swift */,
 				5A1E5E770000000000000053 /* ComparisonInputReuseTests.swift */,
 				24FREF04A /* ComparisonCoordinatorTests.swift */,
@@ -1850,6 +1856,7 @@
 				27ABCD000000000000000001 /* AppRoute.swift in Sources */,
 				5A1E5E770000000000000032 /* RouteHandoffs.swift in Sources */,
 				5A1E5E770000000000000044 /* AgentWorker.swift in Sources */,
+				C0DE5D000000000000000002 /* ChildProcess.swift in Sources */,
 				27ABCD000000000000000002 /* DesignSystem.swift in Sources */,
 
 			);
@@ -1904,6 +1911,7 @@
 				24BBLD06B /* HFRepoIDTests.swift in Sources */,
 				5A1E5E770000000000000034 /* RouteHandoffsTests.swift in Sources */,
 				5A1E5E770000000000000046 /* AgentWorkerTests.swift in Sources */,
+				C0DE5D000000000000000004 /* ChildProcessTests.swift in Sources */,
 				5A1E5E770000000000000052 /* ComparisonPlaybackTests.swift in Sources */,
 				5A1E5E770000000000000054 /* ComparisonInputReuseTests.swift in Sources */,
 				24BBLD04C /* ComparisonCoordinatorTests.swift in Sources */,
