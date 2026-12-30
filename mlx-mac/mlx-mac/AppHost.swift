@@ -107,6 +107,7 @@ class AppHost {
     let tailnetSharing: TailnetSharingCoordinator
     let frontDoor: FrontDoorCoordinator
 
+    let diagnostics: DiagnosticsLog
     private let configModule: ConfigModule
     private let cli: CLIProcess
     private let catalogStore: CatalogStore
@@ -164,8 +165,10 @@ class AppHost {
         endpointTest: EndpointTestCoordinator? = nil,
         frontDoor: FrontDoorCoordinator? = nil,
         resources: SystemResourceMonitor? = nil,
-        runtimeProbe: (@Sendable () -> RuntimeReport)? = nil
+        runtimeProbe: (@Sendable () -> RuntimeReport)? = nil,
+        diagnostics: DiagnosticsLog = .shared
     ) {
+        self.diagnostics = diagnostics
         self.configModule = configModule
         self.runtimeProbe = runtimeProbe
         self.cli = cli
@@ -189,7 +192,7 @@ class AppHost {
         self.inferenceTasks = inferenceTasks ?? InferenceTaskCoordinator(api: api, artifactRoot: api.taskArtifactsRoot)
         self.endpointTest = endpointTest ?? EndpointTestCoordinator(client: .live(api: api))
         self.tailnetSharing = TailnetSharingCoordinator(api: api)
-        self.frontDoor = frontDoor ?? FrontDoorCoordinator(api: api)
+        self.frontDoor = frontDoor ?? FrontDoorCoordinator(api: api, diagnostics: diagnostics)
         self.lab = LabCoordinator(api: api)
         let clock = LiveStateClock(fetch: { try await api.discoverServingServices() })
         self.liveClock = clock
@@ -270,12 +273,14 @@ class AppHost {
         self.wiring = wiring ?? WiringCoordinator(
             home: WorkbenchStatePaths.userHome(),
             locations: .live,
-            store: JSONStore<WiringTransaction>(fileURL: JSONStore<WiringTransaction>.defaultFileURL("wiring-transactions.json"))
+            store: JSONStore<WiringTransaction>(fileURL: JSONStore<WiringTransaction>.defaultFileURL("wiring-transactions.json")),
+            diagnostics: diagnostics
         )
         let supervised = endpoint ?? EndpointSupervisor(
             lifecycle: .live(api: api),
             statusProvider: { try await api.serveStatus() },
-            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: JSONStore<EndpointFleetConfig>.defaultFileURL("endpoint-fleet.json"))
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: JSONStore<EndpointFleetConfig>.defaultFileURL("endpoint-fleet.json")),
+            diagnostics: diagnostics
         )
         if endpoint == nil {
             supervised.requestAPIKey = { try await api.servingKey(from: $0) }
@@ -325,7 +330,7 @@ class AppHost {
             store: JSONStore<UsageStamp>(fileURL: JSONStore<UsageStamp>.defaultFileURL("usage-stamps.json"))
         )
         self.workflowEvidence = workflowEvidence ?? WorkflowEvidenceStore(store: JSONStore<WorkflowEvidence>(fileURL: JSONStore<WorkflowEvidence>.defaultFileURL("workflow-evidence.json")))
-        self.reclaim = reclaim ?? ReclaimCoordinator()
+        self.reclaim = reclaim ?? ReclaimCoordinator(diagnostics: diagnostics)
         self.modelPurposes = modelPurposes ?? ModelPurposeStore()
         self.runtimeInstaller = runtimeInstaller ?? RuntimeInstaller(checkRuntime: {
             await Task.detached(priority: .utility) { RuntimeChecker.report() }.value
@@ -993,10 +998,14 @@ class AppHost {
                 throw WorkflowEvidenceError.invalid("Wait for the Serving operation to finish before changing the engine.")
             }
             let module = configModule
-            let saved = try await WorkbenchIO.perform { Result {
+            let result = await WorkbenchIO.perform { Result {
                 if checkRoots { return try module.saveSetupRoots(normalized) }
                 return try preserveConnection ? module.saveSettings(normalized) : module.save(normalized)
-            } }.get()
+            } }
+            if case .failure(let error) = result {
+                diagnostics.record(.settings, "Could not save settings to \(module.configPath())", error: error)
+            }
+            let saved = try result.get()
             let changed = saved.mlxAgentPath != config.mlxAgentPath
             if changed {
                 await api.setAgentPath(saved.mlxAgentPath)
@@ -1376,7 +1385,7 @@ class AppHost {
         return normalized
     }
 
-    static func render(_ error: Error) -> String {
+    nonisolated static func render(_ error: Error) -> String {
         if let bridge = error as? BridgeError {
             return bridge.errorDescription ?? "Unknown bridge error."
         }

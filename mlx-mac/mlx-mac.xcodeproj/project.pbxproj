@@ -10,6 +10,7 @@
 		A17A00000000000000000003 /* TailnetSharingWizard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17A00000000000000000004 /* TailnetSharingWizard.swift */; };
 		A17A00000000000000000001 /* TailnetSharing.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17A00000000000000000002 /* TailnetSharing.swift */; };
 		FD0D00000000000000000001 /* FrontDoor.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD0D00000000000000000002 /* FrontDoor.swift */; };
+		D1A6D1A60000000000000001 /* Diagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1A6D1A60000000000000002 /* Diagnostics.swift */; };
 		C5C000000000000000000001 /* QuickConnectSnippets.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5C000000000000000000002 /* QuickConnectSnippets.swift */; };
 		FD0D00000000000000000005 /* FrontDoorEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD0D00000000000000000006 /* FrontDoorEditor.swift */; };
 		AB5E000000000000000000A1 /* WorkbenchKeyWizard.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB5E000000000000000000A2 /* WorkbenchKeyWizard.swift */; };
@@ -457,6 +458,7 @@
 		A17A00000000000000000004 /* TailnetSharingWizard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/TailnetSharingWizard.swift; sourceTree = "<group>"; };
 		A17A00000000000000000002 /* TailnetSharing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/TailnetSharing.swift; sourceTree = "<group>"; };
 		FD0D00000000000000000002 /* FrontDoor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/FrontDoor.swift; sourceTree = "<group>"; };
+		D1A6D1A60000000000000002 /* Diagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/Diagnostics.swift; sourceTree = "<group>"; };
 		C5C000000000000000000002 /* QuickConnectSnippets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/QuickConnectSnippets.swift; sourceTree = "<group>"; };
 		FD0D00000000000000000006 /* FrontDoorEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/FrontDoorEditor.swift; sourceTree = "<group>"; };
 		AB5E000000000000000000A2 /* WorkbenchKeyWizard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/WorkbenchKeyWizard.swift; sourceTree = "<group>"; };
@@ -501,6 +503,7 @@
 		EB2E00000000000000000002 /* CrossBoundaryE2ETests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB2E00000000000000000001 /* CrossBoundaryE2ETests.swift */; };
 		EB2E00000000000000000012 /* RealFunctionalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB2E00000000000000000011 /* RealFunctionalTests.swift */; };
 		FD0D00000000000000000004 /* FrontDoorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD0D00000000000000000003 /* FrontDoorTests.swift */; };
+		D1A6D1A60000000000000004 /* DiagnosticsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1A6D1A60000000000000003 /* DiagnosticsTests.swift */; };
 		A31D00000000000000000003 /* DecisionComparison.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models/DecisionComparison.swift; sourceTree = "<group>"; };
 		A31D00000000000000000005 /* SystemOneHostAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/SystemOneHostAdapter.swift; sourceTree = "<group>"; };
 		A31D00000000000000000007 /* CompareDecisionViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/CompareDecisionViews.swift; sourceTree = "<group>"; };
@@ -508,6 +511,7 @@
 		EB2E00000000000000000001 /* CrossBoundaryE2ETests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrossBoundaryE2ETests.swift; sourceTree = "<group>"; };
 		EB2E00000000000000000011 /* RealFunctionalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RealFunctionalTests.swift; sourceTree = "<group>"; };
 		FD0D00000000000000000003 /* FrontDoorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrontDoorTests.swift; sourceTree = "<group>"; };
+		D1A6D1A60000000000000003 /* DiagnosticsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsTests.swift; sourceTree = "<group>"; };
 		A31D00000000000000000009 /* DecisionComparisonTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecisionComparisonTests.swift; sourceTree = "<group>"; };
 		9B7ABB51C24BB0AFB1B972C9 /* EndpointTestTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EndpointTestTests.swift; sourceTree = "<group>"; };
 		704EF64EA6AE9A01468633BB /* EndpointTestSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/EndpointTestSheet.swift; sourceTree = "<group>"; };
@@ -1180,6 +1184,7 @@
 				26WQREF001 /* WebConvertQueue.swift */,
 				A17A00000000000000000002 /* TailnetSharing.swift */,
 				FD0D00000000000000000002 /* FrontDoor.swift */,
+				D1A6D1A60000000000000002 /* Diagnostics.swift */,
 				C5C000000000000000000002 /* QuickConnectSnippets.swift */,
 				24FREF000006 /* WorkbenchAPI.swift */,
 				4CB6BA6036AACD20164BB94B /* LabView.swift */,
@@ -1338,6 +1343,7 @@
 				EB2E00000000000000000001 /* CrossBoundaryE2ETests.swift */,
 				EB2E00000000000000000011 /* RealFunctionalTests.swift */,
 				FD0D00000000000000000003 /* FrontDoorTests.swift */,
+				D1A6D1A60000000000000003 /* DiagnosticsTests.swift */,
 				24FREF046 /* VerificationCoordinatorTests.swift */,
 				24FREF069 /* HFRepoIDTests.swift */,
 				5A1E5E770000000000000033 /* RouteHandoffsTests.swift */,
@@ -1620,6 +1626,7 @@
 				A17A00000000000000000001 /* TailnetSharing.swift in Sources */,
 				A17A00000000000000000003 /* TailnetSharingWizard.swift in Sources */,
 				FD0D00000000000000000001 /* FrontDoor.swift in Sources */,
+				D1A6D1A60000000000000001 /* Diagnostics.swift in Sources */,
 				C5C000000000000000000001 /* QuickConnectSnippets.swift in Sources */,
 				FD0D00000000000000000005 /* FrontDoorEditor.swift in Sources */,
 				AB5E000000000000000000A1 /* WorkbenchKeyWizard.swift in Sources */,
@@ -1966,6 +1973,7 @@
 				EB2E00000000000000000002 /* CrossBoundaryE2ETests.swift in Sources */,
 				EB2E00000000000000000012 /* RealFunctionalTests.swift in Sources */,
 				FD0D00000000000000000004 /* FrontDoorTests.swift in Sources */,
+				D1A6D1A60000000000000004 /* DiagnosticsTests.swift in Sources */,
 				24BBLD048 /* VerificationCoordinatorTests.swift in Sources */,
 				24BBLD06B /* HFRepoIDTests.swift in Sources */,
 				5A1E5E770000000000000034 /* RouteHandoffsTests.swift in Sources */,

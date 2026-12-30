@@ -57,6 +57,7 @@ struct DoctorView: View {
     @State private var pendingTrashTargets: [HFCacheFindingDiagnosis]?
     @State private var isTrashing = false
     @State private var trashError: String?
+    @State private var recordedFailures = 0
     @State private var layout = HealthLayout()
     @State private var backendInstallID: String?
     @State private var backendInstallPlan: ModelRuntimeRecoverySession.InstallPlan?
@@ -146,6 +147,7 @@ struct DoctorView: View {
                             }.accessibilityIdentifier("health-client-setup-doctor")
                         }
                     }
+                    diagnosticsSection
                 }
                 .frame(maxWidth: WorkbenchSize.Health.contentMaxWidth, alignment: .leading)
                 .frame(maxWidth: .infinity)
@@ -155,6 +157,9 @@ struct DoctorView: View {
             .onChange(of: viewport.size.width, initial: true) { _, width in
                 layout = HealthLayout(viewportWidth: width, previous: layout)
             }
+        }
+        .onChange(of: isRouteActive, initial: true) { _, active in
+            if active { readRecordedFailures() }
         }
         .toolbar {
             if isRouteActive {
@@ -166,6 +171,30 @@ struct DoctorView: View {
                 }
             }
         }
+    }
+
+    // MARK: - App diagnostics
+
+    private var diagnosticsSection: some View {
+        WorkbenchSurface {
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+                SectionTitle(text: "App diagnostics")
+                Text(recordedFailures == 0 ? "No failures recorded since the app started."
+                     : "\(recordedFailures) recorded since the app started.")
+                    .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
+                Button("Copy diagnostics") {
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    pasteboard.setString(appHost.diagnostics.copyText(), forType: .string)
+                }
+                .disabled(recordedFailures == 0)
+                .accessibilityIdentifier("health-copy-diagnostics")
+            }
+        }
+    }
+
+    private func readRecordedFailures() {
+        recordedFailures = appHost.diagnostics.entries.count
     }
 
     // MARK: - Findings
@@ -341,6 +370,7 @@ struct DoctorView: View {
             } catch {
                 checkState = .failed(error.localizedDescription)
             }
+            readRecordedFailures()
         }
     }
 

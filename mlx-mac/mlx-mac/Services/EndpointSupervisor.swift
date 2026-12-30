@@ -102,6 +102,7 @@ final class EndpointSupervisor: ObservableObject {
     private let persistence: EndpointFleetPersistence
     var fleetFileURL: URL { persistence.fleetFileURL }
     let now: () -> Date
+    let diagnostics: DiagnosticsLog
     let maxRestarts: Int
     let restartWindow: TimeInterval
 
@@ -130,7 +131,8 @@ final class EndpointSupervisor: ObservableObject {
         fleetStore: JSONStore<EndpointFleetConfig>,
         now: @escaping () -> Date = Date.init,
         maxRestarts: Int = 3,
-        restartWindow: TimeInterval = 300
+        restartWindow: TimeInterval = 300,
+        diagnostics: DiagnosticsLog = .shared
     ) {
         self.lifecycle = lifecycle
         self.statusProvider = statusProvider
@@ -138,6 +140,7 @@ final class EndpointSupervisor: ObservableObject {
         self.now = now
         self.maxRestarts = maxRestarts
         self.restartWindow = restartWindow
+        self.diagnostics = diagnostics
         let loaded = persistence.initialLoad
         self.fleet = loaded.config
         for slot in loaded.config.slots where slot.removalStopPending == true {
@@ -2648,6 +2651,7 @@ final class EndpointSupervisor: ObservableObject {
             return true
         } catch {
             persistence.invalidateCache()
+            diagnostics.record(.serving, "Could not save the endpoint fleet", error: error)
             persistenceError = "Endpoint fleet could not be saved: \(AppHost.render(error))"
             lastError = persistenceError
             return false

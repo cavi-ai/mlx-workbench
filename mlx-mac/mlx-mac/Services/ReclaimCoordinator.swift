@@ -165,6 +165,7 @@ final class ReclaimCoordinator: ObservableObject {
 
     private let now: () -> Date
     private let fileManager: FileManager
+    private let diagnostics: DiagnosticsLog
     private let sourceJournalURL: URL
     private let sourceTrashRoots: [String]?
     private var sourceHistoryGeneration = 0
@@ -322,9 +323,9 @@ final class ReclaimCoordinator: ObservableObject {
         defer { isApplying = false; sourcePlan = nil }
         let roots = Array(Set(ggufRoots() + mlxRoots())).sorted(), protected = protectedPaths(), manager = fileManager
         do {
-            let url = sourceJournalURL
+            let url = sourceJournalURL, diagnostics = diagnostics
             let moves = try await Task.detached(priority: .userInitiated) {
-                try ConvertedSourceCleanup.apply(plan, workflow: workflow, roots: roots, protected: protected, fileManager: manager, journalURL: url)
+                try ConvertedSourceCleanup.apply(plan, workflow: workflow, roots: roots, protected: protected, fileManager: manager, journalURL: url, diagnostics: diagnostics)
             }.value
             sourceCleanupNote = "Moved \(moves.count) source items to Trash. Empty Trash when you want to release their disk space."
             lastError = nil
@@ -361,14 +362,17 @@ final class ReclaimCoordinator: ObservableObject {
             return
         }
         isApplying = true
-        let protected = protectedFolderPaths, manager = fileManager, timestamp = now()
+        let protected = protectedFolderPaths, manager = fileManager, timestamp = now(), diagnostics = diagnostics
         do {
             let record = try await Task.detached(priority: .userInitiated) {
-                try Quarantine.moveFolder(expected: preview.snapshot, roots: preview.roots, protected: protected, quarantineDir: preview.quarantineDir, now: timestamp, fileManager: manager)
+                try Quarantine.moveFolder(expected: preview.snapshot, roots: preview.roots, protected: protected, quarantineDir: preview.quarantineDir, now: timestamp, fileManager: manager, diagnostics: diagnostics)
             }.value
             lastMoves = [ReclaimMoveResult(path: record.from, destination: record.to, error: nil)]
             lastError = nil
-        } catch { lastError = AppHost.render(error) }
+        } catch {
+            recordFailedMove(preview.snapshot.path, error)
+            lastError = AppHost.render(error)
+        }
         folderPlan = nil
         isApplying = false
         await refreshQuarantined()
@@ -465,7 +469,7 @@ final class ReclaimCoordinator: ObservableObject {
         isApplying = true
         defer { isApplying = false; progressMessage = nil; copyPlan = nil }
         var results: [ReclaimMoveResult] = []
-        let manager = fileManager
+        let manager = fileManager, diagnostics = diagnostics
         let cancellation = AssetVerificationCancellation()
         let deadline = ProcessInfo.processInfo.systemUptime + 600
         func checkedServing() async throws -> [String] {
@@ -502,7 +506,7 @@ final class ReclaimCoordinator: ObservableObject {
                     guard roots == sourceRoots, dir == quarantineDir() else { throw QuarantineError.changedSincePreview }
                     let mover = Task.detached(priority: .userInitiated) {
                         try cancellation.check(deadline: deadline)
-                        return try Quarantine.moveAsset(asset, roots: roots, protected: freshProtected, quarantineDir: dir, now: timestamp, fileManager: manager)
+                        return try Quarantine.moveAsset(asset, roots: roots, protected: freshProtected, quarantineDir: dir, now: timestamp, fileManager: manager, diagnostics: diagnostics)
                     }
                     let record = try await withTaskCancellationHandler { try await mover.value } onCancel: { cancellation.cancel() }
                     results.append(ReclaimMoveResult(path: removal.path, destination: record.to, error: nil))
@@ -515,15 +519,15 @@ final class ReclaimCoordinator: ObservableObject {
                         for file in files {
                             guard (try manager.attributesOfItem(atPath: file.path)[.size] as? Int64) == file.bytes,
                                   !DiskLedger.isProtected(file.path, by: Set(protected)) else { throw QuarantineError.changedSincePreview }
-                            last = try Quarantine.move(target: file.path, roots: roots, quarantineDir: dir, now: timestamp, fileManager: manager).to
+                            last = try Quarantine.move(target: file.path, roots: roots, quarantineDir: dir, now: timestamp, fileManager: manager, diagnostics: diagnostics).to
                         }
                         return last
                     case .quarantineFolder(let snapshot):
-                        return try Quarantine.moveFolder(expected: snapshot, roots: roots, protected: protected, quarantineDir: dir, now: timestamp, fileManager: manager).to
+                        return try Quarantine.moveFolder(expected: snapshot, roots: roots, protected: protected, quarantineDir: dir, now: timestamp, fileManager: manager, diagnostics: diagnostics).to
                     case .trashRepository(let trash):
                         return try Quarantine.trashModel(trash, roots: roots, protected: protected, fileManager: manager).path
                     case .quarantineOllama(let ollama):
-                        return try Quarantine.moveOllamaModel(expected: ollama, roots: roots, protected: protected, quarantineDir: dir, now: timestamp, fileManager: manager).to
+                        return try Quarantine.moveOllamaModel(expected: ollama, roots: roots, protected: protected, quarantineDir: dir, now: timestamp, fileManager: manager, diagnostics: diagnostics).to
                     case .quarantineAsset: throw QuarantineError.changedSincePreview
                     }
                 }.value
@@ -532,10 +536,12 @@ final class ReclaimCoordinator: ObservableObject {
                 break
             } catch let failure as CopyOwnershipCheckFailure {
                 if Task.isCancelled { break }
+                recordFailedMove(removal, failure.underlying)
                 copyError = CopyRemovalError(failure.underlying)
                 results.append(ReclaimMoveResult(path: removal.path, destination: nil, error: AppHost.render(failure.underlying)))
                 break
             } catch {
+                recordFailedMove(removal, error)
                 results.append(ReclaimMoveResult(path: removal.path, destination: nil, error: AppHost.render(error)))
             }
         }
@@ -550,12 +556,24 @@ final class ReclaimCoordinator: ObservableObject {
         now: @escaping () -> Date = Date.init,
         fileManager: FileManager = .default,
         sourceJournalURL: URL = ConvertedSourceRecovery.journalURL,
-        sourceTrashRoots: [String]? = nil
+        sourceTrashRoots: [String]? = nil,
+        diagnostics: DiagnosticsLog = .shared
     ) {
         self.now = now
         self.fileManager = fileManager
         self.sourceJournalURL = sourceJournalURL
         self.sourceTrashRoots = sourceTrashRoots
+        self.diagnostics = diagnostics
+    }
+
+    private func recordFailedMove(_ path: String, _ error: Error) {
+        diagnostics.record(.quarantine, "Could not move \(path) to Quarantine", error: error)
+    }
+
+    /// A Hugging Face cache repository goes to the Trash, so its failure is not a quarantine failure.
+    private func recordFailedMove(_ removal: CopyRemoval, _ error: Error) {
+        if case .trashRepository = removal.step { return }
+        recordFailedMove(removal.path, error)
     }
 
     var totalReclaimableBytes: Int64 {
@@ -726,7 +744,7 @@ final class ReclaimCoordinator: ObservableObject {
         isApplying = true
         defer { isApplying = false; progressMessage = nil }
         var results: [ReclaimMoveResult] = []
-        let roots = ggufRoots(), directory = quarantineDir(), manager = fileManager
+        let roots = ggufRoots(), directory = quarantineDir(), manager = fileManager, diagnostics = diagnostics
         for (index, item) in plan.items.enumerated() {
             progressMessage = "Quarantining \(index + 1) of \(plan.items.count)…"
             do {
@@ -741,12 +759,13 @@ final class ReclaimCoordinator: ObservableObject {
                 let movedAt = now()
                 let record = try await WorkbenchIO.perform(on: quarantineIO) { Result {
                     try Quarantine.move(target: item.path, roots: roots, quarantineDir: directory,
-                        now: movedAt, fileManager: manager)
+                        now: movedAt, fileManager: manager, diagnostics: diagnostics)
                 } }.get()
                 results.append(ReclaimMoveResult(path: item.path, destination: record.to, error: nil))
             } catch is CancellationError {
                 break
             } catch {
+                recordFailedMove(item.path, error)
                 results.append(ReclaimMoveResult(path: item.path, destination: nil, error: AppHost.render(error)))
             }
         }

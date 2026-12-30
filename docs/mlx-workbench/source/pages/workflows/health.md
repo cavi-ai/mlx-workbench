@@ -118,3 +118,13 @@ Ready MLX models and selected GGUF files download directly. Converted models kee
 **Move the previous version to Quarantine after the update** is off by default. Its review names the exact file or folder being moved, including a managed GGUF bundle's declared companions. Cleanup rechecks file identity and current serving ownership. Shared provider caches stay in place.
 
 Failed or interrupted updates keep the previous files and alert. **Continue saved update** rechecks files, receipts and endpoints, reconnects matching downloads or queued conversions, and returns to preparation confirmation when needed. It does not repeat a completed endpoint switch. **Review failed staging files…** offers a separate review of terminal failed downloads or conversion output; confirmation moves those exact files to recoverable Quarantine before retrying. Running jobs cannot be moved through recovery. Restarting Workbench never automatically repeats an update or cleanup. Opening or cancelling a review does not dismiss the alert.
+
+## App diagnostics
+
+**Health → Copy diagnostics** copies the newest 200 failures the app recorded since it started: client config restores, quarantine moves, endpoint starts, endpoint fleet saves, key file writes and settings saves. Each line holds the time, the area and the message, newest first. The home folder is shown as `~`. Entries never contain keys, prompts or model output.
+
+The same entries go to the macOS unified log under the app's bundle identifier, `com.cavi.mlxworkbench`:
+
+```bash
+log show --last 1h --predicate 'subsystem == "com.cavi.mlxworkbench"'
+```

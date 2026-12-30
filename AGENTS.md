@@ -172,6 +172,7 @@ Behavior detail for each area is in the operator guide; this lists owners.
   and `AppHostModelUpdatePreparation`; downloads and conversion completion
   remain engine-owned, and `ManagedModelInstallStore` records source evidence.
   `ManagedModelRecordsCoordinator` publishes those records for Library, Discover, and Scout.
+- Diagnostics: `DiagnosticsLog` (`Services/Diagnostics.swift`) records write-path failures to one `Logger` subsystem and keeps the newest 200 for Health's **Copy diagnostics**. Entries hold no keys, prompts or model output.
 - Compare file checks run on the ComparisonFiles serial queue. ComparisonMediaIndex
   resolves cells from the current run. WorkflowEvidenceStore serializes imports.
 - Workflow evidence: `WorkflowReport` (schema 1) in `workflow-evidence.json`,

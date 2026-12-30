@@ -96,6 +96,7 @@ final class FrontDoorCoordinator: ObservableObject {
     private let run: RunUnified
     private let fetchRoutes: RoutesUnified
     private let portInUse: @Sendable (Int) async -> Bool
+    private let diagnostics: DiagnosticsLog
     private var session: Task<Void, Never>?
     private var endpointRefresh: Task<Void, Never>?
     private var generation = UUID()
@@ -108,7 +109,8 @@ final class FrontDoorCoordinator: ObservableObject {
          keyFile: @escaping @Sendable (String) throws -> Void = { _ = try EndpointCredentialStore.materializePrivateKeyFile($0) },
          run: Run? = nil,
          routes: Routes? = nil,
-         portInUse: @escaping @Sendable (Int) async -> Bool = FrontDoorCoordinator.livePortInUse) {
+         portInUse: @escaping @Sendable (Int) async -> Bool = FrontDoorCoordinator.livePortInUse,
+         diagnostics: DiagnosticsLog = .shared) {
         self.token = token
         self.keyFile = keyFile
         if let run {
@@ -128,6 +130,7 @@ final class FrontDoorCoordinator: ObservableObject {
             self.fetchRoutes = FrontDoorCoordinator.liveRoutesUnified
         }
         self.portInUse = portInUse
+        self.diagnostics = diagnostics
     }
 
     convenience init(api: WorkbenchAPI,
@@ -137,10 +140,11 @@ final class FrontDoorCoordinator: ObservableObject {
                      keyFile: @escaping @Sendable (String) throws -> Void = { _ = try EndpointCredentialStore.materializePrivateKeyFile($0) },
                      run: Run? = nil,
                      models: @escaping Models,
-                     portInUse: @escaping @Sendable (Int) async -> Bool = FrontDoorCoordinator.livePortInUse) {
+                     portInUse: @escaping @Sendable (Int) async -> Bool = FrontDoorCoordinator.livePortInUse,
+                     diagnostics: DiagnosticsLog = .shared) {
         self.init(api: api, token: token, keyFile: keyFile, run: run,
                   routes: { port, key in try await models(port, key).map { FrontDoorRoute(id: $0) } },
-                  portInUse: portInUse)
+                  portInUse: portInUse, diagnostics: diagnostics)
     }
 
     var isRunning: Bool { session != nil }
@@ -227,6 +231,7 @@ final class FrontDoorCoordinator: ObservableObject {
     }
 
     func reportKeyFileFailure(_ error: Error, path: String) {
+        diagnostics.record(.keys, "Could not write the Workbench API key file at \(path)", error: error)
         var reason = AppHost.render(error)
         while reason.hasSuffix(".") { reason.removeLast() }
         keyFileProblem = "The Workbench API key file could not be written to \(path): \(reason). Clients that read the file cannot connect until it is written."

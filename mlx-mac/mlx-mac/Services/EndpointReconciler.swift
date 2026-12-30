@@ -363,6 +363,7 @@ final class EndpointReconciler {
                     }
                 }
                 host.pendingUserServeBySlot.removeValue(forKey: activeSlot.id)
+                host.diagnostics.record(.serving, "Endpoint on port \(activeSlot.port) did not start", error: error)
                 let message = AppHost.render(error)
                 host.setSlotLastError(message, for: activeSlot.id)
                 host.setSlotState(.degraded(reason: message), for: activeSlot.id)
