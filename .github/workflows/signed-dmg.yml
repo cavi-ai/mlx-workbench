@@ -32,11 +32,12 @@ concurrency:
 jobs:
   dmg:
     if: github.event_name != 'release' || github.event.release.tag_name != 'nightly'
-    runs-on: macos-latest
+    runs-on: macos-26
     timeout-minutes: 90
     permissions:
       contents: write
     env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       CHANNEL: ${{ github.event_name == 'release' && 'release' || inputs.channel || 'nightly' }}
       DEVELOPER_TEAM: Y76GMV87GM
       GH_TOKEN: ${{ github.token }}
