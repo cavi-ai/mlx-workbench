@@ -30,8 +30,13 @@ independently. The application has no web server.
 - `tests/`: Python unit and release-doc coverage. `tests/fixtures/` is shared
   by the Python and XCTest suites; a fixture change keeps both green
   (`tests/fixtures/README.md`).
-- `mlx-mac/`: the native app. `project.pbxproj` has an explicit file list:
-  register new sources there. `make test-swift` runs the XCTest suite;
+- `mlx-mac/`: the native app. The three source folders are synchronized
+  groups: a file placed under them joins its target with no project edit.
+  Exceptions in the project file keep `Info.plist` and the UI-test
+  entitlements out of the build, compile `mlx-macUITests/VisibleTiming.swift`
+  in the app target only and add `Services/InlineReasoning.swift` to the
+  UI-test target.
+  `make test-swift` runs the XCTest suite;
   `make dmg` packages a distribution build (no source path compiled in);
   `DEVELOPER_TEAM=<team id>` and `DEVELOPER_ID_IDENTITY=<certificate SHA-1>`
   sign, notarize and staple it. The app icon

@@ -4,7 +4,7 @@
 
 | Path | Contents |
 |---|---|
-| `mlx-mac/` | The native SwiftUI app. The Xcode project lists every source file explicitly; register new files in `project.pbxproj`. |
+| `mlx-mac/` | The native SwiftUI app. The three source folders are synchronized groups: a file placed under them joins its target with no project edit. |
 | `mlx_workbench/` | Python configuration utilities and the single version source (`__version__`) |
 | `vendor/mlx-agent/` | The engine, as a git submodule pinned to a tested revision |
 | `tests/` | Python unit and contract tests; `tests/fixtures/` is shared with the XCTest suite |
