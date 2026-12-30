@@ -301,47 +301,16 @@ final class WiringCoordinatorTests: XCTestCase {
         XCTAssertEqual(parsed["model"] as? String, "mlx-agent/qwen3-8b")
     }
 
-    func testOpencodePlanMigratesLegacyMlxLocalKeepingModelSettings() throws {
-        let before = """
-        {"provider": {
-          "mlx-local": {"npm": "@ai-sdk/openai-compatible", "options": {"baseURL": "http://127.0.0.1:8766/v1"},
-            "models": {"qwen3-8b": {"limit": {"context": 32768}}, "gone": {"name": "Gone"}}},
-          "ollama": {"options": {"baseURL": "http://127.0.0.1:11434/v1"}, "models": {"llama3": {}}}}}
-        """
-        let parsed = try JSONCTolerant.parse(ClientAdapters.opencode.plan(before, endpoint))
-        let legacy = try XCTUnwrap(parsed["provider"] as? [String: Any])
-        XCTAssertEqual(legacy.keys.sorted(), ["ollama"])
-        let models = try XCTUnwrap(((parsed["providers"] as? [String: Any])?["mlx-agent"] as? [String: Any])?["models"] as? [String: Any])
-        XCTAssertEqual(models.keys.sorted(), ["qwen3-8b"])
-        XCTAssertEqual(((models["qwen3-8b"] as? [String: Any])?["limit"] as? [String: Any])?["context"] as? Int, 32768)
-
-        let onlyLegacy = #"{"provider": {"mlx-local": {"options": {"baseURL": "http://127.0.0.1:8766/v1"}, "models": {"qwen3-8b": {}}}}}"#
-        XCTAssertNil(try JSONCTolerant.parse(ClientAdapters.opencode.plan(onlyLegacy, endpoint))["provider"])
-    }
-
-    func testOpencodePlanRetainsLegacyModelOverridesWhenRewiring() throws {
-        let before = """
-        {"provider": {
-          "mlx-local": {"npm": "@ai-sdk/openai-compatible", "api": "http://127.0.0.1:8765/v1", "options": {"timeout": 45000},
-            "models": {"qwen3-8b": {"id": "qwen3-8b-original", "tool_call": true,
-              "variants": {"high": {"reasoningEffort": "high"}}}}}}}
-        """
+    func testOpencodePlanLeavesTheProviderMapUnchanged() throws {
+        let before = #"{"provider": {"ollama": {"options": {"baseURL": "http://127.0.0.1:11434/v1"}, "models": {"llama3": {}}}}}"#
         let token = "mlxw_" + String(repeating: "b", count: 64)
         let protected = WireEndpoint(baseURL: endpoint.baseURL, modelName: endpoint.modelName,
             apiKeySHA256: EndpointCredentialStore.digest(token))
         let parsed = try JSONCTolerant.parse(ClientAdapters.opencode.authenticatedPlan(before, protected, key: token))
-        let providers = try XCTUnwrap(parsed["provider"] as? [String: Any])
-        let local = try XCTUnwrap(providers["mlx-local"] as? [String: Any])
-        let settings = try XCTUnwrap(local["options"] as? [String: Any])
-        let model = try XCTUnwrap((local["models"] as? [String: Any])?["qwen3-8b"] as? [String: Any])
-        XCTAssertEqual(parsed["model"] as? String, "mlx-local/qwen3-8b")
-        XCTAssertEqual(local["api"] as? String, endpoint.baseURL)
-        XCTAssertEqual(settings["baseURL"] as? String, endpoint.baseURL)
-        XCTAssertEqual(settings["apiKey"] as? String, token)
-        XCTAssertEqual(settings["timeout"] as? Int, 45000)
-        XCTAssertEqual(model["id"] as? String, "qwen3-8b-original")
-        XCTAssertEqual(model["tool_call"] as? Bool, true)
-        XCTAssertEqual((model["variants"] as? [String: [String: String]])?["high"]?["reasoningEffort"], "high")
+        XCTAssertEqual(parsed["provider"] as? NSDictionary, try JSONCTolerant.parse(before)["provider"] as? NSDictionary)
+        let local = try XCTUnwrap((parsed["providers"] as? [String: Any])?["mlx-agent"] as? [String: Any])
+        XCTAssertEqual((local["settings"] as? [String: Any])?["apiKey"] as? String, token)
+        XCTAssertEqual(parsed["model"] as? String, "mlx-agent/qwen3-8b")
     }
 
     func testOpencodePlanPreservesUnrelatedKeysAndCommentsAreNormalized() throws {
@@ -390,7 +359,7 @@ final class WiringCoordinatorTests: XCTestCase {
         """)
         XCTAssertEqual(OpenCodeSetupCheck.run(home: home, servers: [serving]), .noWorkbenchEntry)
 
-        try write("config.json", #"{"provider": {"mlx-local": {"options": {"baseURL": "http://127.0.0.1:8766/v1"}, "models": {"qwen3-8b": {}}}}}"#)
+        try write("config.json", #"{"providers": {"mlx-agent": {"settings": {"baseURL": "http://127.0.0.1:8766/v1"}, "models": {"qwen3-8b": {}}}}}"#)
         XCTAssertEqual(OpenCodeSetupCheck.run(home: home, servers: [serving]), .ready)
         XCTAssertEqual(OpenCodeSetupCheck.run(home: home, servers: []), .notServing(port: 8766))
         let other = ServerInfo(repo: "org/other", runtime: "mlx_lm", port: 8766, pid: 124, state: "running")
@@ -398,7 +367,7 @@ final class WiringCoordinatorTests: XCTestCase {
         let tasks = ServerInfo(repo: "qwen3-8b", runtime: "tasks", port: 8766, pid: 125, state: "running")
         XCTAssertEqual(OpenCodeSetupCheck.run(home: home, servers: [tasks]), .notServing(port: 8766))
 
-        try write("opencode.jsonc", #"{"provider": {"mlx-local": {"options": {"baseURL": "http://127.0.0.1:8765/v1"}}}}"#)
+        try write("opencode.jsonc", #"{"providers": {"mlx-agent": {"settings": {"baseURL": "http://127.0.0.1:8765/v1"}}}}"#)
         XCTAssertEqual(OpenCodeSetupCheck.run(home: home, servers: [serving]), .notServing(port: 8765))
         let jsonc = try String(contentsOf: folder.appendingPathComponent("opencode.jsonc"), encoding: .utf8)
         try write("opencode.jsonc", ClientAdapters.opencode.plan(jsonc, try XCTUnwrap(WireEndpoint(server: serving))))
@@ -439,7 +408,7 @@ final class WiringCoordinatorTests: XCTestCase {
         let home = try makeHome()
         let folder = home.appendingPathComponent(".config/opencode", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try #"{"provider": {"mlx-local": {"options": {"baseURL": "http://127.0.0.1:8939/v1"}, "models": {"org/coder": {}}}}, "model": "mlx-local/org/coder"}"#
+        try #"{"providers": {"mlx-agent": {"settings": {"baseURL": "http://127.0.0.1:8939/v1"}, "models": {"org/coder": {}}}}, "model": "mlx-agent/org/coder"}"#
             .write(to: folder.appendingPathComponent("opencode.jsonc"), atomically: true, encoding: .utf8)
         let door = WireEndpoint(baseURL: "http://127.0.0.1:8939/v1", modelName: "gemma-3",
                                 apiKeySHA256: String(repeating: "a", count: 64), models: ["gemma-3", "org/coder"])

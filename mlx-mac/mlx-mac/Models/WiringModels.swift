@@ -109,7 +109,7 @@ struct ClientSetupDiagnosis: Equatable {
         switch status.reading {
         case .fileAbsent:
             if clientID == "continue" {
-                return Self(message: "No legacy JSON config. Use Continue’s setup guide for its current YAML format.", canPreview: false)
+                return Self(message: "No Continue JSON config found. Use Continue’s setup guide for its YAML format.", canPreview: false)
             }
             return Self(message: "Config is missing. Review creation for the selected endpoint.", canPreview: true)
         case .unreadable(let reason):

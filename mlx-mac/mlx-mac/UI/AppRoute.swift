@@ -2,9 +2,8 @@ import Foundation
 
 /// The stable navigation contract for the Workbench.
 ///
-/// `rawValue` is intentionally the legacy tab identifier used by existing
-/// deep-links, callback closures, and persisted UI state. Keep these values
-/// stable when changing copy or grouping.
+/// `rawValue` is the identifier used by deep links, callback closures and
+/// persisted UI state. Keep these values stable when changing copy or grouping.
 enum AppRoute: String, CaseIterable, Hashable, Identifiable {
     case overview = "quickstart"
     case library = "models"
@@ -50,7 +49,7 @@ enum AppRoute: String, CaseIterable, Hashable, Identifiable {
 
     var id: String { rawValue }
 
-    /// Legacy destinations keep their identifiers while sharing the current page.
+    /// Request destinations share another page: Adopt opens Discover, LM Studio opens the Library.
     var navigationDestination: AppRoute {
         switch self {
         case .adopt: return .discover
@@ -79,7 +78,7 @@ enum AppRoute: String, CaseIterable, Hashable, Identifiable {
         .system: [.health, .settings],
     ]
 
-    /// Pages of one sidebar section, in order; legacy destinations never appear.
+    /// Pages of one sidebar section, in order; request destinations never appear.
     static func routes(in group: Group) -> [AppRoute] {
         (sidebarOrder[group] ?? []).filter { $0.group == group && $0.navigationDestination == $0 }
     }
@@ -183,14 +182,10 @@ enum AppRoute: String, CaseIterable, Hashable, Identifiable {
         }
     }
 
-    /// Resolve a legacy identifier; a missing or unknown identifier opens
+    /// Resolve a stored identifier; a missing or unknown identifier opens
     /// the Library instead of stranding navigation on an unavailable page.
     init(rawID: String?) {
         self = rawID.flatMap(Self.init(rawValue:)) ?? .library
-    }
-
-    init(legacyID: String?) {
-        self.init(rawID: legacyID)
     }
 
     init(_ rawID: String?) {

@@ -144,8 +144,8 @@ final class AppRouteTests: XCTestCase {
         }
     }
 
-    func testLegacyIDInitializerFallsBackToLibraryForUnknownValues() {
-        XCTAssertEqual(AppRoute(legacyID: "quickstart"), .overview)
+    func testRawIDInitializerFallsBackToLibraryForUnknownValues() {
+        XCTAssertEqual(AppRoute(rawID: "quickstart"), .overview)
         XCTAssertEqual(AppRoute(rawID: "models"), .library)
         XCTAssertEqual(AppRoute(rawID: "studies"), .studies)
         XCTAssertEqual(AppRoute(rawID: "not-a-route"), .library)

@@ -355,7 +355,7 @@ actor WorkbenchAPI {
         try requireEngineGeneration(generation)
         guard remaining > 0 else { throw BridgeError.skillTimeout }
         let cli = self.cli, agentPath = self.agentPath
-        let injected = self.taskEnvelopeCommand, legacyInjected = self.command
+        let injected = self.taskEnvelopeCommand, injectedCommand = self.command
         let launched = ChildLaunchState()
         let cancellation = CLIInvocationCancellation()
         do {
@@ -367,8 +367,8 @@ actor WorkbenchAPI {
                             if cancellation.isRequested { throw CancellationError() }
                             let envelope: [String: Any]
                              if let injected { envelope = try injected(agentPath, argv + ["--json"], remaining) }
-                             else if let legacyInjected {
-                                 envelope = ["status": "ok", "data": try legacyInjected(agentPath, argv + ["--json"], false, remaining)]
+                             else if let injectedCommand {
+                                 envelope = ["status": "ok", "data": try injectedCommand(agentPath, argv + ["--json"], false, remaining)]
                              } else {
                                  envelope = try cli.run(agentPath: agentPath, argv: argv, timeout: remaining, cancellation: cancellation,
                                                         preserveEnvelope: true, onChildLaunched: trackLaunch ? launched.mark : nil)

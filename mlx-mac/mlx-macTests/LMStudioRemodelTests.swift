@@ -696,7 +696,7 @@ final class LMStudioStateTests: XCTestCase {
         XCTAssertEqual(settings.sourceCaption, "From LM Studio settings")
         XCTAssertEqual(settings.coverageWord, "Scanned")
         XCTAssertEqual(LMStudioFolderLine.make(F.folder(source: .default), home: home).sourceCaption, "LM Studio default")
-        XCTAssertEqual(LMStudioFolderLine.make(F.folder(source: .legacy), home: home).sourceCaption, "Older LM Studio folder")
+        XCTAssertEqual(LMStudioFolderLine.make(F.folder(source: .earlierDefault), home: home).sourceCaption, "Older LM Studio folder")
         XCTAssertEqual(LMStudioFolderLine.coverageWord(F.folder(isPresent: false)), "Not available")
         XCTAssertEqual(LMStudioFolderLine.coverageWord(F.folder(mlx: .notConfigured)), "Scanned for GGUF")
         XCTAssertEqual(LMStudioFolderLine.coverageWord(F.folder(gguf: .notConfigured, mlx: .notConfigured)), "Not scanned")

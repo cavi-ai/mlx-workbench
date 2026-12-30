@@ -2165,7 +2165,6 @@ final class EndpointSupervisorTests: XCTestCase {
 
         XCTAssertFalse(manager.isInstalled)
         XCTAssertTrue(invocations.values.contains { $0.argv == ["bootout", "gui/501/\(LaunchAgentManager.label(for: slot.id))"] })
-        XCTAssertTrue(invocations.values.contains { $0.argv == ["bootout", "gui/501/\(LaunchAgentManager.legacyLabel)"] })
     }
 
     func testTrainedAdapterEndpointDoesNotInheritTheBaseVerdict() async throws {

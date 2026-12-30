@@ -137,8 +137,6 @@ struct ClientAdapter: Sendable {
 
 enum ClientAdapters {
     static let providerID = "mlx-agent"
-    /// Workbench's earlier OpenCode provider id, written under the deprecated top-level `provider` key.
-    static let legacyProviderID = "mlx-local"
 
     static let all: [ClientAdapter] = [opencode, continue_, zed, aider, AgentClientAdapters.openclaw,
         AgentClientAdapters.hermes, AgentClientAdapters.codex, AgentClientAdapters.claude, lmStudio, ollama]
@@ -151,31 +149,19 @@ enum ClientAdapters {
         advisoryNote: nil,
         apiKeyPlan: { contents, key in
             var config = try JSONCTolerant.parse(contents)
-            let current = config["providers"] as? [String: Any]
-            let legacy = config["provider"] as? [String: Any]
-            let usesLegacy = current?[providerID] == nil && legacy?[legacyProviderID] != nil
-            let (map, id, options) = usesLegacy
-                ? ("provider", legacyProviderID, "options") : ("providers", providerID, "settings")
-            var providers = config[map] as? [String: Any] ?? [:]
-            var local = providers[id] as? [String: Any] ?? [:]
-            var settings = local[options] as? [String: Any] ?? [:]
+            var providers = config["providers"] as? [String: Any] ?? [:]
+            var local = providers[providerID] as? [String: Any] ?? [:]
+            var settings = local["settings"] as? [String: Any] ?? [:]
             settings["apiKey"] = key
-            local[options] = settings; providers[id] = local; config[map] = providers
+            local["settings"] = settings; providers[providerID] = local; config["providers"] = providers
             return try JSONCTolerant.serialize(config)
         },
         read: { contents in
             readJSON(contents) { config in
-                // Current entry first; the deprecated `provider["mlx-local"]` block is still recognized.
-                var id = providerID
-                var local = (config["providers"] as? [String: Any])?[providerID] as? [String: Any]
-                var baseURL = (local?["settings"] as? [String: Any])?["baseURL"] as? String
-                if baseURL.flatMap(ClientEndpointURL.port(of:)) == nil {
-                    id = legacyProviderID
-                    local = (config["provider"] as? [String: Any])?[legacyProviderID] as? [String: Any]
-                    baseURL = (local?["options"] as? [String: Any])?["baseURL"] as? String
-                }
-                guard let local, let baseURL, ClientEndpointURL.port(of: baseURL) != nil else { return .noWorkbenchEntry }
-                let prefix = "\(id)/"
+                guard let local = (config["providers"] as? [String: Any])?[providerID] as? [String: Any],
+                      let baseURL = (local["settings"] as? [String: Any])?["baseURL"] as? String,
+                      ClientEndpointURL.port(of: baseURL) != nil else { return .noWorkbenchEntry }
+                let prefix = "\(providerID)/"
                 var models = ((local["models"] as? [String: Any])?.keys.sorted()) ?? []
                 if let selected = config["model"] as? String {
                     guard selected.hasPrefix(prefix) else {
@@ -193,26 +179,11 @@ enum ClientAdapters {
             config["$schema"] = "https://opencode.ai/config.json"
         }
         var providers = (config["providers"] as? [String: Any]) ?? [:]
-        var legacy = (config["provider"] as? [String: Any]) ?? [:]
         let existing = providers[providerID] as? [String: Any]
-        let legacyEntry = legacy[legacyProviderID] as? [String: Any]
-        let legacyModels = legacyEntry?["models"] as? [String: Any]
         // Exactly the endpoint's models; settings of names that remain carry over.
-        let previous = (existing?["models"] as? [String: Any]) ?? legacyModels ?? [:]
+        let previous = (existing?["models"] as? [String: Any]) ?? [:]
         var models: [String: Any] = [:]
         for name in endpoint.models + [endpoint.modelName] { models[name] = previous[name] ?? [String: Any]() }
-        if existing == nil, var legacyEntry, !opencodeLegacyCanMigrate(legacyEntry, models: models) {
-            var options = legacyEntry["options"] as? [String: Any] ?? [:]
-            options["baseURL"] = endpoint.baseURL
-            options["apiKey"] = "workbench"
-            if legacyEntry["api"] != nil { legacyEntry["api"] = endpoint.baseURL }
-            legacyEntry["options"] = options
-            legacyEntry["models"] = models
-            legacy[legacyProviderID] = legacyEntry
-            config["provider"] = legacy
-            config["model"] = "\(legacyProviderID)/\(endpoint.modelName)"
-            return try JSONCTolerant.serialize(config)
-        }
         var entry = existing ?? [:]
         entry["name"] = "mlx-agent (local)"
         entry["package"] = "aisdk:@ai-sdk/openai-compatible"
@@ -223,23 +194,8 @@ enum ClientAdapters {
         entry["models"] = models
         providers[providerID] = entry
         config["providers"] = providers
-        legacy.removeValue(forKey: legacyProviderID)
-        if legacy.isEmpty { config.removeValue(forKey: "provider") } else { config["provider"] = legacy }
         config["model"] = "\(providerID)/\(endpoint.modelName)"
         return try JSONCTolerant.serialize(config)
-    }
-
-    /// OpenCode 2 reads legacy providers, including settings whose native representation has changed.
-    /// Migrate only the fields this adapter can carry over directly.
-    private static func opencodeLegacyCanMigrate(_ entry: [String: Any], models: [String: Any]) -> Bool {
-        let options = entry["options"] as? [String: Any] ?? [:]
-        return Set(entry.keys).isSubset(of: ["npm", "options", "models"])
-            && (entry["npm"] == nil || entry["npm"] as? String == "@ai-sdk/openai-compatible")
-            && Set(options.keys).isSubset(of: ["baseURL", "apiKey"])
-            && models.values.allSatisfy { value in
-                guard let model = value as? [String: Any] else { return false }
-                return Set(model.keys).isSubset(of: ["name", "family", "limit", "headers"])
-            }
     }
 
     static let continue_ = ClientAdapter(

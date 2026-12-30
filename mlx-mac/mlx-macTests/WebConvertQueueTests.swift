@@ -54,7 +54,7 @@ final class WebConvertQueueTests: XCTestCase {
             "q_bits": true, "out": "/o", "path": "/p.gguf", "repo": NSNull(),
             "hf_cache": NSNull(), "label": "x", "state": "queued", "failure": NSNull(),
         ]
-        let payload: [String: Any] = ["schema_version": "1.1", "items": [item]]
+        let payload: [String: Any] = ["schema_version": "1.2", "items": [item]]
         let data = try JSONSerialization.data(withJSONObject: payload)
         XCTAssertThrowsError(try WebConvertQueue.parse(data)) { error in
             guard case WebConvertQueue.LoadError.invalidSchema = error else {
@@ -65,7 +65,7 @@ final class WebConvertQueueTests: XCTestCase {
 
     func testEveryConversionWidthLoadsAndOthersAreRejected() throws {
         func payload(_ bits: Int) -> [String: Any] {
-            ["schema_version": "1.1", "items": [[
+            ["schema_version": "1.2", "items": [[
                 "id": "cq-1", "kind": "repo", "preview_hash": "h", "q_bits": bits, "out": NSNull(), "path": NSNull(),
                 "repo": "org/model", "hf_cache": NSNull(), "label": "x", "state": "queued", "failure": NSNull(),
             ]]]
@@ -106,8 +106,6 @@ final class WebConvertQueueTests: XCTestCase {
                 XCTAssertEqual(try WebConvertQueue.parse(queueData(preparedQueueItem(kind: kind, bits: bits))).map(\.qBits), [bits])
             }
         }
-        let repository = preparedQueueItem(kind: "repo", bits: 32)
-        XCTAssertThrowsError(try WebConvertQueue.parse(queueData(repository, version: "1.1")))
         for width: Any in [4.5, 8.9, true] {
             var item = preparedQueueItem(kind: "repo", bits: 8)
             item["q_bits"] = width
@@ -160,18 +158,27 @@ final class WebConvertQueueTests: XCTestCase {
         }
     }
 
-    func testPreviousQueueSchemasStillLoadOrdinaryConversions() throws {
-        for version in ["1.0", "1.1", "1.2"] {
-            var item: [String: Any] = [
-                "id": "cq-7", "kind": "gguf", "preview_hash": "ordinary-plan", "q_bits": 5,
-                "out": "/models/output", "path": "/models/source.gguf", "repo": NSNull(),
-                "hf_cache": NSNull(), "label": "ordinary conversion", "state": "queued",
-            ]
-            if version != "1.0" { item["failure"] = NSNull() }
-            let values = try WebConvertQueue.parse(queueData(item, version: version))
-            XCTAssertEqual(values.map(\.id), ["cq-7"])
-            XCTAssertEqual(values.map(\.qBits), [5])
-        }
+    func testQueuedStartingAndFailedItemsLoadInOrder() throws {
+        let gguf: [String: Any] = [
+            "id": "cq-1", "kind": "gguf", "preview_hash": "first", "q_bits": 4, "out": "/out/compact", "path": "/gguf/compact.gguf",
+            "repo": NSNull(), "hf_cache": NSNull(), "label": "compact", "state": "queued", "failure": NSNull(),
+        ]
+        let repo: [String: Any] = [
+            "id": "cq-2", "kind": "repo", "preview_hash": "second", "q_bits": 8, "out": NSNull(), "path": NSNull(),
+            "repo": "org/model", "hf_cache": NSNull(), "label": "org/model", "state": "starting", "failure": NSNull(),
+        ]
+        var failed = gguf
+        failed["id"] = "cq-3"; failed["state"] = "failed"
+        failed["failure"] = ["code": "convert_failed", "message": "Conversion exited with status 1.", "remediation": "Open the job log."]
+
+        let items = try WebConvertQueue.parse(JSONSerialization.data(withJSONObject: ["schema_version": "1.2", "items": [gguf, repo, failed]]))
+
+        XCTAssertEqual(items.map(\.id), ["cq-1", "cq-2", "cq-3"])
+        XCTAssertEqual(items.map(\.state), [.queued, .starting, .failed])
+        XCTAssertEqual(items[0].kind, .gguf)
+        XCTAssertEqual(items[1].kind, .repo)
+        XCTAssertEqual(items[1].repo, "org/model")
+        XCTAssertEqual(items[2].failure?.code, "convert_failed")
     }
 
     // MARK: - helpers
@@ -187,8 +194,8 @@ final class WebConvertQueueTests: XCTestCase {
          "require_completion": true, "require_projector": true, "downloads_dir": "/models/downloads"]
     }
 
-    private func queueData(_ item: [String: Any], version: String = "1.2") throws -> Data {
-        try JSONSerialization.data(withJSONObject: ["schema_version": version, "items": [item]])
+    private func queueData(_ item: [String: Any]) throws -> Data {
+        try JSONSerialization.data(withJSONObject: ["schema_version": "1.2", "items": [item]])
     }
 
     private func writeTemp(_ contents: String) throws -> URL {

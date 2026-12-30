@@ -6,7 +6,7 @@ import XCTest
 final class ModelWorkflowCoordinatorTests: XCTestCase {
     @MainActor
     func testPreviewUsesRequestedWidthEvenWithoutPriorSelectionCallback() async {
-        let host = await makeHost(preview: ["preview_hash": "hash-1"], confirmReceipt: "receipt-1")
+        let host = await makeHost(preview: ["preview_hash": "hash-1"])
         var source = ggufSource
         source.qBits = [4, 16]
         host.modelWorkflow.inspect(source: source, snapshot: nil, qBits: 4)
@@ -18,7 +18,8 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
     @MainActor
     func testCompanionConversionCanConfirmOnlyTheSelectedProjector() async {
         let projector = "/Models/mmproj-F16.gguf"
-        let matching = await makeHost(preview: ["preview_hash": "matching", "projector": ["path": projector]])
+        let matching = await makeHost(preview: ["preview_hash": "matching", "projector": ["path": projector]],
+            jobs: [startedJob(receipt: "receipt-1")])
         matching.modelWorkflow.inspect(source: ggufSource, snapshot: nil, expectedProjectorPath: projector)
         await matching.modelWorkflow.preview(qBits: 4, out: nil)
         XCTAssertEqual(matching.modelWorkflow.workflow.state, .readyToConfirm)
@@ -36,7 +37,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
 
     @MainActor
     func testChangePrecisionInvalidatesPreviewAndUpdatesGGUFDestination() async {
-        let host = await makeHost(preview: ["preview_hash": "hash-1"], confirmReceipt: "receipt-1")
+        let host = await makeHost(preview: ["preview_hash": "hash-1"])
         var source = ggufSource
         source.qBits = [4, 16, 32]
         host.modelWorkflow.inspect(source: source, snapshot: nil, qBits: 4)
@@ -118,8 +119,8 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
             convertStart: { _, _, _, _ in
                 started.fulfill()
                 for await _ in gate { break }
-                return ["receipt": "owned-receipt"]
-            }, convertStatus: { [] }, servePreview: { _, _, _ in [:] }, serveStart: { _, _, _, _ in [:] },
+                return ["receipt": ["pid": 42]]
+            }, convertStatus: { [self.startedJob(receipt: "owned-receipt")] }, servePreview: { _, _, _ in [:] }, serveStart: { _, _, _, _ in [:] },
             serveStatus: { [] }, serveStop: { _ in [:] })
         let coordinator = ModelWorkflowCoordinator(api: api, persistence: .live(store: store))
         await coordinator.waitForHistory()
@@ -151,7 +152,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
     }
 
     func testRestoredProjectorWorkflowCannotPreviewOrQueueConversion() async {
-        let host = await makeHost(preview: ["preview_hash": "hash-1"], confirmReceipt: "receipt-1")
+        let host = await makeHost(preview: ["preview_hash": "hash-1"])
         let timestamp = Date()
         let record = ConversionWorkflow(
             id: UUID(), sourcePath: "/Models/model-mmproj-BF16.gguf", sourceModelKey: "hf",
@@ -202,7 +203,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
     }
 
     func testConfirmStoresReceiptAndEntersQueuedState() async {
-        let host = await makeHost(preview: ["preview_hash": "hash-1"], confirmReceipt: "receipt-1")
+        let host = await makeHost(preview: ["preview_hash": "hash-1"], jobs: [startedJob(receipt: "receipt-1")])
         await MainActor.run { host.modelWorkflow.inspect(source: ggufSource, snapshot: nil) }
         await host.modelWorkflow.preview(qBits: 4, out: nil)
         await host.modelWorkflow.confirm(qBits: 4, reclaimSourceAfterVerification: true)
@@ -1204,6 +1205,12 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
         )
     }
 
+    /// The convert status row for `ggufSource` at its default 4-bit destination.
+    private func startedJob(receipt: String) -> Job {
+        Job(receipt: receipt, repo: nil, source: nil, qBits: 4, out: "/Models/source-MLX-4bit", pid: 42,
+            logPath: nil, startedAt: nil, completedAt: nil, state: "running")
+    }
+
     private func snapshotWithEquivalentMLX() -> LibrarySnapshot {
         let item = ModelItem(
             path: existingMLXPath, name: "existing", bytes: 1, modifiedAt: nil, shard: nil,
@@ -1222,8 +1229,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
     private func makeHost(
         snapshot: LibrarySnapshot? = nil,
         preview: [String: Any] = ["preview_hash": "preview-1"],
-        confirmReceipt: String = "receipt-1",
-        confirmResponse: [String: Any]? = nil,
+        confirmResponse: [String: Any] = ["receipt": ["pid": 42]],
         jobs: [Job] = [],
         statusError: Error? = nil,
         onStatus: (@Sendable () async -> Void)? = nil,
@@ -1236,7 +1242,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
     ) async -> AppHost {
         var api = ModelWorkflowAPI(
             convertPreview: { _, _, _ in preview },
-            convertStart: { _, _, _, _ in confirmResponse ?? ["receipt": confirmReceipt] },
+            convertStart: { _, _, _, _ in confirmResponse },
             convertStatus: {
                 if let onStatus { await onStatus() }
                 if let statusError { throw statusError }

@@ -740,7 +740,7 @@ struct ConvertView: View {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
                 Text("Output precision").font(WorkbenchTypography.section)
                 if !presentation.capabilitiesKnown {
-                    Text("The engine did not report supported formats. Showing legacy 4 and 8-bit choices.")
+                    Text("The engine did not report supported formats. Showing 4 and 8-bit choices.")
                         .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                 }
                 if presentation.bitWidths.isEmpty {

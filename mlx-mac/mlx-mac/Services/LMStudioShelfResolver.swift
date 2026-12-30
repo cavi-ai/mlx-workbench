@@ -5,7 +5,7 @@ import Foundation
 /// `downloadsFolder` reads only a regular `settings.json` within `settingsByteLimit` and may run on it.
 enum LMStudioShelfResolver {
     enum Source: Equatable {
-        case settings, `default`, legacy
+        case settings, `default`, earlierDefault
     }
 
     enum Coverage: Equatable {
@@ -112,7 +112,7 @@ enum LMStudioShelfResolver {
             candidates.append((settings, .settings))
         } else {
             candidates.append((lmstudio.appendingPathComponent("models").standardizedFileURL, .default))
-            candidates.append((home.appendingPathComponent(".cache/lm-studio/models").standardizedFileURL, .legacy))
+            candidates.append((home.appendingPathComponent(".cache/lm-studio/models").standardizedFileURL, .earlierDefault))
         }
 
         var folders: [Folder] = []

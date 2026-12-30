@@ -178,10 +178,9 @@ final class LaunchAgentManagerTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: manager.plistURL(for: slot.id).path))
 
         let commands = recorder.commands
-        XCTAssertEqual(commands.map(\.executable), ["/bin/launchctl", "/bin/launchctl", "/bin/launchctl"])
-        XCTAssertEqual(commands[0].argv, ["bootout", "gui/501/\(LaunchAgentManager.legacyLabel)"])
-        XCTAssertEqual(commands[1].argv, ["bootout", "gui/501/\(LaunchAgentManager.label(for: slot.id))"])
-        XCTAssertEqual(commands[2].argv, ["bootstrap", "gui/501", manager.plistURL(for: slot.id).path])
+        XCTAssertEqual(commands.map(\.executable), ["/bin/launchctl", "/bin/launchctl"])
+        XCTAssertEqual(commands[0].argv, ["bootout", "gui/501/\(LaunchAgentManager.label(for: slot.id))"])
+        XCTAssertEqual(commands[1].argv, ["bootstrap", "gui/501", manager.plistURL(for: slot.id).path])
     }
 
     func testInstallPropagatesBootstrapFailure() throws {
@@ -248,7 +247,6 @@ final class LaunchAgentManagerTests: XCTestCase {
 
         XCTAssertFalse(manager.isInstalled)
         XCTAssertEqual(recorder.commands.map(\.argv), [
-            ["bootout", "gui/501/\(LaunchAgentManager.legacyLabel)"],
             ["bootout", "gui/501/\(LaunchAgentManager.label(for: slot.id))"],
         ])
     }
@@ -258,7 +256,7 @@ final class LaunchAgentManagerTests: XCTestCase {
         XCTAssertNoThrow(try manager.uninstall())
     }
 
-    func testInstallStartsEachEnabledSlotAndRemovesLegacyAndStaleAgents() throws {
+    func testInstallStartsEachEnabledSlotAndRemovesStaleAgents() throws {
         let home = try makeHome()
         let recorder = Recorder()
         let manager = LaunchAgentManager(home: home, run: recorder.run, uid: 501)
@@ -267,7 +265,6 @@ final class LaunchAgentManagerTests: XCTestCase {
         let stale = EndpointSlot(id: UUID(uuidString: "00000000-0000-0000-0000-000000000003")!, enabled: true, port: 8768, modelPath: "/models/stale")
         try FileManager.default.createDirectory(at: manager.plistURL(for: stale.id).deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("stale".utf8).write(to: manager.plistURL(for: stale.id))
-        try Data("legacy".utf8).write(to: home.appendingPathComponent("Library/LaunchAgents/\(LaunchAgentManager.legacyLabel).plist"))
         let plans = [first, second].map { item in
             LoginItemPlan(slot: item, fleetURL: URL(fileURLWithPath: "/state/endpoint-fleet.json"), agentPath: "/opt/agent",
                 arguments: WorkbenchAPI.serveArguments(model: item.modelPath, runtime: "auto", port: item.port, receipts: "/state", previewHash: "reviewed-hash"))
@@ -275,7 +272,6 @@ final class LaunchAgentManagerTests: XCTestCase {
 
         try manager.install(plans: plans)
 
-        XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent("Library/LaunchAgents/\(LaunchAgentManager.legacyLabel).plist").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: manager.plistURL(for: stale.id).path))
         let bootstraps = recorder.commands.filter { $0.argv.first == "bootstrap" }.map(\.argv)
         XCTAssertEqual(bootstraps, [

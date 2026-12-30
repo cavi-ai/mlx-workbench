@@ -350,7 +350,7 @@ final class ClientsReaderTests: XCTestCase {
                     "openai-api-base: \"http://127.0.0.1:9000/v1\"  # old\nmodel: 'openai/old'\n"]
         case "opencode":
             return [nil, "", "{\n  // comment\n  \"theme\": \"dark\",\n}\n", "{\"unrelated\": 1}",
-                    "{\"provider\":{\"mlx-local\":{\"options\":{\"baseURL\":\"http://127.0.0.1:9000/v1\"},\"models\":{\"old\":{}}}},\"model\":\"mlx-local/old\"}"]
+                    "{\"providers\":{\"mlx-agent\":{\"settings\":{\"baseURL\":\"http://127.0.0.1:9000/v1\"},\"models\":{\"old\":{}}}},\"model\":\"mlx-agent/old\"}"]
         case "continue":
             return [nil, "", "{\n  // comment\n  \"models\": [],\n}\n", "{\"unrelated\": 1}",
                     "{\"models\":[{\"title\":\"old\",\"provider\":\"openai\",\"model\":\"old\",\"apiBase\":\"http://127.0.0.1:9000/v1\"}]}"]
@@ -417,12 +417,12 @@ final class ClientsReaderTests: XCTestCase {
 
     func testOpencodeFlagsADefaultModelOnAnotherProvider() {
         let config = """
-        {"provider":{"mlx-local":{"options":{"baseURL":"http://127.0.0.1:8766/v1"},"models":{"b":{},"a":{}}}},"model":"anthropic/claude"}
+        {"providers":{"mlx-agent":{"settings":{"baseURL":"http://127.0.0.1:8766/v1"},"models":{"b":{},"a":{}}}},"model":"anthropic/claude"}
         """
         XCTAssertEqual(ClientAdapters.opencode.read(config),
             .notDefault([ClientConfigEntry(baseURL: "http://127.0.0.1:8766/v1", models: ["a", "b"])]))
         let noDefault = """
-        {"provider":{"mlx-local":{"options":{"baseURL":"http://127.0.0.1:8766/v1"},"models":{"a":{}}}}}
+        {"providers":{"mlx-agent":{"settings":{"baseURL":"http://127.0.0.1:8766/v1"},"models":{"a":{}}}}}
         """
         XCTAssertEqual(ClientAdapters.opencode.read(noDefault), .entries([ClientConfigEntry(baseURL: "http://127.0.0.1:8766/v1", models: ["a"])]))
     }
@@ -434,7 +434,7 @@ final class ClientsReaderTests: XCTestCase {
         }
         let remote = ["https://127.0.0.1:8766/v1", "http://192.168.1.4:8766/v1", "http://[::1]:8766/v1", "http://127.0.0.1/v1"]
         for url in remote {
-            XCTAssertEqual(ClientAdapters.opencode.read("{\"provider\":{\"mlx-local\":{\"options\":{\"baseURL\":\"\(url)\"}}}}"), .noWorkbenchEntry, url)
+            XCTAssertEqual(ClientAdapters.opencode.read("{\"providers\":{\"mlx-agent\":{\"settings\":{\"baseURL\":\"\(url)\"}}}}"), .noWorkbenchEntry, url)
             XCTAssertEqual(ClientAdapters.zed.read("{\"language_models\":{\"openai\":{\"api_url\":\"\(url)\"}}}"), .noWorkbenchEntry, url)
             XCTAssertEqual(ClientAdapters.aider.read("openai-api-base: \(url)\n"), .noWorkbenchEntry, url)
         }
@@ -450,7 +450,7 @@ final class ClientsReaderTests: XCTestCase {
     func testSecretsNeverLeaveTheReader() throws {
         let secret = "sk-SECRET-0123456789"
         let configs: [(ClientAdapter, String)] = [
-            (ClientAdapters.opencode, "{\"provider\":{\"mlx-local\":{\"options\":{\"baseURL\":\"http://127.0.0.1:8766/v1\",\"apiKey\":\"\(secret)\"},\"models\":{\"a\":{}}}},\"apiKey\":\"\(secret)\"}"),
+            (ClientAdapters.opencode, "{\"providers\":{\"mlx-agent\":{\"settings\":{\"baseURL\":\"http://127.0.0.1:8766/v1\",\"apiKey\":\"\(secret)\"},\"models\":{\"a\":{}}}},\"apiKey\":\"\(secret)\"}"),
             (ClientAdapters.continue_, "{\"apiKey\":\"\(secret)\",\"models\":[{\"title\":\"a\",\"provider\":\"openai\",\"model\":\"a\",\"apiBase\":\"http://127.0.0.1:8766/v1\",\"apiKey\":\"\(secret)\"}]}"),
             (ClientAdapters.zed, "{\"language_models\":{\"openai\":{\"api_url\":\"http://127.0.0.1:8766/v1\",\"api_key\":\"\(secret)\",\"available_models\":[{\"name\":\"a\"}]}}}"),
             (ClientAdapters.aider, "openai-api-key: \(secret)\nopenai-api-base: http://127.0.0.1:8766/v1\nmodel: openai/a\n"),

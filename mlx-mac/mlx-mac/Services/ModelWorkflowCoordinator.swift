@@ -514,8 +514,8 @@ final class ModelWorkflowCoordinator: ObservableObject {
             guard await save(workflow), workflow.id == requestedID,
                   workflow.outputPath == output, workflow.previewHash == hash,
                   conversionPreviewQBits == qBits, conversionPreviewOutput == output else { return }
-            let response = try await api.convertStart(submitted.sourcePath, qBits, submitted.outputPath, hash)
-            guard let receipt = await receipt(from: response, outputPath: submitted.outputPath), !receipt.isEmpty else {
+            _ = try await api.convertStart(submitted.sourcePath, qBits, submitted.outputPath, hash)
+            guard let receipt = await receipt(outputPath: submitted.outputPath), !receipt.isEmpty else {
                 await failSubmission(submitted, message: PrepareWorkflowPresentation.missingReceiptMessage)
                 return
             }
@@ -529,20 +529,15 @@ final class ModelWorkflowCoordinator: ObservableObject {
         }
     }
 
-    /// Newer agents return the receipt as an object (no path inside); the
-    /// authoritative receipt path only exists in convert status. Prefer a
-    /// plain string receipt (older agents), else resolve the just-started
-    /// job by output path.
-    private func receipt(from response: [String: Any], outputPath: String) async -> String? {
-        var receipt = response.string("receipt")
-        if receipt == nil, let jobs = try? await api.convertStatus() {
-            let target = canonicalPath(outputPath)
-            receipt = jobs.first(where: {
-                guard let out = $0.out else { return false }
-                return canonicalPath(out) == target
-            })?.receipt
-        }
-        return receipt
+    /// The start response carries the receipt as an object; its path comes from
+    /// convert status, matched by output path.
+    private func receipt(outputPath: String) async -> String? {
+        guard let jobs = try? await api.convertStatus() else { return nil }
+        let target = canonicalPath(outputPath)
+        return jobs.first(where: {
+            guard let out = $0.out else { return false }
+            return canonicalPath(out) == target
+        })?.receipt
     }
 
     /// `<directory>/<name>[-<folder>]-MLX-<bits>bit` for a repo conversion (matches the agent's default name).
@@ -633,8 +628,8 @@ final class ModelWorkflowCoordinator: ObservableObject {
             guard await save(workflow), workflow.id == requestedID,
                   workflow.outputPath == output, workflow.previewHash == hash,
                   conversionPreviewQBits == qBits, conversionPreviewOutput == output else { return }
-            let response = try await api.convertRepoStart(repoRequest(repo, backend: backend, qBits: qBits, output: submitted.outputPath), hash)
-            guard let receipt = await receipt(from: response, outputPath: submitted.outputPath), !receipt.isEmpty else {
+            _ = try await api.convertRepoStart(repoRequest(repo, backend: backend, qBits: qBits, output: submitted.outputPath), hash)
+            guard let receipt = await receipt(outputPath: submitted.outputPath), !receipt.isEmpty else {
                 await failSubmission(submitted, message: PrepareWorkflowPresentation.missingReceiptMessage)
                 return
             }

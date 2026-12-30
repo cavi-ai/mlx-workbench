@@ -260,7 +260,7 @@ enum EndpointCredentialStore {
         return try withoutInteraction(backend: backend, operation)
     }
 
-    /// Legacy keychains need their own interaction fence; LAContext covers data-protection items.
+    /// File-based keychains need their own interaction fence; LAContext covers data-protection items.
     private static func withoutInteraction<T>(backend: KeychainBackend, _ operation: () throws -> T) throws -> T {
         interactionLock.lock()
         defer { interactionLock.unlock() }
