@@ -80,6 +80,13 @@ struct QuarantineRecord: Codable, Equatable, Sendable {
     }
 }
 
+/// Quarantine history as read from disk, with what could not be read.
+struct QuarantineLedgerReport: Equatable {
+    let records: [QuarantineRecord]
+    let skippedLines: Int
+    let problem: String?
+}
+
 struct QuarantineFileSnapshot: Codable, Equatable, Sendable {
     let path: String
     let bytes: Int64
@@ -975,38 +982,55 @@ enum Quarantine {
 
     /// Recent quarantine records, newest first.
     static func ledger(quarantineDir: String, limit: Int = 200, fileManager: FileManager = .default) -> [QuarantineRecord] {
-        guard !quarantineDir.isEmpty, limit > 0 else { return [] }
+        ledgerReport(quarantineDir: quarantineDir, limit: limit, fileManager: fileManager).records
+    }
+
+    /// Recent quarantine records, newest first, with the count of undecodable lines
+    /// or the reason the whole ledger was not read. A missing ledger is not a problem.
+    static func ledgerReport(quarantineDir: String, limit: Int = 200, fileManager: FileManager = .default) -> QuarantineLedgerReport {
+        func unread(_ problem: String?) -> QuarantineLedgerReport {
+            QuarantineLedgerReport(records: [], skippedLines: 0, problem: problem)
+        }
+        let linkProblem = "Quarantine history is a symbolic link and was not read."
+        let readProblem = "Quarantine history could not be read."
+        guard !quarantineDir.isEmpty, limit > 0 else { return unread(nil) }
         let expandedDir = NSString(string: quarantineDir).expandingTildeInPath
-        guard (try? fileManager.destinationOfSymbolicLink(atPath: expandedDir)) == nil else { return [] }
+        guard (try? fileManager.destinationOfSymbolicLink(atPath: expandedDir)) == nil else { return unread(linkProblem) }
         let ledgerURL = URL(fileURLWithPath: resolve(expandedDir)).appendingPathComponent(ledgerName)
         let ledgerPath = ledgerURL.path
         guard (try? fileManager.destinationOfSymbolicLink(atPath: ledgerPath)) == nil else {
             ledgerLock.withLock { _ = ledgerCache.removeValue(forKey: ledgerPath) }
-            return []
+            return unread(linkProblem)
         }
         return ledgerLock.withLock {
-            guard let stamp = LedgerStamp(path: ledgerPath), stamp.size <= Int64(maxLedgerBytes) else {
+            guard let stamp = LedgerStamp(path: ledgerPath) else {
                 ledgerCache.removeValue(forKey: ledgerPath)
-                return []
+                return unread(isMissing(ledgerPath) ? nil : readProblem)
+            }
+            guard stamp.size <= Int64(maxLedgerBytes) else {
+                ledgerCache.removeValue(forKey: ledgerPath)
+                return unread("Quarantine history is larger than 4 MB and was not read.")
             }
             if let cached = ledgerCache[ledgerPath], cached.stamp == stamp {
-                return cached.records.count <= limit ? cached.records : Array(cached.records.prefix(limit))
+                return QuarantineLedgerReport(records: Array(cached.records.prefix(limit)), skippedLines: cached.skippedLines, problem: nil)
             }
             guard let data = try? Data(contentsOf: ledgerURL),
                   let text = String(data: data, encoding: .utf8) else {
                 ledgerCache.removeValue(forKey: ledgerPath)
-                return []
+                return unread(readProblem)
             }
             ledgerDiskReadCount &+= 1
             let decoder = JSONDecoder()
-            let records: [QuarantineRecord] = text.split(separator: "\n").compactMap { line in
+            let lines = text.split(separator: "\n")
+            let records: [QuarantineRecord] = lines.compactMap { line in
                 try? decoder.decode(QuarantineRecord.self, from: Data(line.utf8))
             }.reversed()
+            let skippedLines = lines.count - records.count
             if ledgerCache.count >= maximumCachedLedgers {
                 ledgerCache.removeAll(keepingCapacity: true)
             }
-            ledgerCache[ledgerPath] = (stamp: stamp, records: records)
-            return records.count <= limit ? records : Array(records.prefix(limit))
+            ledgerCache[ledgerPath] = (stamp: stamp, records: records, skippedLines: skippedLines)
+            return QuarantineLedgerReport(records: Array(records.prefix(limit)), skippedLines: skippedLines, problem: nil)
         }
     }
 
@@ -1181,9 +1205,14 @@ enum Quarantine {
         }
     }
 
+    private static func isMissing(_ path: String) -> Bool {
+        var status = stat()
+        return lstat(path, &status) != 0 && (errno == ENOENT || errno == ENOTDIR)
+    }
+
     private static let ledgerLock = NSLock()
     private static let maximumCachedLedgers = 64
-    private static var ledgerCache: [String: (stamp: LedgerStamp, records: [QuarantineRecord])] = [:]
+    private static var ledgerCache: [String: (stamp: LedgerStamp, records: [QuarantineRecord], skippedLines: Int)] = [:]
     private static var ledgerDiskReadCount = 0
 
     static func currentLedgerDiskReadCount() -> Int {

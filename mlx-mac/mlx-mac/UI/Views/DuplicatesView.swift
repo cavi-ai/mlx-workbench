@@ -657,6 +657,7 @@ struct DuplicatesView: View {
                 .font(WorkbenchTypography.secondary)
                 .foregroundStyle(WorkbenchColor.muted)
                 .fixedSize(horizontal: false, vertical: true)
+            ErrorBanner(text: reclaim.quarantineHistoryProblem)
             if reclaim.quarantined.isEmpty {
                 ReclaimDesignedState(symbol: "tray", text: "Nothing is currently in quarantine.")
             } else {

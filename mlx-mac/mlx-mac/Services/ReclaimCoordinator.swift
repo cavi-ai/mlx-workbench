@@ -130,6 +130,8 @@ final class ReclaimCoordinator: ObservableObject {
     /// whose quarantined file no longer exists (restored, or removed by the
     /// user) drop out of the view.
     @Published private(set) var quarantined: [QuarantineRecord] = []
+    /// Why some or all of the quarantine history could not be read; nil when all of it was.
+    @Published private(set) var quarantineHistoryProblem: String?
     @Published private(set) var trashPlan: QuarantineTrashPlan?
     @Published private(set) var trashNote: String?
     @Published private(set) var folderPlan: ModelFolderReclaimPlan?
@@ -603,13 +605,25 @@ final class ReclaimCoordinator: ObservableObject {
         quarantineGeneration &+= 1
         let generation = quarantineGeneration
         let dir = quarantineDir(), manager = fileManager
-        let records = await WorkbenchIO.perform(on: quarantineIO) {
-            Quarantine.ledger(quarantineDir: dir, limit: 10000, fileManager: manager).filter { record in
+        let (records, problem) = await WorkbenchIO.perform(on: quarantineIO) {
+            let report = Quarantine.ledgerReport(quarantineDir: dir, limit: 10000, fileManager: manager)
+            let records = report.records.filter { record in
                 record.deletedAt == nil && (try? Quarantine.guardQuarantinedPath(record.to, quarantineDir: dir, kind: record.kind, fileManager: manager)) != nil
             }
+            return (records, Self.historyProblem(report))
         }
         guard generation == quarantineGeneration, dir == quarantineDir() else { return }
         quarantined = records
+        quarantineHistoryProblem = problem
+    }
+
+    private nonisolated static func historyProblem(_ report: QuarantineLedgerReport) -> String? {
+        if let problem = report.problem { return problem }
+        switch report.skippedLines {
+        case 0: return nil
+        case 1: return "1 quarantine history entry could not be read."
+        default: return "\(report.skippedLines) quarantine history entries could not be read."
+        }
     }
 
     /// Put a quarantined file back where it came from, then refresh.

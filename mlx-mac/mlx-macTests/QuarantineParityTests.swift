@@ -769,6 +769,42 @@ final class QuarantineParityTests: XCTestCase {
         XCTAssertEqual(Quarantine.ledger(quarantineDir: missing.path), [])
     }
 
+    func testLedgerReportCountsAnUnreadableLineAndKeepsTheReadableRecord() throws {
+        let quarantineDir = try makeRoot()
+        let record = QuarantineRecord(movedAt: ISO8601DateFormatter().string(from: now),
+                                      from: "/Models/a.gguf", to: "/q/a.gguf", bytes: 42)
+        var data = try JSONEncoder().encode(record)
+        data.append(Data("\n{\"from\": \"/Models/b.gguf\", \"to\"\n".utf8))
+        try data.write(to: quarantineDir.appendingPathComponent(Quarantine.ledgerName))
+        let expected = QuarantineLedgerReport(records: [record], skippedLines: 1, problem: nil)
+
+        XCTAssertEqual(Quarantine.ledgerReport(quarantineDir: quarantineDir.path), expected)
+        let readsAfterFirst = Quarantine.currentLedgerDiskReadCount()
+        XCTAssertEqual(Quarantine.ledger(quarantineDir: quarantineDir.path), [record])
+        XCTAssertEqual(Quarantine.ledgerReport(quarantineDir: quarantineDir.path), expected)
+        XCTAssertEqual(Quarantine.currentLedgerDiskReadCount(), readsAfterFirst)
+    }
+
+    func testLedgerReportNamesAnOversizedLedger() throws {
+        let quarantineDir = try makeRoot()
+        try Data(repeating: 0x0A, count: Quarantine.maxLedgerBytes + 1)
+            .write(to: quarantineDir.appendingPathComponent(Quarantine.ledgerName))
+
+        XCTAssertEqual(
+            Quarantine.ledgerReport(quarantineDir: quarantineDir.path),
+            QuarantineLedgerReport(records: [], skippedLines: 0,
+                                   problem: "Quarantine history is larger than 4 MB and was not read.")
+        )
+    }
+
+    func testLedgerReportForAMissingLedgerIsEmptyWithoutAProblem() throws {
+        let quarantineDir = try makeRoot()
+        XCTAssertEqual(
+            Quarantine.ledgerReport(quarantineDir: quarantineDir.path),
+            QuarantineLedgerReport(records: [], skippedLines: 0, problem: nil)
+        )
+    }
+
     // MARK: - Restore (put back)
 
     func testRestoreMovesTheFileBackToItsOrigin() throws {
