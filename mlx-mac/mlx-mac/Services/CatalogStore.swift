@@ -1,6 +1,6 @@
 import Foundation
 
-final class CatalogStore {
+final class CatalogStore: Sendable {
     enum LoadResult: Equatable {
         case missing
         case corrupt(message: String)
@@ -27,25 +27,27 @@ final class CatalogStore {
     static let schemaVersion = 1
     static let defaultMaxBytes = 512 * 1024
 
-    private let fileManager: FileManager
-    private let appSupportDirectory: () -> URL
+    private let sharedFileManager: SharedFileManager
+    private var fileManager: FileManager { sharedFileManager.value }
+    private let appSupportDirectory: @Sendable () -> URL
     private let maxBytes: Int
     private let cacheFileName: String
-    private let replaceItem: (URL, URL) throws -> Void
+    private let replaceItem: @Sendable (URL, URL) throws -> Void
 
     init(
         fileManager: FileManager = .default,
         maxBytes: Int = defaultMaxBytes,
         cacheFileName: String = "catalog-v1.json",
-        appSupportDirectory: @escaping () -> URL = CatalogStore.defaultApplicationSupportDirectory,
-        replaceItem: ((URL, URL) throws -> Void)? = nil
+        appSupportDirectory: @escaping @Sendable () -> URL = CatalogStore.defaultApplicationSupportDirectory,
+        replaceItem: (@Sendable (URL, URL) throws -> Void)? = nil
     ) {
-        self.fileManager = fileManager
+        let shared = SharedFileManager(fileManager)
+        self.sharedFileManager = shared
         self.maxBytes = maxBytes
         self.cacheFileName = cacheFileName
         self.appSupportDirectory = appSupportDirectory
         self.replaceItem = replaceItem ?? { existingURL, temporaryURL in
-            _ = try fileManager.replaceItemAt(
+            _ = try shared.value.replaceItemAt(
                 existingURL,
                 withItemAt: temporaryURL,
                 backupItemName: nil,
@@ -119,7 +121,7 @@ final class CatalogStore {
         }
     }
 
-    private static func defaultApplicationSupportDirectory() -> URL {
+    @Sendable private static func defaultApplicationSupportDirectory() -> URL {
         WorkbenchStatePaths.applicationSupport()
     }
 

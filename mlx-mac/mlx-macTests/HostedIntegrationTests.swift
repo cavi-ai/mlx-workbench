@@ -8,7 +8,7 @@ import Network
 final class HostedIntegrationTests: XCTestCase {
     func testIndexedHostedHistoryLoadsDetailsAndPersistsBeforeInference() async throws {
         let store = JSONStore<HostedComparisonRecord>(fileURL: try directory().appendingPathComponent("hosted.json"))
-        let archive = ComparisonRecordArchive<HostedComparisonRecord>.make(legacyURL: store.url)
+        let archive = ComparisonRecordArchive<HostedComparisonRecord>.make(baseURL: store.url)
         let host = ModelHost(name: "Ollama", provider: .ollama, baseURL: "http://127.0.0.1:11434")
         let model = HostedModel(hostID: host.id, modelID: "model", name: "Model", digest: "weights")
         let inventory = HostInventory(host: host, models: [model], capturedAt: Date())
@@ -301,7 +301,7 @@ final class HostedIntegrationTests: XCTestCase {
         subscription.cancel()
     }
 
-    func testConditionsDecodeLegacyAndRoundTripWithoutBackfill() throws {
+    func testConditionsStayUnknownUntilRecordedAndRoundTripWithoutBackfill() throws {
         let host = ModelHost(name: "Host", provider: .ollama, baseURL: "http://localhost:11434")
         let model = HostedModel(hostID: host.id, modelID: "model", name: "Model", isLoaded: true)
         let run = ComparisonRun(id: UUID(), promptSetID: "p", promptSetName: "Test", useCase: nil, variants: [model.id],
@@ -510,13 +510,11 @@ final class HostedIntegrationTests: XCTestCase {
         XCTAssertEqual(inventory.loadedStateSummary, "0 models reported loaded")
     }
 
-    func testLegacyHostInventoryKeepsItsRecordedResidencyWithoutBackfill() throws {
+    func testHostInventoryWithoutARunningListKeepsItsRecordedResidency() throws {
         let host = ModelHost(name: "Ollama", provider: .ollama, baseURL: "http://127.0.0.1:11434")
         let loaded = HostedModel(hostID: host.id, modelID: "recorded", name: "Recorded", isLoaded: true, memoryBytes: 42)
-        let legacy = HostInventory(host: host, models: [loaded], capturedAt: Date(timeIntervalSince1970: 100))
-        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(legacy)) as? [String: Any])
-        json.removeValue(forKey: "runningModels")
-        let decoded = try JSONDecoder().decode(HostInventory.self, from: JSONSerialization.data(withJSONObject: json))
+        let inventory = HostInventory(host: host, models: [loaded], capturedAt: Date(timeIntervalSince1970: 100))
+        let decoded = try JSONDecoder().decode(HostInventory.self, from: JSONEncoder().encode(inventory))
         XCTAssertNil(decoded.runningModels)
         XCTAssertNil(decoded.models.first?.detailsCapturedAt)
         XCTAssertNil(decoded.deviceMemory)

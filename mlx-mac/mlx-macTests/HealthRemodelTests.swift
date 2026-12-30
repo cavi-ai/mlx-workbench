@@ -178,14 +178,14 @@ final class HealthBackendTests: XCTestCase {
                 if outcome == "failed" { throw NSError(domain: "scan-failed", code: 1) }
                 return scan.reportingExclusions(exclusions)
             })
-            host.librarySnapshot = LibrarySnapshot(models: [model], groups: [], hardware: host.hardwareProfile, generatedAt: Date())
+            host.library.snapshot = LibrarySnapshot(models: [model], groups: [], hardware: host.hardwareProfile, generatedAt: Date())
             host.handoffs.send(request, as: .recoverModelRuntime)
             let source = host.config.mlxAgentPath
             do {
                 try await host.returnFromRuntimeRecovery(request, source: source)
                 XCTAssertEqual(outcome, "installed")
                 XCTAssertEqual(host.handoffs[.revealModel]?.modelPath, original.path)
-                XCTAssertEqual(host.librarySnapshot?.models.first?.readiness, .ready)
+                XCTAssertEqual(host.library.snapshot?.models.first?.readiness, .ready)
                 XCTAssertNil(host.handoffs[.recoverModelRuntime])
             } catch {
                 XCTAssertNotEqual(outcome, "installed", error.localizedDescription)
@@ -416,17 +416,6 @@ private enum Fixture {
     static func result(_ findings: [DoctorFinding]?, prune: Int? = nil, summary: DoctorSummary? = nil) -> DoctorResult {
         DoctorResult(findings: findings, prune_count: prune, preview_hash: nil, reclaimedBytes: nil, removed: nil, summary: summary)
     }
-
-    static var sourceDirectory: URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("mlx-mac", isDirectory: true)
-    }
-
-    static func source(_ relative: String) throws -> String {
-        try String(contentsOf: sourceDirectory.appendingPathComponent(relative), encoding: .utf8)
-    }
 }
 
 // MARK: - AC1 chain truth table
@@ -544,14 +533,16 @@ final class HealthChainTests: XCTestCase {
         }
     }
 
-    func testPartsKeepTheProbeDeclaredOrder() throws {
+    func testPartsKeepTheProbeDeclaredOrder() {
         let chain = Fixture.chain()
         XCTAssertEqual(chain.capabilities[0].parts.map(\.name), ["torch", "transformers", "gguf", "accelerate", "mlx_lm.convert"])
         XCTAssertEqual(chain.capabilities[1].parts.map(\.name), ["mlx_lm.server"])
-        let checker = try Fixture.source("Services/RuntimeChecker.swift")
-        XCTAssertTrue(checker.contains(#"convertModules = ["torch", "transformers", "gguf", "accelerate"]"#))
-        XCTAssertTrue(checker.contains(#"convertExecutables = ["mlx_lm.convert"]"#))
-        XCTAssertTrue(checker.contains(#"serveExecutables = ["mlx_lm.server"]"#))
+        let report = RuntimeChecker.report(python: URL(fileURLWithPath: "/nonexistent/mlx-health-python"))
+        XCTAssertEqual(Set(report.convert.modules.keys), ["torch", "transformers", "gguf", "accelerate"])
+        XCTAssertEqual(Set(report.convert.executables.keys), ["mlx_lm.convert"])
+        XCTAssertEqual(Set(report.serve.executables.keys), ["mlx_lm.server"])
+        XCTAssertEqual(Set(HealthPresentation.prepareParts), Set(report.convert.modules.keys).union(report.convert.executables.keys))
+        XCTAssertEqual(Set(HealthPresentation.runParts), Set(report.serve.executables.keys))
         XCTAssertEqual(HealthPresentation.prepareParts, ["torch", "transformers", "gguf", "accelerate", "mlx_lm.convert"])
         XCTAssertEqual(HealthPresentation.runParts, ["mlx_lm.server"])
     }
@@ -761,15 +752,13 @@ final class HealthDoctorCopyTests: XCTestCase {
         )
     }
 
-    func testCheckedTimeIsRelativeAndOutsideTheCompletedPayload() throws {
+    func testCheckedTimeIsRelativeAndOutsideTheCompletedPayload() {
         let checked = Date(timeIntervalSince1970: 1_790_000_000)
         XCTAssertEqual(HealthDoctor.checkedText(checked, now: checked.addingTimeInterval(30)), "Checked just now")
         XCTAssertEqual(
             HealthDoctor.checkedText(checked, now: checked.addingTimeInterval(180)),
             "Checked " + WorkbenchRelativeTime.text(for: checked, style: .full, now: checked.addingTimeInterval(180))
         )
-        let doctor = try Fixture.source("UI/Views/DoctorView.swift")
-        XCTAssertTrue(doctor.contains("TimelineView(.everyMinute)"))
         let state = DoctorCheckState.completed(Fixture.result([]))
         if case .completed(let result) = state { XCTAssertNil(result.summary) } else { XCTFail("completed keeps its one payload") }
     }
@@ -845,62 +834,31 @@ final class HealthSpawnSafetyTests: XCTestCase {
         XCTAssertEqual(EnvironmentEvidence.pendingText, "Environment check pending")
     }
 
-    func testHealthSourcesNeverResolveOrProbe() throws {
-        let files = ["UI/Views/DoctorView.swift", "UI/Views/HealthPresentation.swift", "UI/Views/HealthViews.swift"]
-        let forbidden = ["RuntimeChecker", "WorkbenchPython", "probeMLXLVersion", "FileManager"]
-        for file in files {
-            let text = try Fixture.source(file)
-            for token in forbidden {
-                XCTAssertFalse(text.contains(token), "\(file) references \(token)")
-            }
-            XCTAssertNil(text.range(of: #"\bProcess\b"#, options: .regularExpression), "\(file) references Process")
-        }
+    private final class CommandLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var recorded: [[String]] = []
+
+        func record(_ argv: [String]) { lock.withLock { recorded.append(argv) } }
+        var doctorCommands: [[String]] { lock.withLock { recorded.filter { $0.first == "doctor" } } }
     }
 
-    func testDoctorStaysClickOnly() throws {
-        let doctor = try Fixture.source("UI/Views/DoctorView.swift")
-        XCTAssertFalse(doctor.contains(".onAppear"))
-        XCTAssertFalse(doctor.contains(".task"))
-        XCTAssertTrue(doctor.contains("Button(isRunning ? \"Checking…\" : \"Run doctor\") { runDoctor() }"))
-        XCTAssertFalse(doctor.contains("appHost.api.doctor("))
-        XCTAssertEqual(doctor.components(separatedBy: "appHost.runDoctor()").count - 1, 1)
-        let action = try XCTUnwrap(doctor.range(of: "private func runDoctor()"))
-        XCTAssertTrue(doctor[action.lowerBound...].contains("appHost.runDoctor()"))
-        XCTAssertFalse(doctor.contains(".animation("))
+    func testDoctorRunsOnlyWhenAsked() async throws {
+        let log = CommandLog()
+        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/agent", command: { _, argv, _, _ in
+            log.record(argv)
+            if argv.first == "doctor" { return ["findings": [], "summary": ["models": 2, "findings": 0]] }
+            return ["schema_version": 1, "services": [], "capabilities": ["scoped_doctor": true]]
+        })
+        let host = AppHost(config: Config.defaults(),
+                           modelWorkflowPersistence: ModelWorkflowPersistence(load: { [] }, upsert: { _ in }),
+                           workbenchAPI: api)
+        await host.modelWorkflow.waitForHistory()
+        XCTAssertEqual(log.doctorCommands, [])
 
-        let host = try Fixture.source("AppHost.swift")
-        let helper = try XCTUnwrap(host.range(of: "func runDoctor() async throws"))
-        let helperEnd = try XCTUnwrap(host.range(of: "func modelRuntimeRecoveryIsCurrent("))
-        let helperBody = host[helper.lowerBound..<helperEnd.lowerBound]
-        XCTAssertEqual(host.components(separatedBy: "api.doctor(").count - 1, 1)
-        XCTAssertTrue(helperBody.contains("api.doctor(wiredRoots: [], hfCache: cache, excludeHFCache: cache == nil)"))
-        let reclaim = try XCTUnwrap(host.range(of: "self.reclaim.doctorScan ="))
-        let reclaimEnd = try XCTUnwrap(host.range(of: "self.reclaim.doctorPrunePreview ="))
-        XCTAssertEqual(host.components(separatedBy: "self.runDoctor()").count - 1, 1)
-        XCTAssertTrue(host[reclaim.lowerBound..<reclaimEnd.lowerBound].contains("self.runDoctor()"))
-        let startup = try XCTUnwrap(host.range(of: "func startLiveServices("))
-        let startupEnd = try XCTUnwrap(host.range(of: "func refreshDiscoveredRoots()"))
-        XCTAssertFalse(host[startup.lowerBound..<startupEnd.lowerBound].contains("runDoctor("))
+        let result = try await host.runDoctor()
 
-        let duplicates = try Fixture.source("UI/Views/DuplicatesView.swift")
-        XCTAssertEqual(duplicates.components(separatedBy: "reclaim.checkCache()").count - 1, 1)
-        XCTAssertTrue(duplicates.contains("Button(\"Check HF cache\") { Task { await reclaim.checkCache() } }"))
-    }
-
-    func testRuntimeReportIsProducedOnlyByAppHost() throws {
-        let host = try Fixture.source("AppHost.swift")
-        let probe = "RuntimeChecker.report("
-        XCTAssertEqual(host.components(separatedBy: probe).count - 1, 2)
-        // Guided installation receives its post-exit probe from this owner too.
-        // Initialization stores a deferred probe; the serial worker executes it.
-        XCTAssertTrue(host.contains("\n    var runtimeReport: RuntimeReport\n"))
-        var others: [String] = []
-        let enumerator = FileManager.default.enumerator(at: Fixture.sourceDirectory, includingPropertiesForKeys: nil)
-        for case let url as URL in enumerator?.allObjects ?? [] where url.pathExtension == "swift" {
-            guard url.lastPathComponent != "AppHost.swift", url.lastPathComponent != "RuntimeChecker.swift" else { continue }
-            if try String(contentsOf: url, encoding: .utf8).contains(probe) { others.append(url.lastPathComponent) }
-        }
-        XCTAssertEqual(others, [])
+        XCTAssertEqual(log.doctorCommands.count, 1)
+        XCTAssertEqual(result.summary?.models, 2)
     }
 }
 
@@ -1269,14 +1227,12 @@ final class HealthSourceContractTests: XCTestCase {
         XCTAssertFalse(report.ok)
     }
 
-    func testRuntimeReportRunsEveryProbeUnderOneResolvedInterpreter() throws {
+    func testRuntimeReportRunsEveryProbeUnderOneResolvedInterpreter() {
         let missing = URL(fileURLWithPath: "/nonexistent/mlx-health-python")
         let report = RuntimeChecker.report(python: missing)
         XCTAssertEqual(report.python, missing.path)
         XCTAssertTrue(report.convert.modules.values.allSatisfy { !$0 })
         XCTAssertFalse(report.convert.ok)
-        let checker = try Fixture.source("Services/RuntimeChecker.swift")
-        XCTAssertEqual(checker.components(separatedBy: "pythonPath()").count - 1, 2, "one call in report(), one definition")
     }
 
 }

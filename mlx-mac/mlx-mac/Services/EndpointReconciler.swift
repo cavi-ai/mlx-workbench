@@ -182,140 +182,94 @@ final class EndpointReconciler {
     private func reconcileSlot(_ stored: EndpointSlot, observed: [ServerInfo], staleReceipts: [ServerInfo] = []) async {
         guard host.pendingStops[stored.id] == nil, host.fleet.slots.contains(stored) else { return }
         let slot = host.effectiveSlot(stored)
-        if let profile = slot.servingProfile, !profile.isValid || profile.modelPath != slot.modelPath || !ServeLaunch.profileAllows(accelerationRequested: slot.inferenceOptions.accelerationRequested, thinkingOff: slot.inferenceOptions.thinkingOff, sharedPrefixCacheRequested: slot.inferenceOptions.sharedPrefixCacheRequested) {
-            host.setSlotState(.degraded(reason: "The endpoint serving profile is invalid."), for: slot.id); return
-        }
-        if let ours = observed.first {
-            guard observed.count == 1, ours.state?.lowercased() == "running" else {
-                host.setSlotState(.statusUnavailable(reason: "The process on port \(slot.port) could not be identified."), for: slot.id)
-                return
-            }
-            if let managedReceiptsDirectory = host.managedReceiptsDirectory,
-               ours.receiptsDirectory.map({ URL(fileURLWithPath: $0).standardizedFileURL.path }) != managedReceiptsDirectory {
-                host.setSlotState(.degraded(reason: "Port \(slot.port) belongs to another serving location."), for: slot.id)
-                return
-            }
-            guard ours.apiKeySHA256 == slot.apiKeySHA256 else {
-                host.setSlotState(.degraded(reason: "Endpoint authentication differs from its configuration. Stop it and review authentication before restarting."), for: slot.id)
-                return
-            }
-            if slot.isTrainedAdapter {
-                guard ours.matchesModel(of: slot) else {
-                    host.pendingUserServeBySlot.removeValue(forKey: slot.id)
-                    let name = ours.modelIdentity.isEmpty ? "unknown" : URL(fileURLWithPath: ours.modelIdentity).lastPathComponent
-                    host.setSlotState(.modelMismatch(servedModel: ours.adapterSummary.map { name + " · " + $0 } ?? name, port: slot.port), for: slot.id)
-                    return
-                }
-                host.setSlotResidency(ours.residencySummary, for: slot.id)
-                host.setSlotMemoryPolicy(ours.memoryPolicy, for: slot.id)
-                host.setSlotLoadBlockedReason(ours.loadBlockedReason, for: slot.id)
-                guard (ours.jit == true) == slot.usesJIT else {
-                    host.setSlotState(.degraded(reason: "Endpoint load mode differs. Disable and enable it to apply the selected mode."), for: slot.id)
-                    return
-                }
-                if let expectedRuntime = slot.runtime, !expectedRuntime.isEmpty, expectedRuntime != "auto",
-                   ours.runtime != expectedRuntime {
-                    host.setSlotState(.degraded(reason: "Running runtime (\(ours.runtime ?? "unknown")) differs from \(expectedRuntime). Restart this endpoint to switch."), for: slot.id)
-                    return
-                }
-                if slot.usesJIT, let policy = slot.memoryPolicy, ours.memoryPolicy != policy {
-                    if !host.isReconciling { host.isReconciling = true }
-                    do {
-                        guard let configure = host.lifecycle.configureMemory, let pid = ours.pid, pid > 0 else {
-                            throw WorkflowEvidenceError.invalid("Memory management is unavailable in this runtime.")
-                        }
-                        try await configure(slot.port, pid, policy)
-                        host.setSlotMemoryPolicy(policy, for: slot.id)
-                    } catch {
-                        host.setSlotState(.degraded(reason: "Could not apply memory policy: \(AppHost.render(error))"), for: slot.id)
-                        return
-                    }
-                }
-                host.setSlotLastError(ours.modelState == "failed" ? ours.lastError : nil, for: slot.id)
-                host.setSlotState(.running(modelPath: slot.modelPath, port: slot.port), for: slot.id)
-                recordIntentionalServe(slot)
-                return
-            }
-            if ours.matchesUnadaptedModel(slot.modelPath) {
-                do {
-                    if let hash = try await host.confirmedAccelerationHash(ours, slot: slot), hash != slot.accelerationPreviewHash {
-                        guard host.fleet.slots.contains(stored), let index = host.fleet.slots.firstIndex(where: { $0.id == slot.id }) else { return }
-                        if !host.isReconciling { host.isReconciling = true }
-                        var candidate = host.fleet
-                        candidate.slots[index].accelerationPreviewHash = hash
-                        guard host.commit(candidate) else {
-                            throw WorkflowEvidenceError.invalid(host.persistenceError ?? "Endpoint receipt identity could not be saved.")
-                        }
-                    }
-                } catch {
-                    host.setSlotState(.degraded(reason: AppHost.render(error)), for: slot.id)
-                    return
-                }
-                if (slot.servingProfile != nil || slot.splashPresetName != nil) && !ServingProfile.matchesReceipt(ours, previewHash: slot.profilePreviewHash) {
-                    host.setSlotState(.degraded(reason: "The running endpoint does not match the confirmed serving profile. Re-enable the profile."), for: slot.id); return
-                }
-                host.setSlotResidency(ours.residencySummary, for: slot.id)
-                host.setSlotMemoryPolicy(ours.memoryPolicy, for: slot.id)
-                host.setSlotLoadBlockedReason(ours.loadBlockedReason, for: slot.id)
-                guard (ours.jit == true) == slot.usesJIT else {
-                    host.setSlotState(.degraded(reason: "Endpoint load mode differs. Disable and enable it to apply the selected mode."), for: slot.id)
-                    return
-                }
-                if let expectedRuntime = slot.runtime, !expectedRuntime.isEmpty, expectedRuntime != "auto",
-                   ours.runtime != expectedRuntime {
-                    host.setSlotState(.degraded(reason: "Running runtime (\(ours.runtime ?? "unknown")) differs from \(expectedRuntime). Restart this endpoint to switch."), for: slot.id)
-                    return
-                }
-                if slot.usesJIT, let policy = slot.memoryPolicy, ours.memoryPolicy != policy {
-                    if !host.isReconciling { host.isReconciling = true }
-                    do {
-                        guard let configure = host.lifecycle.configureMemory, let pid = ours.pid, pid > 0 else {
-                            throw WorkflowEvidenceError.invalid("Memory management is unavailable in this runtime.")
-                        }
-                        try await configure(slot.port, pid, policy)
-                        host.setSlotMemoryPolicy(policy, for: slot.id)
-                    } catch {
-                        host.setSlotState(.degraded(reason: "Could not apply memory policy: \(AppHost.render(error))"), for: slot.id)
-                        return
-                    }
-                }
-                host.setSlotLastError(ours.modelState == "failed" ? ours.lastError : nil, for: slot.id)
-                host.setSlotState(.running(modelPath: slot.modelPath, port: slot.port), for: slot.id)
-                recordIntentionalServe(slot)
-            } else {
+        let decision = Self.decide(SlotObservation(
+            slot: slot,
+            observed: observed,
+            managedReceiptsDirectory: host.managedReceiptsDirectory,
+            state: host.slotStates[slot.id],
+            lastError: host.slotLastErrors[slot.id],
+            attempts: host.slotAttemptTimestamps[slot.id] ?? [],
+            now: host.now(),
+            restartWindow: host.restartWindow,
+            maxRestarts: host.maxRestarts,
+            startGrace: EndpointSupervisor.startGrace
+        ))
+        for step in decision.steps {
+            switch step {
+            case .clearPendingServe:
                 host.pendingUserServeBySlot.removeValue(forKey: slot.id)
-                let name = ours.modelIdentity.isEmpty ? "unknown" : URL(fileURLWithPath: ours.modelIdentity).lastPathComponent
-                host.setSlotState(.modelMismatch(
-                    servedModel: ours.adapterSummary.map { name + " · " + $0 } ?? name,
-                    port: slot.port
-                ), for: slot.id)
+            case .setState(let state):
+                host.setSlotState(state, for: slot.id)
+            case .commitAccelerationHash(let server):
+                guard await commitAccelerationHash(server, stored: stored, slot: slot) else { return }
+            case .verifyProfileReceipt(let server):
+                guard ServingProfile.matchesReceipt(server, previewHash: slot.profilePreviewHash) else {
+                    host.setSlotState(.degraded(reason: "The running endpoint does not match the confirmed serving profile. Re-enable the profile."), for: slot.id)
+                    return
+                }
+            case .publish(let residency, let memoryPolicy, let loadBlockedReason):
+                publish(residency: residency, memoryPolicy: memoryPolicy, loadBlockedReason: loadBlockedReason, for: slot.id)
+            case .configureMemory(let policy, let pid):
+                guard await configureMemory(policy, pid: pid, slot: slot) else { return }
+            case .setLastError(let message):
+                host.setSlotLastError(message, for: slot.id)
+            case .recordServe:
+                recordIntentionalServe(slot)
+            case .recordAttempts(let attempts):
+                host.slotAttemptTimestamps[slot.id] = attempts
+            case .start(let attempts):
+                await startSlot(stored, slot: slot, attempts: attempts, observed: observed, staleReceipts: staleReceipts)
             }
-            return
         }
+    }
 
-        // Desired but not running: restart, with a per-slot crash-loop guard.
-        let cutoff = host.now().addingTimeInterval(-host.restartWindow)
-        var attempts = (host.slotAttemptTimestamps[slot.id] ?? []).filter { $0 > cutoff }
-        if let latest = attempts.last, host.now().timeIntervalSince(latest) < EndpointSupervisor.startGrace {
-            switch host.slotStates[slot.id] {
-            case .waitingForServer, .statusUnavailable, .degraded: return
-            default: break
+    private func publish(residency: String?, memoryPolicy: EndpointMemoryPolicy?, loadBlockedReason: String?, for id: UUID) {
+        host.setSlotResidency(residency, for: id)
+        host.setSlotMemoryPolicy(memoryPolicy, for: id)
+        host.setSlotLoadBlockedReason(loadBlockedReason, for: id)
+    }
+
+    /// False when the slot left the fleet or its receipt could not be confirmed and saved.
+    private func commitAccelerationHash(_ server: ServerInfo, stored: EndpointSlot, slot: EndpointSlot) async -> Bool {
+        do {
+            if let hash = try await host.confirmedAccelerationHash(server, slot: slot), hash != slot.accelerationPreviewHash {
+                guard host.fleet.slots.contains(stored), let index = host.fleet.slots.firstIndex(where: { $0.id == slot.id }) else { return false }
+                if !host.isReconciling { host.isReconciling = true }
+                var candidate = host.fleet
+                candidate.slots[index].accelerationPreviewHash = hash
+                guard host.commit(candidate) else {
+                    throw WorkflowEvidenceError.invalid(host.persistenceError ?? "Endpoint receipt identity could not be saved.")
+                }
             }
+            return true
+        } catch {
+            host.setSlotState(.degraded(reason: AppHost.render(error)), for: slot.id)
+            return false
         }
-        guard attempts.count < host.maxRestarts else {
-            host.pendingUserServeBySlot.removeValue(forKey: slot.id)
-            host.slotAttemptTimestamps[slot.id] = attempts
-            let summary = "server failed to stay up (\(host.maxRestarts) restarts in \(Int(host.restartWindow / 60)) min)"
-            let reason = host.slotLastErrors[slot.id].flatMap { $0.isEmpty ? nil : "\(summary) — \($0)" } ?? summary
-            host.setSlotState(.degraded(reason: reason), for: slot.id)
-            return
-        }
+    }
 
+    /// False when the running server did not accept the policy.
+    private func configureMemory(_ policy: EndpointMemoryPolicy, pid: Int?, slot: EndpointSlot) async -> Bool {
+        if !host.isReconciling { host.isReconciling = true }
+        do {
+            guard let configure = host.lifecycle.configureMemory, let pid, pid > 0 else {
+                throw WorkflowEvidenceError.invalid("Memory management is unavailable in this runtime.")
+            }
+            try await configure(slot.port, pid, policy)
+            host.setSlotMemoryPolicy(policy, for: slot.id)
+            return true
+        } catch {
+            host.setSlotState(.degraded(reason: "Could not apply memory policy: \(AppHost.render(error))"), for: slot.id)
+            return false
+        }
+    }
+
+    /// Requests one start; a port conflict is retried once on a free port.
+    private func startSlot(_ stored: EndpointSlot, slot: EndpointSlot, attempts recent: [Date], observed: [ServerInfo], staleReceipts: [ServerInfo]) async {
+        var attempts = recent
         if !host.isReconciling { host.isReconciling = true }
         host.setSlotState(.starting, for: slot.id)
-        host.setSlotResidency(nil, for: slot.id)
-        host.setSlotMemoryPolicy(nil, for: slot.id)
-        host.setSlotLoadBlockedReason(nil, for: slot.id)
+        publish(residency: nil, memoryPolicy: nil, loadBlockedReason: nil, for: slot.id)
         attempts.append(host.now())
         host.slotAttemptTimestamps[slot.id] = attempts
         host.setSlotRestartAttempts(attempts.count, for: slot.id)
@@ -352,8 +306,9 @@ final class EndpointReconciler {
                     guard let jitPreview = lifecycle.jitPreview, let jitStart = lifecycle.jitStart else {
                         throw WorkflowEvidenceError.invalid("JIT serving is unavailable in this runtime.")
                     }
-                    preview = { model, port in try await jitPreview(model, port, activeSlot.memoryPolicy) }
-                    start = { model, port, hash in try await jitStart(model, port, hash, activeSlot.memoryPolicy) }
+                    let policy = activeSlot.memoryPolicy
+                    preview = { model, port in try await jitPreview(model, port, policy) }
+                    start = { model, port, hash in try await jitStart(model, port, hash, policy) }
                 } else {
                     preview = lifecycle.preview
                     start = lifecycle.start
@@ -409,6 +364,7 @@ final class EndpointReconciler {
                     }
                 }
                 host.pendingUserServeBySlot.removeValue(forKey: activeSlot.id)
+                host.diagnostics.record(.serving, "Endpoint on port \(activeSlot.port) did not start", error: error)
                 let message = AppHost.render(error)
                 host.setSlotLastError(message, for: activeSlot.id)
                 host.setSlotState(.degraded(reason: message), for: activeSlot.id)

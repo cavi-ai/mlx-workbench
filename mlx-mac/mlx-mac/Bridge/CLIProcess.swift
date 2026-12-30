@@ -7,8 +7,7 @@ import os
 // One launched mlx-agent child. Foundation launches it as the leader of its
 // own process group, and the backend Python it runs for media work stays in
 // that group, so signalling the group reaches both. A child that does not
-// lead a group is signalled alone, like `_kill_process_group` in
-// mlx_workbench/bridge.py.
+// lead a group is signalled alone.
 
 struct AgentProcessGroup: Hashable {
     let pid: pid_t
@@ -108,8 +107,7 @@ final class CLIInvocationCancellation: Sendable {
 // MARK: - CLIProcess
 //
 // Runs the vendored (or configured) mlx-agent CLI with --json and returns the
-// unwrapped `data` payload. Throws a classified BridgeError on any failure,
-// mirroring mlx_workbench/bridge.py.
+// unwrapped `data` payload. Throws a classified BridgeError on any failure.
 
 struct CLIProcess {
     private let cliRelative = "scripts/mlx-agent"
@@ -239,126 +237,47 @@ struct CLIProcess {
                 exitStatus: Int32(reply.exitCode),
                 stdoutData: reply.stdout,
                 stderrText: stderrText,
-                argv: argv,
                 preserveEnvelope: preserveEnvelope
             )
         }
 
         if cancellation?.isRequested == true { throw CancellationError() }
         guard ProcessInfo.processInfo.systemUptime < deadline else { throw BridgeError.skillTimeout }
-        let process = Process()
-        process.executableURL = pythonURL
-        process.arguments = Array(command[1...])
-        process.environment = environment
-
-        let stdout = Pipe()
-        let stderr = Pipe()
-        process.standardOutput = stdout
-        process.standardError = stderr
-
-        let exited = DispatchSemaphore(value: 0)
-        let drained = DispatchGroup()
-        var launchError: Error?
-        var stdoutCapture: (data: Data, tooLarge: Bool)?
-        var stderrCapture: (data: Data, tooLarge: Bool)?
-
-        // Pipe reads block until output or EOF. Give each stream its own
-        // thread so a waiting CLI call cannot starve its readers on the
-        // shared dispatch/cooperative pool, especially on small CI hosts.
-        drained.enter()
-        Thread.detachNewThread {
-            stdoutCapture = Self.collect(handle: stdout.fileHandleForReading, cap: Self.maxOutputBytes)
-            drained.leave()
-        }
-        drained.enter()
-        Thread.detachNewThread {
-            stderrCapture = Self.collect(handle: stderr.fileHandleForReading, cap: Self.maxOutputBytes)
-            drained.leave()
-        }
-
-        process.terminationHandler = { _ in exited.signal() }
-
         #if DEBUG
         let captureStart = Date()
         #endif
+        let result: ChildProcess.Result
         do {
-            try process.run()
-            onChildLaunched?()
-        } catch {
-            // No child was spawned; close both ends of the pipes so the
-            // drain threads observe EOF and exit immediately.
-            try? stdout.fileHandleForWriting.close()
-            try? stderr.fileHandleForWriting.close()
-            try? stdout.fileHandleForReading.close()
-            try? stderr.fileHandleForReading.close()
-            launchError = error
-            exited.signal()
-        }
-
-        let group = launchError == nil ? AgentProcessGroup(pid: process.processIdentifier) : nil
-        if let group, !registry.register(group) {
-            AgentProcessGroup.stop([group], grace: terminationGrace)
-            _ = exited.wait(timeout: .now() + 5)
-            if drained.wait(timeout: .now() + 2) == .timedOut {
-                try? stdout.fileHandleForReading.close()
-                try? stderr.fileHandleForReading.close()
-                _ = drained.wait(timeout: .now() + 3)
-            }
-            throw CancellationError()
-        }
-        defer { if let group { registry.unregister(group) } }
-
-        var didExit = false
-        func checkAbort() throws {
-            let cancelled = cancellation?.isRequested == true
-            guard cancelled || ProcessInfo.processInfo.systemUptime >= deadline else { return }
-            if let group { AgentProcessGroup.stop([group], grace: terminationGrace) }
-            if !didExit { _ = exited.wait(timeout: .now() + 5) }
-            if drained.wait(timeout: .now() + 2) == .timedOut {
-                try? stdout.fileHandleForReading.close()
-                try? stderr.fileHandleForReading.close()
-                _ = drained.wait(timeout: .now() + 3)
-            }
-            if cancelled { throw CancellationError() }
+            result = try ChildProcess.run(
+                ChildProcess.Command(executable: pythonURL, arguments: Array(command[1...]), environment: environment,
+                                     currentDirectory: nil, input: .inherit),
+                // A stream of exactly maxOutputBytes already counts as too large.
+                output: .capture(limit: Self.maxOutputBytes - 1, stopsAtLimit: false, standardError: .head(Self.maxOutputBytes)),
+                deadline: deadline,
+                shutdown: .init(grace: terminationGrace, waitsForGroup: false, stopsWhenSignalled: false),
+                cancellation: cancellation, registry: registry, onLaunch: onChildLaunched)
+        } catch let interruption as ChildProcess.Interruption {
+            if !interruption.reasons.isDisjoint(with: [.cancelled, .refused]) { throw CancellationError() }
             throw BridgeError.skillTimeout
-        }
-        while exited.wait(timeout: .now() + 0.05) == .timedOut {
-            try checkAbort()
-        }
-        didExit = true
-        while drained.wait(timeout: .now() + 0.05) == .timedOut {
-            try checkAbort()
+        } catch {
+            if cancellation?.isRequested == true { throw CancellationError() }
+            throw BridgeError.skillUnavailable
         }
         if cancellation?.isRequested == true { throw CancellationError() }
 
-        guard let stdoutCapture else { throw BridgeError.skillOutputTooLarge }
-        guard let stderrCapture else { throw BridgeError.skillOutputTooLarge }
-        let stdoutData = stdoutCapture.data
-        let outputTooLarge = stdoutCapture.tooLarge
-        let stderrData = stderrCapture.data
-
         #if DEBUG
-        if launchError == nil, capturesScan {
-            try? Self.captureScan(process: process, agentPath: agentPath, command: command,
-                                  start: captureStart, stdout: stdoutCapture, stderr: stderrCapture)
+        if capturesScan {
+            try? Self.captureScan(result: result, agentPath: agentPath, command: command, start: captureStart)
         }
         #endif
-        if launchError != nil {
-            throw BridgeError.skillUnavailable
-        }
-
-        if outputTooLarge {
-            throw BridgeError.skillOutputTooLarge
-        }
+        if result.stdoutTruncated { throw BridgeError.skillOutputTooLarge }
 
         LibraryRefreshTiming.commandFinished(since: discoveryStart)
-        let stderrText = String(decoding: stderrData, as: UTF8.self)
         return try evaluateResponse(
-            exitReason: process.terminationReason,
-            exitStatus: process.terminationStatus,
-            stdoutData: stdoutData,
-            stderrText: stderrText,
-            argv: argv,
+            exitReason: result.reason,
+            exitStatus: result.status,
+            stdoutData: result.stdout,
+            stderrText: String(decoding: result.stderr, as: UTF8.self),
             preserveEnvelope: preserveEnvelope
         )
     }
@@ -384,50 +303,22 @@ struct CLIProcess {
         return URL(fileURLWithPath: path, isDirectory: true)
     }
 
-    private static func captureScan(process: Process, agentPath: String, command: [String], start: Date,
-                                    stdout: (data: Data, tooLarge: Bool), stderr: (data: Data, tooLarge: Bool)) throws {
+    private static func captureScan(result: ChildProcess.Result, agentPath: String, command: [String], start: Date) throws {
         guard let directory = scanCaptureDirectory() else { return }
         let formatter = ISO8601DateFormatter()
         let record = ScanCapture(executable: command[0], cwd: FileManager.default.currentDirectoryPath,
-                                 agentPath: agentPath, argv: Array(command.dropFirst()), pid: process.processIdentifier,
+                                 agentPath: agentPath, argv: Array(command.dropFirst()), pid: result.pid,
                                  startUTC: formatter.string(from: start), endUTC: formatter.string(from: Date()),
-                                 terminationStatus: process.terminationStatus,
-                                 terminationReason: process.terminationReason == .exit ? "exit" : "uncaughtSignal",
-                                 stdoutBase64: stdout.data.base64EncodedString(), stderrBase64: stderr.data.base64EncodedString(),
-                                 stdoutTruncated: stdout.tooLarge, stderrTruncated: stderr.tooLarge)
+                                 terminationStatus: result.status,
+                                 terminationReason: result.reason == .exit ? "exit" : "uncaughtSignal",
+                                 stdoutBase64: result.stdout.base64EncodedString(), stderrBase64: result.stderr.base64EncodedString(),
+                                 stdoutTruncated: result.stdoutTruncated,
+                                 stderrTruncated: result.stderr.count >= maxOutputBytes)
         let target = directory.appendingPathComponent("scan-\(UUID().uuidString).json")
         try JSONStore<ScanCapture>(fileURL: target).replaceAll([record])
         guard chmod(target.path, 0o600) == 0 else { try? FileManager.default.removeItem(at: target); return }
     }
     #endif
-
-    /// Drain a pipe until EOF with a hard byte cap so oversized output cannot
-    /// balloon memory or hang the drain. Once `cap` bytes are buffered, keep
-    /// draining into a discarded chunk until EOF so the child cannot deadlock
-    /// on macOS's 64 KiB pipe buffer.
-    private static func collect(handle: FileHandle, cap: Int) -> (Data, Bool) {
-        defer { try? handle.close() }
-        var data = Data()
-        var tooLarge = false
-        while true {
-            guard let chunk = try? handle.read(upToCount: 64 * 1024), !chunk.isEmpty else {
-                break
-            }
-            if tooLarge {
-                continue
-            }
-            let remaining = cap - data.count
-            if chunk.count >= remaining {
-                if remaining > 0 {
-                    data.append(chunk.prefix(remaining))
-                }
-                tooLarge = true
-            } else {
-                data.append(chunk)
-            }
-        }
-        return (data, tooLarge)
-    }
 
     private static let allowedEnvKeys: Set<String> = [
         "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "SHELL",
@@ -465,20 +356,9 @@ struct CLIProcess {
         exitStatus: Int32,
         stdoutData: Data,
         stderrText: String,
-        argv: [String],
         preserveEnvelope: Bool
     ) throws -> [String: Any] {
         let parsed = Self.extractEnvelope(from: stdoutData)
-        if argv.starts(with: ["task", "list", "--active"]), stdoutData.isEmpty,
-           exitReason == .exit, exitStatus == 2,
-           stderrText.hasPrefix("usage: "),
-           stderrText.split(whereSeparator: \.isNewline).last?.hasSuffix(": error: unrecognized arguments: --active") == true {
-            var envelope = Self.unreadableEnvelope(stderr: stderrText, stdout: stdoutData, exitReason: exitReason, exitStatus: exitStatus)
-            envelope["__mlx_cli_task_active_list_unsupported"] = true
-            if preserveEnvelope { return envelope }
-            return try unwrap(envelope)
-        }
-
         if exitReason != .exit || exitStatus != 0 {
             if let parsed, (parsed["status"] as? String) == "error" {
                 if preserveEnvelope { return parsed }

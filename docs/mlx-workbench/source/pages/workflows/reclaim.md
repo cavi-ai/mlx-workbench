@@ -122,6 +122,8 @@ GGUF files can be quarantined directly. A local MLX folder needs **Review model 
 
 **Move to Trash** sends a quarantined item to the macOS Trash after its own preview. Confirmation rechecks file identity, size, timestamps, ledger membership and the quarantine fence. Links are refused, and there is never a fallback to permanent deletion. The ledger keeps the history. Disk space is freed only when you empty the Trash in Finder.
 
+When quarantine history entries cannot be read, a line above the quarantine list shows how many, and the readable entries stay listed. If the whole history cannot be read, the line gives the reason.
+
 ## Original sources after verification
 
 After a conversion is verified, its source can go to the Trash. **Review originals** lists eligible items from verified receipts: receipt-owned GGUF files, or Hugging Face cache repositories with a single revision. Changed outputs, active or preferred models, other revisions and blobs still shared with another model across your roots are protected. **Move originals to Trash** moves only what the review showed, and **Cleanup history** records each batch.

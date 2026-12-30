@@ -83,11 +83,11 @@ struct ComparisonPromptInputStore: Sendable {
     }
 
     /// Reclaim unreferenced owned folders after a successful removal or edit.
-    /// Borrowed paths from other sets and legacy runs keep their source folders.
-    func reclaimInputs(of removed: PromptSet, sets: [PromptSet], legacyEntries: [PromptEntry]) {
+    /// Borrowed paths from other sets and from runs without recorded input artifacts keep their source folders.
+    func reclaimInputs(of removed: PromptSet, sets: [PromptSet], runEntries: [PromptEntry]) {
         guard (try? FileManager.default.attributesOfItem(atPath: root.path)[.type]) as? FileAttributeType == .typeDirectory else { return }
         var keep = Set(sets.compactMap(\.inputStorageID))
-        for entry in sets.flatMap(\.prompts) + legacyEntries {
+        for entry in sets.flatMap(\.prompts) + runEntries {
             if let path = entry.inputPath, let id = storageID(for: path) { keep.insert(id) }
         }
         var candidates = Set(removed.prompts.compactMap { entry in entry.inputPath.flatMap(storageID(for:)) })

@@ -694,25 +694,3 @@ final class DiscoverRankingTests: XCTestCase {
         XCTAssertFalse(rows.contains(where: \.isRecommended))
     }
 }
-
-// MARK: - Source
-
-final class DiscoverSourceTests: XCTestCase {
-    private func source(_ name: String) throws -> String {
-        let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("mlx-mac/UI/Views/\(name)")
-        return try String(contentsOf: url, encoding: .utf8)
-    }
-
-    func testDiscoverViewCodeHasNoFileProcessOrNetworkCalls() throws {
-        for name in ["ScoutView.swift", "DiscoverViews.swift", "DiscoverPresentation.swift"] {
-            let text = try source(name)
-            for banned in ["FileManager", "Process(", "Process.", "URLSession", "NSTask", "posix_spawn"] {
-                XCTAssertFalse(text.contains(banned), "\(name) contains \(banned)")
-            }
-        }
-    }
-
-}

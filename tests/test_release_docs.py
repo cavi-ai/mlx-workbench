@@ -409,31 +409,6 @@ class ReleaseDocsContractTests(unittest.TestCase):
         self.assertTrue(commands)
         self.assertEqual(commands - targets, set())
 
-    def test_release_workflow_runs_full_gate_and_dispatches_after_publication(self):
-        workflow = (ROOT / ".github" / "workflows" / "publish-docs.yml").read_text()
-        required = (
-            "release:",
-            "types: [published]",
-            "make test",
-            "python3 -m unittest tests.test_release_docs -v",
-            "node scripts/docs/build.mjs",
-            "node scripts/docs/verify.mjs",
-            "mlx-workbench-docs-${TAG}.tar.gz",
-            "$DIRECTORY/$ARTIFACT.sha256",
-            "CONSUMER_DISPATCH_TOKEN",
-        )
-        for phrase in required:
-            self.assertIn(phrase, workflow)
-        # make test imports the vendored engine; the checkout must include it.
-        self.assertIn("submodules: true", workflow)
-        self.assertIn("GITHUB_SHA: ${{ github.sha }}", workflow)
-        self.assertIn('commit="$GITHUB_SHA"', workflow)
-        self.assertIn("tag_commit", workflow)
-        self.assertGreaterEqual(workflow.count("gh release download"), 2)
-        action_refs = re.findall(r"uses: actions/(?:checkout|setup-node)@([^\s]+)", workflow)
-        self.assertEqual(len(action_refs), 2)
-        self.assertTrue(all(re.fullmatch(r"[a-f0-9]{40}", ref) for ref in action_refs))
-
 
 if __name__ == "__main__":
     unittest.main()

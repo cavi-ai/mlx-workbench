@@ -12,14 +12,14 @@ enum EndpointCredentialStore {
         SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    struct KeychainBackend: @unchecked Sendable {
+    struct KeychainBackend: Sendable {
         let isLive: Bool
-        let add: ([String: Any]) -> OSStatus
-        let copyMatching: ([String: Any]) -> (status: OSStatus, result: Any?)
-        let update: ([String: Any], [String: Any]) -> OSStatus
-        let delete: ([String: Any]) -> OSStatus
-        let getUserInteractionAllowed: () -> (OSStatus, Bool)
-        let setUserInteractionAllowed: (Bool) -> OSStatus
+        let add: @Sendable ([String: Any]) -> OSStatus
+        let copyMatching: @Sendable ([String: Any]) -> (status: OSStatus, result: Any?)
+        let update: @Sendable ([String: Any], [String: Any]) -> OSStatus
+        let delete: @Sendable ([String: Any]) -> OSStatus
+        let getUserInteractionAllowed: @Sendable () -> (OSStatus, Bool)
+        let setUserInteractionAllowed: @Sendable (Bool) -> OSStatus
 
         static let live = KeychainBackend(
             isLive: true,
@@ -75,7 +75,7 @@ enum EndpointCredentialStore {
         }
     }
 
-    static func token(for hash: String) throws -> String {
+    @Sendable static func token(for hash: String) throws -> String {
         try token(for: hash, backend: .live)
     }
 
@@ -260,7 +260,7 @@ enum EndpointCredentialStore {
         return try withoutInteraction(backend: backend, operation)
     }
 
-    /// Legacy keychains need their own interaction fence; LAContext covers data-protection items.
+    /// File-based keychains need their own interaction fence; LAContext covers data-protection items.
     private static func withoutInteraction<T>(backend: KeychainBackend, _ operation: () throws -> T) throws -> T {
         interactionLock.lock()
         defer { interactionLock.unlock() }

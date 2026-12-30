@@ -586,17 +586,6 @@ final class ComparisonInsightsTests: XCTestCase {
         XCTAssertTrue(data.replacementReviews.isEmpty)
         XCTAssertNoThrow(try WorkflowEvidenceStore.encode(data))
     }
-    func testComparisonBackwardDecode() throws {
-        let original = run([result("/a")])
-        let data = try JSONEncoder().encode(original)
-        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        json.removeValue(forKey: "promptEntries")
-        json.removeValue(forKey: "qualityReviews")
-        let decoded = try JSONDecoder().decode(ComparisonRun.self, from: JSONSerialization.data(withJSONObject: json))
-        XCTAssertNil(decoded.promptEntries)
-        XCTAssertNil(decoded.qualityReviews)
-        XCTAssertFalse(ComparisonInsights.fullCohort(decoded.results[0], run: decoded))
-    }
 
     private func guidance(_ models: [LibraryModel], _ runs: [ComparisonRun], workflow: [WorkflowEvidence] = [], available: Int64? = 12_000_000_000) throws -> [[String: Any]] {
         let evidence = ComparisonInsights.agentEvidence(models: models, runs: runs, workflow: workflow, environment: environment,
@@ -883,16 +872,6 @@ final class ComparisonInsightsTests: XCTestCase {
         var unconfigured = selectionReport("/a"); unconfigured.configurationFingerprint = nil
         let unknown = try XCTUnwrap(workflowTasks([unconfigured], models: models).first)
         XCTAssertNil(WorkflowCharts.comparisonSelection(unknown, models: models, mode: .chat, activeRunID: nil).slots)
-    }
-
-    func testAgentExportBackwardDecodeKeepsMissingGuidanceUnknown() throws {
-        let exported = ComparisonInsights.agentEvidence(models: [], runs: [], workflow: [], environment: nil,
-            hardware: HardwareProfile(chip: "M4", memoryBytes: nil), memory: nil, capturedAt: nil, contextTokens: 2048, reserveGB: 4, protected: [])
-        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(exported)) as? [String: Any])
-        object.removeValue(forKey: "taskGuidance")
-        let decoded = try JSONDecoder().decode(AgentEvidenceExport.self, from: JSONSerialization.data(withJSONObject: object))
-        XCTAssertNil(decoded.taskGuidance)
-        XCTAssertEqual(exported.taskGuidance?.count, 0)
     }
 
     func testMediaPipelinesNeverReceiveChatFitEstimates() {

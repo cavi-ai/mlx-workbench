@@ -209,15 +209,19 @@ struct TerminalWorkspaceView: View {
 
     private static func setupNotice(_ result: OpenCodeSetupCheck.Result, servers: [ServerInfo], frontDoor: Bool) -> SetupNotice? {
         let chat = servers.filter { WireEndpoint(server: $0) != nil }
+        var summary = "OpenCode has no Workbench models."
         let detail: String
         switch result {
         case .ready: return nil
         case .noWorkbenchEntry: detail = "Its config has no Workbench provider."
         case .notServing(let port): detail = "Its Workbench provider points at port \(port), where no running chat server serves its model."
+        case .keyChanged(let port):
+            summary = "OpenCode can't use its Workbench models."
+            detail = "Its Workbench provider needs the current API key for port \(port)."
         case .unreadable(let reason): detail = "Its config needs review: \(reason)."
         }
         let stopped = chat.isEmpty && !frontDoor ? " No chat server is running; start one in Serving." : ""
-        return SetupNotice(text: "OpenCode has no Workbench models. \(detail)\(stopped)",
+        return SetupNotice(text: "\(summary) \(detail)\(stopped)",
                            server: !frontDoor && chat.count == 1 ? chat[0] : nil, serverRunning: frontDoor || !chat.isEmpty,
                            frontDoor: frontDoor)
     }

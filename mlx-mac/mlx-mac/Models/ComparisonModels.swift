@@ -202,8 +202,8 @@ struct ComparisonPromptDraftCheckpoint<Prompt: Equatable> {
 
 /// One value-only editor for every comparison mode: a new set, a copy, a saved
 /// user set, or a completed run's recorded inputs (`ComparisonRunSetup`). Copies
-/// preserve fields the mode does not edit (including tool schemas and legacy
-/// metadata). Opening, editing and validating never write state or generate output.
+/// preserve fields the mode does not edit (including tool schemas and
+/// metadata the editor does not show). Opening, editing and validating never write state or generate output.
 struct PromptSetDraft: Identifiable {
     struct InvalidDraft: LocalizedError {
         let message: String
@@ -1147,7 +1147,7 @@ struct ComparisonRun: Codable, Equatable, Identifiable, Sendable {
     var laneConfigurations: [ComparisonLaneConfiguration]? = nil
     var settingsSearchGoal: StrataSettingsSearchGoal? = nil
     var pendingServerCleanup: ComparisonCleanup? = nil
-    /// Only indexed history entries omit output bodies; never render them as legacy excerpts.
+    /// Only indexed history entries omit output bodies; never render them as excerpts.
     var historyDetailsOmitted: Bool? = nil
 
     var settingsSearchCandidateID: String? { settingsSearchAssessment.candidateID }

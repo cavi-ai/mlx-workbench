@@ -12,6 +12,13 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 ## [Unreleased]
 
+### Added
+
+- Quick Connect offers a JavaScript `fetch` snippet for chat routes.
+- Health has **Copy diagnostics**: the newest 200 write failures the app recorded since it started.
+- The wiring board, Check existing setup and Launch OpenCode flag a client whose saved API key the endpoint no longer accepts.
+- **Settings → Updates** checks a not-ready release once more after 15 minutes and sends a notification when it can be installed.
+
 ### Changed
 
 - EndpointSupervisor keeps the serving interface while fleet persistence and slot reconcile live in EndpointFleetPersistence and EndpointReconciler.
@@ -19,8 +26,21 @@ and is versioned independently; its pin follows mlx-agent `main`.
 - ServingInspector owns failed-slot recovery actions; ServeView keeps route selection.
 - Native UI tests clone one shared prepared Tart VM, `workbench`, from Tart's shared storage in every checkout instead of a per-checkout VM store.
 
+### Removed
+
+- Serving no longer imports `endpoint-config.json` or the `roleDefaults` field of `endpoint-fleet.json`.
+- Histories no longer import `model-workflows.json`, `verification-reports.json`, `comparison-runs.json` or `hosted-comparison-runs.json`; fleet files accept only current role names.
+- The older single login-item plist, the older OpenCode `provider` entry and conversion queue files older than schema 1.2 are no longer read.
+- Workbench no longer falls back for engines without service discovery, scoped checks, update preparation, storage admission or the active task list.
+- Prepare no longer offers fixed 4 and 8-bit choices when a source reports no supported formats.
+- The unused Python bridge, quarantine, serve-preset, GGUF preflight, audit and queue modules, their tests, and `make test-live-scan` (use `make test-swift-live-scan`).
+
 ### Fixed
 
+- **Settings → Updates** shows a release without its disk image, or a nightly that is being replaced, as not ready with a prompt to check again instead of **Update failed**.
+- Disk space shows how many quarantine history entries could not be read, or why the whole history was not read, above the quarantine list.
+- The Workbench API row on Serving shows an error with the file path when the key file local clients read cannot be written; the Workbench API keeps running.
+- Serving can set aside an `endpoint-fleet.json` that cannot be read and start with no endpoints; the original file is kept beside the new one.
 - Activity queue import now describes the engine conversion queue. The unused Web Queue view is gone, Compare inspection reads cached file checks, and Serve recovery no longer probes the log path while building the view.
 
 ## [0.18.0] - 2026-12-17
@@ -690,7 +710,7 @@ the same agent boundary.
   Duplicates, Training, and Quantization Profiler.
 - Durable FIFO conversion queue: preview-before-run, one job at a time,
   auto-drain, resume on restart, and running state recovered from mlx-agent
-  receipts (queue schema 1.1 with legacy 1.0 migration).
+  receipts (queue schema 1.1, upgrading schema 1.0 files).
 - Move-not-delete quarantine for redundant `.gguf` weights, confined to
   configured model roots, with a JSONL ledger and classified refusals.
 - Native SwiftUI app (`mlx-mac`) with a model library built from HF-cache and

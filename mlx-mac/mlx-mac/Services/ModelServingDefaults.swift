@@ -49,7 +49,7 @@ struct ModelDefaultsRecord: Codable, Equatable, Sendable {
 }
 
 /// Durable `model-defaults.json`; records match models by `HFRepoID.Identity`. Reads and writes run on one serial queue.
-final class ModelDefaultsStore: @unchecked Sendable {
+final class ModelDefaultsStore: Sendable {
     private let store: JSONStore<ModelDefaultsRecord>
     private let queue = DispatchQueue(label: "mlx-workbench.model-defaults")
     var url: URL { store.url }
@@ -117,7 +117,7 @@ final class ModelDefaultsStore: @unchecked Sendable {
 enum ServingSettings {
     enum Source: Equatable { case modelDefault, endpoint }
 
-    /// Which side supplies a field: the endpoint when it overrides it or has no override set (legacy), else the model default.
+    /// Which side supplies a field: the endpoint when it overrides it or carries no override set, else the model default.
     static func source(of key: ServingSettingKey, slot: EndpointSlot) -> Source {
         guard let overrides = slot.overrides else { return .endpoint }
         return overrides.contains(key) ? .endpoint : .modelDefault
@@ -195,7 +195,7 @@ enum ServingSettings {
     }
 
     /// The slot carrying a profile's values. Fields that match what the model default would supply keep following it;
-    /// a legacy slot (`overrides == nil`) keeps owning every field.
+    /// a slot with no override set (`overrides == nil`) keeps owning every field.
     /// `defaultsServingProfile` is what the model default's serving profile id resolves to.
     static func applying(_ settings: ModelServingDefaults, to slot: EndpointSlot, servingProfile: ServingProfile?,
                          modelDefaults: ModelServingDefaults?, defaultsServingProfile: ServingProfile?) -> EndpointSlot {

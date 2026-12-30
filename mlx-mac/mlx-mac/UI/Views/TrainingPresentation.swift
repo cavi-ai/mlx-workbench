@@ -190,7 +190,7 @@ struct TrainingPresentation: Equatable {
         )
     }
 
-    /// Known language models and legacy untyped cache entries are candidates;
+    /// Known language models and untyped cache entries are candidates;
     /// the engine's preview checks the actual MLX-LM architecture registry.
     static func baseModels(_ snapshot: LibrarySnapshot?) -> [String] {
         var identities: Set<String> = []

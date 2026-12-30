@@ -7,7 +7,7 @@
 Operator page: `docs/mlx-workbench/source/pages/workflows/reclaim.md`.
 
 - **Suggested removals** are identical copies and other versions of a model the user chose to keep. Serving, preferred, and in-use copies stay.
-- **Superseded** means a replacement with comparable reviewed task quality and no worse speed, latency, estimated memory, or disk use. `ReclaimAdvisor.supersededVariants` returns nothing: verification and quant bits are not that evidence. Comparison-backed replacements come from `ComparisonInsights`.
+- **Superseded** means a replacement with comparable reviewed task quality and no worse speed, latency, estimated memory, or disk use. Comparison-backed replacements come from `ComparisonInsights`.
 - **Not used recently** is a table filter. It does not create a reclaim row.
 - Cross-root identical copies are grouped. Quant-only groups stay informational.
 
@@ -86,9 +86,7 @@ Inputs, all already available or cheap:
 
 Reuse, don't reinvent:
 
-- Moves go through the **existing quarantine pipeline**
-  (`mlx_workbench/quarantine.py` semantics: `.gguf`-in-configured-roots
-  constraint, never delete). For non-GGUF reclaim candidates (MLX output
+- Moves go through the **existing quarantine pipeline**. For non-GGUF reclaim candidates (MLX output
   dirs, HF cache blobs), the advisor emits **preview-only** plans and the
   apply step calls `doctor models --prune --confirm --preview-hash` for
   cache entries — reclaim of non-GGUF paths rides mlx-agent's own

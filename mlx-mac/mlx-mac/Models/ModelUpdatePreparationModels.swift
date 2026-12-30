@@ -118,7 +118,7 @@ struct ModelUpdatePreparationReview: Codable, Equatable, Identifiable {
     }
 }
 
-/// Additional source details are emitted by the engine; the legacy source label remains separate.
+/// Additional source details are emitted by the engine; the source label remains separate.
 struct ModelConversionSourceDetails: Codable, Equatable, Sendable {
     struct Origin: Codable, Equatable, Sendable {
         let repo: String

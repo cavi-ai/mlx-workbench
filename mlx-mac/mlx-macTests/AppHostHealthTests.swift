@@ -527,7 +527,7 @@ final class AppHostHealthTests: XCTestCase {
         XCTAssertEqual(Config.discoverGgufRoots(home: home), [])
     }
 
-    func testCoercionKeepsMissingOrInvalidGGUFRootsEmptyWithoutDiscovery() throws {
+    func testCoercionKeepsMissingOrInvalidGGUFRootsEmptyWithoutDiscovery() {
         let unexpected = { () -> [String] in
             XCTFail("coercing model locations must not discover folders")
             return []
@@ -538,15 +538,6 @@ final class AppHostHealthTests: XCTestCase {
         XCTAssertEqual(coerce(["gguf_roots": 7], discoverGgufRoots: unexpected).ggufRoots, [])
         let tooMany = Array(repeating: "/r", count: Config.MAX_ROOTS + 1)
         XCTAssertEqual(coerce(["gguf_roots": tooMany], discoverGgufRoots: unexpected).ggufRoots, [])
-
-        let source = try String(
-            contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-                .appendingPathComponent("mlx-mac/Services/AppConfig.swift"),
-            encoding: .utf8
-        )
-        let start = try XCTUnwrap(source.range(of: "func coerce("))
-        let end = try XCTUnwrap(source.range(of: "private func encode("))
-        XCTAssertFalse(source[start.lowerBound..<end.lowerBound].contains("Config.defaults()"))
     }
 
     func testDiscoverGgufRootsDoesNotOpenANonRegularLMStudioSettingsFile() throws {

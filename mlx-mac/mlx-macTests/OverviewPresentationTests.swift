@@ -279,7 +279,7 @@ final class OverviewPresentationTests: XCTestCase {
             ModelFlightPathPresentation.derive(model: model, verification: .unverified, completedRuns: [run],
                 endpointState: .disabled, servers: []).stages.first { $0.stage == .measured }?.state
         }
-        XCTAssertEqual(measured(model, run), .pending, "Legacy chat evidence cannot measure a music model")
+        XCTAssertEqual(measured(model, run), .pending, "Chat evidence cannot measure a music model")
         run.mode = .musicGeneration
         XCTAssertEqual(measured(model, run), .complete)
         run.results = [VariantResult(modelPath: model.item.path, modelSignature: "current", samples: [sample],

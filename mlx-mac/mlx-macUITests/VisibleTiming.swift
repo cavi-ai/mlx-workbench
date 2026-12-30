@@ -34,10 +34,10 @@ enum VisibleTiming {
         started = true
         Task {
             for _ in 0..<300 {
-                if let models = host.librarySnapshot?.models, models.count >= 2, !host.isScanning { break }
+                if let models = host.library.snapshot?.models, models.count >= 2, !host.library.isScanning { break }
                 try? await Task.sleep(for: .milliseconds(100))
             }
-            print("WB_MODELS \(host.librarySnapshot?.models.count ?? 0)")
+            print("WB_MODELS \(host.library.snapshot?.models.count ?? 0)")
             fflush(stdout)
             guard let window = NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }),
                   let content = window.contentView else { return }
@@ -211,7 +211,7 @@ extension View {
         if LibraryRefreshTiming.enabled {
             background {
                 if let version {
-                    VisibleDraw { host.recordLibraryDraw(version: version) }.allowsHitTesting(false)
+                    VisibleDraw { host.library.recordDraw(version: version) }.allowsHitTesting(false)
                 }
             }
         } else { self }

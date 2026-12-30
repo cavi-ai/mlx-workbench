@@ -240,7 +240,7 @@ struct LMStudioFolderLine: Equatable, Identifiable {
         switch folder.source {
         case .settings: caption = "From LM Studio settings"
         case .default: caption = "LM Studio default"
-        case .legacy: caption = "Older LM Studio folder"
+        case .earlierDefault: caption = "Older LM Studio folder"
         }
         return LMStudioFolderLine(
             path: path, displayPath: abbreviated(path, home: home), sourceCaption: caption, coverageWord: coverageWord(folder)

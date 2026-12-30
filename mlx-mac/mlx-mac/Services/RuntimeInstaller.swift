@@ -215,7 +215,7 @@ final class RuntimeInstaller: ObservableObject {
         }
     }
 
-    /// One worker owns launch, group shutdown, exit and EOF. The registry keeps
+    /// `ChildProcess` owns launch, group shutdown, exit and EOF. The registry keeps
     /// ownership through app termination, including an incomplete shutdown.
     nonisolated private static func runOwnedInstall(
         repoRoot: URL, executable: URL, arguments: [String],
@@ -225,77 +225,23 @@ final class RuntimeInstaller: ObservableObject {
         onLine: @escaping @Sendable (String) -> Void
     ) throws {
         if cancellation.isRequested { throw CancellationError() }
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = arguments
-        process.currentDirectoryURL = repoRoot
-        process.environment = environment
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        if includeStandardError { process.standardError = pipe }
-        else { process.standardError = FileHandle.nullDevice }
-        let exited = DispatchSemaphore(value: 0)
-        let drained = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in exited.signal() }
+        let result: ChildProcess.Result
         do {
-            try process.run()
-        } catch {
-            try? pipe.fileHandleForReading.close()
-            try? pipe.fileHandleForWriting.close()
-            throw error
-        }
-        let group = AgentProcessGroup(pid: process.processIdentifier)
-        if !registry.register(group) { cancellation.cancel() }
-        defer { if !group.isAlive { registry.unregister(group) } }
-        try? pipe.fileHandleForWriting.close()
-        Thread.detachNewThread {
-            let buffer = LineBuffer(onLine: onLine)
-            let readHandle = pipe.fileHandleForReading
-            let fd = readHandle.fileDescriptor
-            var chunk = [UInt8](repeating: 0, count: 16 * 1024)
-            while true {
-                let count = chunk.withUnsafeMutableBytes { raw in
-                    Darwin.read(fd, raw.baseAddress, raw.count)
-                }
-                if count > 0 {
-                    buffer.append(Data(chunk[..<count]))
-                } else if count == 0 {
-                    break
-                } else if errno != EINTR {
-                    break
-                }
-            }
-            try? readHandle.close()
-            buffer.finish()
-            drained.signal()
-        }
-        var didExit = false
-        var didDrain = false
-        let deadline = timeout.map { Date().addingTimeInterval($0) }
-        while true {
-            let timedOut = deadline.map { Date() >= $0 } == true
-            if cancellation.isRequested || timedOut {
-                AgentProcessGroup.stop([group], grace: terminationGrace)
-                let deadline = Date().addingTimeInterval(5)
-                repeat {
-                    if !didExit { didExit = exited.wait(timeout: .now() + 0.02) == .success }
-                    if !didDrain { didDrain = drained.wait(timeout: .now() + 0.02) == .success }
-                    if didExit && didDrain && !group.isAlive {
-                        if timedOut { throw InstallError.timedOut }
-                        throw CancellationError()
-                    }
-                    usleep(20_000)
-                } while Date() < deadline
-                throw InstallError.shutdownIncomplete
-            }
-            if !didExit { didExit = exited.wait(timeout: .now() + 0.02) == .success }
-            if !didDrain { didDrain = drained.wait(timeout: .now() + 0.02) == .success }
-            if didExit && process.terminationReason == .uncaughtSignal { cancellation.cancel() }
-            if didExit && didDrain && !group.isAlive { break }
-            usleep(20_000)
+            result = try ChildProcess.run(
+                ChildProcess.Command(executable: executable, arguments: arguments, environment: environment,
+                                     currentDirectory: repoRoot, input: .inherit),
+                output: .lines(includeStandardError: includeStandardError, onLine: onLine),
+                deadline: timeout.map { ProcessInfo.processInfo.systemUptime + $0 },
+                shutdown: .init(grace: terminationGrace, waitsForGroup: true, stopsWhenSignalled: true),
+                cancellation: cancellation, registry: registry)
+        } catch let interruption as ChildProcess.Interruption {
+            if !interruption.reasons.isDisjoint(with: [.refused, .signalled]) { cancellation.cancel() }
+            if interruption.incomplete { throw InstallError.shutdownIncomplete }
+            if interruption.reasons.contains(.timedOut) { throw InstallError.timedOut }
+            throw CancellationError()
         }
         if cancellation.isRequested { throw CancellationError() }
-        guard process.terminationStatus == 0 else { throw InstallError.exited(Int(process.terminationStatus)) }
+        guard result.status == 0 else { throw InstallError.exited(Int(result.status)) }
     }
 
     enum InstallError: LocalizedError {
@@ -356,43 +302,6 @@ final class RuntimeInstaller: ObservableObject {
                 if (line + "\n").utf8.count > remaining { $0.overflow = true }
                 if remaining > 0 { $0.text += String(decoding: (line + "\n").utf8.prefix(remaining), as: UTF8.self) }
             }
-        }
-    }
-
-    /// Used only by the reader. Bound partial lines as well as the UI log.
-    private final class LineBuffer {
-        private var pending = Data()
-        private let onLine: @Sendable (String) -> Void
-
-        init(onLine: @escaping @Sendable (String) -> Void) {
-            self.onLine = onLine
-        }
-
-        func append(_ data: Data) {
-            pending.append(data)
-            while !pending.isEmpty {
-                if let newline = pending.prefix(16 * 1024).firstIndex(of: 0x0A) {
-                    emit(pending[..<newline])
-                    pending.removeSubrange(...newline)
-                } else if pending.count >= 16 * 1024 {
-                    emit(pending.prefix(16 * 1024))
-                    pending.removeFirst(16 * 1024)
-                } else { break }
-            }
-        }
-
-        func finish() {
-            if !pending.isEmpty {
-                emit(pending)
-            }
-            pending.removeAll()
-        }
-
-        private func emit(_ data: Data.SubSequence) {
-            let line = String(decoding: data, as: UTF8.self)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty else { return }
-            onLine(line)
         }
     }
 }

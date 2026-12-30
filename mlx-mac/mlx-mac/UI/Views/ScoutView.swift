@@ -122,7 +122,7 @@ struct ScoutView: View {
                         resultToken: session.resultToken,
                         reserveGB: appHost.config.fitReserveGB,
                         hardware: appHost.hardwareProfile,
-                        library: appHost.librarySnapshot,
+                        library: appHost.library.snapshot,
                         managedInstalls: appHost.managedModelRecords,
                         hideOwned: $hideOwned,
                         layout: layout,

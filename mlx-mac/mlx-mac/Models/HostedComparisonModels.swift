@@ -99,7 +99,7 @@ struct HostedComparisonRecord: Codable, Equatable, Identifiable, Sendable {
     let workflow: ComfyWorkflow?
     var submissions: [HostedWorkflowSubmission]
     var observedTargets: [HostedComparisonTarget]? = nil
-    /// Nil identifies older records; an empty array means no lane reached observation.
+    /// Nil when conditions were not recorded; an empty array means no lane reached observation.
     var conditions: [HostedLaneConditions]? = nil
     var id: UUID { run.id }
 

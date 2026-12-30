@@ -107,7 +107,7 @@ enum FleetFitAdvisor {
             self.residency = residency
         }
 
-        /// Backward-compatible resident LLM estimate factory.
+        /// Resident LLM estimate with a known size.
         static func known(modelBytes: Int64, contextTokens: Int, parameters: String?) -> Estimate {
             Estimate(
                 neededBytes: FitAdvisor.neededBytes(

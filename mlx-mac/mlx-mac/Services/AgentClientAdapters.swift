@@ -27,7 +27,8 @@ enum AgentClientAdapters {
                 guard let match = try openclawProviderForRead(providers: providers, selected: selected),
                       let base = match.provider["baseUrl"] as? String else { return .noWorkbenchEntry }
                 let names = (match.provider["models"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
-                return endpointReading(base: base, models: names, selected: selected, prefix: match.id + "/")
+                let credential: ClientConfigCredential = match.provider["auth"] as? String == "none" ? .missing : .external
+                return endpointReading(base: base, models: names, selected: selected, prefix: match.id + "/", credential: credential)
             }
         },
         plan: { before, endpoint in
@@ -80,7 +81,10 @@ enum AgentClientAdapters {
             reading {
                 let root = try yaml(text), model = try object(root, "model")
                 guard model["provider"] as? String == "custom", let base = model["base_url"] as? String else { return .noWorkbenchEntry }
-                return endpointReading(base: base, models: [model["default"] as? String ?? model["model"] as? String ?? ""])
+                let key = ClientAdapters.configCredential(model["api_key"])
+                let external = ["key_env", "key_cmd", "api_key_env", "api_key_command"].contains { model[$0] != nil }
+                return endpointReading(base: base, models: [model["default"] as? String ?? model["model"] as? String ?? ""],
+                                       credential: key == .missing && external ? .external : key)
             }
         },
         plan: { before, endpoint in
@@ -88,7 +92,7 @@ enum AgentClientAdapters {
             var model = root["model"] as? [String: Any] ?? [:]
             guard root["model"] == nil || root["model"] is String || root["model"] is [String: Any] else { throw invalid() }
             model["provider"] = "custom"; model["default"] = endpoint.modelName; model["model"] = endpoint.modelName
-            model["base_url"] = endpoint.baseURL; model["api_key"] = "workbench"
+            model["base_url"] = endpoint.baseURL; model["api_key"] = ClientAdapters.unprotectedKey
             model["api_mode"] = "chat_completions"
             for key in ["key_env", "key_cmd", "api_key_env", "api_key_command"] { model.removeValue(forKey: key) }
             root["model"] = model
@@ -114,7 +118,11 @@ enum AgentClientAdapters {
                 var active = root
                 if let profile = root["profile"]?.string { active = try table(try table(root, "profiles"), profile) }
                 let name = active["model"]?.string ?? root["model"]?.string ?? ""
-                return endpointReading(base: base, models: [name], selected: active["model_provider"]?.string ?? root["model_provider"]?.string, prefix: providerID)
+                let key = ClientAdapters.configCredential(provider["experimental_bearer_token"]?.string)
+                let external = provider["env_key"] != nil || provider["requires_openai_auth"]?.bool == true
+                    || provider["env_http_headers"] != nil || provider["http_headers"] != nil || provider["auth"] != nil
+                return endpointReading(base: base, models: [name], selected: active["model_provider"]?.string ?? root["model_provider"]?.string, prefix: providerID,
+                                       credential: key == .missing && external ? .external : key)
             }
         },
         plan: { before, endpoint in
@@ -148,14 +156,16 @@ enum AgentClientAdapters {
             reading {
                 let root = try JSONCTolerant.parse(text), env = try object(root, "env")
                 guard let base = env["ANTHROPIC_BASE_URL"] as? String else { return .noWorkbenchEntry }
-                return endpointReading(base: base + (base.hasSuffix("/v1") ? "" : "/v1"), models: [root["model"] as? String ?? ""])
+                let token = ClientAdapters.configCredential(env["ANTHROPIC_AUTH_TOKEN"])
+                return endpointReading(base: base + (base.hasSuffix("/v1") ? "" : "/v1"), models: [root["model"] as? String ?? ""],
+                                       credential: token == .missing ? ClientAdapters.configCredential(env["ANTHROPIC_API_KEY"]) : token)
             }
         },
         plan: { before, endpoint in
             var root = try json5(before), env = try object(root, "env")
             root["model"] = endpoint.modelName
             env["ANTHROPIC_BASE_URL"] = String(endpoint.baseURL.dropLast(3))
-            env["ANTHROPIC_AUTH_TOKEN"] = "workbench"; env["ANTHROPIC_API_KEY"] = ""
+            env["ANTHROPIC_AUTH_TOKEN"] = ClientAdapters.unprotectedKey; env["ANTHROPIC_API_KEY"] = ""
             root["env"] = env
             return try JSONCTolerant.serialize(root)
         })
@@ -221,13 +231,14 @@ enum AgentClientAdapters {
     private static func reading(_ action: () throws -> ClientConfigReading) -> ClientConfigReading {
         do { return try action() } catch { return .unreadable("The config could not be parsed") }
     }
-    private static func endpointReading(base: String, models: [String], selected: String? = nil, prefix: String? = nil) -> ClientConfigReading {
+    private static func endpointReading(base: String, models: [String], selected: String? = nil, prefix: String? = nil,
+                                        credential: ClientConfigCredential) -> ClientConfigReading {
         guard ClientEndpointURL.port(of: base) != nil else { return .noWorkbenchEntry }
-        let entries = [ClientConfigEntry(baseURL: base, models: models.filter { !$0.isEmpty })]
+        let entries = [ClientConfigEntry(baseURL: base, models: models.filter { !$0.isEmpty }, credential: credential)]
         if let selected, let prefix {
             if prefix.hasSuffix("/") {
                 guard selected.hasPrefix(prefix) else { return .notDefault(entries) }
-                return .entries([ClientConfigEntry(baseURL: base, models: [String(selected.dropFirst(prefix.count))])])
+                return .entries([ClientConfigEntry(baseURL: base, models: [String(selected.dropFirst(prefix.count))], credential: credential)])
             }
             if selected != prefix { return .notDefault(entries) }
         }

@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import Darwin
+import os
 
 // MARK: - Quarantine
 //
@@ -80,6 +81,13 @@ struct QuarantineRecord: Codable, Equatable, Sendable {
     }
 }
 
+/// Quarantine history as read from disk, with what could not be read.
+struct QuarantineLedgerReport: Equatable {
+    let records: [QuarantineRecord]
+    let skippedLines: Int
+    let problem: String?
+}
+
 struct QuarantineFileSnapshot: Codable, Equatable, Sendable {
     let path: String
     let bytes: Int64
@@ -154,7 +162,8 @@ enum Quarantine {
 
     static func moveModelUpdate(expected: QuarantineFileSnapshot, roots: [String], protected: [String], quarantineDir: String,
                                 managedBundle: String? = nil, bundleFiles: [String] = [],
-                                now: Date = Date(), fileManager: FileManager = .default) throws -> QuarantineRecord {
+                                now: Date = Date(), fileManager: FileManager = .default,
+                                diagnostics: DiagnosticsLog = .shared) throws -> QuarantineRecord {
         if let managedBundle {
             guard let main = bundleFiles.first, expected.path == resolve(managedBundle) else { throw QuarantineError.changedSincePreview }
             let target = URL(fileURLWithPath: resolve(managedBundle)).appendingPathComponent(main).path
@@ -163,7 +172,7 @@ enum Quarantine {
                     managedBundle: managedBundle, bundleFiles: bundleFiles, fileManager: fileManager)
             }
             return try moveGGUFBundle(expected: expected, quarantineDir: quarantineDir, now: now,
-                fileManager: fileManager, recheck: recheck)
+                fileManager: fileManager, diagnostics: diagnostics, recheck: recheck)
         }
         let current = try modelUpdateSnapshot(target: expected.path, roots: roots, protected: protected,
             bundleFiles: bundleFiles, fileManager: fileManager)
@@ -171,10 +180,10 @@ enum Quarantine {
         if expected.path.lowercased().hasSuffix(".gguf") {
             guard !quarantineDir.isEmpty else { throw QuarantineError.unsafeFolder("configure a quarantine directory first.") }
             try refuseLinks(in: NSString(string: quarantineDir).expandingTildeInPath, fileManager: fileManager)
-            return try move(target: current.path, roots: roots, quarantineDir: quarantineDir, now: now, fileManager: fileManager)
+            return try move(target: current.path, roots: roots, quarantineDir: quarantineDir, now: now, fileManager: fileManager, diagnostics: diagnostics)
         }
         return try moveFolder(expected: expected, roots: roots, protected: protected, quarantineDir: quarantineDir,
-            now: now, fileManager: fileManager)
+            now: now, fileManager: fileManager, diagnostics: diagnostics)
     }
 
     /// Incomplete update output has no usable model config. Its exact bounded
@@ -193,8 +202,10 @@ enum Quarantine {
     }
 
     static func moveUpdateStaging(expected: QuarantineFileSnapshot, roots: [String], protected: [String], quarantineDir: String,
-                                  now: Date = Date(), fileManager: FileManager = .default) throws -> QuarantineRecord {
-        try moveGGUFBundle(expected: expected, quarantineDir: quarantineDir, now: now, fileManager: fileManager, kind: .updateStaging) {
+                                  now: Date = Date(), fileManager: FileManager = .default,
+                                  diagnostics: DiagnosticsLog = .shared) throws -> QuarantineRecord {
+        try moveGGUFBundle(expected: expected, quarantineDir: quarantineDir, now: now, fileManager: fileManager, kind: .updateStaging,
+                           diagnostics: diagnostics) {
             try updateStagingSnapshot(target: expected.path, roots: roots, protected: protected, fileManager: fileManager)
         }
     }
@@ -257,7 +268,8 @@ enum Quarantine {
     }
 
     private static func moveGGUFBundle(expected: QuarantineFileSnapshot, quarantineDir: String, now: Date,
-                                       fileManager: FileManager, kind: QuarantineKind = .ggufBundle, recheck: () throws -> QuarantineFileSnapshot) throws -> QuarantineRecord {
+                                       fileManager: FileManager, kind: QuarantineKind = .ggufBundle,
+                                       diagnostics: DiagnosticsLog, recheck: () throws -> QuarantineFileSnapshot) throws -> QuarantineRecord {
         guard !quarantineDir.isEmpty else { throw QuarantineError.unsafeFolder("configure a quarantine directory first.") }
         try refuseLinks(in: NSString(string: quarantineDir).expandingTildeInPath, fileManager: fileManager)
         let destinationRoot = resolve(quarantineDir)
@@ -282,9 +294,9 @@ enum Quarantine {
         let destination = URL(fileURLWithPath: destinationRoot)
             .appendingPathComponent(UUID().uuidString + "-" + URL(fileURLWithPath: expected.path).lastPathComponent).path
         try fileManager.moveItem(atPath: expected.path, toPath: destination)
-        let record = QuarantineRecord(movedAt: isoFormatter.string(from: now), from: expected.path, to: destination,
+        let record = QuarantineRecord(movedAt: isoTimestamp(now), from: expected.path, to: destination,
             bytes: expected.bytes, kind: kind)
-        do { try appendLedger(record, quarantineDir: destinationRoot, fileManager: fileManager) }
+        do { try appendLedger(record, quarantineDir: destinationRoot, fileManager: fileManager, diagnostics: diagnostics) }
         catch {
             do { try fileManager.moveItem(atPath: destination, toPath: expected.path) }
             catch { throw QuarantineError.unsafeFolder("history and rollback failed; recover the bundle at \(destination). \(error.localizedDescription)") }
@@ -425,7 +437,8 @@ enum Quarantine {
     }
 
     static func moveFolder(expected: QuarantineFileSnapshot, roots: [String], protected: [String], quarantineDir: String,
-                           now: Date = Date(), fileManager: FileManager = .default) throws -> QuarantineRecord {
+                           now: Date = Date(), fileManager: FileManager = .default,
+                           diagnostics: DiagnosticsLog = .shared) throws -> QuarantineRecord {
         guard !quarantineDir.isEmpty else { throw QuarantineError.unsafeFolder("configure a quarantine directory first.") }
         try refuseLinks(in: NSString(string: quarantineDir).expandingTildeInPath, fileManager: fileManager)
         let destinationRoot = resolve(quarantineDir)
@@ -449,11 +462,11 @@ enum Quarantine {
         }
         let destination = URL(fileURLWithPath: destinationRoot).appendingPathComponent(UUID().uuidString + "-" + URL(fileURLWithPath: current.path).lastPathComponent).path
         try fileManager.moveItem(atPath: current.path, toPath: destination)
-        let record = QuarantineRecord(movedAt: isoFormatter.string(from: now), from: current.path, to: destination, bytes: current.bytes, kind: .mlxDirectory)
+        let record = QuarantineRecord(movedAt: isoTimestamp(now), from: current.path, to: destination, bytes: current.bytes, kind: .mlxDirectory)
         // A folder must remain recoverable through its ledger. Roll back if
         // recording fails, rather than reporting an unrecorded move as success.
         do {
-            try appendLedger(record, quarantineDir: destinationRoot, fileManager: fileManager)
+            try appendLedger(record, quarantineDir: destinationRoot, fileManager: fileManager, diagnostics: diagnostics)
         } catch {
             do { try fileManager.moveItem(atPath: destination, toPath: current.path) }
             catch { throw QuarantineError.unsafeFolder("history and rollback failed; recover the folder at \(destination). \(error.localizedDescription)") }
@@ -542,7 +555,8 @@ enum Quarantine {
 
     /// Moves the manifest and its unshared blobs into one quarantine folder.
     static func moveOllamaModel(expected: OllamaRemovalPlan, roots: [String], protected: [String], quarantineDir: String,
-                                now: Date = Date(), fileManager: FileManager = .default) throws -> QuarantineRecord {
+                                now: Date = Date(), fileManager: FileManager = .default,
+                                diagnostics: DiagnosticsLog = .shared) throws -> QuarantineRecord {
         guard !quarantineDir.isEmpty else { throw QuarantineError.unsafeFolder("configure a quarantine directory first.") }
         try refuseLinks(in: NSString(string: quarantineDir).expandingTildeInPath, fileManager: fileManager)
         let destinationRoot = resolve(quarantineDir)
@@ -583,9 +597,9 @@ enum Quarantine {
                 try fileManager.moveItem(atPath: expected.modelsRoot + "/blobs/" + blob, toPath: bundle + "/blobs/" + blob)
                 moved.append((expected.modelsRoot + "/blobs/" + blob, bundle + "/blobs/" + blob))
             }
-            let record = QuarantineRecord(movedAt: isoFormatter.string(from: now), from: expected.manifest, to: bundle,
+            let record = QuarantineRecord(movedAt: isoTimestamp(now), from: expected.manifest, to: bundle,
                 bytes: expected.bytes, kind: .ollamaModel)
-            try appendLedger(record, quarantineDir: destinationRoot, fileManager: fileManager)
+            try appendLedger(record, quarantineDir: destinationRoot, fileManager: fileManager, diagnostics: diagnostics)
             return record
         } catch {
             if let stranded = rollBack() { throw QuarantineError.moveFailed("the move and its rollback failed; recover the model at \(stranded). \(error.localizedDescription)") }
@@ -825,7 +839,8 @@ enum Quarantine {
     }
 
     static func moveAsset(_ review: AssetRemovalReview, roots: [String], protected: [String], quarantineDir: String,
-                          now: Date, fileManager: FileManager = .default) throws -> QuarantineRecord {
+                          now: Date, fileManager: FileManager = .default,
+                          diagnostics: DiagnosticsLog = .shared) throws -> QuarantineRecord {
         guard review.source.item.path != review.keeper.item.path,
               review.source.item.files.first?.id != review.keeper.item.files.first?.id,
               let digest = review.source.item.asset?.sha256, digest == review.keeper.item.asset?.sha256 else {
@@ -881,14 +896,14 @@ enum Quarantine {
             }
             throw QuarantineError.changedSincePreview
         }
-        let record = QuarantineRecord(movedAt: isoFormatter.string(from: now), from: review.source.item.path,
+        let record = QuarantineRecord(movedAt: isoTimestamp(now), from: review.source.item.path,
                                       to: destination, bytes: review.source.item.bytes, kind: .assetFile)
         do {
             guard try assetReview(review.keeper.item, roots: roots, protected: [], quarantineDir: quarantineDir,
                                   requireSameVolume: false, fileManager: fileManager) == review.keeper else {
                 throw QuarantineError.changedSincePreview
             }
-            try appendLedger(record, quarantineDir: destinationRoot, fileManager: fileManager)
+            try appendLedger(record, quarantineDir: destinationRoot, fileManager: fileManager, diagnostics: diagnostics)
         }
         catch {
             if renameatx_np(destinationFD, destinationName, sourceParent, sourceName, UInt32(RENAME_EXCL)) != 0 {
@@ -906,7 +921,8 @@ enum Quarantine {
         roots: [String],
         quarantineDir: String,
         now: Date = Date(),
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        diagnostics: DiagnosticsLog = .shared
     ) throws -> QuarantineRecord {
         let location = try guardPath(target, roots: roots, fileManager: fileManager)
         // A symlink at the quarantine dir would redirect where files land;
@@ -942,13 +958,13 @@ enum Quarantine {
         }
 
         let record = QuarantineRecord(
-            movedAt: isoFormatter.string(from: now),
+            movedAt: isoTimestamp(now),
             from: location,
             to: destination,
             bytes: size
         )
         do {
-            try appendLedger(record, quarantineDir: destinationRoot, fileManager: fileManager)
+            try appendLedger(record, quarantineDir: destinationRoot, fileManager: fileManager, diagnostics: diagnostics)
         } catch {
             let historyError = error
             do { try fileManager.moveItem(atPath: destination, toPath: location) }
@@ -975,38 +991,55 @@ enum Quarantine {
 
     /// Recent quarantine records, newest first.
     static func ledger(quarantineDir: String, limit: Int = 200, fileManager: FileManager = .default) -> [QuarantineRecord] {
-        guard !quarantineDir.isEmpty, limit > 0 else { return [] }
+        ledgerReport(quarantineDir: quarantineDir, limit: limit, fileManager: fileManager).records
+    }
+
+    /// Recent quarantine records, newest first, with the count of undecodable lines
+    /// or the reason the whole ledger was not read. A missing ledger is not a problem.
+    static func ledgerReport(quarantineDir: String, limit: Int = 200, fileManager: FileManager = .default) -> QuarantineLedgerReport {
+        func unread(_ problem: String?) -> QuarantineLedgerReport {
+            QuarantineLedgerReport(records: [], skippedLines: 0, problem: problem)
+        }
+        let linkProblem = "Quarantine history is a symbolic link and was not read."
+        let readProblem = "Quarantine history could not be read."
+        guard !quarantineDir.isEmpty, limit > 0 else { return unread(nil) }
         let expandedDir = NSString(string: quarantineDir).expandingTildeInPath
-        guard (try? fileManager.destinationOfSymbolicLink(atPath: expandedDir)) == nil else { return [] }
+        guard (try? fileManager.destinationOfSymbolicLink(atPath: expandedDir)) == nil else { return unread(linkProblem) }
         let ledgerURL = URL(fileURLWithPath: resolve(expandedDir)).appendingPathComponent(ledgerName)
         let ledgerPath = ledgerURL.path
         guard (try? fileManager.destinationOfSymbolicLink(atPath: ledgerPath)) == nil else {
-            ledgerLock.withLock { _ = ledgerCache.removeValue(forKey: ledgerPath) }
-            return []
+            ledgerLock.withLock { forgetLedger(ledgerPath) }
+            return unread(linkProblem)
         }
         return ledgerLock.withLock {
-            guard let stamp = LedgerStamp(path: ledgerPath), stamp.size <= Int64(maxLedgerBytes) else {
-                ledgerCache.removeValue(forKey: ledgerPath)
-                return []
+            guard let stamp = LedgerStamp(path: ledgerPath) else {
+                forgetLedger(ledgerPath)
+                return unread(isMissing(ledgerPath) ? nil : readProblem)
             }
-            if let cached = ledgerCache[ledgerPath], cached.stamp == stamp {
-                return cached.records.count <= limit ? cached.records : Array(cached.records.prefix(limit))
+            guard stamp.size <= Int64(maxLedgerBytes) else {
+                forgetLedger(ledgerPath)
+                return unread("Quarantine history is larger than 4 MB and was not read.")
+            }
+            if let cached = ledgerCache.withLock({ $0.ledgers[ledgerPath] }), cached.stamp == stamp {
+                return QuarantineLedgerReport(records: Array(cached.records.prefix(limit)), skippedLines: cached.skippedLines, problem: nil)
             }
             guard let data = try? Data(contentsOf: ledgerURL),
                   let text = String(data: data, encoding: .utf8) else {
-                ledgerCache.removeValue(forKey: ledgerPath)
-                return []
+                forgetLedger(ledgerPath)
+                return unread(readProblem)
             }
-            ledgerDiskReadCount &+= 1
+            ledgerCache.withLock { $0.diskReads &+= 1 }
             let decoder = JSONDecoder()
-            let records: [QuarantineRecord] = text.split(separator: "\n").compactMap { line in
+            let lines = text.split(separator: "\n")
+            let records: [QuarantineRecord] = lines.compactMap { line in
                 try? decoder.decode(QuarantineRecord.self, from: Data(line.utf8))
             }.reversed()
-            if ledgerCache.count >= maximumCachedLedgers {
-                ledgerCache.removeAll(keepingCapacity: true)
+            let skippedLines = lines.count - records.count
+            ledgerCache.withLock {
+                if $0.ledgers.count >= maximumCachedLedgers { $0.ledgers.removeAll(keepingCapacity: true) }
+                $0.ledgers[ledgerPath] = (stamp: stamp, records: records, skippedLines: skippedLines)
             }
-            ledgerCache[ledgerPath] = (stamp: stamp, records: records)
-            return records.count <= limit ? records : Array(records.prefix(limit))
+            return QuarantineLedgerReport(records: Array(records.prefix(limit)), skippedLines: skippedLines, problem: nil)
         }
     }
 
@@ -1084,13 +1117,13 @@ enum Quarantine {
             let lines = try text.split(separator: "\n").map { line -> String in
                 guard var json = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
                       json["to"] as? String == record.to, json["moved_at"] as? String == record.movedAt else { return String(line) }
-                json["deleted_at"] = isoFormatter.string(from: now)
+                json["deleted_at"] = isoTimestamp(now)
                 return String(decoding: try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys]), as: UTF8.self)
             }
             try refuseRootDrift(quarantineDir, expected: quarantineRoot, fileManager: fileManager)
             try JSONStore<QuarantineRecord>.refuseSymlink(ledgerURL, fileManager: fileManager)
             try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: ledgerURL, options: .atomic)
-            ledgerCache.removeValue(forKey: ledgerURL.path)
+            forgetLedger(ledgerURL.path)
             return QuarantineTrashResult(bytes: current.bytes, ledgerWarning: nil)
         } catch {
             return QuarantineTrashResult(bytes: current.bytes, ledgerWarning: "Moved to Trash, but could not update quarantine history: \(error.localizedDescription)")
@@ -1157,7 +1190,11 @@ enum Quarantine {
         return formatter
     }()
 
-    private static let isoFormatter: ISO8601DateFormatter = ISO8601DateFormatter()
+    private static let isoFormatter = OSAllocatedUnfairLock(uncheckedState: ISO8601DateFormatter())
+
+    private static func isoTimestamp(_ date: Date) -> String {
+        isoFormatter.withLock { $0.string(from: date) }
+    }
 
     private struct LedgerStamp: Equatable {
         let device: Int32
@@ -1181,20 +1218,42 @@ enum Quarantine {
         }
     }
 
-    private static let ledgerLock = NSLock()
-    private static let maximumCachedLedgers = 64
-    private static var ledgerCache: [String: (stamp: LedgerStamp, records: [QuarantineRecord])] = [:]
-    private static var ledgerDiskReadCount = 0
-
-    static func currentLedgerDiskReadCount() -> Int {
-        ledgerLock.withLock { ledgerDiskReadCount }
+    private static func isMissing(_ path: String) -> Bool {
+        var status = stat()
+        return lstat(path, &status) != 0 && (errno == ENOENT || errno == ENOTDIR)
     }
 
-    private static func appendLedger(_ record: QuarantineRecord, quarantineDir: String, fileManager: FileManager) throws {
+    private static let ledgerLock = NSLock()
+    private static let maximumCachedLedgers = 64
+
+    private struct LedgerCache {
+        var ledgers: [String: (stamp: LedgerStamp, records: [QuarantineRecord], skippedLines: Int)] = [:]
+        var diskReads = 0
+    }
+
+    /// Changed only while `ledgerLock` is held, so an entry always matches the file it was read from.
+    private static let ledgerCache = OSAllocatedUnfairLock(initialState: LedgerCache())
+
+    private static func forgetLedger(_ path: String) {
+        ledgerCache.withLock { _ = $0.ledgers.removeValue(forKey: path) }
+    }
+
+    static func currentLedgerDiskReadCount() -> Int {
+        ledgerLock.withLock { ledgerCache.withLock { $0.diskReads } }
+    }
+
+    private static func appendLedger(_ record: QuarantineRecord, quarantineDir: String, fileManager: FileManager, diagnostics: DiagnosticsLog) throws {
+        do { try writeLedger(record, quarantineDir: quarantineDir, fileManager: fileManager) } catch {
+            diagnostics.record(.quarantine, "Could not write the recovery record for \(record.from)", error: error)
+            throw error
+        }
+    }
+
+    private static func writeLedger(_ record: QuarantineRecord, quarantineDir: String, fileManager: FileManager) throws {
         ledgerLock.lock()
         defer { ledgerLock.unlock() }
         let ledgerURL = URL(fileURLWithPath: quarantineDir).appendingPathComponent(ledgerName)
-        ledgerCache.removeValue(forKey: ledgerURL.path)
+        forgetLedger(ledgerURL.path)
         try refuseLinks(in: quarantineDir, fileManager: fileManager)
         try JSONStore<QuarantineRecord>.refuseSymlink(ledgerURL, fileManager: fileManager)
         var data = Data()
@@ -1216,7 +1275,7 @@ enum Quarantine {
         let handle = try FileHandle(forWritingTo: ledgerURL)
         defer { try? handle.close() }
         try handle.synchronize()
-        ledgerCache.removeValue(forKey: ledgerURL.path)
+        forgetLedger(ledgerURL.path)
     }
 }
 
@@ -1358,18 +1417,25 @@ enum ConvertedSourceCleanup {
 
     static func apply(_ plan: ConvertedSourcePlan, workflow: ConversionWorkflow, roots: [String], protected: [String],
                       fileManager fm: FileManager = .default, journalURL: URL = JSONStore<ConvertedSourceMove>.defaultFileURL("source-cleanup.json"),
-                      trash: ((URL) throws -> URL)? = nil) throws -> [ConvertedSourceMove] {
+                      trash: ((URL) throws -> URL)? = nil,
+                      diagnostics: DiagnosticsLog = .shared) throws -> [ConvertedSourceMove] {
         guard workflow == plan.workflow, roots == plan.roots,
               try preview(workflow: workflow, roots: roots, protected: protected, fileManager: fm).fingerprint == plan.fingerprint else { throw QuarantineError.changedSincePreview }
         let store = JSONStore<ConvertedSourceMove>(fileURL: journalURL, fileManager: fm)
         let batchID = UUID().uuidString
         var moves = [ConvertedSourceMove]()
+        func save(_ move: ConvertedSourceMove) throws {
+            do { try store.upsert(move, id: \.id) } catch {
+                diagnostics.record(.quarantine, "Could not write the recovery record for \(move.from)", error: error)
+                throw error
+            }
+        }
         for path in plan.paths {
             var move = ConvertedSourceMove(id: UUID().uuidString, from: path, to: nil)
             move.batchID = batchID
             move.workflowID = workflow.id.uuidString
             move.outputPath = workflow.completedModelPath
-            try store.upsert(move, id: \.id)
+            try save(move)
             let destination: URL
             if let trash { destination = try trash(URL(fileURLWithPath: path)) }
             else {
@@ -1381,14 +1447,14 @@ enum ConvertedSourceCleanup {
             move.to = destination.path
             move.movedAt = Date()
             moves.append(move)
-            do { try store.upsert(move, id: \.id) }
+            do { try save(move) }
             catch { throw refused("moved \(path) to \(destination.path), but could not update recovery history: \(error.localizedDescription)") }
             // Persist the native recovery URL before inspecting the moved tree,
             // so even an interrupted identity capture leaves a Finder location.
             let snapshot = try ConvertedSourceRecovery.snapshot(destination.path, fileManager: fm)
             move.bytes = snapshot.bytes
             move.trashFingerprint = snapshot.fingerprint
-            try store.upsert(move, id: \.id)
+            try save(move)
             moves[moves.count - 1] = move
         }
         return moves

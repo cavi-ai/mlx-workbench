@@ -61,10 +61,10 @@ enum LoginFleetInstall {
 }
 
 struct LaunchAgentManager: Sendable {
-    /// The single-slot agent from earlier releases. Install and remove boot it out.
-    static let legacyLabel = "ai.cavi.mlxworkbench.endpoint"
+    /// Prefix of every per-slot agent label.
+    static let labelPrefix = "ai.cavi.mlxworkbench.endpoint"
 
-    static func label(for slotID: UUID) -> String { "\(legacyLabel).\(slotID.uuidString)" }
+    static func label(for slotID: UUID) -> String { "\(labelPrefix).\(slotID.uuidString)" }
 
     let home: URL
     /// Injected process runner (executable, argv) → stdout. Throws on
@@ -96,16 +96,12 @@ struct LaunchAgentManager: Sendable {
         home.appendingPathComponent("Library/LaunchAgents")
     }
 
-    private var legacyPlistURL: URL {
-        agentsDirectory.appendingPathComponent("\(Self.legacyLabel).plist")
-    }
-
     func plistURL(for slotID: UUID) -> URL {
         agentsDirectory.appendingPathComponent("\(Self.label(for: slotID)).plist")
     }
 
     var isInstalled: Bool {
-        FileManager.default.fileExists(atPath: legacyPlistURL.path) || !slotPlistURLs().isEmpty
+        !slotPlistURLs().isEmpty
     }
 
     // MARK: - Preview
@@ -167,7 +163,7 @@ struct LaunchAgentManager: Sendable {
         try FileManager.default.createDirectory(at: agentsDirectory, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: home.appendingPathComponent("Library/Logs"), withIntermediateDirectories: true)
         let desired = Set(rendered.map(\.url))
-        let retired = [legacyPlistURL] + slotPlistURLs().filter { !desired.contains($0) }
+        let retired = slotPlistURLs().filter { !desired.contains($0) }
         let affected = retired + rendered.map(\.url)
         var previous: [URL: Data] = [:]
         for url in affected where FileManager.default.fileExists(atPath: url.path) {
@@ -262,14 +258,14 @@ struct LaunchAgentManager: Sendable {
     """
 
     func uninstall() throws {
-        for url in [legacyPlistURL] + slotPlistURLs() {
+        for url in slotPlistURLs() {
             try? bootout(url)
             if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
         }
     }
 
     private func slotPlistURLs() -> [URL] {
-        let prefix = "\(Self.legacyLabel)."
+        let prefix = "\(Self.labelPrefix)."
         guard let urls = try? FileManager.default.contentsOfDirectory(at: agentsDirectory, includingPropertiesForKeys: nil) else { return [] }
         return urls.filter { url in
             let name = url.lastPathComponent

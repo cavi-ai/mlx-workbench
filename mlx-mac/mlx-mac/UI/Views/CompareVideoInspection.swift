@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import os
 import SwiftUI
 
 extension ComparisonViewLogic {
@@ -23,7 +24,7 @@ final class VideoComparisonPlayer: ObservableObject {
     private var durations: [Double] = []
     private var generation = 0
     private var seekGeneration = 0
-    private var observer: Any?
+    private let observer = OSAllocatedUnfairLock<Any?>(uncheckedState: nil)
     private var clockPlayer: AVPlayer?
 
     func load(_ urls: [URL], preservingPosition: Bool = true) async {
@@ -70,9 +71,10 @@ final class VideoComparisonPlayer: ObservableObject {
             if failure == nil, let index = lengths.indices.max(by: { lengths[$0] < lengths[$1] }) {
                 let clock = loaded[index]
                 clockPlayer = clock
-                observer = clock.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { [weak self] _ in
+                let timeObserver = clock.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { [weak self] _ in
                     Task { @MainActor [weak self] in self?.refresh() }
                 }
+                observer.withLockUnchecked { $0 = timeObserver }
                 if resume, position < duration { await toggle() }
             }
         } catch {
@@ -154,8 +156,8 @@ final class VideoComparisonPlayer: ObservableObject {
 
     func stop() {
         generation += 1; seekGeneration += 1
-        if let observer, let clockPlayer { clockPlayer.removeTimeObserver(observer) }
-        observer = nil; clockPlayer = nil
+        if let token = observer.withLockUnchecked({ $0 }), let clockPlayer { clockPlayer.removeTimeObserver(token) }
+        observer.withLockUnchecked { $0 = nil }; clockPlayer = nil
         for player in players { player.pause(); player.currentItem?.cancelPendingSeeks(); player.replaceCurrentItem(with: nil) }
         ownedPlayers = []; urls = []; durations = []
         position = 0; duration = 0; isPlaying = false; isLoading = false
@@ -163,7 +165,7 @@ final class VideoComparisonPlayer: ObservableObject {
     }
 
     deinit {
-        if let observer, let clockPlayer { clockPlayer.removeTimeObserver(observer) }
+        if let token = observer.withLockUnchecked({ $0 }), let clockPlayer { clockPlayer.removeTimeObserver(token) }
         ownedPlayers.forEach { $0.pause() }
     }
 }

@@ -428,7 +428,7 @@ final class ComparisonMediaTests: XCTestCase {
         }
     }
 
-    func testInputEvidenceDistinguishesSavedLegacyAndUnavailableInputsWithoutFallback() throws {
+    func testInputEvidenceDistinguishesSavedOriginalAndUnavailableInputsWithoutFallback() throws {
         let store = ComparisonOutputStore(root: root.appendingPathComponent("evidence"))
         var run = historyRun(.vision, "Input evidence", at: 100)
         try store.createRunDirectory(run.id)
@@ -448,8 +448,6 @@ final class ComparisonMediaTests: XCTestCase {
         run.inputArtifacts = nil
         try FileManager.default.removeItem(at: original)
         XCTAssertEqual(ComparisonViewLogic.inputEvidence(for: run, entry: entry, store: store), .unavailable("Original input unavailable"))
-        let legacyJSON = try JSONEncoder().encode(run)
-        XCTAssertNil(try JSONDecoder().decode(ComparisonRun.self, from: legacyJSON).inputArtifacts)
     }
 
     @MainActor
@@ -580,33 +578,6 @@ final class ComparisonMediaTests: XCTestCase {
 
     // MARK: Decoding
 
-    func testLegacySampleAndRunFilesDecodeWithoutTheNewFields() throws {
-        let sample = #"{"promptID":"p","outputExcerpt":"hi","tokensPerSecond":12.5,"timeToFirstTokenSeconds":0.2}"#
-        let decoded = try JSONDecoder().decode(ComparisonSample.self, from: Data(sample.utf8))
-        XCTAssertEqual(decoded.tokensPerSecond, 12.5)
-        XCTAssertNil(decoded.fullOutput)
-        XCTAssertNil(decoded.artifact)
-        XCTAssertNil(decoded.wordErrorRate)
-
-        let run = """
-        {"id":"\(UUID().uuidString)","promptSetID":"builtin-coding","promptSetName":"Coding","variants":["/m"],
-         "results":[{"modelPath":"/m","samples":[\(sample)],"aggregateTokensPerSecond":12.5}],
-         "startedAt":780000000,"state":"completed"}
-        """
-        let legacy = try JSONDecoder().decode(ComparisonRun.self, from: Data(run.utf8))
-        XCTAssertNil(legacy.mode)
-        XCTAssertEqual(legacy.effectiveMode, .chat)
-        XCTAssertNil(legacy.results[0].aggregateMetric)
-        XCTAssertNil(legacy.promptEntries)
-
-        let entry = #"{"id":"e","text":"t","maxTokens":64}"#
-        let decodedEntry = try JSONDecoder().decode(PromptEntry.self, from: Data(entry.utf8))
-        XCTAssertNil(decodedEntry.inputKind)
-        XCTAssertNil(decodedEntry.expectedKeywords)
-        let set = try JSONDecoder().decode(PromptSet.self, from: Data(#"{"id":"s","name":"n","prompts":[],"origin":"userCreated"}"#.utf8))
-        XCTAssertEqual(set.effectiveMode, .chat)
-    }
-
     func testNewSampleAndRunRoundTrip() throws {
         let sample = ComparisonSample(
             promptID: "p", outputExcerpt: "hi", tokensPerSecond: nil, timeToFirstTokenSeconds: nil, error: nil,
@@ -675,7 +646,7 @@ final class ComparisonMediaTests: XCTestCase {
     }
 
     func testReuseRefusesMissingSnapshotsAndInvalidMusicArguments() throws {
-        var run = historyRun(.musicGeneration, "Legacy", at: 10)
+        var run = historyRun(.musicGeneration, "Music", at: 10)
         XCTAssertThrowsError(try ComparisonRunSetup(run: run))
         run.promptEntries = []
         XCTAssertThrowsError(try ComparisonRunSetup(run: run))
@@ -695,7 +666,7 @@ final class ComparisonMediaTests: XCTestCase {
             setup.draft.prompts[0].seed = value
             XCTAssertThrowsError(try setup.draft.promptSet(), value)
         }
-        var duplicated = historyRun(.musicGeneration, "Legacy", at: 10, models: ["/model", "/model"])
+        var duplicated = historyRun(.musicGeneration, "Music", at: 10, models: ["/model", "/model"])
         duplicated.promptEntries = run.promptEntries
         XCTAssertThrowsError(try ComparisonRunSetup(run: duplicated), "A music run cannot reuse one model in two lanes")
     }
@@ -1408,8 +1379,8 @@ final class ComparisonMediaTests: XCTestCase {
         XCTAssertFalse(edit.hasChanges)
     }
 
-    func testLegacyVideoDefaultsRemainExactUntilSettingsAreChanged() throws {
-        let set = PromptSet(id: "legacy-video", name: "Legacy", useCase: nil,
+    func testVideoDefaultsRemainExactUntilSettingsAreChanged() throws {
+        let set = PromptSet(id: "saved-video", name: "Saved video", useCase: nil,
             prompts: [PromptEntry(id: "p", text: "A forest")], origin: .userCreated, mode: .videoGeneration)
         var draft = try PromptSetDraft(set: set)
         XCTAssertEqual(try draft.promptSet(), set)

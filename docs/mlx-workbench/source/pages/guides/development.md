@@ -4,8 +4,8 @@
 
 | Path | Contents |
 |---|---|
-| `mlx-mac/` | The native SwiftUI app. The Xcode project lists every source file explicitly; register new files in `project.pbxproj`. |
-| `mlx_workbench/` | Python configuration and compatibility utilities, and the single version source (`__version__`) |
+| `mlx-mac/` | The native SwiftUI app. The three source folders are synchronized groups: a file placed under them joins its target with no project edit. |
+| `mlx_workbench/` | Python configuration utilities and the single version source (`__version__`) |
 | `vendor/mlx-agent/` | The engine, as a git submodule pinned to a tested revision |
 | `tests/` | Python unit and contract tests; `tests/fixtures/` is shared with the XCTest suite |
 | `docs/mlx-workbench/source/` | These docs |
@@ -165,7 +165,7 @@ make docs-verify
 
 `docs/mlx-workbench/v<version>/` is a generated, ignored build output. `make docs-build` regenerates a stale tree in place and refuses a tree with unexpected files; delete it and rebuild in that case.
 
-On a published release, `publish-docs.yml` checks that the tag matches `__version__`, runs the tests, builds and verifies the docs, attaches `mlx-workbench-docs-v<version>.tar.gz` and its checksum to the release, and dispatches the release to cavi-ai.xyz. See `docs/mlx-workbench/CONSUMER.md` for the artifact contract.
+On a published release, `publish-docs.yml` checks that the tag matches `__version__`, builds and verifies the docs, attaches `mlx-workbench-docs-v<version>.tar.gz` and its checksum to the release, and dispatches the release to cavi-ai.xyz. See `docs/mlx-workbench/CONSUMER.md` for the artifact contract.
 
 ## Releases
 

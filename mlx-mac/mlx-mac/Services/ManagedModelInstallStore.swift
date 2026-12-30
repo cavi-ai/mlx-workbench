@@ -182,7 +182,7 @@ actor ManagedModelInstallStore {
         return (relative[revisionIndex].lowercased(), nil, nil)
     }
 
-    /// Legacy records without checkpoint selection are valid only at the repo root.
+    /// Records without a checkpoint selection are valid only at the repository root.
     nonisolated static func matchesManagedSourcePath(_ install: ManagedModelInstall, root: String) -> Bool {
         let source = IntakeSource(input: install.repo, repo: install.repo, revision: install.revision,
             file: install.file, subfolder: install.subfolder, url: "https://huggingface.co/\(install.repo)")

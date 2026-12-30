@@ -3,16 +3,15 @@ import Foundation
 import os
 import SQLite3
 
-/// Atomic per-record payloads and optional lightweight entries. Migration keeps the original
-/// JSON array untouched and commits only after every record validates.
+/// Atomic per-record payloads and optional lightweight entries in one SQLite file.
 final class RecordArchive<Value: Codable & Identifiable>: @unchecked Sendable where Value.ID == UUID {
     private struct FileIdentity: Equatable {
         let device: dev_t
         let inode: ino_t
     }
 
-    let legacyURL: URL
-    var url: URL { legacyURL.appendingPathExtension("sqlite") }
+    let baseURL: URL
+    var url: URL { baseURL.appendingPathExtension("sqlite") }
     private let lock: NSRecursiveLock
     private let project: @Sendable (Data) throws -> Data
     private let projectValue: (@Sendable (Value) throws -> Data)?
@@ -23,21 +22,21 @@ final class RecordArchive<Value: Codable & Identifiable>: @unchecked Sendable wh
     private var openedIdentity: FileIdentity?
     private var schemaVerified = false
 
-    convenience init(legacyURL: URL, descending: Bool = false, project: @escaping @Sendable (Data) throws -> Data = { $0 }) {
-        self.init(legacyURL: legacyURL, descending: descending, project: project, projectValue: nil)
+    convenience init(baseURL: URL, descending: Bool = false, project: @escaping @Sendable (Data) throws -> Data = { $0 }) {
+        self.init(baseURL: baseURL, descending: descending, project: project, projectValue: nil)
     }
 
     init(
-        legacyURL: URL,
+        baseURL: URL,
         descending: Bool = false,
         project: @escaping @Sendable (Data) throws -> Data,
         projectValue: (@Sendable (Value) throws -> Data)?
     ) {
-        self.legacyURL = legacyURL
+        self.baseURL = baseURL
         self.descending = descending
         self.project = project
         self.projectValue = projectValue
-        lock = RecordArchiveFileLock.lock(for: legacyURL)
+        lock = RecordArchiveFileLock.lock(for: baseURL)
     }
 
     deinit {
@@ -155,17 +154,12 @@ final class RecordArchive<Value: Codable & Identifiable>: @unchecked Sendable wh
                         try execute(db, "CREATE TABLE IF NOT EXISTS metadata(version INTEGER NOT NULL)")
                         let version = try prepare(db, "SELECT version FROM metadata")
                         let status = sqlite3_step(version)
-                        let migrated = status == SQLITE_ROW
-                        let supported = !migrated || sqlite3_column_int(version, 0) == 1
+                        let initialized = status == SQLITE_ROW
+                        let supported = !initialized || sqlite3_column_int(version, 0) == 1
                         sqlite3_finalize(version)
                         guard (status == SQLITE_ROW || status == SQLITE_DONE), supported else { throw failure(db) }
-                        if !migrated {
+                        if !initialized {
                             try execute(db, "CREATE TABLE records(id TEXT PRIMARY KEY NOT NULL,payload BLOB NOT NULL,summary BLOB NOT NULL)")
-                            try JSONRecordStream.forEach(at: legacyURL) { payload in
-                                let value = try decoder.decode(Value.self, from: payload)
-                                let summary = try projectValue?(value) ?? project(payload)
-                                try write(db, id: value.id, payload: payload, summary: summary, replacing: false)
-                            }
                             try execute(db, "INSERT INTO metadata VALUES(1)")
                         }
                     }
@@ -220,7 +214,7 @@ final class RecordArchive<Value: Codable & Identifiable>: @unchecked Sendable wh
     }
 
     private func refuseLinks() throws {
-        for path in [legacyURL.path, url.path, url.path + "-wal", url.path + "-shm"] {
+        for path in [url.path, url.path + "-wal", url.path + "-shm"] {
             var st = stat()
             if Darwin.lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK {
                 throw WorkflowEvidenceError.invalid("Saved history cannot be a symbolic link.")
@@ -249,7 +243,7 @@ final class RecordArchive<Value: Codable & Identifiable>: @unchecked Sendable wh
         defer { sqlite3_finalize(statement) }
         if status != SQLITE_OK {
             // Only a new database lacks the metadata table; other failures are
-            // corruption or I/O errors and must never authorize migration.
+            // corruption or I/O errors and must never be treated as a new archive.
             let check = try prepare(db, "SELECT name FROM sqlite_master WHERE name='metadata'")
             defer { sqlite3_finalize(check) }
             guard sqlite3_step(check) == SQLITE_DONE else { throw failure(db) }

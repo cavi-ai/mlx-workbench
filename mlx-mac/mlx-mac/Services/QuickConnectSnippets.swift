@@ -9,6 +9,7 @@ enum QuickConnectFormat: String, CaseIterable, Identifiable, Sendable {
     case curlSystemOne = "curl-systemone"
     case pythonOpenAI = "python-openai"
     case pythonAnthropic = "python-anthropic"
+    case javascriptFetch = "javascript-fetch"
 
     var id: String { rawValue }
 
@@ -21,6 +22,7 @@ enum QuickConnectFormat: String, CaseIterable, Identifiable, Sendable {
         case .curlSystemOne: return "curl · System One"
         case .pythonOpenAI: return "Python · OpenAI"
         case .pythonAnthropic: return "Python · Anthropic"
+        case .javascriptFetch: return "JavaScript · fetch"
         }
     }
 
@@ -33,6 +35,7 @@ enum QuickConnectFormat: String, CaseIterable, Identifiable, Sendable {
         case .curlSystemOne: return "System One"
         case .pythonOpenAI: return "OpenAI SDK"
         case .pythonAnthropic: return "Anthropic SDK"
+        case .javascriptFetch: return "JavaScript"
         }
     }
 
@@ -42,6 +45,8 @@ enum QuickConnectFormat: String, CaseIterable, Identifiable, Sendable {
             return "bash"
         case .pythonOpenAI, .pythonAnthropic:
             return "python"
+        case .javascriptFetch:
+            return "javascript"
         }
     }
 }
@@ -239,6 +244,18 @@ enum QuickConnectSnippets: Sendable {
         return escaped
     }
 
+    /// JSON encoding of a string, which is also a valid JavaScript string literal.
+    static func javascriptStringLiteral(_ value: String) -> String {
+        guard let data = try? JSONSerialization.data(
+                  withJSONObject: value,
+                  options: [.fragmentsAllowed, .withoutEscapingSlashes]
+              ),
+              let text = String(data: data, encoding: .utf8) else {
+            return "\"\""
+        }
+        return text
+    }
+
     /// Normalize a base URL so it ends with /v1 without a trailing slash.
     static func normalizedV1BaseURL(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -280,6 +297,9 @@ enum QuickConnectSnippets: Sendable {
         if target.supportsChat && target.supportsAnthropic {
             formats.append(.pythonAnthropic)
         }
+        if target.supportsChat {
+            formats.append(.javascriptFetch)
+        }
         return formats
     }
 
@@ -306,6 +326,8 @@ enum QuickConnectSnippets: Sendable {
             code = pythonOpenAI(for: target)
         case .pythonAnthropic:
             code = pythonAnthropic(for: target)
+        case .javascriptFetch:
+            code = javascriptFetch(for: target)
         }
         return QuickConnectSnippet(format: format, title: format.title, language: format.language, code: code)
     }
@@ -450,6 +472,31 @@ enum QuickConnectSnippets: Sendable {
             messages=[{"role": "user", "content": "Hello from MLX Workbench"}],
         )
         print(message.content[0].text)
+        """
+    }
+
+    /// One statement with no line that starts with a dot: it runs in CommonJS and ES module files and pasted into the Node REPL.
+    static func javascriptFetch(for target: QuickConnectTarget) -> String {
+        let url = javascriptStringLiteral(normalizedV1BaseURL(target.baseURL) + "/chat/completions")
+        let model = javascriptStringLiteral(target.modelID)
+        let authorization = target.requiresAPIKey
+            ? "\n    Authorization: `Bearer ${process.env.\(apiKeyEnvVar)}`,"
+            : ""
+
+        return """
+        fetch(\(url), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",\(authorization)
+          },
+          body: JSON.stringify({
+            model: \(model),
+            messages: [{ role: "user", content: "Hello from MLX Workbench" }],
+          }),
+        }).then(async (response) => {
+          const data = await response.json();
+          console.log(data.choices[0].message.content);
+        });
         """
     }
 

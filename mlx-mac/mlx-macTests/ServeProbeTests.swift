@@ -254,7 +254,7 @@ final class ServeProbeTests: XCTestCase {
         } catch { }
     }
 
-    func testExplicitStrataModesBindEvidenceAndLegacyModesKeepTheirArguments() throws {
+    func testExplicitStrataModesBindEvidenceAndAutomaticModeKeepsItsArguments() throws {
         for mode in ["plain", "lookup", "mtp"] {
             let options = StrataComparisonOptions(contextTokens: 8192, decoding: mode)
             XCTAssertNil(options.validationError)
@@ -266,10 +266,9 @@ final class ServeProbeTests: XCTestCase {
             plan["strata_decoding"] = mode == "plain" ? "lookup" : "plain"
             XCTAssertFalse(options.matches(try XCTUnwrap(ProbeServingEvidence(plan: plan))))
         }
-        let saved = try JSONDecoder().decode(StrataComparisonOptions.self, from: Data(#"{"speculation":true,"contextTokens":8192}"#.utf8))
-        XCTAssertNil(saved.decoding)
-        XCTAssertEqual(saved.decodingSelection, "automatic")
-        XCTAssertEqual(Array(saved.arguments.prefix(2)), ["--strata-speculation", "on"])
+        let automatic = StrataComparisonOptions(speculation: true, contextTokens: 8192)
+        XCTAssertEqual(automatic.decodingSelection, "automatic")
+        XCTAssertEqual(Array(automatic.arguments.prefix(2)), ["--strata-speculation", "on"])
         let future = try JSONDecoder().decode(StrataComparisonOptions.self, from: Data(#"{"speculation":false,"contextTokens":8192,"decoding":"future"}"#.utf8))
         XCTAssertEqual(future.decoding, "future")
         XCTAssertNotNil(future.validationError)
@@ -693,7 +692,7 @@ final class ServeProbeTests: XCTestCase {
         XCTAssertNil(result([]).memoryTradeoffAnswerSeconds)
     }
 
-    func testMemoryEvidenceIsRecordedAndLegacyResultsRemainUnknown() async throws {
+    func testMemoryEvidenceIsRecordedAndInvalidReadingsRemainUnknown() async throws {
         let events = ProbeEventRecorder()
         var probe = makeProbe(events: events, responder: { _ in self.sample() })
         probe.memoryProbe = { MemorySnapshot(totalBytes: 128_000_000_000, availableBytes: 40_000_000_000) }
@@ -706,9 +705,6 @@ final class ServeProbeTests: XCTestCase {
             aggregateTokensPerSecond: nil, aggregateTTFTSeconds: nil, error: nil, systemMemory: evidence)
         let data = try JSONEncoder().encode(result)
         XCTAssertEqual(try JSONDecoder().decode(VariantResult.self, from: data).systemMemory, evidence)
-        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        legacy.removeValue(forKey: "systemMemory")
-        XCTAssertNil(try JSONDecoder().decode(VariantResult.self, from: JSONSerialization.data(withJSONObject: legacy)).systemMemory)
         probe.memoryProbe = { MemorySnapshot(totalBytes: 1, availableBytes: 2) }
         let unavailable = try await probe.run(modelPath: "/Models/model", prompts: [])
         XCTAssertNil(unavailable.systemMemory)
@@ -887,11 +883,9 @@ final class ServeProbeTests: XCTestCase {
         XCTAssertTrue(restored.hasCompletedAnswer)
         let label = ComparisonDraftTokenEvidenceView.description(restored.draftTokens)
         XCTAssertTrue(label.contains("8 of 18")); XCTAssertTrue(label.contains("44.4%"))
-        var legacy = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-        legacy.removeValue(forKey: "draftTokens")
-        let old = try JSONDecoder().decode(ComparisonSample.self, from: JSONSerialization.data(withJSONObject: legacy))
-        XCTAssertNil(old.draftTokens)
-        XCTAssertEqual(ComparisonDraftTokenEvidenceView.description(old.draftTokens), "Draft counts not reported")
+        let unreported = ComparisonSample(promptID: "p", outputExcerpt: "323", tokensPerSecond: nil,
+            timeToFirstTokenSeconds: nil, error: nil)
+        XCTAssertEqual(ComparisonDraftTokenEvidenceView.description(unreported.draftTokens), "Draft counts not reported")
     }
 
     func testDraftCountsRequireValidReportedPairsAndDoNotInventAcceptance() throws {
@@ -922,11 +916,9 @@ final class ServeProbeTests: XCTestCase {
         let saved = try JSONDecoder().decode(ComparisonSample.self, from: JSONEncoder().encode(recorded))
         XCTAssertEqual(saved.promptProcessing, evidence)
         XCTAssertTrue(ComparisonPromptProcessingEvidenceView.description(saved.promptProcessing).contains("80 cached"))
-        var legacy = try XCTUnwrap(try JSONSerialization.jsonObject(with: JSONEncoder().encode(recorded)) as? [String: Any])
-        legacy.removeValue(forKey: "promptProcessing")
-        let old = try JSONDecoder().decode(ComparisonSample.self, from: JSONSerialization.data(withJSONObject: legacy))
-        XCTAssertNil(old.promptProcessing)
-        XCTAssertEqual(ComparisonPromptProcessingEvidenceView.description(old.promptProcessing), "Prompt cache and server timing not reported")
+        let unreported = ComparisonSample(promptID: "p", outputExcerpt: "323", tokensPerSecond: nil,
+            timeToFirstTokenSeconds: nil, error: nil)
+        XCTAssertEqual(ComparisonPromptProcessingEvidenceView.description(unreported.promptProcessing), "Prompt cache and server timing not reported")
     }
 
     func testPromptProcessingValidatesCountsAndDoesNotInventZeroWorkSpeed() throws {

@@ -65,7 +65,7 @@ struct LMStudioView: View {
 
     private var resolveKey: LMStudioResolveKey {
         LMStudioResolveKey(
-            scannedAt: appHost.librarySnapshot?.generatedAt, isRouteActive: isRouteActive, scannedRoots: appHost.scannedRoots,
+            scannedAt: appHost.library.snapshot?.generatedAt, isRouteActive: isRouteActive, scannedRoots: appHost.library.scannedRoots,
             ggufRoots: appHost.config.ggufRoots, mlxRoots: appHost.config.mlxRoots, outputDir: appHost.config.outputDir,
             scansFinished: scansFinished
         )
@@ -78,17 +78,17 @@ struct LMStudioView: View {
         let resolution: LMStudioShelfResolver.Resolution?
     }
 
-    private var indexKey: IndexKey { IndexKey(generatedAt: appHost.librarySnapshot?.generatedAt, resolution: resolution) }
+    private var indexKey: IndexKey { IndexKey(generatedAt: appHost.library.snapshot?.generatedAt, resolution: resolution) }
 
     var body: some View {
         GeometryReader { viewport in
             ScrollView {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
                     header
-                    ErrorBanner(text: LMStudioShelfPresentation.bannerText(snapshot: appHost.librarySnapshot, lastError: appHost.lastError))
+                    ErrorBanner(text: LMStudioShelfPresentation.bannerText(snapshot: appHost.library.snapshot, lastError: appHost.lastError))
                     LMStudioShelf(
-                        resources: resources, resolution: resolution, snapshot: appHost.librarySnapshot, index: index,
-                        isScanning: appHost.isScanning, lastError: appHost.lastError,
+                        resources: resources, resolution: resolution, snapshot: appHost.library.snapshot, index: index,
+                        isScanning: appHost.library.isScanning, lastError: appHost.lastError,
                         reserveGB: appHost.config.fitReserveGB, hardware: appHost.hardwareProfile,
                         layout: layout, home: home, actions: actions
                     )
@@ -102,11 +102,11 @@ struct LMStudioView: View {
                 layout = LMStudioLayout(viewportWidth: width, previous: layout)
             }
         }
-        .onChange(of: appHost.isScanning) { was, now in
+        .onChange(of: appHost.library.isScanning) { was, now in
             scansFinished = LMStudioResolveKey.scansFinished(scansFinished, wasScanning: was, isScanning: now)
         }
         .onChange(of: indexKey, initial: true) { _, key in
-            if let snapshot = appHost.librarySnapshot, let resolution = key.resolution {
+            if let snapshot = appHost.library.snapshot, let resolution = key.resolution {
                 index = LMStudioShelfIndex.make(snapshot: snapshot, resolution: resolution)
             } else {
                 index = nil
@@ -137,9 +137,9 @@ struct LMStudioView: View {
     }
 
     private var scanButton: some View {
-        Button(appHost.isScanning ? "Scanning…" : "Scan Again") { scan() }
+        Button(appHost.library.isScanning ? "Scanning…" : "Scan Again") { scan() }
             .buttonStyle(.bordered)
-            .disabled(appHost.isScanning)
+            .disabled(appHost.library.isScanning)
     }
 
     private func folderLine(_ line: LMStudioFolderLine) -> some View {
@@ -170,7 +170,7 @@ struct LMStudioView: View {
     private func resolve() async {
         guard fixedResolution == nil else { return }
         let config = appHost.config
-        let scannedRoots = appHost.scannedRoots
+        let scannedRoots = appHost.library.scannedRoots
         let home = home
         await loader.load(isActive: isRouteActive) {
             await Task.detached(priority: .utility) {
@@ -204,26 +204,26 @@ struct LMStudioView: View {
     }
 
     private func scan() {
-        guard !appHost.isScanning else { return }
-        Task { await appHost.rescan() }
+        guard !appHost.library.isScanning else { return }
+        Task { await appHost.library.rescan() }
     }
 
     private func prepare(_ path: String) {
-        guard let model = appHost.librarySnapshot?.models.first(where: { $0.item.path == path }) else { return }
+        guard let model = appHost.library.snapshot?.models.first(where: { $0.item.path == path }) else { return }
         appHost.selectedModelPath = model.item.path
-        appHost.modelWorkflow.inspect(source: model.item, snapshot: appHost.librarySnapshot, qBits: appHost.config.qBits)
+        appHost.modelWorkflow.inspect(source: model.item, snapshot: appHost.library.snapshot, qBits: appHost.config.qBits)
         onRouteSelection(.prepare)
     }
 
     private func run(_ path: String) {
-        guard let model = appHost.librarySnapshot?.models.first(where: { $0.item.path == path || $0.outputPaths.contains(path) }) else { return }
+        guard let model = appHost.library.snapshot?.models.first(where: { $0.item.path == path || $0.outputPaths.contains(path) }) else { return }
         appHost.selectedModelPath = path
         appHost.modelWorkflow.prepareServe(model: model, exactPath: path)
         onRouteSelection(.run)
     }
 
     private func showInLibrary(_ path: String) {
-        guard appHost.librarySnapshot?.models.contains(where: { $0.item.path == path }) == true else { return }
+        guard appHost.library.snapshot?.models.contains(where: { $0.item.path == path }) == true else { return }
         appHost.handoffs.send(LibraryRevealRequest(modelPath: path), as: .revealModel)
         onRouteSelection(.library)
     }

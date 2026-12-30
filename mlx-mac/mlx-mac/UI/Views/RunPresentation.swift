@@ -517,7 +517,7 @@ extension AppHost {
         RunFleet.verdict(
             slots: endpoint.fleet.slots,
             servers: modelWorkflow.servers,
-            models: librarySnapshot?.models ?? [],
+            models: library.snapshot?.models ?? [],
             adding: adding,
             memory: resources.memory,
             contextTokens: resources.contextTokens,
@@ -530,7 +530,7 @@ extension AppHost {
         RunFleet.verdict(
             slots: endpoint.fleet.slots,
             servers: [],
-            models: librarySnapshot?.models ?? [],
+            models: library.snapshot?.models ?? [],
             adding: nil,
             memory: resources.memory,
             contextTokens: resources.contextTokens,
@@ -541,7 +541,7 @@ extension AppHost {
 
 /// Tiles its children cleanly across the offered width and shrinks proportionally when overflowing.
 struct RunSegmentsLayout: Layout {
-    let widths: (CGFloat) -> [CGFloat]
+    let widths: @Sendable (CGFloat) -> [CGFloat]
 
     static func spans(width: CGFloat, widths: (CGFloat) -> [CGFloat]) -> [(x: CGFloat, width: CGFloat)] {
         let total = max(width, 0)

@@ -56,14 +56,13 @@ Use **Put back** in Disk space for quarantined items, or **Restore originals** f
 
 ## A reported model size is wrong
 
-The opt-in, read-only checks compare reported bytes with the files on disk:
+The opt-in, read-only check compares reported bytes with the files on disk:
 
 ```bash
-make test-live-scan
 make test-swift-live-scan
 ```
 
-Resolve a mismatch before converting that model. These checks do not certify conversion quality or inference.
+Resolve a mismatch before converting that model. This check does not certify conversion quality or inference.
 
 ## Reporting a problem
 

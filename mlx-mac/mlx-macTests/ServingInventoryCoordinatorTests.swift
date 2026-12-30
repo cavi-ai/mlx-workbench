@@ -205,17 +205,6 @@ final class ServingInventoryCoordinatorTests: XCTestCase {
         XCTAssertThrowsError(try ServingInventoryCoordinator.pathsForRemoval(
             engine: ServingEngineSnapshot(servers: [], errors: ["engine:receipts": "Unreadable"]),
             engineError: nil, hosts: ServingHostSnapshot(), managedReceipts: managedReceipts))
-        XCTAssertThrowsError(try ServingInventoryCoordinator.pathsForRemoval(
-            engine: ServingEngineSnapshot(servers: [], supportsDiscovery: false),
-            engineError: nil, hosts: ServingHostSnapshot(), managedReceipts: managedReceipts))
-    }
-
-    func testDoctorReportsUnavailableEngineDiscovery() async {
-        let coordinator = ServingInventoryCoordinator(managedReceipts: managedReceipts,
-            fetchEngine: { ServingEngineSnapshot(servers: [], supportsDiscovery: false) }, readMemory: { _ in [:] })
-        await coordinator.refresh(refreshHosts: true)
-        XCTAssertNotNil(coordinator.snapshot.sourceErrors["engine-ownership"])
-        XCTAssertEqual(coordinator.sourceName("engine-ownership"), "Serving engine")
     }
 
     func testDoctorReportsUnknownEngineModelIdentity() async {
@@ -223,6 +212,7 @@ final class ServingInventoryCoordinatorTests: XCTestCase {
             fetchEngine: { ServingEngineSnapshot(servers: [self.server(path: "")]) }, readMemory: { _ in [:] })
         await coordinator.refresh(refreshHosts: true)
         XCTAssertNotNil(coordinator.snapshot.sourceErrors["engine-ownership"])
+        XCTAssertEqual(coordinator.sourceName("engine-ownership"), "Serving engine")
     }
 
     func testCancelledRefreshCannotReusePriorOwnership() async throws {

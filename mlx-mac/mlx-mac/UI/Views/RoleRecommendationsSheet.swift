@@ -174,7 +174,7 @@ struct RoleRecommendationsSheet: View {
     }
 
     private func refreshRecommendations() {
-        let models = appHost.librarySnapshot?.models ?? []
+        let models = appHost.library.snapshot?.models ?? []
         let slots = endpoint.fleet.slots
         let live = appHost.servingInventory.snapshot.liveServers
         let reserved = endpoint.fleet.frontDoor.map { Set([$0.port]) } ?? []

@@ -145,8 +145,8 @@ struct SourceCleanupSection: View {
                 Label("Restore original sources", systemImage: "arrow.uturn.backward").font(WorkbenchTypography.title)
                 Text("\(plan.items.count) items · \(LibraryTablePresentation.byteCount(plan.bytes))").font(WorkbenchTypography.value)
                 Text("Restore these items to their original locations. Existing files will never be overwritten.").font(WorkbenchTypography.secondary)
-                if plan.includesLegacyRecords {
-                    Text("Earlier entries did not record file identity. This preview describes what is currently in Trash.")
+                if plan.includesItemsWithoutRecordedIdentity {
+                    Text("Some entries have no recorded file identity. This preview describes what is currently in Trash.")
                         .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.warning)
                 }
                 ScrollView { VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {

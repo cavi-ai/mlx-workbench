@@ -732,7 +732,7 @@ enum EphemeralPort {
     /// Reserve a free loopback port by binding port 0 and reading back the
     /// assignment. There is an inherent race before the server binds it; a
     /// lost race fails loudly at serve start, never silently.
-    static func pick() -> Int? {
+    @Sendable static func pick() -> Int? {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
         defer { close(fd) }

@@ -96,9 +96,9 @@ With **Settings → Advisors → Watch & regression alerts** on, the app checks 
 - **Upstream changes.** The engine's `watch diff` digests changes to the Hugging Face repositories your models came from. The first successful check sets a baseline without an alert.
 - **Environment drift.** A macOS or MLX change makes verified models stale. The alert offers **Re-verify** to run the quality gate again for those models.
 
-Watch checks only the selected Hugging Face cache, existing downloads recorded in the managed model folder, known client configuration files and runtime inventories. It never searches the app’s working directory. Changing the scope establishes new ownership evidence before reporting a missing model. An engine that cannot honor this scope shows an update requirement on Overview.
+Watch checks only the selected Hugging Face cache, existing downloads recorded in the managed model folder, known client configuration files and runtime inventories. It never searches the app’s working directory. Changing the scope establishes new ownership evidence before reporting a missing model.
 
-Overview shows the last successful upstream check and offers **Check now**. An unavailable check keeps the last successful time and existing alerts, and retries automatically after an hour while Watch is enabled. A legacy check time is not treated as proof of a successful upstream check. Network failures do not send notifications.
+Overview shows the last successful upstream check and offers **Check now**. An unavailable check keeps the last successful time and existing alerts, and retries automatically after an hour while Watch is enabled. A check time without a recorded upstream result is not treated as proof of a successful upstream check. Network failures do not send notifications.
 
 Alerts are deduplicated. **Snooze**, **Snooze 7 days** and **Mute** persist across launches.
 New alerts appear and send notifications after their batch is saved. Saving runs
@@ -118,3 +118,13 @@ Ready MLX models and selected GGUF files download directly. Converted models kee
 **Move the previous version to Quarantine after the update** is off by default. Its review names the exact file or folder being moved, including a managed GGUF bundle's declared companions. Cleanup rechecks file identity and current serving ownership. Shared provider caches stay in place.
 
 Failed or interrupted updates keep the previous files and alert. **Continue saved update** rechecks files, receipts and endpoints, reconnects matching downloads or queued conversions, and returns to preparation confirmation when needed. It does not repeat a completed endpoint switch. **Review failed staging files…** offers a separate review of terminal failed downloads or conversion output; confirmation moves those exact files to recoverable Quarantine before retrying. Running jobs cannot be moved through recovery. Restarting Workbench never automatically repeats an update or cleanup. Opening or cancelling a review does not dismiss the alert.
+
+## App diagnostics
+
+Health updates the diagnostics count as failures are recorded. **Health → Copy diagnostics** copies the newest 200 failures the app recorded since it started: client config restores, quarantine moves, endpoint starts, endpoint fleet saves, key file writes and settings saves. Each line holds the time, the area and the message, newest first. The home folder is shown as `~`. Entries never contain keys, prompts or model output.
+
+The same entries go to the macOS unified log under the app's bundle identifier, `com.cavi.mlxworkbench`:
+
+```bash
+log show --last 1h --predicate 'subsystem == "com.cavi.mlxworkbench"'
+```

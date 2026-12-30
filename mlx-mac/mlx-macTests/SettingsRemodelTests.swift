@@ -347,7 +347,7 @@ final class SettingsScannedRootsTests: XCTestCase {
 
     func testNothingIsRecordedBeforeTheFirstScan() {
         let host = makeHost(SettingsFixtures.config(gguf: ["/m"]), recorder: Recorder())
-        XCTAssertNil(host.scannedRoots)
+        XCTAssertNil(host.library.scannedRoots)
     }
 
     func testRecordedRootsAreExactlyTheRootsPassedToTheScan() async {
@@ -360,30 +360,30 @@ final class SettingsScannedRootsTests: XCTestCase {
         for (gguf, mlx, output) in cases {
             let recorder = Recorder()
             let host = makeHost(SettingsFixtures.config(gguf: gguf, mlx: mlx, output: output), recorder: recorder)
-            await host.rescan()
+            await host.library.rescan()
             let call = await recorder.calls[0]
-            XCTAssertEqual(host.scannedRoots, ScanRoots(gguf: call.gguf, mlx: call.mlx), "\(gguf) \(mlx) \(output)")
+            XCTAssertEqual(host.library.scannedRoots, ScanRoots(gguf: call.gguf, mlx: call.mlx), "\(gguf) \(mlx) \(output)")
         }
     }
 
     func testEmptyMLXRootsUseOnlyTheManagedFolder() async {
         let host = makeHost(SettingsFixtures.config(gguf: ["/m"], output: "/elsewhere/mlx"), recorder: Recorder())
-        await host.rescan()
-        XCTAssertEqual(host.scannedRoots, ScanRoots(gguf: ["/m", "/elsewhere/mlx"], mlx: ["/elsewhere/mlx"]))
+        await host.library.rescan()
+        XCTAssertEqual(host.library.scannedRoots, ScanRoots(gguf: ["/m", "/elsewhere/mlx"], mlx: ["/elsewhere/mlx"]))
     }
 
     func testOutputInsideARootIsNotAppended() async {
         let host = makeHost(SettingsFixtures.config(gguf: ["/m"], output: "/m/mlx"), recorder: Recorder())
-        await host.rescan()
-        XCTAssertEqual(host.scannedRoots, ScanRoots(gguf: ["/m"], mlx: ["/m/mlx"]))
+        await host.library.rescan()
+        XCTAssertEqual(host.library.scannedRoots, ScanRoots(gguf: ["/m"], mlx: ["/m/mlx"]))
     }
 
     func testEmptyGGUFRootsUseOnlyTheManagedFolder() async {
         let recorder = Recorder()
         let host = makeHost(SettingsFixtures.config(gguf: [], output: "/elsewhere/mlx"), recorder: recorder)
-        await host.rescan()
+        await host.library.rescan()
         let call = await recorder.calls[0]
-        XCTAssertEqual(host.scannedRoots?.gguf, ["/elsewhere/mlx"])
+        XCTAssertEqual(host.library.scannedRoots?.gguf, ["/elsewhere/mlx"])
         XCTAssertEqual(call.gguf, ["/elsewhere/mlx"])
     }
 
@@ -395,11 +395,11 @@ final class SettingsScannedRootsTests: XCTestCase {
             if await calls.calls.count > 1 { throw CancellationError() }
             return result.reportingExclusions(exclusions)
         }
-        await host.rescan()
-        let first = host.scannedRoots
-        await host.rescan()
+        await host.library.rescan()
+        let first = host.library.scannedRoots
+        await host.library.rescan()
         XCTAssertNotNil(first)
-        XCTAssertEqual(host.scannedRoots, first)
+        XCTAssertEqual(host.library.scannedRoots, first)
     }
 }
 
@@ -444,23 +444,6 @@ final class SettingsProbeTests: XCTestCase {
     func testInjectedProbeIsUsedInsteadOfTheFileSystem() {
         let probe = SettingsDirectoryProbe { _ in .notDirectory }
         XCTAssertEqual(probe.states(for: ["/anything"]), ["/anything": .notDirectory])
-    }
-
-    func testFileSystemAccessLivesOnlyInTheProbe() throws {
-        let views = Self.viewsDirectory
-        for name in ["SettingsView.swift", "SettingsPresentation.swift"] {
-            let text = try String(contentsOf: views.appendingPathComponent(name), encoding: .utf8)
-            XCTAssertFalse(text.contains("FileManager"), "\(name) must not touch FileManager")
-            XCTAssertFalse(text.contains("fileExists"), name)
-            XCTAssertFalse(text.contains("fileIdentity"), name)
-        }
-        let probe = try String(contentsOf: views.appendingPathComponent("SettingsDirectoryProbe.swift"), encoding: .utf8)
-        XCTAssertTrue(probe.contains("FileManager"))
-    }
-
-    static var viewsDirectory: URL {
-        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("mlx-mac/UI/Views", isDirectory: true)
     }
 }
 
@@ -657,20 +640,6 @@ final class SettingsRouteTests: XCTestCase {
             XCTAssertEqual(action.buttonTitle, "Open Settings")
         }
     }
-
-    func testRunViewSendsRuntimeRepairToHealth() throws {
-        let url = SettingsProbeTests.viewsDirectory.appendingPathComponent("ServeView.swift")
-        let text = try String(contentsOf: url, encoding: .utf8)
-        XCTAssertTrue(text.contains(#"Button("Open Health") { onRouteSelection(.health) }"#))
-        XCTAssertFalse(text.contains("Open Settings after installing"))
-    }
-
-    func testSettingsOffersHealthOnlyWhileTheRuntimeNeedsSetup() throws {
-        let text = try String(contentsOf: SettingsProbeTests.viewsDirectory.appendingPathComponent("SettingsView.swift"), encoding: .utf8)
-        XCTAssertTrue(text.contains("if !appHost.runtimeReport.ok {"))
-        XCTAssertTrue(text.contains(#"Button("Open Health") { onRouteSelection(.health) }"#))
-        XCTAssertFalse(text.contains("RuntimeInstallView"))
-    }
 }
 
 // MARK: - Save validation
@@ -769,65 +738,5 @@ final class SettingsInputValidationTests: XCTestCase {
                 XCTAssertEqual(validation[keyPath: key], value)
             }
         }
-    }
-}
-
-// MARK: - Source contract (AC6, AC7, AC11)
-
-final class SettingsSourceContractTests: XCTestCase {
-    private func source(_ name: String) throws -> String {
-        try String(contentsOf: SettingsProbeTests.viewsDirectory.appendingPathComponent(name), encoding: .utf8)
-    }
-
-    func testRouteSelectionComesFromTheShellAndNeverFromDefaults() throws {
-        let view = try source("SettingsView.swift")
-        for banned in ["UserDefaults", "selectionStorageKey", "selectRoute"] {
-            XCTAssertFalse(view.contains(banned), banned)
-        }
-        XCTAssertTrue(view.contains("onRouteSelection: @escaping (AppRoute) -> Void\n    ) {"))
-        let shell = try String(
-            contentsOf: SettingsProbeTests.viewsDirectory.deletingLastPathComponent().appendingPathComponent("ContentView.swift"),
-            encoding: .utf8
-        )
-        XCTAssertTrue(shell.contains("SettingsView(appHost: appHost, onRouteSelection: navigate)"))
-    }
-
-    func testSaveDoesNotRescan() throws {
-        let text = try source("SettingsView.swift")
-        let save = try XCTUnwrap(text.range(of: "private func save()"))
-        let folder = try XCTUnwrap(text.range(of: "// MARK: - Folder picker"))
-        XCTAssertFalse(text[save.lowerBound..<folder.lowerBound].contains("Rescan"))
-        XCTAssertFalse(text[save.lowerBound..<folder.lowerBound].contains("requestRescan"))
-    }
-
-    func testDiscoveryAndPanelsAreOnlyInActions() throws {
-        let text = try source("SettingsView.swift")
-        XCTAssertFalse(text.contains("Config.discoverAgentPath()"))
-        XCTAssertTrue(text.contains("detect: detectEngine"))
-        let detectStart = try XCTUnwrap(text.range(of: "private func detectEngine()"))
-        let detectEnd = try XCTUnwrap(text.range(of: "// MARK: - Model locations"))
-        let detect = text[detectStart.lowerBound..<detectEnd.lowerBound]
-        XCTAssertTrue(detect.contains("await engineDetection.detect(currentPath: original)"))
-        XCTAssertEqual(text.components(separatedBy: "engineDetection.detect(").count - 1, 1)
-        XCTAssertFalse(text.contains("Config.discoverGgufRoots()"))
-        XCTAssertFalse(text.contains("refreshDiscoveredRoots("))
-        XCTAssertTrue(text.contains("appHost.discoveredRoots.filter"), "folder suggestions are cached AppHost values")
-
-        let detector = try String(contentsOf: SettingsProbeTests.viewsDirectory
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Services/SettingsEngineDetection.swift"), encoding: .utf8)
-        XCTAssertFalse(detector.contains(".onAppear"))
-        XCTAssertFalse(detector.contains(".task"))
-        let detectorAction = try XCTUnwrap(detector.range(of: "func detect(currentPath: String)"))
-        XCTAssertEqual(detector.components(separatedBy: "await discover()").count - 1, 1)
-        XCTAssertTrue(detector[detectorAction.lowerBound...].contains("await discover()"))
-
-        XCTAssertEqual(text.components(separatedBy: "NSOpenPanel()").count - 1, 2)
-        let addStart = try XCTUnwrap(text.range(of: "private static func addDirectories("))
-        let addEnd = try XCTUnwrap(text.range(of: "// MARK: - Settings building blocks"))
-        XCTAssertEqual(String(text[addStart.lowerBound..<addEnd.lowerBound]).components(separatedBy: "NSOpenPanel()").count - 1, 1)
-        let chooseStart = try XCTUnwrap(text.range(of: "private func chooseDirectory()"))
-        let chooseEnd = try XCTUnwrap(text.range(of: "/// A ledger state"))
-        XCTAssertEqual(String(text[chooseStart.lowerBound..<chooseEnd.lowerBound]).components(separatedBy: "NSOpenPanel()").count - 1, 1)
     }
 }

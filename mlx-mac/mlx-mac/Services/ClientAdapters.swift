@@ -1,4 +1,5 @@
 import Foundation
+import Yams
 
 // MARK: - Client adapters
 //
@@ -137,8 +138,18 @@ struct ClientAdapter: Sendable {
 
 enum ClientAdapters {
     static let providerID = "mlx-agent"
-    /// Workbench's earlier OpenCode provider id, written under the deprecated top-level `provider` key.
-    static let legacyProviderID = "mlx-local"
+    /// Fills a client's required key field when the endpoint has no key.
+    static let unprotectedKey = "workbench"
+
+    static func configCredential(_ value: Any?) -> ClientConfigCredential {
+        guard let value, !(value is NSNull) else { return .missing }
+        guard let key = value as? String else { return .external }
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .missing }
+        guard !trimmed.hasPrefix("$"), !trimmed.hasPrefix("{"),
+              !SecretRedaction.isEnvVarReference(trimmed) else { return .external }
+        return .savedDigest(EndpointCredentialStore.digest(key))
+    }
 
     static let all: [ClientAdapter] = [opencode, continue_, zed, aider, AgentClientAdapters.openclaw,
         AgentClientAdapters.hermes, AgentClientAdapters.codex, AgentClientAdapters.claude, lmStudio, ollama]
@@ -151,39 +162,29 @@ enum ClientAdapters {
         advisoryNote: nil,
         apiKeyPlan: { contents, key in
             var config = try JSONCTolerant.parse(contents)
-            let current = config["providers"] as? [String: Any]
-            let legacy = config["provider"] as? [String: Any]
-            let usesLegacy = current?[providerID] == nil && legacy?[legacyProviderID] != nil
-            let (map, id, options) = usesLegacy
-                ? ("provider", legacyProviderID, "options") : ("providers", providerID, "settings")
-            var providers = config[map] as? [String: Any] ?? [:]
-            var local = providers[id] as? [String: Any] ?? [:]
-            var settings = local[options] as? [String: Any] ?? [:]
+            var providers = config["providers"] as? [String: Any] ?? [:]
+            var local = providers[providerID] as? [String: Any] ?? [:]
+            var settings = local["settings"] as? [String: Any] ?? [:]
             settings["apiKey"] = key
-            local[options] = settings; providers[id] = local; config[map] = providers
+            local["settings"] = settings; providers[providerID] = local; config["providers"] = providers
             return try JSONCTolerant.serialize(config)
         },
         read: { contents in
             readJSON(contents) { config in
-                // Current entry first; the deprecated `provider["mlx-local"]` block is still recognized.
-                var id = providerID
-                var local = (config["providers"] as? [String: Any])?[providerID] as? [String: Any]
-                var baseURL = (local?["settings"] as? [String: Any])?["baseURL"] as? String
-                if baseURL.flatMap(ClientEndpointURL.port(of:)) == nil {
-                    id = legacyProviderID
-                    local = (config["provider"] as? [String: Any])?[legacyProviderID] as? [String: Any]
-                    baseURL = (local?["options"] as? [String: Any])?["baseURL"] as? String
-                }
-                guard let local, let baseURL, ClientEndpointURL.port(of: baseURL) != nil else { return .noWorkbenchEntry }
-                let prefix = "\(id)/"
+                guard let local = (config["providers"] as? [String: Any])?[providerID] as? [String: Any],
+                      let settings = local["settings"] as? [String: Any],
+                      let baseURL = settings["baseURL"] as? String,
+                      ClientEndpointURL.port(of: baseURL) != nil else { return .noWorkbenchEntry }
+                let credential = settings["apiKey"].map(configCredential) ?? .external
+                let prefix = "\(providerID)/"
                 var models = ((local["models"] as? [String: Any])?.keys.sorted()) ?? []
                 if let selected = config["model"] as? String {
                     guard selected.hasPrefix(prefix) else {
-                        return .notDefault([ClientConfigEntry(baseURL: baseURL, models: models)])
+                        return .notDefault([ClientConfigEntry(baseURL: baseURL, models: models, credential: credential)])
                     }
                     models = [String(selected.dropFirst(prefix.count))]
                 }
-                return .entries([ClientConfigEntry(baseURL: baseURL, models: models)])
+                return .entries([ClientConfigEntry(baseURL: baseURL, models: models, credential: credential)])
             }
         }
     ) { before, endpoint in
@@ -193,53 +194,23 @@ enum ClientAdapters {
             config["$schema"] = "https://opencode.ai/config.json"
         }
         var providers = (config["providers"] as? [String: Any]) ?? [:]
-        var legacy = (config["provider"] as? [String: Any]) ?? [:]
         let existing = providers[providerID] as? [String: Any]
-        let legacyEntry = legacy[legacyProviderID] as? [String: Any]
-        let legacyModels = legacyEntry?["models"] as? [String: Any]
         // Exactly the endpoint's models; settings of names that remain carry over.
-        let previous = (existing?["models"] as? [String: Any]) ?? legacyModels ?? [:]
+        let previous = (existing?["models"] as? [String: Any]) ?? [:]
         var models: [String: Any] = [:]
         for name in endpoint.models + [endpoint.modelName] { models[name] = previous[name] ?? [String: Any]() }
-        if existing == nil, var legacyEntry, !opencodeLegacyCanMigrate(legacyEntry, models: models) {
-            var options = legacyEntry["options"] as? [String: Any] ?? [:]
-            options["baseURL"] = endpoint.baseURL
-            options["apiKey"] = "workbench"
-            if legacyEntry["api"] != nil { legacyEntry["api"] = endpoint.baseURL }
-            legacyEntry["options"] = options
-            legacyEntry["models"] = models
-            legacy[legacyProviderID] = legacyEntry
-            config["provider"] = legacy
-            config["model"] = "\(legacyProviderID)/\(endpoint.modelName)"
-            return try JSONCTolerant.serialize(config)
-        }
         var entry = existing ?? [:]
         entry["name"] = "mlx-agent (local)"
         entry["package"] = "aisdk:@ai-sdk/openai-compatible"
         var settings = entry["settings"] as? [String: Any] ?? [:]
         settings["baseURL"] = endpoint.baseURL
-        settings["apiKey"] = "workbench"
+        settings["apiKey"] = unprotectedKey
         entry["settings"] = settings
         entry["models"] = models
         providers[providerID] = entry
         config["providers"] = providers
-        legacy.removeValue(forKey: legacyProviderID)
-        if legacy.isEmpty { config.removeValue(forKey: "provider") } else { config["provider"] = legacy }
         config["model"] = "\(providerID)/\(endpoint.modelName)"
         return try JSONCTolerant.serialize(config)
-    }
-
-    /// OpenCode 2 reads legacy providers, including settings whose native representation has changed.
-    /// Migrate only the fields this adapter can carry over directly.
-    private static func opencodeLegacyCanMigrate(_ entry: [String: Any], models: [String: Any]) -> Bool {
-        let options = entry["options"] as? [String: Any] ?? [:]
-        return Set(entry.keys).isSubset(of: ["npm", "options", "models"])
-            && (entry["npm"] == nil || entry["npm"] as? String == "@ai-sdk/openai-compatible")
-            && Set(options.keys).isSubset(of: ["baseURL", "apiKey"])
-            && models.values.allSatisfy { value in
-                guard let model = value as? [String: Any] else { return false }
-                return Set(model.keys).isSubset(of: ["name", "family", "limit", "headers"])
-            }
     }
 
     static let continue_ = ClientAdapter(
@@ -264,11 +235,13 @@ enum ClientAdapters {
                           let baseURL = model["apiBase"] as? String,
                           ClientEndpointURL.port(of: baseURL) != nil else { continue }
                     let name = (model["model"] as? String).map { [$0] } ?? []
-                    if let index = entries.firstIndex(where: { $0.baseURL == baseURL }) {
+                    let credential = configCredential(model["apiKey"])
+                    if let index = entries.firstIndex(where: { $0.baseURL == baseURL && $0.credential == credential }) {
+                        let previous = entries[index].models
                         entries[index] = ClientConfigEntry(
-                            baseURL: baseURL, models: entries[index].models + name.filter { !entries[index].models.contains($0) })
+                            baseURL: baseURL, models: previous + name.filter { !previous.contains($0) }, credential: credential)
                     } else {
-                        entries.append(ClientConfigEntry(baseURL: baseURL, models: name))
+                        entries.append(ClientConfigEntry(baseURL: baseURL, models: name, credential: credential))
                     }
                 }
                 return entries.isEmpty ? .noWorkbenchEntry : .entries(entries)
@@ -301,7 +274,7 @@ enum ClientAdapters {
                 guard let baseURL = openai?["api_url"] as? String,
                       ClientEndpointURL.port(of: baseURL) != nil else { return .noWorkbenchEntry }
                 let models = ((openai?["available_models"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String }
-                return .entries([ClientConfigEntry(baseURL: baseURL, models: models)])
+                return .entries([ClientConfigEntry(baseURL: baseURL, models: models, credential: .external)])
             }
         }
     ) { before, endpoint in
@@ -337,13 +310,16 @@ enum ClientAdapters {
             let lines = contents.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
             guard let base = yamlValue("openai-api-base", in: lines),
                   ClientEndpointURL.port(of: base) != nil else { return .noWorkbenchEntry }
+            // The key is written JSON-quoted, so its line is decoded as YAML to undo escapes.
+            let keyLine = lines.last { $0.hasPrefix("openai-api-key:") }
+            let credential = configCredential(keyLine.flatMap { (try? Yams.load(yaml: $0)) as? [String: Any] }?["openai-api-key"])
             guard let model = yamlValue("model", in: lines) else {
-                return .entries([ClientConfigEntry(baseURL: base, models: [])])
+                return .entries([ClientConfigEntry(baseURL: base, models: [], credential: credential)])
             }
             guard model.hasPrefix("openai/") else {
-                return .notDefault([ClientConfigEntry(baseURL: base, models: [])])
+                return .notDefault([ClientConfigEntry(baseURL: base, models: [], credential: credential)])
             }
-            return .entries([ClientConfigEntry(baseURL: base, models: [String(model.dropFirst("openai/".count))])])
+            return .entries([ClientConfigEntry(baseURL: base, models: [String(model.dropFirst("openai/".count))], credential: credential)])
         }
     ) { before, endpoint in
         // Minimal top-level YAML key update: replace existing keys in place,
@@ -455,6 +431,8 @@ enum OpenCodeSetupCheck {
         case noWorkbenchEntry
         /// The Workbench entry's port has no running chat server serving a model the entry lists.
         case notServing(port: Int)
+        /// The entry's model is served on this port, but its saved API key is no longer accepted there.
+        case keyChanged(port: Int)
         case unreadable(String)
     }
 
@@ -491,6 +469,7 @@ enum OpenCodeSetupCheck {
 
     /// An entry is ready when exactly one running chat server on its port serves a model it lists,
     /// or when it points at the running front door, which routes a model it lists.
+    /// A saved key that differs from the current one is never ready.
     static func result(_ reading: ClientConfigReading, servers: [ServerInfo], frontDoor: WireEndpoint? = nil) -> Result {
         let chat = servers.filter { WireEndpoint(server: $0) != nil }
         switch reading {
@@ -499,11 +478,24 @@ enum OpenCodeSetupCheck {
         case .unreadable(let reason):
             return .unreadable(reason)
         case .entries(let entries), .notDefault(let entries):
-            if let frontDoor, let port = ClientEndpointURL.port(of: frontDoor.baseURL), entries.contains(where: { entry in
-                ClientEndpointURL.port(of: entry.baseURL) == port && entry.models.contains(where: frontDoor.models.contains)
-            }) { return .ready }
+            let doorPort = frontDoor.flatMap { ClientEndpointURL.port(of: $0.baseURL) }
+            let routed = entries.filter { entry in
+                guard let frontDoor, let doorPort else { return false }
+                return ClientEndpointURL.port(of: entry.baseURL) == doorPort && entry.models.contains(where: frontDoor.models.contains)
+            }
+            let doorKey = frontDoor?.apiKeySHA256
+            if routed.contains(where: { $0.credential.matches(doorKey) }) { return .ready }
             let matches = entries.compactMap { ClientEndpointMatch.match($0, servers: chat) }
             if matches.contains(where: { if case .live = $0 { return true }; return false }) { return .ready }
+            if let doorPort, !routed.isEmpty { return .keyChanged(port: doorPort) }
+            if let changed = matches.first(where: {
+                switch $0 {
+                case .otherKey, .missingKey: return true
+                default: return false
+                }
+            }) {
+                return .keyChanged(port: changed.port)
+            }
             return matches.first.map { .notServing(port: $0.port) } ?? .noWorkbenchEntry
         }
     }

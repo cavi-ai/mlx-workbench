@@ -675,7 +675,7 @@ struct DiscoverCandidate: Codable, Equatable, Identifiable {
     let wiring: String?
     let downloads: Int?
     let likes: Int?
-    /// Position in the engine's Hugging Face listing for the requested sort; nil from older engines.
+    /// Position in the engine's Hugging Face listing for the requested sort.
     var listRank: Int? = nil
 
     enum CodingKeys: String, CodingKey {

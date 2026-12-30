@@ -213,7 +213,7 @@ final class PremiumSettingsTests: XCTestCase {
         let host = makeHost()
         let changes = OSAllocatedUnfairLock(initialState: 0)
         withObservationTracking { _ = host.selectedModelPath } onChange: { changes.withLock { $0 += 1 } }
-        host.isScanning = true
+        host.library.isScanning = true
         host.lastError = "unrelated"
         XCTAssertEqual(changes.withLock { $0 }, 0)
         host.selectedModelPath = "/models/a"
@@ -275,7 +275,7 @@ final class PremiumSettingsTests: XCTestCase {
             endpoint: EndpointSupervisor(
                 lifecycle: FakeServeWorld().lifecycle,
                 statusProvider: { [] },
-                store: JSONStore<EndpointConfig>(fileURL: root.appendingPathComponent("endpoint-config.json"))
+                fleetStore: JSONStore<EndpointFleetConfig>(fileURL: root.appendingPathComponent("endpoint-fleet.json"))
             ),
             watch: WatchCoordinator(
                 watchDiff: { [] },
@@ -319,23 +319,6 @@ final class PremiumSettingsTests: XCTestCase {
         _ = try module.save(second)
 
         XCTAssertEqual(module.load().qBits, 8)
-    }
-
-    func testStaleFixedNameTempDoesNotBlockSave() throws {
-        let url = temporaryConfigURL()
-        let module = ConfigModule(pathOverride: url.path)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true
-        )
-        // Litter from the pre-replaceItemAt writer.
-        try Data("stale".utf8).write(to: url.appendingPathExtension(".tmp"))
-
-        _ = try module.save(Config.defaults())
-
-        XCTAssertEqual(module.load().qBits, Config.defaults().qBits)
-        XCTAssertFalse(
-            FileManager.default.fileExists(atPath: url.appendingPathExtension(".tmp").path)
-        )
     }
 
     func testSaveLeavesNoTempLitter() throws {

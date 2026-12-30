@@ -125,18 +125,18 @@ struct IntakeResolution: Codable, Equatable {
     let pipelineTag: String?
     let transformersVersion: String?
     let bytes: Int64
-    /// What a snapshot download takes (a port's files, or the repo less ignored formats); nil from older agents.
+    /// What a snapshot download takes (a port's files, or the repo less ignored formats).
     let downloadBytes: Int64?
     /// Converted size by bit width ("4", "5", "6", "8") from the weight headers; nil when unknown.
     let estimatedOutputBytes: [String: Int64]?
-    /// Bit widths a conversion keeps accurate (a port can allow fewer than 4 and 8); nil from older agents.
+    /// Bit widths a conversion keeps accurate (a port can allow fewer than 4 and 8).
     let qBits: [Int]?
     /// A curated recipe: the model is a pinned base repository plus a LoRA this repository ships.
     let recipe: IntakeRecipe?
     let files: IntakeFiles
     var mlxConversions: [IntakeMLXConversion]? = nil
     let warnings: [String]
-    /// The local cache already holds every file a fetch would download; nil from older agents.
+    /// The local cache already holds every file a fetch would download.
     var cached: Bool? = nil
 
     enum CodingKeys: String, CodingKey {

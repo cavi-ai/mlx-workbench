@@ -30,7 +30,7 @@ struct ServingMonitorView: View {
             states: endpoint.slotStates
         )
     }
-    private var models: [LibraryModel] { appHost.librarySnapshot?.models ?? [] }
+    private var models: [LibraryModel] { appHost.library.snapshot?.models ?? [] }
 
     var body: some View {
         let current = rows

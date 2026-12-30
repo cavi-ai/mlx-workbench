@@ -52,7 +52,7 @@ struct MenuBarView: View {
     }
 
     var body: some View {
-        let models = appHost.librarySnapshot?.models ?? []
+        let models = appHost.library.snapshot?.models ?? []
         let rows = ServingWorkspacePresentation.rows(ServingRows.build(slots: endpoint.fleet.slots, snapshot: inventory.snapshot), includeAvailable: false)
         let sections = MenuBarPresentation.sections(slots: endpoint.fleet.slots, rows: rows)
         return VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {

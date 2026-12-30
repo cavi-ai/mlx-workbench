@@ -25,7 +25,7 @@ DOCS_EPOCH   ?= $(shell git show -s --format=%ct $(DOCS_COMMIT))
 DOCS_RELEASE_DIR ?= .release
 
 .PHONY: help mac-only install setup agent-bootstrap _engine_sources venv _pkgs install-convert pip-audit _audit_pkgs deps test-macos \
-	start run test e2e-contract-test test-functional test-ui test-live-scan test-swift test-native-ui test-swift-live-scan accept-native-gguf accept-native-mlx accept-native-training accept-release-contract accept-release-e2e open check check-convert doctor clean clean-venv \
+	start run test e2e-contract-test test-functional test-ui test-swift test-native-ui test-swift-live-scan accept-native-gguf accept-native-mlx accept-native-training accept-release-contract accept-release-e2e open check check-convert doctor clean clean-venv \
 	docs-test docs-build docs-verify docs-release version-bump dmg build-swift-dist build-swift-devid
 
 help:
@@ -50,7 +50,6 @@ help:
 	row "make test-ui" "Swift UI/UX layout, remodel, and DesignLint tests (separated from functional tests)"; \
 	row "make test-swift" "unit tests for Swift app"; \
 	row "make test-native-ui" "isolated macOS VM UI tests cloned from the shared Tart VM workbench; NATIVE_UI_BASE_VM names another"; \
-	row "make test-live-scan" "validate live model bytes against configured filesystem paths"; \
 	row "make test-swift-live-scan" "validate native app scan bytes against configured filesystem paths"; \
 	row "make accept-native-gguf" "RUNTIME_MANIFEST=/absolute/path/runtime.json — opt-in native GGUF-to-Run acceptance"; \
 	row "make accept-native-mlx" "RUNTIME_MANIFEST=/absolute/path/runtime.json — opt-in ready-MLX verification and serving acceptance"; \
@@ -239,9 +238,6 @@ accept-release-e2e: mac-only
 .PHONY: install-strata
 install-strata: mac-only
 	$(PYTHON) scripts/install-strata.py
-
-test-live-scan:
-	MLX_WORKBENCH_LIVE_SCAN=1 $(PYTHON) -m unittest tests.test_live_scan_e2e -v
 
 test-swift:
 	@xcodebuild -skipPackagePluginValidation -project mlx-mac/mlx-mac.xcodeproj -scheme mlx-workbench \

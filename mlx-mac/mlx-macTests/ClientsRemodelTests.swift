@@ -11,8 +11,10 @@ private enum ClientsFixtures {
     static let local = WireEndpoint(baseURL: "http://127.0.0.1:8766/v1", modelName: "org/name")
     static let absolute = WireEndpoint(baseURL: "http://127.0.0.1:8766/v1", modelName: "/Users/someone/Models/Qwen-4bit")
 
-    static func entry(_ endpoint: WireEndpoint) -> ClientConfigEntry {
-        ClientConfigEntry(baseURL: endpoint.baseURL, models: [endpoint.modelName])
+    /// What a reader returns after setup; `placeholderKey` is for a client whose key field setup fills for an endpoint with no key.
+    static func entry(_ endpoint: WireEndpoint, placeholderKey: Bool = false) -> ClientConfigEntry {
+        ClientConfigEntry(baseURL: endpoint.baseURL, models: [endpoint.modelName],
+                          credential: placeholderKey ? .savedDigest(EndpointCredentialStore.digest(ClientAdapters.unprotectedKey)) : .missing)
     }
 
     static func makeHome() throws -> URL {
@@ -350,7 +352,7 @@ final class ClientsReaderTests: XCTestCase {
                     "openai-api-base: \"http://127.0.0.1:9000/v1\"  # old\nmodel: 'openai/old'\n"]
         case "opencode":
             return [nil, "", "{\n  // comment\n  \"theme\": \"dark\",\n}\n", "{\"unrelated\": 1}",
-                    "{\"provider\":{\"mlx-local\":{\"options\":{\"baseURL\":\"http://127.0.0.1:9000/v1\"},\"models\":{\"old\":{}}}},\"model\":\"mlx-local/old\"}"]
+                    "{\"providers\":{\"mlx-agent\":{\"settings\":{\"baseURL\":\"http://127.0.0.1:9000/v1\"},\"models\":{\"old\":{}}}},\"model\":\"mlx-agent/old\"}"]
         case "continue":
             return [nil, "", "{\n  // comment\n  \"models\": [],\n}\n", "{\"unrelated\": 1}",
                     "{\"models\":[{\"title\":\"old\",\"provider\":\"openai\",\"model\":\"old\",\"apiBase\":\"http://127.0.0.1:9000/v1\"}]}"]
@@ -368,9 +370,13 @@ final class ClientsReaderTests: XCTestCase {
                     guard case .entries(let entries) = adapter.read(after) else {
                         return XCTFail("\(name) did not read back its own plan for \(String(describing: before))")
                     }
+                    // OpenCode's provider needs a key field, so setup fills it with the unprotected placeholder.
+                    let expected = name == "zed"
+                        ? ClientConfigEntry(baseURL: endpoint.baseURL, models: [endpoint.modelName], credential: .external)
+                        : F.entry(endpoint, placeholderKey: name == "opencode")
                     // Continue accumulates entries on other ports; the planned entry is the last one.
-                    XCTAssertEqual(entries.last, F.entry(endpoint), "\(name) \(String(describing: before))")
-                    if name != "continue" { XCTAssertEqual(entries, [F.entry(endpoint)], "\(name) \(String(describing: before))") }
+                    XCTAssertEqual(entries.last, expected, "\(name) \(String(describing: before))")
+                    if name != "continue" { XCTAssertEqual(entries, [expected], "\(name) \(String(describing: before))") }
                 }
             }
         }
@@ -402,7 +408,7 @@ final class ClientsReaderTests: XCTestCase {
         let config = """
         {"language_models":{"openai":{"api_url":"http://127.0.0.1:8766/v1","available_models":[{"name":"a","max_tokens":1},{"name":"b"},{"display_name":"no name"}]}}}
         """
-        XCTAssertEqual(ClientAdapters.zed.read(config), .entries([ClientConfigEntry(baseURL: "http://127.0.0.1:8766/v1", models: ["a", "b"])]))
+        XCTAssertEqual(ClientAdapters.zed.read(config), .entries([ClientConfigEntry(baseURL: "http://127.0.0.1:8766/v1", models: ["a", "b"], credential: .external)]))
     }
 
     func testAiderReadsQuotedCommentedValuesAndFlagsNonOpenAIModels() {
@@ -417,14 +423,15 @@ final class ClientsReaderTests: XCTestCase {
 
     func testOpencodeFlagsADefaultModelOnAnotherProvider() {
         let config = """
-        {"provider":{"mlx-local":{"options":{"baseURL":"http://127.0.0.1:8766/v1"},"models":{"b":{},"a":{}}}},"model":"anthropic/claude"}
+        {"providers":{"mlx-agent":{"settings":{"baseURL":"http://127.0.0.1:8766/v1"},"models":{"b":{},"a":{}}}},"model":"anthropic/claude"}
         """
         XCTAssertEqual(ClientAdapters.opencode.read(config),
-            .notDefault([ClientConfigEntry(baseURL: "http://127.0.0.1:8766/v1", models: ["a", "b"])]))
+            .notDefault([ClientConfigEntry(baseURL: "http://127.0.0.1:8766/v1", models: ["a", "b"], credential: .external)]))
         let noDefault = """
-        {"provider":{"mlx-local":{"options":{"baseURL":"http://127.0.0.1:8766/v1"},"models":{"a":{}}}}}
+        {"providers":{"mlx-agent":{"settings":{"baseURL":"http://127.0.0.1:8766/v1"},"models":{"a":{}}}}}
         """
-        XCTAssertEqual(ClientAdapters.opencode.read(noDefault), .entries([ClientConfigEntry(baseURL: "http://127.0.0.1:8766/v1", models: ["a"])]))
+        XCTAssertEqual(ClientAdapters.opencode.read(noDefault),
+                       .entries([ClientConfigEntry(baseURL: "http://127.0.0.1:8766/v1", models: ["a"], credential: .external)]))
     }
 
     func testMissingKeysAndNonLoopbackURLsCountAsNoEntry() {
@@ -434,7 +441,7 @@ final class ClientsReaderTests: XCTestCase {
         }
         let remote = ["https://127.0.0.1:8766/v1", "http://192.168.1.4:8766/v1", "http://[::1]:8766/v1", "http://127.0.0.1/v1"]
         for url in remote {
-            XCTAssertEqual(ClientAdapters.opencode.read("{\"provider\":{\"mlx-local\":{\"options\":{\"baseURL\":\"\(url)\"}}}}"), .noWorkbenchEntry, url)
+            XCTAssertEqual(ClientAdapters.opencode.read("{\"providers\":{\"mlx-agent\":{\"settings\":{\"baseURL\":\"\(url)\"}}}}"), .noWorkbenchEntry, url)
             XCTAssertEqual(ClientAdapters.zed.read("{\"language_models\":{\"openai\":{\"api_url\":\"\(url)\"}}}"), .noWorkbenchEntry, url)
             XCTAssertEqual(ClientAdapters.aider.read("openai-api-base: \(url)\n"), .noWorkbenchEntry, url)
         }
@@ -450,7 +457,7 @@ final class ClientsReaderTests: XCTestCase {
     func testSecretsNeverLeaveTheReader() throws {
         let secret = "sk-SECRET-0123456789"
         let configs: [(ClientAdapter, String)] = [
-            (ClientAdapters.opencode, "{\"provider\":{\"mlx-local\":{\"options\":{\"baseURL\":\"http://127.0.0.1:8766/v1\",\"apiKey\":\"\(secret)\"},\"models\":{\"a\":{}}}},\"apiKey\":\"\(secret)\"}"),
+            (ClientAdapters.opencode, "{\"providers\":{\"mlx-agent\":{\"settings\":{\"baseURL\":\"http://127.0.0.1:8766/v1\",\"apiKey\":\"\(secret)\"},\"models\":{\"a\":{}}}},\"apiKey\":\"\(secret)\"}"),
             (ClientAdapters.continue_, "{\"apiKey\":\"\(secret)\",\"models\":[{\"title\":\"a\",\"provider\":\"openai\",\"model\":\"a\",\"apiBase\":\"http://127.0.0.1:8766/v1\",\"apiKey\":\"\(secret)\"}]}"),
             (ClientAdapters.zed, "{\"language_models\":{\"openai\":{\"api_url\":\"http://127.0.0.1:8766/v1\",\"api_key\":\"\(secret)\",\"available_models\":[{\"name\":\"a\"}]}}}"),
             (ClientAdapters.aider, "openai-api-key: \(secret)\nopenai-api-base: http://127.0.0.1:8766/v1\nmodel: openai/a\n"),
@@ -472,7 +479,7 @@ final class ClientsReaderTests: XCTestCase {
         let wired = try adapter.plan(nil, F.local)
         try F.write(wired, "real.jsonc", in: home)
         try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: home.appendingPathComponent("real.jsonc").path)
-        XCTAssertEqual(ClientConfigFile.load(path: path, adapter: adapter), F.status(.entries([F.entry(F.local)]), linked: true))
+        XCTAssertEqual(ClientConfigFile.load(path: path, adapter: adapter), F.status(.entries([F.entry(F.local, placeholderKey: true)]), linked: true))
 
         let binary = home.appendingPathComponent("binary.jsonc")
         try Data([0xFF, 0xFE, 0x00, 0x80]).write(to: binary)
@@ -645,6 +652,50 @@ final class ClientsPresentationTests: XCTestCase {
         XCTAssertEqual(unreadable.clients[0].states, [ClientsStateText(text: "Can't read opencode.jsonc: Isn't valid JSON", tone: .warning)])
         XCTAssertEqual(unreadable.clients[1].states, [ClientsStateText(text: "Reading config.json…", tone: .muted)])
         XCTAssertTrue(unreadable.lines.isEmpty)
+    }
+
+    func testAReplacedKeyIsAWarningOnTheClientsRow() throws {
+        let keyA = UUID().uuidString, keyB = UUID().uuidString
+        let digest = EndpointCredentialStore.digest(keyA)
+        let endpoint = WireEndpoint(baseURL: "http://127.0.0.1:8766/v1", modelName: "org/Qwen-first", apiKeySHA256: digest)
+        let reading = ClientAdapters.opencode.read(try ClientAdapters.opencode.authenticatedPlan(nil, endpoint, key: keyA))
+        let server = { (hash: String) in
+            ServerInfo(path: "org/Qwen-first", runtime: "mlx_lm", port: 8766, pid: 1, state: "running", apiKeySHA256: hash)
+        }
+        let replaced = present(["opencode": F.status(reading)], servers: [server(EndpointCredentialStore.digest(keyB))])
+        XCTAssertEqual(replaced.clients[0].states,
+            [ClientsStateText(text: "Key in opencode.jsonc is not :8766's current key", tone: .warning)])
+        XCTAssertEqual(replaced.clients[0].lines.map(\.kind), [.otherKey])
+        XCTAssertEqual(replaced.clients[0].lines.map(\.tone), [.muted])
+        XCTAssertEqual(replaced.placedLines.map(\.stateIndex), [0])
+
+        let current = present(["opencode": F.status(reading)], servers: [server(digest)])
+        XCTAssertEqual(current.clients[0].states, [ClientsStateText(text: "org/Qwen-first on :8766", tone: .live)])
+    }
+
+    func testContinueKeepsEachModelsKeyWhenModelsShareAnAddress() throws {
+        let base = "http://127.0.0.1:8766/v1"
+        let old = UUID().uuidString, current = UUID().uuidString
+        let config = """
+        {"models":[
+          {"provider":"openai","apiBase":"\(base)","model":"org/Qwen-first","apiKey":"\(old)"},
+          {"provider":"openai","apiBase":"\(base)","model":"org/Second","apiKey":"\(current)"}
+        ]}
+        """
+        let reading = ClientAdapters.continue_.read(config)
+        let digest = EndpointCredentialStore.digest(current)
+        let server = { (model: String) in
+            ServerInfo(path: model, runtime: "mlx_lm", port: 8766, pid: 1, state: "running", apiKeySHA256: digest)
+        }
+
+        let stale = present(["continue": F.status(reading)], servers: [server("org/Qwen-first")])
+        XCTAssertEqual(stale.clients[1].lines.map(\.kind), [.otherKey, .otherModel])
+        XCTAssertEqual(stale.placedLines.map(\.stateIndex), [0, 1])
+        XCTAssertEqual(stale.treeGroups.first?.children.first?.line.kind, .otherKey)
+
+        let live = present(["continue": F.status(reading)], servers: [server("org/Second")])
+        XCTAssertEqual(live.clients[1].lines.map(\.kind), [.otherModel, .live])
+        XCTAssertEqual(live.treeGroups.first?.children.first?.line.kind, .live)
     }
 
     func testAmbiguousPortDrawsNoLine() {
@@ -939,7 +990,7 @@ final class ClientsCoordinatorTests: XCTestCase {
         await waitUntil { counter.count >= 2 }
         await settle()
         XCTAssertEqual(counter.count, 2, "one read after the confirm outcome")
-        XCTAssertEqual(coordinator.readings["opencode"]?.reading, .entries([F.entry(F.local)]))
+        XCTAssertEqual(coordinator.readings["opencode"]?.reading, .entries([F.entry(F.local, placeholderKey: true)]))
 
         coordinator.rollback()
         await waitUntil { counter.count >= 3 }
@@ -980,11 +1031,11 @@ final class ClientsCoordinatorTests: XCTestCase {
         coordinator.preview(endpoint: F.local)
         XCTAssertNotNil(coordinator.confirm(endpoint: F.local, previewHash: try XCTUnwrap(coordinator.previewHash)))
         await waitUntil { coordinator.readings["opencode"] != nil }
-        XCTAssertEqual(coordinator.readings["opencode"]?.reading, .entries([F.entry(F.local)]))
+        XCTAssertEqual(coordinator.readings["opencode"]?.reading, .entries([F.entry(F.local, placeholderKey: true)]))
 
         await gate.open()
         await first.value
-        XCTAssertEqual(coordinator.readings["opencode"]?.reading, .entries([F.entry(F.local)]), "the stale read was discarded")
+        XCTAssertEqual(coordinator.readings["opencode"]?.reading, .entries([F.entry(F.local, placeholderKey: true)]), "the stale read was discarded")
     }
 
     func testADefaultHostedAppHostReadsOnlyBeneathTheTestRoot() async throws {
@@ -1005,6 +1056,6 @@ final class ClientsCoordinatorTests: XCTestCase {
         let realHome = ClientConfigLocations.resolve(hostedHome.path)
         XCTAssertTrue(host.wiring.installations.allSatisfy { ($0.configPath ?? "").hasPrefix(realHome) })
         await host.wiring.refreshReadings()
-        XCTAssertEqual(host.wiring.readings["opencode"]?.reading, .entries([F.entry(F.local)]))
+        XCTAssertEqual(host.wiring.readings["opencode"]?.reading, .entries([F.entry(F.local, placeholderKey: true)]))
     }
 }

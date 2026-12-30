@@ -164,13 +164,13 @@ final class WorkbenchPythonTests: XCTestCase {
     // MARK: - Version validation & fallback directories
 
     func testPreferredExecutableSkipsPython39AndSelectsPython312OnPath() throws {
-        let legacyDir = try makeRoot()
+        let unsupportedDir = try makeRoot()
         let modernDir = try makeRoot()
-        _ = try makePythonStub(in: legacyDir, version: "3.9")
+        _ = try makePythonStub(in: unsupportedDir, version: "3.9")
         let modern = try makePythonStub(in: modernDir, version: "3.12")
 
         let resolved = WorkbenchPython.preferredExecutable(
-            environment: ["PATH": "\(legacyDir.path):\(modernDir.path)"],
+            environment: ["PATH": "\(unsupportedDir.path):\(modernDir.path)"],
             repoRoot: nil,
             extraSearchDirectories: []
         )

@@ -593,9 +593,9 @@ final class TrainedAdapterServingTests: XCTestCase {
     }
 
     func testMissingBindingOrConflictingServerCannotConfirm() async throws {
-        var legacy = true
+        var unbound = true
         let coordinator = TrainedAdapterServingCoordinator(api: .init(preview: { _, _ in
-            legacy ? ["preview_hash": TrainedServeFixture.hash] : TrainedServeFixture.plan
+            unbound ? ["preview_hash": TrainedServeFixture.hash] : TrainedServeFixture.plan
         }, start: { _, _, _ in XCTFail("Must not start"); return [:] }, status: {
             [ServerInfo(path: "/models/base", port: 8766, pid: 1, state: "running")]
         }))
@@ -603,7 +603,7 @@ final class TrainedAdapterServingTests: XCTestCase {
         await coordinator.previewServe()?.value
         XCTAssertFalse(coordinator.canConfirm)
         XCTAssertNotNil(coordinator.errorMessage)
-        legacy = false
+        unbound = false
         await coordinator.previewServe()?.value
         XCTAssertFalse(coordinator.canConfirm)
         XCTAssertNotNil(coordinator.errorMessage)
@@ -885,13 +885,13 @@ final class TrainingPresentationTests: XCTestCase {
         XCTAssertEqual(TrainingPlanSummary(payload: ["plan": payload]), summary)
     }
 
-    func testTrainingPlanDoesNotInventMissingLegacyFieldsOrCounts() {
-        let legacy = TrainingPlanSummary(payload: ["preview_hash": "h"])
-        XCTAssertNil(legacy.outputPath)
-        XCTAssertNil(legacy.basePath)
-        XCTAssertNil(legacy.trainingExamples)
-        XCTAssertNil(legacy.validationExamples)
-        XCTAssertFalse(legacy.baseMissing, "An older preview without identity is not proof of a missing model")
+    func testTrainingPlanDoesNotInventMissingFieldsOrCounts() {
+        let bare = TrainingPlanSummary(payload: ["preview_hash": "h"])
+        XCTAssertNil(bare.outputPath)
+        XCTAssertNil(bare.basePath)
+        XCTAssertNil(bare.trainingExamples)
+        XCTAssertNil(bare.validationExamples)
+        XCTAssertFalse(bare.baseMissing, "An older preview without identity is not proof of a missing model")
         let missing = TrainingPlanSummary(payload: ["base_identity": NSNull(), "out": " ",
             "dataset": ["train_lines": -1, "valid_lines": "unknown"]])
         XCTAssertTrue(missing.baseMissing)
@@ -951,7 +951,7 @@ final class TrainingPresentationTests: XCTestCase {
         XCTAssertFalse(historyOnly.showsNoEvaluations)
     }
 
-    func testBaseModelsKeepLanguageAndLegacyCandidatesAndOmitKnownNonLanguageTasks() {
+    func testBaseModelsKeepLanguageAndUntypedCandidatesAndOmitKnownNonLanguageTasks() {
         func model(_ path: String, task: ModelTaskType? = nil, draft: ModelDraft? = nil) -> LibraryModel {
             let item = ModelItem(
                 path: path, name: "m", bytes: 1, modifiedAt: nil, shard: nil, modelKey: "m", architecture: nil,
@@ -966,7 +966,7 @@ final class TrainingPresentationTests: XCTestCase {
                 model("/c/models--org--alpha/snapshots/c"), model("/models/local-mlx"),
                 model("/c/models--org--text/snapshots/a", task: .textLLM),
                 model("/c/models--org--vision/snapshots/a", task: .visionLanguage),
-                model("/c/models--org--legacy-draft/snapshots/a", draft: ModelDraft(port: nil, target: "org/base", blockSize: 8)),
+                model("/c/models--org--untyped-draft/snapshots/a", draft: ModelDraft(port: nil, target: "org/base", blockSize: 8)),
             ]
         for type in ModelTaskType.allCases where ![.textLLM, .visionLanguage].contains(type) {
             models.append(model("/c/models--org--\(type.rawValue)/snapshots/a", task: type))
@@ -1238,35 +1238,6 @@ final class TrainingLoaderTests: XCTestCase {
         await first.value
         XCTAssertEqual(loader.jobs.map(\.id), ["fresh"])
     }
-}
-
-// MARK: - Source
-
-final class TrainingSourceTests: XCTestCase {
-    private func source(_ name: String) throws -> String {
-        let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("mlx-mac/UI/Views/\(name)")
-        return try String(contentsOf: url, encoding: .utf8)
-    }
-
-    func testNoInlineJSONDumps() throws {
-        for name in ["TrainingView.swift", "TrainingViews.swift", "TrainingPresentation.swift"] {
-            let text = try source(name)
-            XCTAssertFalse(text.contains(".jsonText).font("), "\(name) draws raw JSON outside a disclosure")
-            if name != "TrainingPresentation.swift" {
-                XCTAssertFalse(text.contains("job.state)"), "\(name) shows the raw agent state")
-            }
-        }
-    }
-
-    func testRefreshRunsOnlyWhileTheRouteIsActive() throws {
-        let text = try source("TrainingView.swift")
-        XCTAssertTrue(text.contains(".task(id: isRouteActive)"))
-        XCTAssertTrue(text.contains("guard isRouteActive else { return }"))
-    }
-
 }
 
 // MARK: - Renders

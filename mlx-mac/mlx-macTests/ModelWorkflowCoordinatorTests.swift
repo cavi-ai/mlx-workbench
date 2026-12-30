@@ -6,7 +6,7 @@ import XCTest
 final class ModelWorkflowCoordinatorTests: XCTestCase {
     @MainActor
     func testPreviewUsesRequestedWidthEvenWithoutPriorSelectionCallback() async {
-        let host = await makeHost(preview: ["preview_hash": "hash-1"], confirmReceipt: "receipt-1")
+        let host = await makeHost(preview: ["preview_hash": "hash-1"])
         var source = ggufSource
         source.qBits = [4, 16]
         host.modelWorkflow.inspect(source: source, snapshot: nil, qBits: 4)
@@ -18,7 +18,8 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
     @MainActor
     func testCompanionConversionCanConfirmOnlyTheSelectedProjector() async {
         let projector = "/Models/mmproj-F16.gguf"
-        let matching = await makeHost(preview: ["preview_hash": "matching", "projector": ["path": projector]])
+        let matching = await makeHost(preview: ["preview_hash": "matching", "projector": ["path": projector]],
+            jobs: [startedJob(receipt: "receipt-1")])
         matching.modelWorkflow.inspect(source: ggufSource, snapshot: nil, expectedProjectorPath: projector)
         await matching.modelWorkflow.preview(qBits: 4, out: nil)
         XCTAssertEqual(matching.modelWorkflow.workflow.state, .readyToConfirm)
@@ -36,7 +37,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
 
     @MainActor
     func testChangePrecisionInvalidatesPreviewAndUpdatesGGUFDestination() async {
-        let host = await makeHost(preview: ["preview_hash": "hash-1"], confirmReceipt: "receipt-1")
+        let host = await makeHost(preview: ["preview_hash": "hash-1"])
         var source = ggufSource
         source.qBits = [4, 16, 32]
         host.modelWorkflow.inspect(source: source, snapshot: nil, qBits: 4)
@@ -118,8 +119,8 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
             convertStart: { _, _, _, _ in
                 started.fulfill()
                 for await _ in gate { break }
-                return ["receipt": "owned-receipt"]
-            }, convertStatus: { [] }, servePreview: { _, _, _ in [:] }, serveStart: { _, _, _, _ in [:] },
+                return ["receipt": ["pid": 42]]
+            }, convertStatus: { [self.startedJob(receipt: "owned-receipt")] }, servePreview: { _, _, _ in [:] }, serveStart: { _, _, _, _ in [:] },
             serveStatus: { [] }, serveStop: { _ in [:] })
         let coordinator = ModelWorkflowCoordinator(api: api, persistence: .live(store: store))
         await coordinator.waitForHistory()
@@ -151,7 +152,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
     }
 
     func testRestoredProjectorWorkflowCannotPreviewOrQueueConversion() async {
-        let host = await makeHost(preview: ["preview_hash": "hash-1"], confirmReceipt: "receipt-1")
+        let host = await makeHost(preview: ["preview_hash": "hash-1"])
         let timestamp = Date()
         let record = ConversionWorkflow(
             id: UUID(), sourcePath: "/Models/model-mmproj-BF16.gguf", sourceModelKey: "hf",
@@ -178,7 +179,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
         let host = await makeHost(snapshot: snapshotWithEquivalentMLX())
 
         await MainActor.run {
-            host.modelWorkflow.inspect(source: ggufSource, snapshot: host.librarySnapshot)
+            host.modelWorkflow.inspect(source: ggufSource, snapshot: host.library.snapshot)
             XCTAssertEqual(host.modelWorkflow.workflow.state, .inspectingSource)
             XCTAssertNil(host.modelWorkflow.workflow.completedModelPath)
             XCTAssertTrue(host.modelWorkflow.workflow.outputPath.hasSuffix("-MLX-4bit"))
@@ -202,7 +203,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
     }
 
     func testConfirmStoresReceiptAndEntersQueuedState() async {
-        let host = await makeHost(preview: ["preview_hash": "hash-1"], confirmReceipt: "receipt-1")
+        let host = await makeHost(preview: ["preview_hash": "hash-1"], jobs: [startedJob(receipt: "receipt-1")])
         await MainActor.run { host.modelWorkflow.inspect(source: ggufSource, snapshot: nil) }
         await host.modelWorkflow.preview(qBits: 4, out: nil)
         await host.modelWorkflow.confirm(qBits: 4, reclaimSourceAfterVerification: true)
@@ -397,7 +398,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
         )
         await MainActor.run { host.modelWorkflow.restore(makeWorkflow(state: .running, receipt: "receipt-1")) }
 
-        await host.rescan()
+        await host.library.rescan()
 
         let state = await MainActor.run { (host.modelWorkflow.workflow.state, host.modelWorkflow.workflow.completedModelPath) }
         let scanCount = await scans.count
@@ -463,9 +464,10 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
     func testCorruptStoreThrowsInsteadOfReturningEmptyHistory() throws {
         let url = temporaryURL("workflows.json")
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("not-json".utf8).write(to: url)
+        let store = ModelWorkflowStore(fileURL: url)
+        try Data("not-a-database".utf8).write(to: store.databaseURL)
 
-        XCTAssertThrowsError(try ModelWorkflowStore(fileURL: url).load())
+        XCTAssertThrowsError(try store.load())
     }
 
     func testRemovePersistsTheRemainingRecords() throws {
@@ -546,7 +548,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
             return (record.id, verifier)
         }
 
-        await host.rescan()
+        await host.library.rescan()
 
         await MainActor.run {
             XCTAssertEqual(host.modelWorkflow.workflow.state, .verifying)
@@ -569,7 +571,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
             host.modelWorkflow.completionVerifier = verifier
             return verifier
         }
-        await host.rescan()
+        await host.library.rescan()
         await host.refreshWorkflowStatus()
         await host.refreshWorkflowStatus()
         await MainActor.run {
@@ -591,7 +593,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
         )
         await MainActor.run { host.modelWorkflow.restore(makeWorkflow(state: .running, receipt: "receipt-1")) }
 
-        await host.rescan()
+        await host.library.rescan()
 
         await MainActor.run {
             XCTAssertEqual(host.modelWorkflow.workflow.state, .completed)
@@ -681,17 +683,12 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
     }
 
     @MainActor
-    func testDiscoveryFailureAndLegacyFallback() async {
+    func testDiscoveryFailureFailsThePreviewAndAnOwnedServerIsReported() async {
         let failed = await makeHost(discoverServers: { throw TestError.replacementFailed })
         failed.modelWorkflow.restore(makeWorkflow(state: .completed, receipt: nil, completedModelPath: "/Models/source"))
         await failed.modelWorkflow.previewServe(runtime: "auto", port: nil)
         XCTAssertEqual(failed.modelWorkflow.workflow.serveState, .failed)
-        let legacy = await makeHost(discoverServers: { ServingEngineSnapshot(servers: [], supportsDiscovery: false) })
-        legacy.modelWorkflow.restore(makeWorkflow(state: .completed, receipt: nil, completedModelPath: "/Models/source"))
-        await legacy.modelWorkflow.previewServe(runtime: "auto", port: nil)
-        XCTAssertEqual(legacy.modelWorkflow.workflow.serveState, .readyToConfirm)
-        XCTAssertTrue(legacy.modelWorkflow.discoveryCoverageLimited)
-        let owned = await makeHost(servers: [existingServer()], discoverServers: { ServingEngineSnapshot(servers: [], supportsDiscovery: false) })
+        let owned = await makeHost(servers: [existingServer()], discoverServers: { ServingEngineSnapshot(servers: []) })
         owned.modelWorkflow.restore(makeWorkflow(state: .completed, receipt: nil, completedModelPath: "/Models/source"))
         await owned.modelWorkflow.previewServe(runtime: "auto", port: nil)
         XCTAssertEqual(owned.modelWorkflow.existingServers.count, 1)
@@ -785,7 +782,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
             return verifier
         }
 
-        await host.rescan()
+        await host.library.rescan()
 
         await MainActor.run {
             XCTAssertEqual(verifier.calls.map { $0.0 }, [newer.id])
@@ -1203,6 +1200,12 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
         )
     }
 
+    /// The convert status row for `ggufSource` at its default 4-bit destination.
+    private func startedJob(receipt: String) -> Job {
+        Job(receipt: receipt, repo: nil, source: nil, qBits: 4, out: "/Models/source-MLX-4bit", pid: 42,
+            logPath: nil, startedAt: nil, completedAt: nil, state: "running")
+    }
+
     private func snapshotWithEquivalentMLX() -> LibrarySnapshot {
         let item = ModelItem(
             path: existingMLXPath, name: "existing", bytes: 1, modifiedAt: nil, shard: nil,
@@ -1221,8 +1224,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
     private func makeHost(
         snapshot: LibrarySnapshot? = nil,
         preview: [String: Any] = ["preview_hash": "preview-1"],
-        confirmReceipt: String = "receipt-1",
-        confirmResponse: [String: Any]? = nil,
+        confirmResponse: [String: Any] = ["receipt": ["pid": 42]],
         jobs: [Job] = [],
         statusError: Error? = nil,
         onStatus: (@Sendable () async -> Void)? = nil,
@@ -1235,7 +1237,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
     ) async -> AppHost {
         var api = ModelWorkflowAPI(
             convertPreview: { _, _, _ in preview },
-            convertStart: { _, _, _, _ in confirmResponse ?? ["receipt": confirmReceipt] },
+            convertStart: { _, _, _, _ in confirmResponse },
             convertStatus: {
                 if let onStatus { await onStatus() }
                 if let statusError { throw statusError }
@@ -1261,7 +1263,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
                 modelWorkflowAPI: api,
                 modelWorkflowPersistence: .live(store: store)
             )
-            host.librarySnapshot = snapshot
+            host.library.snapshot = snapshot
             return host
         }
         await host.modelWorkflow.waitForHistory()

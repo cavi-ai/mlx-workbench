@@ -44,7 +44,7 @@ enum ClientsAnchor: Hashable {
 }
 
 struct ClientsAnchorKey: PreferenceKey {
-    static var defaultValue: [ClientsAnchor: Anchor<CGRect>] = [:]
+    static var defaultValue: [ClientsAnchor: Anchor<CGRect>] { [:] }
 
     static func reduce(value: inout [ClientsAnchor: Anchor<CGRect>], nextValue: () -> [ClientsAnchor: Anchor<CGRect>]) {
         value.merge(nextValue()) { _, new in new }

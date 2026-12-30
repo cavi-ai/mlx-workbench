@@ -22,9 +22,6 @@ final class VerificationCoordinatorTests: XCTestCase {
 
     func testFailedReportWriteCannotPublishAVerdictOrVerifyTheWorkflow() async throws {
         let url = temporaryURL("reports.json")
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let before = Data("[]".utf8)
-        try before.write(to: url)
         let store = VerificationStore(fileURL: url)
         _ = try store.load()
         try rejectHistoryWrites(store.databaseURL)
@@ -42,7 +39,7 @@ final class VerificationCoordinatorTests: XCTestCase {
         XCTAssertEqual(verification.status(for: "/Models/source", signature: "signature-1"), .unverified)
         XCTAssertEqual(publications, 0)
         XCTAssertNotNil(verification.persistenceError)
-        XCTAssertEqual(try Data(contentsOf: url), before)
+        XCTAssertEqual(try store.load(), [])
     }
 
     func testKeepAnywayRequiresADurableOverrideBeforeChangingTheWorkflow() async throws {
@@ -67,8 +64,6 @@ final class VerificationCoordinatorTests: XCTestCase {
 
     func testSuccessfulRetryPublishesOnlyAfterTheReportIsSaved() async throws {
         let url = temporaryURL("reports.json")
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("[]".utf8).write(to: url)
         let store = VerificationStore(fileURL: url)
         _ = try store.load()
         try rejectHistoryWrites(store.databaseURL)
@@ -102,8 +97,6 @@ final class VerificationCoordinatorTests: XCTestCase {
         let root = URL(fileURLWithPath: manifest.evidenceRoot).appendingPathComponent(UUID().uuidString)
         let reportDirectory = root.appendingPathComponent("reports"), reportsURL = reportDirectory.appendingPathComponent("reports.json")
         try FileManager.default.createDirectory(at: reportDirectory, withIntermediateDirectories: true)
-        let before = Data("[]".utf8)
-        try before.write(to: reportsURL)
         let permissions = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: reportDirectory.path)[.posixPermissions])
         defer { try? FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: reportDirectory.path) }
         let registry = CLIProcessRegistry(notificationCenter: NotificationCenter())
@@ -138,9 +131,9 @@ final class VerificationCoordinatorTests: XCTestCase {
         XCTAssertNotNil(verification.persistenceError)
         XCTAssertTrue(verification.reports.isEmpty); XCTAssertEqual(publications, 0)
         XCTAssertEqual(workflow.workflow.state, .completed)
-        XCTAssertEqual(try Data(contentsOf: reportsURL), before)
         XCTAssertEqual(try ModelWorkflowStore(fileURL: workflowsURL).load().first?.state, .completed)
         try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: reportDirectory.path)
+        XCTAssertEqual(try store.load(), [])
         workflow.restore(record)
         verification.beginVerification(recordID: record.id, modelPath: manifest.modelPath, signature: nil)
         let accepted = await waitFor(timeout: 180) { verification.activeModelPath == nil }
@@ -639,9 +632,9 @@ final class VerificationCoordinatorTests: XCTestCase {
         changed = profile; changed.verification = ServingProfileVerification(options: profile.options, modelFingerprint: "new-model",
             runtimeFingerprint: "runtime", suiteVersion: CanarySuite.version, canaries: profile.verification!.canaries, verifiedAt: Date())
         XCTAssertThrowsError(try ServingProfileComparisonEvidence(profile: changed, run: run))
-        var legacy = profile; legacy.sourceRunID = nil; legacy.sourceLaneID = nil
-        try store.upsert(legacy, id: \.id)
-        await assertAsyncThrows(try await coordinator.comparisonEvidence(for: legacy))
+        var unsourced = profile; unsourced.sourceRunID = nil; unsourced.sourceLaneID = nil
+        try store.upsert(unsourced, id: \.id)
+        await assertAsyncThrows(try await coordinator.comparisonEvidence(for: unsourced))
         try store.upsert(profile, id: \.id)
         try Data("[]".utf8).write(to: source.url)
         await assertAsyncThrows(try await coordinator.comparisonEvidence(for: profile))
@@ -757,7 +750,7 @@ final class VerificationCoordinatorTests: XCTestCase {
         let endpoint = EndpointSupervisor(lifecycle: ServeLifecycle(preview: { _, _ in "unused" },
             start: { _, _, _ in XCTFail("Management must not start a server") }, stop: { _ in XCTFail("Management must not stop a server") }),
             statusProvider: { XCTFail("Management must not probe a server"); return [] },
-            store: JSONStore(fileURL: temporaryURL("endpoint.json")), fleetStore: fleetStore)
+            fleetStore: fleetStore)
         var slot = EndpointSlot(enabled: false, port: 9999, modelPath: original.modelPath)
         slot.servingProfile = original
         try fleetStore.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false)])
@@ -1041,7 +1034,7 @@ final class VerificationCoordinatorTests: XCTestCase {
         await workflow.stopServer(modelPath: manifest.modelPath)
 
         let endpoint = EndpointSupervisor(lifecycle: .live(api: api), statusProvider: { try await api.serveStatus() },
-            store: JSONStore(fileURL: root.appendingPathComponent("endpoint.json")))
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: root.appendingPathComponent("endpoint-fleet.json")))
         endpoint.profileLifecycle = { .verifiedProfile(try coordinator.resolve($0), api: api) }
         let jitPort = try XCTUnwrap(EphemeralPort.pick())
         await endpoint.enableProfile(verified, port: jitPort, loadOnRequest: true)
@@ -1076,12 +1069,12 @@ final class VerificationCoordinatorTests: XCTestCase {
     func testStoreThrowsOnCorruptFileInsteadOfOverwriting() throws {
         let url = temporaryURL("reports.json")
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("not-json".utf8).write(to: url)
-
         let store = VerificationStore(fileURL: url)
+        try Data("not-a-database".utf8).write(to: store.databaseURL)
+
         XCTAssertThrowsError(try store.load())
         XCTAssertThrowsError(try store.upsert(makeReport(outcome: .passed)))
-        XCTAssertEqual(String(decoding: try Data(contentsOf: url), as: UTF8.self), "not-json")
+        XCTAssertEqual(String(decoding: try Data(contentsOf: store.databaseURL), as: UTF8.self), "not-a-database")
     }
 
     // MARK: - Gate flow
@@ -1655,29 +1648,7 @@ extension VerificationCoordinatorTests {
         return verification
     }
 
-    func testVerificationReportBenchmarkMetricsCodableAndBackwardsCompatible() throws {
-        let legacyJSON = """
-        {
-          "id": "11111111-1111-1111-1111-111111111111",
-          "modelPath": "/Models/legacy",
-          "modelSignature": "sig-legacy",
-          "workflowRecordID": null,
-          "suiteVersion": 2,
-          "canaries": [],
-          "tokensPerSecond": 42.5,
-          "timeToFirstTokenSeconds": 0.4,
-          "metricsEstimated": false,
-          "startedAt": 1000,
-          "finishedAt": 1010,
-          "outcome": { "passed": {} }
-        }
-        """
-        let decodedLegacy = try JSONDecoder().decode(VerificationReport.self, from: Data(legacyJSON.utf8))
-        XCTAssertNil(decodedLegacy.loadSeconds)
-        XCTAssertNil(decodedLegacy.latencySeconds)
-        XCTAssertNil(decodedLegacy.runtime)
-        XCTAssertEqual(decodedLegacy.tokensPerSecond, 42.5)
-
+    func testVerificationReportBenchmarkMetricsRoundTrip() throws {
         let full = VerificationReport(
             id: UUID(),
             modelPath: "/Models/splash-model",

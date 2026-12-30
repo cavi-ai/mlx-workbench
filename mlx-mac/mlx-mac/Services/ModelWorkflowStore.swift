@@ -1,11 +1,11 @@
 import Foundation
 
-/// Per-record transactions; the original JSON remains an untouched migration backup.
+/// Conversion workflows saved in per-record transactions.
 final class ModelWorkflowStore: Sendable {
     private let archive: RecordArchive<ConversionWorkflow>
     var databaseURL: URL { archive.url }
 
-    init(fileURL: URL) { archive = RecordArchive(legacyURL: fileURL) }
+    init(fileURL: URL) { archive = RecordArchive(baseURL: fileURL) }
     func load() throws -> [ConversionWorkflow] { try archive.load() }
     func upsert(_ record: ConversionWorkflow) throws { try archive.upsert(record) }
 

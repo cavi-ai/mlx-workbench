@@ -17,7 +17,7 @@ Workbench checks the saved edit and process again when you return to setup. A ch
 | Hermes | `~/.hermes/config.yaml` | Writable YAML |
 | Codex | `~/.codex/config.toml` | Writable TOML |
 | Claude Code | `~/.claude/settings.json` | Writable |
-| Continue | `~/.continue/config.json` | Writable legacy JSON configs |
+| Continue | `~/.continue/config.json` | Writable JSON configs |
 | Zed | `~/.config/zed/settings.json` | Writable |
 | Aider | `~/.aider.conf.yml` | Writable |
 | LM Studio, Ollama | None | Advisory only |
@@ -45,11 +45,11 @@ The tool-call check has a 10-second time limit and reports a timeout separately.
 
 **Terminal**, in the Studio sidebar group, runs OpenCode or a shell inside Workbench. Choose **OpenCode** or **Shell** and a folder, then **Launch OpenCode** or **Launch Shell**. The command runs through your login shell, so the PATH and settings from your shell configuration apply. When the login shell cannot find OpenCode, the page says so and links to its installation guide. **Stop** ends the running process; after it exits the terminal keeps its last output until the next launch. The terminal stays open while you use other pages.
 
-**Launch OpenCode** first reads serving status and OpenCode's global config: `config.json`, `opencode.json` and `opencode.jsonc` in `~/.config/opencode`, or the folder chosen for OpenCode, merged in that order with later files winning. OpenCode launches when the merged `mlx-agent` provider (or the deprecated `provider` entry `mlx-local`) points at a port where a running chat server serves OpenCode's selected model under the provider entry that was found (`mlx-agent` or the legacy `mlx-local`), or, when another provider is selected, one of the models that entry lists. It also launches when that provider points at the running Workbench API and lists a model the Workbench API routes. Otherwise the page shows **OpenCode has no Workbench models.** with the reason, **Set up OpenCode**, which opens **Connect app…** for OpenCode with the Workbench API preselected while it runs, or else the only running chat server, and **Launch anyway**. When neither a chat server nor the Workbench API is running, the page says so and offers **Open Serving** instead of setup.
+**Launch OpenCode** first reads serving status and OpenCode's global config: `config.json`, `opencode.json` and `opencode.jsonc` in `~/.config/opencode`, or the folder chosen for OpenCode, merged in that order with later files winning. OpenCode launches when the merged `mlx-agent` provider points at a port where a running chat server serves OpenCode's selected model, or, when another provider is selected, one of the models that entry lists. It also launches when that provider points at the running Workbench API and lists a model the Workbench API routes. Otherwise the page shows **OpenCode has no Workbench models.** with the reason, **Set up OpenCode**, which opens **Connect app…** for OpenCode with the Workbench API preselected while it runs, or else the only running chat server, and **Launch anyway**. It also offers setup when OpenCode's saved key is not the endpoint's current key. When neither a chat server nor the Workbench API is running, the page says so and offers **Open Serving** instead of setup.
 
 **Check existing setup…** checks supported config files, running Workbench endpoints and saved model-host connections. Progress names the current check; results show the check time, missing configs, unreadable files, links that loop, and endpoint mismatches. Checks never install applications, write configs, start servers or generate output.
 
-Choose a running endpoint, then **Review config…** beside one client. OpenCode, Zed and Aider can create a config even when its folder does not exist. The wiring preview lists only that client; **Confirm client wiring** performs the existing server and file checks before writing. Rollback restores a backup or moves an unchanged newly created config to Trash. Unreadable configs and links that loop require manual review. Continue’s adapter supports existing legacy JSON files; its guide covers current YAML setup, and the doctor does not create a legacy file for a new installation.
+Choose a running endpoint, then **Review config…** beside one client. OpenCode, Zed and Aider can create a config even when its folder does not exist. The wiring preview lists only that client; **Confirm client wiring** performs the existing server and file checks before writing. Rollback restores a backup or moves an unchanged newly created config to Trash. Unreadable configs and links that loop require manual review. Continue’s adapter supports existing JSON files; its guide covers current YAML setup, and the doctor does not create a JSON file for a new installation.
 
 **Install / setup guide** opens the application’s official instructions. Creating a config does not establish that the application is installed or that it used the endpoint.
 
@@ -57,7 +57,7 @@ The doctor offers the same **Add connection…** flow for Ollama, LM Studio, Com
 
 ## The wiring board
 
-The board reads each writable client's config and draws what it points at against the servers running now. It reads only the URL parts and model names, never writes, and refreshes when you open the screen, refresh clients and servers, or finish a confirm or rollback. Refresh also detects clients configured or removed while the screen is open. When no clients are detected, the board lists the supported writable clients.
+The board reads each writable client's config and draws what it points at against the servers running now. It reads the URL parts, the model names and the credential state, and refreshes when you open the screen, refresh clients and servers, or finish a confirm or rollback. It retains only the digest of a saved key and compares it with the endpoint's current key. A client whose saved key the endpoint no longer accepts is marked **Key in `<file>` is not :`<port>`'s current key**. An entry without a saved credential for a protected endpoint is marked **No API key saved in `<file>` for :`<port>`**. Review setup to write the current key. Continue entries at the same address are checked against their own saved keys. For credentials supplied externally, such as Zed's Keychain key or OpenClaw's environment reference, the board checks the endpoint and model. Refresh also detects clients configured or removed while the screen is open. When no clients are detected, the board lists the supported writable clients.
 
 ## Wire a client
 
@@ -65,13 +65,13 @@ The board reads each writable client's config and draws what it points at agains
 2. **Preview client wiring** shows the exact change to each config file. The preview binds the server's identity.
 3. **Confirm client wiring** reads fresh serving status first and refuses a server that stopped, was replaced or is ambiguous. It then rechecks each file for changes since the preview, backs it up and writes it atomically.
 
-The result reports zero, partial or full outcomes per client. The OpenCode adapter adds OpenCode's `$schema` when it is missing or empty. For new setups it writes `providers["mlx-agent"]` and selects `mlx-agent/<model>`. Rewiring an existing `mlx-agent` provider preserves its other connection options. Workbench migrates a legacy `provider["mlx-local"]` entry when its fields fit the current schema. If the entry uses legacy-only fields, Workbench updates its endpoint and key in the existing format to preserve those settings.
+The result reports zero, partial or full outcomes per client. The OpenCode adapter adds OpenCode's `$schema` when it is missing or empty. For new setups it writes `providers["mlx-agent"]` and selects `mlx-agent/<model>`. Rewiring an existing `mlx-agent` provider preserves its other connection options.
 
 ## API-key protected endpoints
 
 Protected endpoints appear in the same server picker and **Wire into clients** handoff. Preview checks that Workbench can read the matching inference key from Keychain. Confirmation rechecks the running process, model and key identity before writing. Key lookups run off the UI thread and refuse permission prompts. A missing, locked or reset key requires a new preview; authentication is never disabled to complete setup.
 
-OpenCode, Hermes, Codex, Claude Code, Continue’s legacy JSON adapter and Aider receive the inference key in their supported configuration fields. OpenClaw receives `${MLX_AGENT_API_KEY}` instead; export that variable with the endpoint's inference key in the OpenClaw gateway environment before restarting OpenClaw. Setup updates an existing `mlx-agent` provider in place and lists every model the endpoint serves. Configs, temporary writes and backups are readable and writable only by your macOS user. The review names the credential destination and masks key values. Wiring history records paths and content digests, never keys. Keep these config files and backups out of shared folders and source control.
+OpenCode, Hermes, Codex, Claude Code, Continue’s JSON adapter and Aider receive the inference key in their supported configuration fields. OpenClaw receives `${MLX_AGENT_API_KEY}` instead; export that variable with the endpoint's inference key in the OpenClaw gateway environment before restarting OpenClaw. Setup updates an existing `mlx-agent` provider in place and lists every model the endpoint serves. Configs, temporary writes and backups are readable and writable only by your macOS user. The review names the credential destination and masks key values. Wiring history records paths and content digests, never keys. Keep these config files and backups out of shared folders and source control.
 
 Zed stores API keys in its own system-keychain entry. Workbench writes its endpoint settings and shows **Finish API-key setup in Zed**. Use **Copy inference key**, then paste it into Zed’s OpenAI provider in Agent Settings. Workbench never puts the key in Zed’s settings file. Continue’s current YAML format remains a guided setup; use its official secret configuration instructions.
 
@@ -100,10 +100,11 @@ Every running endpoint in **Serving** (under **Server → Connection examples**)
 - **curl**: Chat Completions (`/v1/chat/completions`), Responses (`/v1/responses` on load-on-request gateways and the Workbench API), Anthropic Messages (`/v1/messages`), Embeddings (`/v1/embeddings` on typed embeddings routes), and System One (`/v1/systemone` on classification routes).
 - **Python OpenAI SDK**: `OpenAI(base_url=..., api_key=...)` for chat or embeddings routes.
 - **Python Anthropic SDK**: `Anthropic(base_url=..., api_key=...)` pointed at the gateway root URL.
+- **JavaScript**: a `fetch` call to Chat Completions (`/v1/chat/completions`) for chat routes.
 
 When an endpoint shares the **Workbench API** key, the Quick Connect strip includes a **Direct / Workbench API** route switcher so you can copy snippets for either the single endpoint or the unified Workbench API listener.
 
-Quick Connect snippets never read or embed raw Keychain secrets. For API-key protected endpoints and Workbench API routes, shell snippets reference `${MLX_AGENT_API_KEY}` and Python snippets read `os.environ["MLX_AGENT_API_KEY"]`. Export the key into your shell from **Connection & security → Copy API key** before running a protected snippet:
+Quick Connect snippets never read or embed raw Keychain secrets. For API-key protected endpoints and Workbench API routes, shell snippets reference `${MLX_AGENT_API_KEY}`, Python snippets read `os.environ["MLX_AGENT_API_KEY"]` and the JavaScript snippet reads `process.env.MLX_AGENT_API_KEY`. Export the key into your shell from **Connection & security → Copy API key** before running a protected snippet:
 
 ```bash
 export MLX_AGENT_API_KEY="<paste copied key>"

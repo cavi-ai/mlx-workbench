@@ -143,19 +143,22 @@ final class DesignLintTests: XCTestCase {
         }
     }
 
-    private static var uiDirectory: URL {
+    private static var appDirectory: URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()   // mlx-macTests
             .deletingLastPathComponent()   // mlx-mac (project dir)
-            .appendingPathComponent("mlx-mac/UI", isDirectory: true)
+            .appendingPathComponent("mlx-mac", isDirectory: true)
     }
 
-    private func swiftSources() throws -> [URL] {
-        let directory = Self.uiDirectory
+    private static var uiDirectory: URL {
+        appDirectory.appendingPathComponent("UI", isDirectory: true)
+    }
+
+    private func swiftSources(in directory: URL = uiDirectory) throws -> [URL] {
         var isDirectory: ObjCBool = false
         XCTAssertTrue(
             FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory) && isDirectory.boolValue,
-            "UI source directory not found at \(directory.path)"
+            "source directory not found at \(directory.path)"
         )
         guard let enumerator = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil) else {
             return []
@@ -178,6 +181,47 @@ final class DesignLintTests: XCTestCase {
             }
         }
         XCTAssertTrue(violations.isEmpty, "Design lint violations:\n" + violations.joined(separator: "\n"))
+    }
+
+    private struct BannedCalls {
+        let files: [String]
+        let tokens: [String]
+        var isRegex = false
+    }
+
+    private static let bannedCalls: [BannedCalls] = [
+        BannedCalls(files: ["UI/Views/DoctorView.swift", "UI/Views/HealthPresentation.swift", "UI/Views/HealthViews.swift"],
+                    tokens: ["RuntimeChecker", "WorkbenchPython", "probeMLXLVersion", "FileManager"]),
+        BannedCalls(files: ["UI/Views/DoctorView.swift", "UI/Views/HealthPresentation.swift", "UI/Views/HealthViews.swift"],
+                    tokens: [#"\bProcess\b"#], isRegex: true),
+        BannedCalls(files: ["UI/Views/LMStudioView.swift", "UI/Views/LMStudioShelfViews.swift", "UI/Views/LMStudioShelfPresentation.swift"],
+                    tokens: ["FileManager", "enumerator(", "saveSettingsConfig", "Process(", "URLSession", "NSOpenPanel", "fileURLWithPath"]),
+        BannedCalls(files: ["Services/LMStudioShelfResolver.swift"],
+                    tokens: ["Process(", "URLSession", "enumerator("]),
+        BannedCalls(files: ["UI/Views/ScoutView.swift", "UI/Views/DiscoverViews.swift", "UI/Views/DiscoverPresentation.swift"],
+                    tokens: ["FileManager", "Process(", "Process.", "URLSession", "NSTask", "posix_spawn"]),
+    ]
+
+    func testNamedSourcesStayFreeOfFileProcessAndNetworkCalls() throws {
+        for rule in Self.bannedCalls {
+            for file in rule.files {
+                let text = try String(contentsOf: Self.appDirectory.appendingPathComponent(file), encoding: .utf8)
+                for token in rule.tokens {
+                    let found = text.range(of: token, options: rule.isRegex ? .regularExpression : .literal) != nil
+                    XCTAssertFalse(found, "\(file) contains \(token)")
+                }
+            }
+        }
+    }
+
+    func testOnlyAppHostProbesTheRuntime() throws {
+        let token = "RuntimeChecker.report("
+        let sources = try swiftSources(in: Self.appDirectory)
+        XCTAssertGreaterThan(sources.count, 10, "expected the app sources to be enumerated")
+        for file in sources where !["AppHost.swift", "RuntimeChecker.swift"].contains(file.lastPathComponent) {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            XCTAssertFalse(text.contains(token), "\(file.lastPathComponent) contains \(token)")
+        }
     }
 
     func testLiteralRulesFlagLiteralsAndPassTokens() {

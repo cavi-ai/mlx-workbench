@@ -46,14 +46,14 @@ struct DuplicatesView: View {
     /// Duplicate groups come from the authoritative library scan shared with
     /// Library and Reclaim — this view never runs its own scan.
     private var groups: [DuplicateGroup] {
-        appHost.scanResult?.duplicates ?? []
+        appHost.library.scanResult?.duplicates ?? []
     }
 
-    private var libraryGeneration: Date? { appHost.librarySnapshot?.generatedAt }
-    private var scanRoots: ScanRoots? { appHost.scanResult?.roots ?? appHost.scannedRoots }
+    private var libraryGeneration: Date? { appHost.library.snapshot?.generatedAt }
+    private var scanRoots: ScanRoots? { appHost.library.scanResult?.roots ?? appHost.library.scannedRoots }
     private var scanCoverage: ReclaimScanCoverage {
-        ReclaimScanCoverage(hasScan: appHost.scanResult != nil, isScanning: appHost.isScanning,
-                            error: appHost.scanError, roots: scanRoots)
+        ReclaimScanCoverage(hasScan: appHost.library.scanResult != nil, isScanning: appHost.library.isScanning,
+                            error: appHost.library.scanError, roots: scanRoots)
     }
 
     /// Only opportunities that are still actionable can be part of a selection.
@@ -116,7 +116,7 @@ struct DuplicatesView: View {
                             Task {
                                 await reclaim.confirmLibraryTrash()
                                 if let error = reclaim.libraryTrashError { familyTrashError = error }
-                                else { appHost.requestRescan() }
+                                else { appHost.library.requestRescan() }
                             }
                         }.buttonStyle(.workbenchPrimary)
                     }.disabled(reclaim.isApplying)
@@ -128,21 +128,21 @@ struct DuplicatesView: View {
         }
         .sheet(isPresented: Binding(get: { isRouteActive && reclaim.copyPlan != nil }, set: { if !$0 { reclaim.cancelCopies() } })) {
             if let plan = reclaim.copyPlan {
-                CopyRemovalSheet(plan: plan, reclaim: reclaim, onDone: { appHost.requestRescan() })
+                CopyRemovalSheet(plan: plan, reclaim: reclaim, onDone: { appHost.library.requestRescan() })
             }
         }
     }
 
     @ViewBuilder
     private var cleanup: some View {
-        let models = appHost.librarySnapshot?.models ?? []
+        let models = appHost.library.snapshot?.models ?? []
         let ledger = ReclaimLedger(
             opportunities: reclaim.opportunities,
             quarantined: reclaim.quarantined,
             candidates: reclaim.sourceCandidates,
             sourcesChecked: reclaim.sourcesChecked,
             history: reclaim.sourceHistory,
-            hasLibrary: appHost.librarySnapshot != nil,
+            hasLibrary: appHost.library.snapshot != nil,
             models: models,
             generatedAt: libraryGeneration
         )
@@ -189,21 +189,21 @@ struct DuplicatesView: View {
         .toolbar {
             if isRouteActive {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { appHost.requestRescan() } label: {
+                    Button { appHost.library.requestRescan() } label: {
                         Label("Rescan library", systemImage: "arrow.clockwise")
                     }
-                    .disabled(appHost.isScanning)
+                    .disabled(appHost.library.isScanning)
                     .help("Rescan library")
                 }
             }
         }
         .onAppear {
             applyPendingHandoff()
-            for trigger in ReclaimTriggers.onMount(hasScan: appHost.scanResult != nil, isScanning: appHost.isScanning) {
+            for trigger in ReclaimTriggers.onMount(hasScan: appHost.library.scanResult != nil, isScanning: appHost.library.isScanning) {
                 switch trigger {
                 case .analyze: analyze()
                 case .refreshQuarantined: Task { await reclaim.refreshQuarantined() }
-                case .rescan: appHost.requestRescan()
+                case .rescan: appHost.library.requestRescan()
                 }
             }
         }
@@ -254,7 +254,7 @@ struct DuplicatesView: View {
                         if reclaim.isApplying { ProgressView().controlSize(.small) }
                         Button("Quarantine folder") { Task {
                             await reclaim.confirmFolder()
-                            if reclaim.lastError == nil { appHost.requestRescan() }
+                            if reclaim.lastError == nil { appHost.library.requestRescan() }
                         } }.buttonStyle(.workbenchPrimary)
                     }.disabled(reclaim.isApplying)
                 }.padding(WorkbenchSpacing.lg).frame(width: 480).interactiveDismissDisabled(reclaim.isApplying)
@@ -303,7 +303,7 @@ struct DuplicatesView: View {
                     .foregroundStyle(WorkbenchColor.muted)
                     .fixedSize(horizontal: false, vertical: true)
                 if state.showsEmpty {
-                    ReclaimDesignedState(symbol: "square.on.square", text: appHost.scanResult == nil || appHost.isScanning || appHost.scanError != nil
+                    ReclaimDesignedState(symbol: "square.on.square", text: appHost.library.scanResult == nil || appHost.library.isScanning || appHost.library.scanError != nil
                         ? scanCoverage.emptyMessage : "No suggestions from this scan. Review Scan coverage for the checked folders and supported formats.")
                 }
                 ForEach(ReclaimSuggestionGroup.groups(reclaim.opportunities)) { group in
@@ -327,7 +327,7 @@ struct DuplicatesView: View {
                         }
                     }
                 }
-                SourceCleanupSection(reclaim: reclaim, modelWorkflow: appHost.modelWorkflow, models: models, layout: layout, rescan: { appHost.requestRescan() })
+                SourceCleanupSection(reclaim: reclaim, modelWorkflow: appHost.modelWorkflow, models: models, layout: layout, rescan: { appHost.library.requestRescan() })
                 if !reclaim.cacheFindings.isEmpty { cacheFindingsView(models, primary: primary) }
                 if !reclaim.opportunities.isEmpty { actionBar(primary: primary, selection: selection) }
                 if state.showsMoveResults { moveResults }
@@ -478,7 +478,7 @@ struct DuplicatesView: View {
             return
         }
         let cacheRoot = appHost.selectedHFCache
-        let models = appHost.librarySnapshot?.models ?? []
+        let models = appHost.library.snapshot?.models ?? []
         let installs = (try? await appHost.managedModels.records()) ?? []
         let protected = appHost.reclaimOwnership().paths
         let diagnoses = await WorkbenchIO.perform {
@@ -610,7 +610,7 @@ struct DuplicatesView: View {
                         }
                         _ = await reclaim.trashCacheRepositories(targets, hfCacheRoot: cacheRoot)
                         pendingCacheTrashTargets = nil
-                        appHost.requestRescan()
+                        appHost.library.requestRescan()
                     }
                 }
                 .buttonStyle(.workbenchPrimary)
@@ -644,7 +644,7 @@ struct DuplicatesView: View {
                                 await reclaim.restore(item)
                                 if reclaim.lastError != nil { break }
                             }
-                            appHost.requestRescan()
+                            appHost.library.requestRescan()
                         }
                     }
                     .buttonStyle(.bordered)
@@ -657,6 +657,7 @@ struct DuplicatesView: View {
                 .font(WorkbenchTypography.secondary)
                 .foregroundStyle(WorkbenchColor.muted)
                 .fixedSize(horizontal: false, vertical: true)
+            ErrorBanner(text: reclaim.quarantineHistoryProblem)
             if reclaim.quarantined.isEmpty {
                 ReclaimDesignedState(symbol: "tray", text: "Nothing is currently in quarantine.")
             } else {
@@ -668,7 +669,7 @@ struct DuplicatesView: View {
                         onReveal: {
                             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: record.to)])
                         },
-                        onPutBack: { Task { await reclaim.restore(record); if reclaim.lastError == nil { appHost.requestRescan() } } },
+                        onPutBack: { Task { await reclaim.restore(record); if reclaim.lastError == nil { appHost.library.requestRescan() } } },
                         onTrash: { Task { await reclaim.previewTrash(record) } }
                     )
                 }
@@ -721,7 +722,7 @@ struct DuplicatesView: View {
 
     private func duplicateFolderActions(_ paths: [String]) -> some View {
         let localFolders = paths.filter { path in
-            HFRepoID.forPath(path) == nil && appHost.scanResult?.outputs.contains(where: { $0.path == path }) == true
+            HFRepoID.forPath(path) == nil && appHost.library.scanResult?.outputs.contains(where: { $0.path == path }) == true
         }
         return ForEach(localFolders, id: \.self) { path in
             HStack {
@@ -739,13 +740,13 @@ struct DuplicatesView: View {
 
     private var duplicatesSection: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
-            if appHost.isScanning {
+            if appHost.library.isScanning {
                 ProgressView("Scanning…")
                     .frame(maxWidth: .infinity, alignment: .center)
             }
             if groups.isEmpty {
                 SectionTitle(text: "Duplicate groups")
-                if !appHost.isScanning {
+                if !appHost.library.isScanning {
                     ReclaimDesignedState(symbol: "square.on.square", text: scanCoverage.emptyMessage)
                 }
             } else {

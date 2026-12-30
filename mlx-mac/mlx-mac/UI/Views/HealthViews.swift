@@ -49,7 +49,7 @@ enum HealthAnchor: Hashable {
 }
 
 struct HealthAnchorKey: PreferenceKey {
-    static var defaultValue: [HealthAnchor: Anchor<CGRect>] = [:]
+    static var defaultValue: [HealthAnchor: Anchor<CGRect>] { [:] }
 
     static func reduce(value: inout [HealthAnchor: Anchor<CGRect>], nextValue: () -> [HealthAnchor: Anchor<CGRect>]) {
         value.merge(nextValue()) { _, new in new }
@@ -484,7 +484,7 @@ struct ModelRuntimeRecoveryView: View {
                     onReturn()
                 } catch { returnError = AppHost.render(error) }
             }
-        }.buttonStyle(.bordered).disabled(appHost.isScanning || !isCurrent)
+        }.buttonStyle(.bordered).disabled(appHost.library.isScanning || !isCurrent)
     }
 }
 

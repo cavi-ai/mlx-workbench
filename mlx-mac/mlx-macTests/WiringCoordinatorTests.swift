@@ -255,6 +255,137 @@ final class WiringCoordinatorTests: XCTestCase {
         XCTAssertNil(coordinator.lastError)
     }
 
+    func testReadersTellTheCurrentKeyFromAReplacedOne() async throws {
+        let keyA = randomKey(), keyB = randomKey()
+        let current = protectedServer(key: keyA), replaced = protectedServer(key: keyB)
+        let open = ServerInfo(repo: "org/protected", runtime: "mlx_lm", port: 8766, pid: 123, state: "running")
+        let home = try makeHome()
+        try await wire(["codex", "opencode"], to: current, key: keyA, home: home)
+
+        for adapter in [AgentClientAdapters.codex, ClientAdapters.opencode] {
+            let status = ClientConfigFile.load(path: try XCTUnwrap(adapter.configPath(home: home)), adapter: adapter)
+            guard case .entries(let entries) = status.reading, let entry = entries.first else {
+                XCTFail("\(adapter.clientID) did not read back its config"); continue
+            }
+            XCTAssertEqual(entries.count, 1, adapter.clientID)
+            let live = ClientEndpointMatch.live(port: 8766, model: "org/protected")
+            XCTAssertEqual(ClientEndpointMatch.match(entry, servers: [current]), live, adapter.clientID)
+            XCTAssertEqual(ClientEndpointMatch.match(entry, servers: [replaced]),
+                           .otherKey(port: 8766, model: "org/protected"), adapter.clientID)
+            XCTAssertEqual(ClientEndpointMatch.match(entry, servers: [open]), live, adapter.clientID)
+            let described = String(describing: status)
+            XCTAssertFalse(described.contains(keyA) || described.contains(keyB), adapter.clientID)
+
+            let message = { ClientSetupDiagnosis.make(clientID: adapter.clientID, status: status, servers: [$0]) }
+            XCTAssertEqual(message(replaced).message,
+                           "Config points at a running endpoint with another API key. Review setup to write the current key.")
+            XCTAssertTrue(message(replaced).canPreview)
+            XCTAssertTrue(message(current).message.hasPrefix("Config matches a running endpoint."))
+        }
+        XCTAssertEqual(OpenCodeSetupCheck.run(home: home, servers: [current]), .ready)
+        XCTAssertEqual(OpenCodeSetupCheck.run(home: home, servers: [replaced]), .keyChanged(port: 8766))
+        XCTAssertEqual(OpenCodeSetupCheck.run(home: home, servers: []), .notServing(port: 8766))
+    }
+
+    func testAClientWiredBeforeTheEndpointRequiredAKeyIsFlagged() async throws {
+        let open = ServerInfo(repo: "org/protected", runtime: "mlx_lm", port: 8766, pid: 123, state: "running")
+        let protected = protectedServer(key: randomKey())
+        let home = try makeHome()
+        try await wire(["opencode", "hermes", "claude"], to: open, key: "", home: home)
+
+        for adapter in [ClientAdapters.opencode, AgentClientAdapters.hermes, AgentClientAdapters.claude] {
+            let status = ClientConfigFile.load(path: try XCTUnwrap(adapter.configPath(home: home)), adapter: adapter)
+            guard case .entries(let entries) = status.reading, let entry = entries.first else {
+                XCTFail("\(adapter.clientID) did not read back its config"); continue
+            }
+            XCTAssertEqual(ClientEndpointMatch.match(entry, servers: [open]), .live(port: 8766, model: "org/protected"), adapter.clientID)
+            XCTAssertEqual(ClientEndpointMatch.match(entry, servers: [protected]),
+                           .otherKey(port: 8766, model: "org/protected"), adapter.clientID)
+        }
+        XCTAssertEqual(OpenCodeSetupCheck.run(home: home, servers: [open]), .ready)
+        XCTAssertEqual(OpenCodeSetupCheck.run(home: home, servers: [protected]), .keyChanged(port: 8766))
+    }
+
+    func testClientsWithoutASavedKeyAreNotJudged() async throws {
+        let key = randomKey()
+        let server = protectedServer(key: key)
+        let home = try makeHome()
+        try await wire(["zed", "openclaw"], to: server, key: key, home: home)
+        for adapter in [ClientAdapters.zed, AgentClientAdapters.openclaw] {
+            let reading = ClientConfigFile.load(path: try XCTUnwrap(adapter.configPath(home: home)), adapter: adapter).reading
+            guard case .entries(let entries) = reading, let entry = entries.first else {
+                XCTFail("\(adapter.clientID) did not read back its config"); continue
+            }
+            XCTAssertEqual(entry.credential, .external, adapter.clientID)
+            XCTAssertEqual(ClientEndpointMatch.match(entry, servers: [server]), .live(port: 8766, model: "org/protected"), adapter.clientID)
+        }
+    }
+
+    func testAiderAndContinueReportAMissingKeyAfterAnOpenEndpointIsProtected() async throws {
+        let open = ServerInfo(repo: "org/protected", runtime: "mlx_lm", port: 8766, pid: 123, state: "running")
+        let protected = protectedServer(key: randomKey())
+        let home = try makeHome()
+        let continueConfig = URL(fileURLWithPath: try XCTUnwrap(ClientAdapters.continue_.configPath(home: home)))
+        try FileManager.default.createDirectory(at: continueConfig.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: continueConfig)
+        try await wire(["aider", "continue"], to: open, key: "", home: home)
+
+        for adapter in [ClientAdapters.aider, ClientAdapters.continue_] {
+            let status = ClientConfigFile.load(path: try XCTUnwrap(adapter.configPath(home: home)), adapter: adapter)
+            guard case .entries(let entries) = status.reading, let entry = entries.first else {
+                XCTFail("\(adapter.clientID) did not read back its config"); continue
+            }
+            XCTAssertEqual(ClientEndpointMatch.match(entry, servers: [open]), .live(port: 8766, model: "org/protected"))
+            XCTAssertEqual(ClientEndpointMatch.match(entry, servers: [protected]), .missingKey(port: 8766, model: "org/protected"))
+            let diagnosis = ClientSetupDiagnosis.make(clientID: adapter.clientID, status: status, servers: [protected])
+            XCTAssertTrue(diagnosis.message.contains("no saved API key"))
+            XCTAssertTrue(diagnosis.canPreview)
+        }
+    }
+
+    func testEveryAdapterThatWritesAKeyReadsItsDigestAndIgnoresReferences() throws {
+        let endpoint = { WireEndpoint(baseURL: "http://127.0.0.1:8766/v1", modelName: "org/protected", apiKeySHA256: EndpointCredentialStore.digest($0)) }
+        let adapters = ClientAdapters.all.filter { $0.apiKeyPlan != nil }
+        XCTAssertFalse(adapters.isEmpty)
+        for adapter in adapters {
+            for key in [randomKey(), randomKey() + "/\"#: $"] {
+                let text = try adapter.authenticatedPlan(nil, endpoint(key), key: key)
+                XCTAssertEqual(credentials(adapter.read(text)), [.savedDigest(EndpointCredentialStore.digest(key))], adapter.clientID)
+            }
+            for reference in ["${MLX_AGENT_API_KEY}", "$MLX_AGENT_API_KEY", "{env:MLX_AGENT_API_KEY}", ""] {
+                let text = try adapter.authenticatedPlan(nil, endpoint(reference), key: reference)
+                XCTAssertEqual(credentials(adapter.read(text)), [reference.isEmpty ? .missing : .external], "\(adapter.clientID) \(reference)")
+            }
+        }
+    }
+
+    func testOpenCodeSetupCheckComparesTheSavedKeyWithTheFrontDoor() async throws {
+        let keyA = randomKey(), keyB = randomKey()
+        let home = try makeHome()
+        try await wire(["opencode"], to: protectedServer(key: keyA), key: keyA, home: home)
+        let door = { (key: String) in
+            WireEndpoint(baseURL: "http://127.0.0.1:8766/v1", modelName: "org/protected", apiKeySHA256: EndpointCredentialStore.digest(key))
+        }
+        XCTAssertEqual(OpenCodeSetupCheck.run(home: home, servers: [], frontDoor: door(keyA)), .ready)
+        XCTAssertEqual(OpenCodeSetupCheck.run(home: home, servers: [], frontDoor: door(keyB)), .keyChanged(port: 8766))
+    }
+
+    private func randomKey() -> String { "mlxw_" + UUID().uuidString + UUID().uuidString }
+
+    private func credentials(_ reading: ClientConfigReading) -> [ClientConfigCredential] {
+        guard case .entries(let entries) = reading else { return [] }
+        return entries.map(\.credential)
+    }
+
+    private func wire(_ clientIDs: Set<String>, to server: ServerInfo, key: String, home: URL) async throws {
+        let coordinator = WiringCoordinator(home: home,
+            store: JSONStore(fileURL: home.appendingPathComponent("history.json")), credential: { _ in key })
+        await coordinator.preview(server: server, clientIDs: clientIDs)
+        let hash = try XCTUnwrap(coordinator.previewHash)
+        let applied = await coordinator.confirm(server: server, previewHash: hash, currentServers: { [server] })
+        XCTAssertEqual(try XCTUnwrap(applied).receipts.count, clientIDs.count)
+    }
+
     private func protectedServer(key: String) -> ServerInfo {
         ServerInfo(repo: "org/protected", runtime: "mlx_lm", port: 8766, pid: 123,
                    state: "running", apiKeySHA256: EndpointCredentialStore.digest(key))
@@ -301,47 +432,16 @@ final class WiringCoordinatorTests: XCTestCase {
         XCTAssertEqual(parsed["model"] as? String, "mlx-agent/qwen3-8b")
     }
 
-    func testOpencodePlanMigratesLegacyMlxLocalKeepingModelSettings() throws {
-        let before = """
-        {"provider": {
-          "mlx-local": {"npm": "@ai-sdk/openai-compatible", "options": {"baseURL": "http://127.0.0.1:8766/v1"},
-            "models": {"qwen3-8b": {"limit": {"context": 32768}}, "gone": {"name": "Gone"}}},
-          "ollama": {"options": {"baseURL": "http://127.0.0.1:11434/v1"}, "models": {"llama3": {}}}}}
-        """
-        let parsed = try JSONCTolerant.parse(ClientAdapters.opencode.plan(before, endpoint))
-        let legacy = try XCTUnwrap(parsed["provider"] as? [String: Any])
-        XCTAssertEqual(legacy.keys.sorted(), ["ollama"])
-        let models = try XCTUnwrap(((parsed["providers"] as? [String: Any])?["mlx-agent"] as? [String: Any])?["models"] as? [String: Any])
-        XCTAssertEqual(models.keys.sorted(), ["qwen3-8b"])
-        XCTAssertEqual(((models["qwen3-8b"] as? [String: Any])?["limit"] as? [String: Any])?["context"] as? Int, 32768)
-
-        let onlyLegacy = #"{"provider": {"mlx-local": {"options": {"baseURL": "http://127.0.0.1:8766/v1"}, "models": {"qwen3-8b": {}}}}}"#
-        XCTAssertNil(try JSONCTolerant.parse(ClientAdapters.opencode.plan(onlyLegacy, endpoint))["provider"])
-    }
-
-    func testOpencodePlanRetainsLegacyModelOverridesWhenRewiring() throws {
-        let before = """
-        {"provider": {
-          "mlx-local": {"npm": "@ai-sdk/openai-compatible", "api": "http://127.0.0.1:8765/v1", "options": {"timeout": 45000},
-            "models": {"qwen3-8b": {"id": "qwen3-8b-original", "tool_call": true,
-              "variants": {"high": {"reasoningEffort": "high"}}}}}}}
-        """
+    func testOpencodePlanLeavesTheProviderMapUnchanged() throws {
+        let before = #"{"provider": {"ollama": {"options": {"baseURL": "http://127.0.0.1:11434/v1"}, "models": {"llama3": {}}}}}"#
         let token = "mlxw_" + String(repeating: "b", count: 64)
         let protected = WireEndpoint(baseURL: endpoint.baseURL, modelName: endpoint.modelName,
             apiKeySHA256: EndpointCredentialStore.digest(token))
         let parsed = try JSONCTolerant.parse(ClientAdapters.opencode.authenticatedPlan(before, protected, key: token))
-        let providers = try XCTUnwrap(parsed["provider"] as? [String: Any])
-        let local = try XCTUnwrap(providers["mlx-local"] as? [String: Any])
-        let settings = try XCTUnwrap(local["options"] as? [String: Any])
-        let model = try XCTUnwrap((local["models"] as? [String: Any])?["qwen3-8b"] as? [String: Any])
-        XCTAssertEqual(parsed["model"] as? String, "mlx-local/qwen3-8b")
-        XCTAssertEqual(local["api"] as? String, endpoint.baseURL)
-        XCTAssertEqual(settings["baseURL"] as? String, endpoint.baseURL)
-        XCTAssertEqual(settings["apiKey"] as? String, token)
-        XCTAssertEqual(settings["timeout"] as? Int, 45000)
-        XCTAssertEqual(model["id"] as? String, "qwen3-8b-original")
-        XCTAssertEqual(model["tool_call"] as? Bool, true)
-        XCTAssertEqual((model["variants"] as? [String: [String: String]])?["high"]?["reasoningEffort"], "high")
+        XCTAssertEqual(parsed["provider"] as? NSDictionary, try JSONCTolerant.parse(before)["provider"] as? NSDictionary)
+        let local = try XCTUnwrap((parsed["providers"] as? [String: Any])?["mlx-agent"] as? [String: Any])
+        XCTAssertEqual((local["settings"] as? [String: Any])?["apiKey"] as? String, token)
+        XCTAssertEqual(parsed["model"] as? String, "mlx-agent/qwen3-8b")
     }
 
     func testOpencodePlanPreservesUnrelatedKeysAndCommentsAreNormalized() throws {
@@ -390,7 +490,7 @@ final class WiringCoordinatorTests: XCTestCase {
         """)
         XCTAssertEqual(OpenCodeSetupCheck.run(home: home, servers: [serving]), .noWorkbenchEntry)
 
-        try write("config.json", #"{"provider": {"mlx-local": {"options": {"baseURL": "http://127.0.0.1:8766/v1"}, "models": {"qwen3-8b": {}}}}}"#)
+        try write("config.json", #"{"providers": {"mlx-agent": {"settings": {"baseURL": "http://127.0.0.1:8766/v1"}, "models": {"qwen3-8b": {}}}}}"#)
         XCTAssertEqual(OpenCodeSetupCheck.run(home: home, servers: [serving]), .ready)
         XCTAssertEqual(OpenCodeSetupCheck.run(home: home, servers: []), .notServing(port: 8766))
         let other = ServerInfo(repo: "org/other", runtime: "mlx_lm", port: 8766, pid: 124, state: "running")
@@ -398,7 +498,7 @@ final class WiringCoordinatorTests: XCTestCase {
         let tasks = ServerInfo(repo: "qwen3-8b", runtime: "tasks", port: 8766, pid: 125, state: "running")
         XCTAssertEqual(OpenCodeSetupCheck.run(home: home, servers: [tasks]), .notServing(port: 8766))
 
-        try write("opencode.jsonc", #"{"provider": {"mlx-local": {"options": {"baseURL": "http://127.0.0.1:8765/v1"}}}}"#)
+        try write("opencode.jsonc", #"{"providers": {"mlx-agent": {"settings": {"baseURL": "http://127.0.0.1:8765/v1"}}}}"#)
         XCTAssertEqual(OpenCodeSetupCheck.run(home: home, servers: [serving]), .notServing(port: 8765))
         let jsonc = try String(contentsOf: folder.appendingPathComponent("opencode.jsonc"), encoding: .utf8)
         try write("opencode.jsonc", ClientAdapters.opencode.plan(jsonc, try XCTUnwrap(WireEndpoint(server: serving))))
@@ -439,7 +539,7 @@ final class WiringCoordinatorTests: XCTestCase {
         let home = try makeHome()
         let folder = home.appendingPathComponent(".config/opencode", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try #"{"provider": {"mlx-local": {"options": {"baseURL": "http://127.0.0.1:8939/v1"}, "models": {"org/coder": {}}}}, "model": "mlx-local/org/coder"}"#
+        try #"{"providers": {"mlx-agent": {"settings": {"baseURL": "http://127.0.0.1:8939/v1"}, "models": {"org/coder": {}}}}, "model": "mlx-agent/org/coder"}"#
             .write(to: folder.appendingPathComponent("opencode.jsonc"), atomically: true, encoding: .utf8)
         let door = WireEndpoint(baseURL: "http://127.0.0.1:8939/v1", modelName: "gemma-3",
                                 apiKeySHA256: String(repeating: "a", count: 64), models: ["gemma-3", "org/coder"])
@@ -527,7 +627,8 @@ final class WiringCoordinatorTests: XCTestCase {
         await coordinator.refreshReadings()
         XCTAssertEqual(coordinator.installations.map(\.clientID), ["opencode"])
         XCTAssertEqual(coordinator.readings["opencode"]?.reading,
-                       .entries([ClientConfigEntry(baseURL: endpoint.baseURL, models: [endpoint.modelName])]))
+                       .entries([ClientConfigEntry(baseURL: endpoint.baseURL, models: [endpoint.modelName],
+                                                   credential: .savedDigest(EndpointCredentialStore.digest(ClientAdapters.unprotectedKey)))]))
         XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent(".config/zed").path))
         coordinator.rollback()
         XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent(".config/opencode/opencode.jsonc").path))
@@ -577,7 +678,7 @@ final class WiringCoordinatorTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty)
     }
 
-    func testSetupDiagnosisBlocksUnreadableAndLinkedConfigsAndLabelsLegacyContinue() {
+    func testSetupDiagnosisBlocksUnreadableLinkedAndMissingContinueConfigs() {
         for status in [ClientConfigStatus(reading: .unreadable("Invalid JSON"), isLinked: false),
                        ClientConfigStatus(reading: .noWorkbenchEntry, isLinked: true)] {
             XCTAssertFalse(ClientSetupDiagnosis.make(clientID: "opencode", status: status, servers: []).canPreview)
@@ -777,12 +878,12 @@ final class WiringCoordinatorTests: XCTestCase {
         let path = "/cache/models--org--model/snapshots/revision-a"
         let local = ServerInfo(path: path, port: 8766, pid: 1, state: "running")
         let otherRevision = ServerInfo(path: "/cache/models--org--model/snapshots/revision-b", port: 8767, pid: 2, state: "running")
-        let legacy = ServerInfo(repo: "org/model", port: 8768, pid: 3, state: "running")
+        let repoOnly = ServerInfo(repo: "org/model", port: 8768, pid: 3, state: "running")
         let request = ClientWiringRequest(modelPath: path, preferredPort: nil)
-        XCTAssertEqual(ClientWiringSelection.matchingServers(request: request, servers: [local, otherRevision, legacy]).map(\.port), [8766, 8768])
+        XCTAssertEqual(ClientWiringSelection.matchingServers(request: request, servers: [local, otherRevision, repoOnly]).map(\.port), [8766, 8768])
         let exact = ClientWiringRequest(modelPath: path, preferredPort: 8766)
-        XCTAssertEqual(ClientWiringSelection.matchingServers(request: exact, servers: [local, legacy]), [local])
-        XCTAssertTrue(ClientWiringSelection.matchingServers(request: exact, servers: [legacy]).isEmpty)
+        XCTAssertEqual(ClientWiringSelection.matchingServers(request: exact, servers: [local, repoOnly]), [local])
+        XCTAssertTrue(ClientWiringSelection.matchingServers(request: exact, servers: [repoOnly]).isEmpty)
     }
 
     func testEndpointUsesFullRepositoryIdentityAndRejectsInvalidStatus() {
@@ -1088,33 +1189,6 @@ final class WiringCoordinatorTests: XCTestCase {
         XCTAssertNil(coordinator.lastError)
     }
 
-    func testLegacyTransactionWithoutCreatedFieldKeepsCreatedConfigOnRollback() throws {
-        let home = try makeHome()
-        let config = home.appendingPathComponent(".config/zed/settings.json")
-        try FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let contents = "{\"language_models\": {}}"
-        try contents.write(to: config, atomically: true, encoding: .utf8)
-        let storeURL = temporaryURL("transactions.json")
-        try FileManager.default.createDirectory(at: storeURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let legacy = """
-        [{"appliedAt":0,"endpointBaseURL":"http://127.0.0.1:8766/v1","failures":[],"id":"\(UUID().uuidString)",\
-        "modelName":"qwen3-8b","previewHash":"legacy","receipts":[{"appliedAt":0,"clientID":"zed","configPath":"\(config.path)"}]}]
-        """
-        try legacy.write(to: storeURL, atomically: true, encoding: .utf8)
-        let coordinator = makeCoordinator(home: home, store: JSONStore<WiringTransaction>(fileURL: storeURL))
-        let receipt = try XCTUnwrap(coordinator.transactions.first?.receipts.first)
-        XCTAssertNil(receipt.backupPath)
-        XCTAssertNil(receipt.createdFileSHA256)
-
-        coordinator.rollback()
-
-        XCTAssertEqual(try String(contentsOf: config), contents)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: trash(home).path))
-        XCTAssertNotNil(coordinator.transactions.first?.rolledBackAt)
-        XCTAssertEqual(coordinator.transactions.first?.failures, [])
-        XCTAssertNil(coordinator.lastError)
-    }
-
     func testUndetectedClientsProduceNoPlans() throws {
         let home = try makeHome()
         let coordinator = makeCoordinator(home: home)
@@ -1360,7 +1434,7 @@ final class WiringCoordinatorTests: XCTestCase {
         }
         """
         let reading = AgentClientAdapters.openclaw.read(existing)
-        XCTAssertEqual(reading, .entries([ClientConfigEntry(baseURL: "http://127.0.0.1:8090/v1", models: ["org/existing"])]))
+        XCTAssertEqual(reading, .entries([ClientConfigEntry(baseURL: "http://127.0.0.1:8090/v1", models: ["org/existing"], credential: .external)]))
 
         let key = "mlxw_fixture_openclaw_mlxagent_0123456789"
         let endpoint = WireEndpoint(baseURL: "http://127.0.0.1:8939/v1", modelName: "gemma-3",
@@ -1377,7 +1451,7 @@ final class WiringCoordinatorTests: XCTestCase {
         let defaults = try XCTUnwrap(((parsed["agents"] as? [String: Any])?["defaults"] as? [String: Any])?["model"] as? [String: Any])
         XCTAssertEqual(defaults["primary"] as? String, "mlx-agent/gemma-3")
         XCTAssertEqual(AgentClientAdapters.openclaw.read(after),
-                       .entries([ClientConfigEntry(baseURL: "http://127.0.0.1:8939/v1", models: ["gemma-3"])]))
+                       .entries([ClientConfigEntry(baseURL: "http://127.0.0.1:8939/v1", models: ["gemma-3"], credential: .external)]))
 
         XCTAssertThrowsError(try AgentClientAdapters.openclaw.validate?("{\"mlx_agent_wire\": {}}"))
     }

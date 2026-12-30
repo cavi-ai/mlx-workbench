@@ -42,7 +42,6 @@ final class ServingInventoryCoordinator: ObservableObject {
         var snapshot = ServingInventorySnapshot.empty
         var isRefreshing = false
         var isChanging = false
-        var supportsEngineDiscovery = true
         var actionError: String?
         var actionErrorSurface: ServingActionSurface?
 
@@ -65,13 +64,6 @@ final class ServingInventoryCoordinator: ObservableObject {
     @Published private(set) var isChanging = false {
         didSet {
             if structural.isChanging != isChanging { structural.isChanging = isChanging }
-        }
-    }
-    @Published private(set) var supportsEngineDiscovery = true {
-        didSet {
-            if structural.supportsEngineDiscovery != supportsEngineDiscovery {
-                structural.supportsEngineDiscovery = supportsEngineDiscovery
-            }
         }
     }
     @Published private(set) var actionReview: ServingActionReview?
@@ -169,7 +161,7 @@ final class ServingInventoryCoordinator: ObservableObject {
             }.joined(separator: "\n")
             throw ReclaimError.servingOwnershipUnavailable(details)
         }
-        guard let engine, engine.supportsDiscovery, engine.servers.allSatisfy({ !$0.modelIdentity.isEmpty }) else {
+        guard let engine, engine.servers.allSatisfy({ !$0.modelIdentity.isEmpty }) else {
             throw ReclaimError.servingOwnershipUnavailable("Serving engine ownership could not be checked. Update the engine or refresh Serving, then retry model removal.")
         }
         let hostServices = ServingInventorySnapshot.make(engine: [], hosts: hosts.inventories,
@@ -233,9 +225,6 @@ final class ServingInventoryCoordinator: ObservableObject {
                 } else {
                     shouldPublish = false
                 }
-                if supportsEngineDiscovery != result.supportsDiscovery {
-                    supportsEngineDiscovery = result.supportsDiscovery
-                }
                 outcome = .success(result)
             } catch {
                 guard !Task.isCancelled else { return nil }
@@ -282,7 +271,7 @@ final class ServingInventoryCoordinator: ObservableObject {
     }
 
     private static func engineSnapshotsEqual(_ lhs: ServingEngineSnapshot, _ rhs: ServingEngineSnapshot) -> Bool {
-        lhs.servers == rhs.servers && lhs.errors == rhs.errors && lhs.supportsDiscovery == rhs.supportsDiscovery
+        lhs.servers == rhs.servers && lhs.errors == rhs.errors
     }
 
     private static func isSemanticallyEqual(_ lhs: ServingInventorySnapshot, _ rhs: ServingInventorySnapshot) -> Bool {
@@ -319,14 +308,14 @@ final class ServingInventoryCoordinator: ObservableObject {
             .filter { !lastHosts.protectedDiscoveries.contains($0.key) }
             .merging(lastEngine?.errors ?? [:]) { _, newer in newer }
         if let engineError { next.sourceErrors["engine"] = engineError }
-        else if let engine = lastEngine, !engine.supportsDiscovery || engine.servers.contains(where: { $0.modelIdentity.isEmpty }) {
+        else if let engine = lastEngine, engine.servers.contains(where: { $0.modelIdentity.isEmpty }) {
             next.sourceErrors["engine-ownership"] = "Serving ownership could not be checked. Update the engine or recheck connections before retrying model removal."
         }
         let freshIDs = Set(next.services.map(\.id))
         for prior in snapshot.services where !freshIDs.contains(prior.id) {
             let engineFailed = prior.sourceID.hasPrefix("engine:") &&
                 (engineError != nil || (!prior.isWorkbenchManaged &&
-                    (lastEngine?.supportsDiscovery == false || rawErrors["engine:local processes"] != nil || rawErrors["engine:discovery"] != nil)))
+                    (rawErrors["engine:local processes"] != nil || rawErrors["engine:discovery"] != nil)))
             if engineFailed || rawErrors[prior.sourceID] != nil {
                 var stale = prior; stale.stale = true; next.services.append(stale)
             }
@@ -407,7 +396,7 @@ final class ServingInventoryCoordinator: ObservableObject {
     }
 
     private var discoveryIsIdle: Bool {
-        supportsEngineDiscovery && snapshot.sourceErrors.isEmpty && lastHosts.processIDs.isEmpty
+        snapshot.sourceErrors.isEmpty && lastHosts.processIDs.isEmpty
             && !snapshot.services.contains { $0.isLocal && ($0.server != nil || $0.residency == .loaded) }
     }
 

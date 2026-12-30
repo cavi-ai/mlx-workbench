@@ -137,6 +137,7 @@ enum ClientsLineKind: Equatable {
     case live
     case noWorkbenchServer
     case otherModel
+    case otherKey
     case notDefault
     case pending
 }
@@ -150,7 +151,7 @@ struct ClientsLine: Equatable {
     var tone: ClientsTone {
         switch kind {
         case .live: return .live
-        case .noWorkbenchServer, .otherModel, .notDefault: return .muted
+        case .noWorkbenchServer, .otherModel, .otherKey, .notDefault: return .muted
         case .pending: return .pending
         }
     }
@@ -236,7 +237,9 @@ struct ClientsPresentation: Equatable {
     var treeGroups: [ClientsTreeGroup] {
         endpoints.map { endpoint in
             ClientsTreeGroup(endpoint: endpoint, children: clients.compactMap { client in
-                client.lines.first { $0.endpointID == endpoint.id }.map { ClientsTreeGroup.Child(client: client, line: $0) }
+                let lines = client.lines.filter { $0.endpointID == endpoint.id }
+                return (lines.first { $0.kind == .otherKey } ?? lines.first { $0.kind == .live } ?? lines.first)
+                    .map { ClientsTreeGroup.Child(client: client, line: $0) }
             })
         }
     }
@@ -321,6 +324,12 @@ struct ClientsPresentation: Equatable {
                         let named = configured.isEmpty ? "no model" : configured
                         states.append(ClientsStateText(text: "Configured for \(named); :\(port) serves \(serving)", tone: .warning))
                         if let target { addLine(target, .otherModel, state: states.count - 1) }
+                    case .otherKey:
+                        states.append(ClientsStateText(text: "Key in \(file) is not :\(port)'s current key", tone: .warning))
+                        if let target { addLine(target, .otherKey, state: states.count - 1) }
+                    case .missingKey:
+                        states.append(ClientsStateText(text: "No API key saved in \(file) for :\(port)", tone: .warning))
+                        if let target { addLine(target, .otherKey, state: states.count - 1) }
                     case .ambiguous:
                         states.append(ClientsStateText(text: "Several servers on :\(port)", tone: .warning))
                     }
@@ -446,7 +455,8 @@ enum ClientsRefresh {
     /// Reads the config files and the serve status concurrently, so status never waits behind file reads.
     @MainActor
     static func run(
-        readConfigs: @escaping @MainActor () async -> Void, readStatus: @escaping @MainActor () async -> Bool
+        readConfigs: @escaping @MainActor @Sendable () async -> Void,
+        readStatus: @escaping @MainActor @Sendable () async -> Bool
     ) async -> Bool {
         async let readings: Void = readConfigs()
         async let status = readStatus()

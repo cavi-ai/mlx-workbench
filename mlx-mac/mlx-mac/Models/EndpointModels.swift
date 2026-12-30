@@ -307,7 +307,7 @@ struct EndpointMemoryPolicy: Codable, Equatable, Sendable {
     var executionWaitSeconds: Int? = nil
 
     static let automatic = EndpointMemoryPolicy(idleTimeoutSeconds: 600, keepLoaded: false, minimumHeadroomGB: 2)
-    static let legacy = EndpointMemoryPolicy(idleTimeoutSeconds: 0, keepLoaded: false, minimumHeadroomGB: nil)
+    static let unmanaged = EndpointMemoryPolicy(idleTimeoutSeconds: 0, keepLoaded: false, minimumHeadroomGB: nil)
 
     enum CodingKeys: String, CodingKey {
         case idleTimeoutSeconds = "idle_timeout_seconds"
@@ -672,26 +672,6 @@ enum ServingRole: String, CaseIterable, Codable, Identifiable, Hashable, Sendabl
         }
     }
 
-    init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        let raw = try container.decode(String.self)
-        let token = String(raw.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
-        switch token {
-        case "generalchat": self = .general
-        case "research", "reasoningresearch": self = .reasoning
-        default:
-            guard let role = ServingRole(rawValue: token) else {
-                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown serving role: \(raw)")
-            }
-            self = role
-        }
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
-
     var title: String {
         switch self {
         case .embedding: return ModelTaskType.embedding.title
@@ -780,7 +760,7 @@ struct EndpointSlot: Codable, Equatable, Sendable, Identifiable {
     var runtime: String? = nil
     /// The slot is disabled and retained until its removal can confirm the server stopped.
     var removalStopPending: Bool? = nil
-    /// Absent in legacy fleets: preserve their eager-serving behavior.
+    /// Nil serves eagerly.
     var loadOnRequest: Bool?
     var memoryPolicy: EndpointMemoryPolicy?
     var servingProfile: ServingProfile? = nil
@@ -817,29 +797,11 @@ struct FrontDoorSettings: Codable, Equatable, Sendable {
     var apiKeySHA256: String
 }
 
-/// Legacy per-role default slot ids, read only so `migratingRoleDefaults()` can
-/// assign roles; never written.
-struct EndpointRoleDefaults: Decodable, Equatable, Sendable {
-    var coding: UUID? = nil
-    var utility: UUID? = nil
-}
-
 struct EndpointFleetConfig: Codable, Equatable, Sendable {
     var slots: [EndpointSlot]
     /// Whether the login LaunchAgent (boot persistence) is installed.
     var installedAtLogin: Bool
     var frontDoor: FrontDoorSettings? = nil
-    /// Decoded from older fleets for migration; encoding omits it.
-    var roleDefaults: EndpointRoleDefaults? = nil
-
-    enum CodingKeys: String, CodingKey { case slots, installedAtLogin, frontDoor, roleDefaults }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(slots, forKey: .slots)
-        try container.encode(installedAtLogin, forKey: .installedAtLogin)
-        try container.encodeIfPresent(frontDoor, forKey: .frontDoor)
-    }
 
     static let maxSlots = 16
 
@@ -854,18 +816,6 @@ struct EndpointFleetConfig: Codable, Equatable, Sendable {
     /// The assigned slot's port, else the role's canonical port.
     func port(for role: ServingRole) -> Int {
         slot(for: role)?.port ?? role.defaultPort
-    }
-
-    /// Assigns roles from the legacy `roleDefaults` slots that have none, when
-    /// no slot already holds that role. `roleDefaults` is left untouched.
-    func migratingRoleDefaults() -> EndpointFleetConfig {
-        var result = self
-        for (id, role) in [(roleDefaults?.coding, ServingRole.coding), (roleDefaults?.utility, ServingRole.general)] {
-            guard let id, !result.slots.contains(where: { $0.role == role }),
-                  let index = result.slots.firstIndex(where: { $0.id == id && $0.role == nil }) else { continue }
-            result.slots[index].role = role
-        }
-        return result
     }
 }
 

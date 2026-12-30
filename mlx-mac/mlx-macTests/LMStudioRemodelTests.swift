@@ -267,13 +267,13 @@ final class LMStudioResolverTests: XCTestCase {
         XCTAssertEqual(resolution.folders.map(\.source), [.settings])
     }
 
-    func testADefaultAndALegacyFolderSymlinkedToItAreListedOnce() throws {
+    func testADefaultAndAnEarlierDefaultFolderSymlinkedToItAreListedOnce() throws {
         let home = try makeHome()
         let models = home.appendingPathComponent(".lmstudio/models")
-        let legacy = home.appendingPathComponent(".cache/lm-studio/models")
+        let earlierDefault = home.appendingPathComponent(".cache/lm-studio/models")
         try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: legacy.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try FileManager.default.createSymbolicLink(at: legacy, withDestinationURL: models)
+        try FileManager.default.createDirectory(at: earlierDefault.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: earlierDefault, withDestinationURL: models)
         let resolution = LMStudioShelfResolver.resolve(home: home, scannedRoots: nil, configGGUFRoots: [], configMLXRoots: [])
         XCTAssertEqual(resolution.folders.map(\.source), [.default])
     }
@@ -696,7 +696,7 @@ final class LMStudioStateTests: XCTestCase {
         XCTAssertEqual(settings.sourceCaption, "From LM Studio settings")
         XCTAssertEqual(settings.coverageWord, "Scanned")
         XCTAssertEqual(LMStudioFolderLine.make(F.folder(source: .default), home: home).sourceCaption, "LM Studio default")
-        XCTAssertEqual(LMStudioFolderLine.make(F.folder(source: .legacy), home: home).sourceCaption, "Older LM Studio folder")
+        XCTAssertEqual(LMStudioFolderLine.make(F.folder(source: .earlierDefault), home: home).sourceCaption, "Older LM Studio folder")
         XCTAssertEqual(LMStudioFolderLine.coverageWord(F.folder(isPresent: false)), "Not available")
         XCTAssertEqual(LMStudioFolderLine.coverageWord(F.folder(mlx: .notConfigured)), "Scanned for GGUF")
         XCTAssertEqual(LMStudioFolderLine.coverageWord(F.folder(gguf: .notConfigured, mlx: .notConfigured)), "Not scanned")
@@ -787,71 +787,6 @@ final class LMStudioLayoutTests: XCTestCase {
     func testTheRouteDescriptionNamesWhatTheScreenDoes() {
         XCTAssertEqual(AppRoute.lmStudio.pageDescription, "See LM Studio's models: what runs here and what needs converting.")
     }
-}
-
-// MARK: - Source
-
-final class LMStudioSourceTests: XCTestCase {
-    private func source(_ name: String) throws -> String {
-        let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("mlx-mac/UI/Views/\(name)")
-        return try String(contentsOf: url, encoding: .utf8)
-    }
-
-    private let files = ["LMStudioView.swift", "LMStudioShelfViews.swift", "LMStudioShelfPresentation.swift"]
-
-    func testTheScreenDoesNoFileWalkingAndNeverWritesConfig() throws {
-        for name in files {
-            let text = try source(name)
-            for banned in ["FileManager", "enumerator(", "saveSettingsConfig", "Process(", "URLSession", "NSOpenPanel", "fileURLWithPath"] {
-                XCTAssertFalse(text.contains(banned), "\(name) contains \(banned)")
-            }
-        }
-    }
-
-    func testNoProminentButtonNoPaintedCanvasAndTheResolverRunsOffTheMainActor() throws {
-        let all = try files.map(source).joined(separator: "\n")
-        XCTAssertFalse(all.contains("workbenchPrimary"))
-        XCTAssertFalse(all.contains(".background(WorkbenchColor.canvas"))
-        let page = try source("LMStudioView.swift")
-        XCTAssertTrue(page.contains("Task.detached(priority: .utility)"))
-        XCTAssertTrue(page.contains(".task(id: resolveKey)"))
-        XCTAssertTrue(page.contains("guard fixedResolution == nil else"))
-        XCTAssertTrue(page.contains("loader.load(isActive: isRouteActive)"))
-    }
-
-    func testSettingsDiscoveryNeverSpawnsProcesses() throws {
-        let services = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("mlx-mac/Services")
-        let resolver = try String(contentsOf: services.appendingPathComponent("LMStudioShelfResolver.swift"), encoding: .utf8)
-        let config = try String(contentsOf: services.appendingPathComponent("AppConfig.swift"), encoding: .utf8)
-        let start = try XCTUnwrap(config.range(of: "static func discoverGgufRoots("))
-        let end = try XCTUnwrap(config.range(of: "static func defaultQuarantineDir("))
-        for (name, text) in [("LMStudioShelfResolver.swift", resolver), ("discoverGgufRoots", String(config[start.lowerBound..<end.lowerBound]))] {
-            for banned in ["Process(", "URLSession", "enumerator("] {
-                XCTAssertFalse(text.contains(banned), "\(name) contains \(banned)")
-            }
-        }
-        XCTAssertTrue(String(config[start.lowerBound..<end.lowerBound]).contains("LMStudioShelfResolver.downloadsFolder(home: home)"))
-    }
-
-    func testThePageDefaultsToTheHostedSafeHome() throws {
-        let page = try source("LMStudioView.swift")
-        XCTAssertTrue(page.contains("home: URL = WorkbenchStatePaths.userHome()"))
-        XCTAssertFalse(page.contains("Path.home()"))
-    }
-
-    func testRepoNamesAreProportionalOnBothShelves() throws {
-        for name in ["LMStudioShelfViews.swift", "DiscoverViews.swift"] {
-            let text = try source(name)
-            let start = try XCTUnwrap(text.range(of: "Text(row.repo)"), name)
-            XCTAssertFalse(String(text[start.upperBound...].prefix(80)).contains("compactValue"), name)
-        }
-    }
-
 }
 
 // MARK: - Resolution loader

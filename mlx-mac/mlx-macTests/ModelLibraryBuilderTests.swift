@@ -35,17 +35,17 @@ final class ModelLibraryBuilderTests: XCTestCase {
                 gate.pauseOnce()
                 return ModelLibraryBuilder.build(scan: scan, hardware: hardware, now: date)
             })
-        let first = host.loadLibraryIfNeeded()
+        let first = host.library.loadIfNeeded()
         defer { gate.release.signal() }
         await fulfillment(of: [gate.started], timeout: 3)
-        await host.loadLibraryIfNeeded().value
+        await host.library.loadIfNeeded().value
         gate.release.signal()
         await first.value
-        await host.loadLibraryIfNeeded().value
+        await host.library.loadIfNeeded().value
         let roots = await captured.values
         XCTAssertEqual(roots.count, 1)
-        XCTAssertEqual(host.librarySnapshotVersion, 1)
-        XCTAssertFalse(host.isScanning)
+        XCTAssertEqual(host.library.snapshotVersion, 1)
+        XCTAssertFalse(host.library.isScanning)
     }
 
     @MainActor
@@ -59,16 +59,16 @@ final class ModelLibraryBuilderTests: XCTestCase {
                 return ModelLibraryBuilder.build(scan: scan, hardware: hardware, now: date)
             })
         let original = host.config.ggufRoots + [host.config.outputDir]
-        let task = Task { await host.rescan() }
+        let task = Task { await host.library.rescan() }
         defer { gate.release.signal() }
         await fulfillment(of: [gate.started], timeout: 2)
-        XCTAssertTrue(host.isScanning)
-        XCTAssertNil(host.librarySnapshot)
+        XCTAssertTrue(host.library.isScanning)
+        XCTAssertNil(host.library.snapshot)
         host.config.ggufRoots = ["/changed-model-root"]
         gate.release.signal()
         await task.value
-        XCTAssertEqual(host.scannedRoots?.gguf, ["/changed-model-root", "/mlx"])
-        XCTAssertEqual(host.scannedRoots?.mlx, ["/mlx"])
+        XCTAssertEqual(host.library.scannedRoots?.gguf, ["/changed-model-root", "/mlx"])
+        XCTAssertEqual(host.library.scannedRoots?.mlx, ["/mlx"])
         let roots = await capturedRoots.values
         XCTAssertEqual(roots, [original, ["/changed-model-root", "/mlx"]])
     }
@@ -105,28 +105,28 @@ final class ModelLibraryBuilderTests: XCTestCase {
                 return ModelLibraryBuilder.build(scan: scan, hardware: hardware, now: date)
             })
         let previous = ModelLibraryBuilder.build(scan: scan, hardware: hardware, now: date.addingTimeInterval(-1))
-        host.librarySnapshot = previous
-        let refresh = Task { await host.rescan() }
+        host.library.snapshot = previous
+        let refresh = Task { await host.library.rescan() }
         await fulfillment(of: [entered], timeout: 5)
-        XCTAssertTrue(host.isScanning)
-        XCTAssertEqual(host.librarySnapshot, previous, "Keep the previous inventory until all metadata is ready")
-        XCTAssertNil(host.scanResult)
+        XCTAssertTrue(host.library.isScanning)
+        XCTAssertEqual(host.library.snapshot, previous, "Keep the previous inventory until all metadata is ready")
+        XCTAssertNil(host.library.scanResult)
         host.selectedModelPath = "/models/selected-during-refresh"
-        await host.rescan()
-        host.requestRescan()
+        await host.library.rescan()
+        host.library.requestRescan()
         gate.release.signal()
         await refresh.value
         await fulfillment(of: [builds], timeout: 5)
-        XCTAssertEqual(host.librarySnapshot?.generatedAt, date)
-        XCTAssertEqual(host.librarySnapshot?.models.count, 8)
-        let models = try XCTUnwrap(host.librarySnapshot?.models)
-        XCTAssertEqual(host.libraryIndex.sidebarCounts, LibrarySidebarCounts(models: models))
-        XCTAssertEqual(host.libraryIndex.occupancyPaths.map(\.path), models.map(\.item.path))
-        let endpoints = host.libraryIndex.readyEndpoints.choices.compactMap { host.libraryIndex.readyEndpoint(at: $0.id) }
+        XCTAssertEqual(host.library.snapshot?.generatedAt, date)
+        XCTAssertEqual(host.library.snapshot?.models.count, 8)
+        let models = try XCTUnwrap(host.library.snapshot?.models)
+        XCTAssertEqual(host.library.index.sidebarCounts, LibrarySidebarCounts(models: models))
+        XCTAssertEqual(host.library.index.occupancyPaths.map(\.path), models.map(\.item.path))
+        let endpoints = host.library.index.readyEndpoints.choices.compactMap { host.library.index.readyEndpoint(at: $0.id) }
         XCTAssertEqual(endpoints, models.filter {
             $0.readiness == .ready && ModelTaskPresentation.supportsEndpoint($0)
         })
-        XCTAssertEqual(host.scanResult, scan.reportingExclusions([makeConfig().quarantineDir]))
+        XCTAssertEqual(host.library.scanResult, scan.reportingExclusions([makeConfig().quarantineDir]))
         XCTAssertEqual(host.selectedModelPath, "/models/selected-during-refresh")
     }
 
@@ -144,15 +144,15 @@ final class ModelLibraryBuilderTests: XCTestCase {
                 return ModelLibraryBuilder.build(scan: scan, hardware: hardware, now: date)
             })
         let previous = ModelLibraryBuilder.build(scan: scan, hardware: hardware, now: date.addingTimeInterval(-1))
-        host.librarySnapshot = previous
-        let refresh = Task { await host.rescan() }
+        host.library.snapshot = previous
+        let refresh = Task { await host.library.rescan() }
         await fulfillment(of: [entered], timeout: 5)
         refresh.cancel()
         release.signal()
         await refresh.value
-        XCTAssertEqual(host.librarySnapshot, previous)
-        XCTAssertNil(host.scanResult)
-        XCTAssertFalse(host.isScanning)
+        XCTAssertEqual(host.library.snapshot, previous)
+        XCTAssertNil(host.library.scanResult)
+        XCTAssertFalse(host.library.isScanning)
     }
 
     func testBuildGroupsByModelKeyAndNormalizedFallbackWithoutMergingByDisplayName() throws {
@@ -627,31 +627,31 @@ final class ModelLibraryBuilderTests: XCTestCase {
         observation.host = host
 
         XCTAssertEqual(host.hardwareProfile, hardware)
-        XCTAssertNil(host.librarySnapshot)
+        XCTAssertNil(host.library.snapshot)
 
-        await host.rescan()
-        let firstSnapshot = try XCTUnwrap(host.librarySnapshot)
+        await host.library.rescan()
+        let firstSnapshot = try XCTUnwrap(host.library.snapshot)
         XCTAssertEqual(firstSnapshot, ModelLibraryBuilder.build(scan: scan.reportingExclusions([makeConfig().quarantineDir]), hardware: hardware, now: now))
 
-        await host.rescan()
-        XCTAssertEqual(host.librarySnapshot, firstSnapshot)
-        XCTAssertEqual(host.libraryIndex.occupancyPaths.map(\.path), firstSnapshot.models.map(\.item.path))
-        XCTAssertEqual(host.scanResult, scan.reportingExclusions([makeConfig().quarantineDir]))
+        await host.library.rescan()
+        XCTAssertEqual(host.library.snapshot, firstSnapshot)
+        XCTAssertEqual(host.library.index.occupancyPaths.map(\.path), firstSnapshot.models.map(\.item.path))
+        XCTAssertEqual(host.library.scanResult, scan.reportingExclusions([makeConfig().quarantineDir]))
         XCTAssertEqual(host.hardwareProfile, hardware)
         XCTAssertEqual(host.lastError, TestScanError.boom.localizedDescription)
-        XCTAssertEqual(host.scanError, TestScanError.boom.localizedDescription)
-        await host.rescan()
+        XCTAssertEqual(host.library.scanError, TestScanError.boom.localizedDescription)
+        await host.library.rescan()
         let retry = try XCTUnwrap(observation.values.last)
         XCTAssertTrue(retry.isScanning)
         XCTAssertNil(retry.scanError, "A retry must stop displaying the prior failure")
         XCTAssertNil(retry.lastError)
         XCTAssertEqual(retry.snapshot, firstSnapshot, "Keep the last inventory visible during a retry")
         host.lastError = "An unrelated operation failed"
-        XCTAssertEqual(host.scanError, TestScanError.boom.localizedDescription)
-        await host.rescan()
+        XCTAssertEqual(host.library.scanError, TestScanError.boom.localizedDescription)
+        await host.library.rescan()
         XCTAssertEqual(observation.values.last?.lastError, "An unrelated operation failed")
         XCTAssertNil(observation.values.last?.scanError)
-        XCTAssertNil(host.scanError)
+        XCTAssertNil(host.library.scanError)
     }
 
     private func readiness(in snapshot: LibrarySnapshot, path: String) -> ModelReadiness? {
@@ -679,21 +679,21 @@ final class ModelLibraryBuilderTests: XCTestCase {
                            hardwareProfile: fixtureHardware, scanOperation: { _, _, _, _, _, exclusions in
             (try await script.next()).reportingExclusions(exclusions)
         })
-        await host.rescan()
-        let original = host.libraryIndex
+        await host.library.rescan()
+        let original = host.library.index
         XCTAssertEqual(original.readyEndpoints.choices.map(\.name), ["Text model"])
         XCTAssertEqual(original.readyEndpoint(at: "/models/reclassified")?.displayName, "Text model")
-        XCTAssertEqual(host.libraryIndex.sidebarCounts.categories, [.chat: 1])
+        XCTAssertEqual(host.library.index.sidebarCounts.categories, [.chat: 1])
 
-        await host.rescan()
-        XCTAssertEqual(host.libraryIndex.model(for: "/models/reclassified")?.displayName, "Draft model")
-        XCTAssertTrue(host.libraryIndex.readyEndpoints.choices.isEmpty)
-        XCTAssertNil(host.libraryIndex.readyEndpoint(at: "/models/reclassified"))
+        await host.library.rescan()
+        XCTAssertEqual(host.library.index.model(for: "/models/reclassified")?.displayName, "Draft model")
+        XCTAssertTrue(host.library.index.readyEndpoints.choices.isEmpty)
+        XCTAssertNil(host.library.index.readyEndpoint(at: "/models/reclassified"))
 
-        await host.rescan()
-        XCTAssertEqual(host.libraryIndex.sidebarCounts.categories, [.image: 1])
-        XCTAssertEqual(host.libraryIndex.readyEndpoints.choices.map(\.name), ["Image model"])
-        XCTAssertEqual(host.libraryIndex.readyEndpoint(at: "/models/reclassified")?.displayName, "Image model")
+        await host.library.rescan()
+        XCTAssertEqual(host.library.index.sidebarCounts.categories, [.image: 1])
+        XCTAssertEqual(host.library.index.readyEndpoints.choices.map(\.name), ["Image model"])
+        XCTAssertEqual(host.library.index.readyEndpoint(at: "/models/reclassified")?.displayName, "Image model")
         XCTAssertEqual(original.readyEndpoint(at: "/models/reclassified")?.displayName, "Text model")
     }
 
@@ -964,7 +964,7 @@ private final class ScanRetryObservation {
 
     func capture() {
         guard let host else { return }
-        values.append((host.isScanning, host.scanError, host.lastError, host.librarySnapshot))
+        values.append((host.library.isScanning, host.library.scanError, host.lastError, host.library.snapshot))
     }
 }
 

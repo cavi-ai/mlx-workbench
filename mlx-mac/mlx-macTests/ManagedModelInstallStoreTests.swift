@@ -193,7 +193,7 @@ final class ManagedModelInstallStoreTests: XCTestCase {
             "https://huggingface.co/owner/model/blob/main/quantizations/model-Q4.gguf")
     }
 
-    func testLegacyLedgerDecodesWithoutInventingCheckpointSelection() throws {
+    func testInstallWithoutASelectionRoundTripsWithoutInventingACheckpoint() throws {
         let root = try temporaryRoot()
         let original = install(path: root.appendingPathComponent("managed/owner/model/\(revisionA)").path, revision: revisionA, signature: "old")
         let data = try JSONEncoder().encode(original)

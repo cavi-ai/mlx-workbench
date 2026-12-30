@@ -61,7 +61,7 @@ struct LMStudioHostAdapter: ModelHostAdapter {
                 )
             }
             try HostReader.validateIDs(models)
-            return HostInventory(host: host, models: models, capturedAt: Date(), warnings: ["Using the legacy LM Studio inventory endpoint; some metadata is unavailable."])
+            return HostInventory(host: host, models: models, capturedAt: Date(), warnings: ["Using LM Studio's earlier inventory endpoint; some metadata is unavailable."])
         } catch HostHTTPError.httpStatus(404) {
             return HostInventory(
                 host: host, models: try await OpenAIHostAdapter.models(from: reader, readsLlamaMetadata: false), capturedAt: Date(),

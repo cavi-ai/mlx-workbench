@@ -126,7 +126,7 @@ struct EndpointMemoryReviewSheet: View {
         self.slot = slot
         self.endpoint = endpoint
         self.api = api
-        let initialPolicy = slot.memoryPolicy ?? endpoint.slotMemoryPolicies[slot.id] ?? .legacy
+        let initialPolicy = slot.memoryPolicy ?? endpoint.slotMemoryPolicies[slot.id] ?? .unmanaged
         self.initialPolicy = initialPolicy
         _draft = State(initialValue: EndpointMemoryPolicyDraft(policy: initialPolicy))
     }

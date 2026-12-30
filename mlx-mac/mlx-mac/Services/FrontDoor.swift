@@ -87,6 +87,8 @@ final class FrontDoorCoordinator: ObservableObject {
     @Published private(set) var listening: FrontDoorListener?
     @Published private(set) var collisions: [FrontDoorCollision] = []
     @Published private(set) var error: String?
+    @Published private var activeKeyFileProblem: String?
+    @Published private var digestKeyFileProblem: String?
     @Published private(set) var busy = false
     var fleetFileURL: URL?
     private let token: @Sendable (String) async throws -> String
@@ -94,6 +96,7 @@ final class FrontDoorCoordinator: ObservableObject {
     private let run: RunUnified
     private let fetchRoutes: RoutesUnified
     private let portInUse: @Sendable (Int) async -> Bool
+    private let diagnostics: DiagnosticsLog
     private var session: Task<Void, Never>?
     private var endpointRefresh: Task<Void, Never>?
     private var generation = UUID()
@@ -106,7 +109,8 @@ final class FrontDoorCoordinator: ObservableObject {
          keyFile: @escaping @Sendable (String) throws -> Void = { _ = try EndpointCredentialStore.materializePrivateKeyFile($0) },
          run: Run? = nil,
          routes: Routes? = nil,
-         portInUse: @escaping @Sendable (Int) async -> Bool = FrontDoorCoordinator.livePortInUse) {
+         portInUse: @escaping @Sendable (Int) async -> Bool = FrontDoorCoordinator.livePortInUse,
+         diagnostics: DiagnosticsLog = .shared) {
         self.token = token
         self.keyFile = keyFile
         if let run {
@@ -126,6 +130,7 @@ final class FrontDoorCoordinator: ObservableObject {
             self.fetchRoutes = FrontDoorCoordinator.liveRoutesUnified
         }
         self.portInUse = portInUse
+        self.diagnostics = diagnostics
     }
 
     convenience init(api: WorkbenchAPI,
@@ -135,13 +140,19 @@ final class FrontDoorCoordinator: ObservableObject {
                      keyFile: @escaping @Sendable (String) throws -> Void = { _ = try EndpointCredentialStore.materializePrivateKeyFile($0) },
                      run: Run? = nil,
                      models: @escaping Models,
-                     portInUse: @escaping @Sendable (Int) async -> Bool = FrontDoorCoordinator.livePortInUse) {
+                     portInUse: @escaping @Sendable (Int) async -> Bool = FrontDoorCoordinator.livePortInUse,
+                     diagnostics: DiagnosticsLog = .shared) {
         self.init(api: api, token: token, keyFile: keyFile, run: run,
                   routes: { port, key in try await models(port, key).map { FrontDoorRoute(id: $0) } },
-                  portInUse: portInUse)
+                  portInUse: portInUse, diagnostics: diagnostics)
     }
 
     var isRunning: Bool { session != nil }
+
+    var keyFileProblem: String? {
+        let problems = [activeKeyFileProblem, digestKeyFileProblem].compactMap { $0 }
+        return problems.isEmpty ? nil : problems.joined(separator: "\n")
+    }
 
     /// The front door as a client address: defaults to the first chat-capable model and exposes only chat-capable models.
     var endpoint: WireEndpoint? {
@@ -190,7 +201,16 @@ final class FrontDoorCoordinator: ObservableObject {
         } else {
             key = nil
         }
-        if let key { try? keyFile(key) }
+        if let key {
+            do {
+                try keyFile(key)
+                digestKeyFileProblem = nil
+            } catch {
+                digestKeyFileProblem = keyFileFailure(error, path: Self.keyFilePath(for: key))
+            }
+        } else {
+            digestKeyFileProblem = nil
+        }
         let id = UUID(); generation = id
         session = Task { [weak self, run] in
             do {
@@ -213,6 +233,30 @@ final class FrontDoorCoordinator: ObservableObject {
             await end()
             error = "The Workbench API did not answer on port \(port). Start it again."
         }
+    }
+
+    func syncActiveKeyFile(for digest: String?, write: (String) throws -> Void = {
+        try EndpointCredentialStore.syncActiveAgentKeyFile(for: $0)
+    }) {
+        do {
+            if let digest { try write(digest) }
+            activeKeyFileProblem = nil
+        } catch {
+            activeKeyFileProblem = keyFileFailure(error, path: EndpointCredentialStore.activeAgentKeyFileURL.path)
+        }
+    }
+
+    private func keyFileFailure(_ error: Error, path: String) -> String {
+        diagnostics.record(.keys, "Could not write the Workbench API key file at \(path)", error: error)
+        var reason = AppHost.render(error)
+        while reason.hasSuffix(".") { reason.removeLast() }
+        return "The Workbench API key file could not be written to \(path): \(reason). Clients that read the file cannot connect until it is written."
+    }
+
+    /// The file the default key writer targets: named by the key digest, beside the active key file.
+    private static func keyFilePath(for key: String) -> String {
+        EndpointCredentialStore.activeAgentKeyFileURL.deletingLastPathComponent()
+            .appendingPathComponent("\(EndpointCredentialStore.digest(key)).key").path
     }
 
     /// Read the routed models again; endpoints join and leave as they start and stop.

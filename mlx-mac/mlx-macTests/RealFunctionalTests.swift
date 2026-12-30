@@ -595,7 +595,6 @@ final class RealFunctionalTests: XCTestCase {
         let supervisor = EndpointSupervisor(
             lifecycle: .live(api: api),
             statusProvider: { try await api.serveStatus(receiptsDirectory: receiptsRoot.path) },
-            store: JSONStore<EndpointConfig>(fileURL: temp.appendingPathComponent("legacy-endpoint.json")),
             fleetStore: fleetStore
         )
         supervisor.saveAPIKey = { _ in }

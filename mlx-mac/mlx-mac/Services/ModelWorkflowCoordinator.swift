@@ -108,7 +108,7 @@ struct ModelWorkflowPersistence: Sendable {
 @MainActor
 final class ModelWorkflowCoordinator: ObservableObject {
     @Published private(set) var workflow: ConversionWorkflow {
-        didSet { if oldValue.id != workflow.id || oldValue.completedModelPath != workflow.completedModelPath { existingServers = []; discoveryCoverageLimited = false } }
+        didSet { if oldValue.id != workflow.id || oldValue.completedModelPath != workflow.completedModelPath { existingServers = [] } }
     }
     @Published private(set) var history: [ConversionWorkflow]
     @Published private(set) var servers: [ServerInfo]
@@ -120,7 +120,6 @@ final class ModelWorkflowCoordinator: ObservableObject {
     @Published private(set) var isConversionSubmissionInFlight = false
     @Published private(set) var isServeSubmissionInFlight = false
     @Published private(set) var servingProfile: ServingProfile?
-    @Published private(set) var discoveryCoverageLimited = false
     @Published private(set) var existingServers: [ServerInfo] = []
     @Published private(set) var inferenceEvidence: [InferenceOptionEvidence] = []
 
@@ -230,7 +229,7 @@ final class ModelWorkflowCoordinator: ObservableObject {
         servePreviewIntent = nil
         inferenceEvidence = []
         let precision = SourcePrecision.parse(quantization: source.quantization, filename: source.path, isMLX: false)
-        let effectiveBits = precision?.bestAllowedBits(preferred: qBits, among: source.qBits ?? [4, 8]) ?? qBits
+        let effectiveBits = precision?.bestAllowedBits(preferred: qBits, among: source.qBits ?? []) ?? qBits
         switch ModelWorkflowResolver.destination(for: source, library: snapshot, qBits: effectiveBits) {
         case .reuseExisting(let model):
             let exactPath = preferredModelPath(
@@ -281,7 +280,7 @@ final class ModelWorkflowCoordinator: ObservableObject {
         servePreviewIntent = nil
         inferenceEvidence = []
         let localPrecision = downloadedPath.flatMap { SourcePrecision.inspectLocalCheckpoint(at: $0, fileManager: fileManager) }
-        let bits = localPrecision?.bestAllowedBits(preferred: qBits, among: intake.qBits ?? [4, 8]) ?? qBits
+        let bits = localPrecision?.bestAllowedBits(preferred: qBits, among: intake.qBits ?? []) ?? qBits
         let output = Self.repoOutputPath(directory: outputDirectory, repo: intake.source.repo, subfolder: intake.source.subfolder, qBits: bits)
         var record = repoRecord(repo: intake.source.repo, subfolder: intake.source.subfolder, backend: intake.backend ?? "mlx-lm", output: output)
         record.estimatedOutputBytes = intake.estimatedOutputBytes
@@ -302,7 +301,7 @@ final class ModelWorkflowCoordinator: ObservableObject {
     }
 
     func selectPrecision(_ qBits: Int) {
-        guard workflow.allowedBits?.contains(qBits) ?? [4, 8].contains(qBits),
+        guard workflow.allowedBits?.contains(qBits) == true,
               workflow.state == .inspectingSource || workflow.state == .failed || workflow.state == .existingModelFound else { return }
         if let precision = currentSourcePrecision(), !precision.isAllowed(targetBits: qBits) {
             return
@@ -332,7 +331,7 @@ final class ModelWorkflowCoordinator: ObservableObject {
     func selectRepoBits(_ qBits: Int) {
         guard let repo = workflow.sourceRepo,
               workflow.state == .existingModelFound || workflow.state == .inspectingSource || workflow.state == .failed,
-              workflow.allowedBits?.contains(qBits) ?? true else { return }
+              workflow.allowedBits?.contains(qBits) == true else { return }
         let directory = URL(fileURLWithPath: workflow.outputPath).deletingLastPathComponent().path
         let output = Self.repoOutputPath(directory: directory, repo: repo, subfolder: workflow.subfolder, qBits: qBits)
         guard canonicalPath(output) != canonicalPath(workflow.outputPath) else { return }
@@ -514,8 +513,8 @@ final class ModelWorkflowCoordinator: ObservableObject {
             guard await save(workflow), workflow.id == requestedID,
                   workflow.outputPath == output, workflow.previewHash == hash,
                   conversionPreviewQBits == qBits, conversionPreviewOutput == output else { return }
-            let response = try await api.convertStart(submitted.sourcePath, qBits, submitted.outputPath, hash)
-            guard let receipt = await receipt(from: response, outputPath: submitted.outputPath), !receipt.isEmpty else {
+            _ = try await api.convertStart(submitted.sourcePath, qBits, submitted.outputPath, hash)
+            guard let receipt = await receipt(outputPath: submitted.outputPath), !receipt.isEmpty else {
                 await failSubmission(submitted, message: PrepareWorkflowPresentation.missingReceiptMessage)
                 return
             }
@@ -529,20 +528,15 @@ final class ModelWorkflowCoordinator: ObservableObject {
         }
     }
 
-    /// Newer agents return the receipt as an object (no path inside); the
-    /// authoritative receipt path only exists in convert status. Prefer a
-    /// plain string receipt (older agents), else resolve the just-started
-    /// job by output path.
-    private func receipt(from response: [String: Any], outputPath: String) async -> String? {
-        var receipt = response.string("receipt")
-        if receipt == nil, let jobs = try? await api.convertStatus() {
-            let target = canonicalPath(outputPath)
-            receipt = jobs.first(where: {
-                guard let out = $0.out else { return false }
-                return canonicalPath(out) == target
-            })?.receipt
-        }
-        return receipt
+    /// The start response carries the receipt as an object; its path comes from
+    /// convert status, matched by output path.
+    private func receipt(outputPath: String) async -> String? {
+        guard let jobs = try? await api.convertStatus() else { return nil }
+        let target = canonicalPath(outputPath)
+        return jobs.first(where: {
+            guard let out = $0.out else { return false }
+            return canonicalPath(out) == target
+        })?.receipt
     }
 
     /// `<directory>/<name>[-<folder>]-MLX-<bits>bit` for a repo conversion (matches the agent's default name).
@@ -559,9 +553,9 @@ final class ModelWorkflowCoordinator: ObservableObject {
         let output = safeOutputOverride(out) ?? Self.repoOutputPath(directory: directory, repo: repo, subfolder: workflow.subfolder, qBits: qBits)
         var detectedPrecision = currentSourcePrecision()
         if detectedPrecision == nil, let localPath = workflow.localSourcePath, !localPath.isEmpty {
-            let manager = fileManager
+            let manager = SharedFileManager(fileManager)
             detectedPrecision = try? await WorkbenchIO.perform {
-                Result { SourcePrecision.inspectLocalCheckpoint(at: localPath, fileManager: manager) }
+                Result { SourcePrecision.inspectLocalCheckpoint(at: localPath, fileManager: manager.value) }
             }.get()
             guard workflow == requested else { return }
         }
@@ -633,8 +627,8 @@ final class ModelWorkflowCoordinator: ObservableObject {
             guard await save(workflow), workflow.id == requestedID,
                   workflow.outputPath == output, workflow.previewHash == hash,
                   conversionPreviewQBits == qBits, conversionPreviewOutput == output else { return }
-            let response = try await api.convertRepoStart(repoRequest(repo, backend: backend, qBits: qBits, output: submitted.outputPath), hash)
-            guard let receipt = await receipt(from: response, outputPath: submitted.outputPath), !receipt.isEmpty else {
+            _ = try await api.convertRepoStart(repoRequest(repo, backend: backend, qBits: qBits, output: submitted.outputPath), hash)
+            guard let receipt = await receipt(outputPath: submitted.outputPath), !receipt.isEmpty else {
                 await failSubmission(submitted, message: PrepareWorkflowPresentation.missingReceiptMessage)
                 return
             }
@@ -818,7 +812,6 @@ final class ModelWorkflowCoordinator: ObservableObject {
             }
             let discovered = try await api.discoverServers?()
             guard workflow.id == workflowID, workflow.completedModelPath == model else { return false }
-            discoveryCoverageLimited = discovered?.supportsDiscovery != true
             var matches: [ServerInfo] = []
             let fresh = (discovered?.servers ?? []).filter { server in
                 guard let root = server.receiptsDirectory else { return true }

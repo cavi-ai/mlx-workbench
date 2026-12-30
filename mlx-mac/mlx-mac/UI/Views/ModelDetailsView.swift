@@ -25,7 +25,7 @@ struct ModelActions {
 
     /// What makes a companion usable: converting its base model when that GGUF is on disk, else getting the base.
     var companionBase: CompanionBase? {
-        CompanionBase.resolve(for: model, in: appHost.librarySnapshot?.models ?? [])
+        CompanionBase.resolve(for: model, in: appHost.library.snapshot?.models ?? [])
     }
 
     /// The converted model a projector was attached to.
@@ -53,7 +53,7 @@ struct ModelActions {
 
     func repairRuntime() {
         guard let request = ModelRuntimeRecoveryRequest(model: model),
-              appHost.librarySnapshot?.models.contains(where: request.matches) == true else { return }
+              appHost.library.snapshot?.models.contains(where: request.matches) == true else { return }
         appHost.selectedModelPath = request.modelPath
         appHost.handoffs.send(request, as: .recoverModelRuntime)
         onRouteSelection(.health)
@@ -76,7 +76,7 @@ struct ModelActions {
     /// Opens Convert for a model's GGUF, requiring the selected projector when launched from its inspector.
     func convert(_ source: LibraryModel, expectedProjectorPath: String? = nil) {
         appHost.selectedModelPath = source.item.path
-        appHost.modelWorkflow.inspect(source: source.item, snapshot: appHost.librarySnapshot,
+        appHost.modelWorkflow.inspect(source: source.item, snapshot: appHost.library.snapshot,
                                       qBits: appHost.config.qBits, expectedProjectorPath: expectedProjectorPath)
         onRouteSelection(.prepare)
     }
@@ -1117,7 +1117,7 @@ struct ModelDetailsView: View {
 
     private var prepareDestination: String? {
         guard model.readiness == .needsConversion else { return nil }
-        switch ModelWorkflowResolver.destination(for: model.item, library: appHost.librarySnapshot) {
+        switch ModelWorkflowResolver.destination(for: model.item, library: appHost.library.snapshot) {
         case .reuseExisting(let existing):
             return "Existing equivalent MLX model: \(existing.item.path)"
         case .available(let destination):
@@ -1365,7 +1365,7 @@ struct ModelDetailsView: View {
         let classification = ClassificationResultRecord.records(
             modelPaths: [model.item.path] + model.outputPaths, signature: model.item.signature,
             localRuns: appHost.comparison.runs, hostedRecords: appHost.hostedComparison.records,
-            library: appHost.librarySnapshot?.models ?? [])
+            library: appHost.library.snapshot?.models ?? [])
         return VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             if let profile {
                 DetailGrid(rows: performanceRows(profile))

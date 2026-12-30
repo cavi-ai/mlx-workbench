@@ -255,14 +255,14 @@ extension ComparisonMediaTests {
         XCTAssertTrue(FileManager.default.fileExists(atPath: unrelated.appendingPathComponent("keep.txt").path))
     }
 
-    func testOwnedInputStoreRejectsSymlinksAndLegacySetsDecodeWithoutOwnership() async throws {
+    func testOwnedInputStoreRejectsSymlinks() async throws {
         let original = root.appendingPathComponent("original.png")
         try Data("original".utf8).write(to: original)
         let outside = root.appendingPathComponent("outside")
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: false)
         let ownedRoot = root.appendingPathComponent("owned")
         try FileManager.default.createSymbolicLink(at: ownedRoot, withDestinationURL: outside)
-        let set = PromptSet(id: UUID().uuidString, name: "Legacy", prompts: [
+        let set = PromptSet(id: UUID().uuidString, name: "Images", prompts: [
             PromptEntry(id: "p", text: "Describe", inputKind: .image, inputPath: original.path)
         ], origin: .userCreated, mode: .vision)
         do { _ = try await ComparisonPromptInputStore(root: ownedRoot).copyingInputs(in: set); XCTFail("Linked store must fail") }
@@ -276,11 +276,6 @@ extension ComparisonMediaTests {
         catch { }
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: ownedRoot.path).isEmpty)
         XCTAssertEqual(try Data(contentsOf: original), Data("original".utf8))
-        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(set)) as? [String: Any])
-        json.removeValue(forKey: "inputStorageID")
-        let legacy = try JSONDecoder().decode(PromptSet.self, from: JSONSerialization.data(withJSONObject: json))
-        XCTAssertEqual(legacy, set)
-        XCTAssertNil(legacy.inputStorageID)
     }
 
     @MainActor
@@ -394,7 +389,7 @@ extension ComparisonMediaTests {
     }
 
     @MainActor
-    func testOwnedInputEditReclaimsUsingCurrentLegacyRunReferences() async throws {
+    func testOwnedInputEditReclaimsUsingCurrentRunReferences() async throws {
         let source = root.appendingPathComponent("source.png"), replacement = root.appendingPathComponent("replacement.png")
         try Data("source".utf8).write(to: source); try Data("replacement".utf8).write(to: replacement)
         var draft = PromptSetDraft(mode: .vision)
@@ -402,11 +397,11 @@ extension ComparisonMediaTests {
         let coordinator = makeCoordinator(runner: StubMediaRunner())
         let result = await coordinator.createPromptSet(draft)
         let saved = try XCTUnwrap(result)
-        var legacy = historyRun(.vision, "Legacy reference", at: 100)
-        legacy.promptEntries = saved.prompts
+        var unrecorded = historyRun(.vision, "Unrecorded inputs", at: 100)
+        unrecorded.promptEntries = saved.prompts
         let runs = JSONStore<ComparisonRun>(fileURL: root.appendingPathComponent("runs.json"))
         // Simulate a durable reference added after this coordinator loaded runs.
-        try runs.replaceAll([legacy])
+        try runs.replaceAll([unrecorded])
         let historyBytes = try Data(contentsOf: runs.url)
         var edit = try XCTUnwrap(coordinator.preparePromptSetEdit(id: saved.id))
         edit.prompts[0].inputPath = replacement.path
@@ -463,7 +458,7 @@ extension ComparisonMediaTests {
         XCTAssertEqual(coordinator.promptSets.first { $0.id == set.id }?.prompts[0].inputName, "New bird.jpg")
     }
 
-    func testInputNamesAreDisplayOnlyAndLegacyNamesAreNotInvented() throws {
+    func testInputNamesAreDisplayOnlyAndMissingNamesAreNotInvented() throws {
         var entry = PromptEntry(id: "p", text: "Describe", inputKind: .image,
             inputPath: root.appendingPathComponent("actual.png").path)
         let originalPath = entry.inputPath
@@ -476,13 +471,10 @@ extension ComparisonMediaTests {
         entry.inputName = "Readable source.png"
         XCTAssertEqual(entry.inputDisplayName, "Readable source.png")
         XCTAssertEqual(entry.inputPath, originalPath)
-        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(entry)) as? [String: Any])
-        json.removeValue(forKey: "inputName")
-        let legacy = try JSONDecoder().decode(PromptEntry.self, from: JSONSerialization.data(withJSONObject: json))
-        XCTAssertNil(legacy.inputName)
-        XCTAssertEqual(legacy.inputDisplayName, "actual.png")
-        var run = historyRun(.vision, "Legacy input", at: 100)
-        run.promptEntries = [legacy]; run.inputArtifacts = ["p": "missing.png"]
+        let unnamed = PromptEntry(id: "p", text: "Describe", inputKind: .image, inputPath: originalPath)
+        XCTAssertEqual(unnamed.inputDisplayName, "actual.png")
+        var run = historyRun(.vision, "Unnamed input", at: 100)
+        run.promptEntries = [unnamed]; run.inputArtifacts = ["p": "missing.png"]
         let setup = try ComparisonRunSetup(run: run, outputStore: ComparisonOutputStore(root: root))
         XCTAssertEqual(setup.draft.prompts[0].inputDisplayName, "actual.png")
         XCTAssertTrue(setup.draft.prompts[0].inputFileUnavailable)
@@ -529,7 +521,7 @@ extension ComparisonMediaTests {
     }
 
     func testReuseOtherModesRejectsMissingSnapshotsAndInvalidSelections() throws {
-        var run = historyRun(.imageGeneration, "Legacy", at: 100)
+        var run = historyRun(.imageGeneration, "Images", at: 100)
         XCTAssertThrowsError(try ComparisonRunSetup(run: run))
         run.promptEntries = []; XCTAssertThrowsError(try ComparisonRunSetup(run: run))
         run.promptEntries = [PromptEntry(id: "p", text: "A forest")]

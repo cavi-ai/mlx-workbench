@@ -85,7 +85,7 @@ final class EndpointMemoryPolicyReviewTests: XCTestCase {
     }
 
     func testEnablingAdmissionContextAlsoEnablesReserve() throws {
-        var draft = EndpointMemoryPolicyDraft(policy: .legacy)
+        var draft = EndpointMemoryPolicyDraft(policy: .unmanaged)
         draft.contextTokens = " 16384 "
         draft.setContext(true)
         let policy = try draft.policy(for: slot())
@@ -95,7 +95,7 @@ final class EndpointMemoryPolicyReviewTests: XCTestCase {
 
     func testStrataTotalBudgetRequiresExplicitAmountAndAddsReserve() throws {
         let target = strataSlot()
-        var draft = EndpointMemoryPolicyDraft(policy: .legacy)
+        var draft = EndpointMemoryPolicyDraft(policy: .unmanaged)
         draft.setBudget(true)
         XCTAssertThrowsError(try draft.policy(for: target), "A new budget must not silently choose an allowance")
         draft.budgetGB = " 24.5 "
@@ -201,9 +201,9 @@ final class EndpointMemoryPolicyReviewTests: XCTestCase {
         var changed = target
         changed.acceleration = LocalInferenceOptions(visionCache: true)
         XCTAssertFalse(EndpointMemoryReviewRules.canConfirm(reviewed, draft: draft, slots: [changed], freshHash: "reviewed"))
-        changed = target; changed.memoryPolicy = .legacy
+        changed = target; changed.memoryPolicy = .unmanaged
         XCTAssertFalse(EndpointMemoryReviewRules.canConfirm(reviewed, draft: draft, slots: [changed], freshHash: "reviewed"))
-        let mismatched = EndpointMemoryPolicyReview(slot: target, draft: draft, policy: .legacy,
+        let mismatched = EndpointMemoryPolicyReview(slot: target, draft: draft, policy: .unmanaged,
             previewHash: "reviewed", allocation: nil, estimatedResidentBytes: nil)
         XCTAssertFalse(EndpointMemoryReviewRules.canConfirm(mismatched, draft: draft, slots: [target], freshHash: "reviewed"))
     }
@@ -266,12 +266,6 @@ final class EndpointMemoryPolicyReviewTests: XCTestCase {
         XCTAssertEqual(decodedPressureFalse.unloadUnderPressure, false)
         XCTAssertEqual(decodedPressureFalse, EndpointMemoryPolicy.automatic)
         XCTAssertNil(decodedPressureFalse.normalized.unloadUnderPressure)
-
-        let legacyJSON = Data(#"{"idle_timeout_seconds":600,"keep_loaded":false,"minimum_headroom_gb":2}"#.utf8)
-        let decodedLegacy = try JSONDecoder().decode(EndpointMemoryPolicy.self, from: legacyJSON)
-        XCTAssertNil(decodedLegacy.executionWaitSeconds)
-        XCTAssertNil(decodedLegacy.releaseAfterRequest)
-        XCTAssertEqual(decodedLegacy, EndpointMemoryPolicy.automatic)
 
         let withWait = EndpointMemoryPolicy(idleTimeoutSeconds: 600, keepLoaded: false, minimumHeadroomGB: 2, executionWaitSeconds: 60)
         XCTAssertNotEqual(withWait, EndpointMemoryPolicy.automatic)

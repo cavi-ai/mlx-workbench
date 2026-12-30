@@ -5,9 +5,8 @@ import XCTest
 
 @testable import mlx_workbench
 
-/// Parity cases mirroring tests/test_quarantine.py plus ledger ordering —
-/// the Swift port must refuse and record exactly like the Python original.
-final class QuarantineParityTests: XCTestCase {
+/// Move, restore, Trash and ledger behaviour of Quarantine and source cleanup.
+final class QuarantineTests: XCTestCase {
     func testConvertedSourceCleanupPreservesSharedBlobs() throws {
         let fixture = try cleanupFixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
@@ -169,7 +168,7 @@ final class QuarantineParityTests: XCTestCase {
         try fm.createDirectory(at: trash, withIntermediateDirectories: true)
         let payload = trash.appendingPathComponent("old.gguf")
         try Data("weights".utf8).write(to: payload)
-        let move = ConvertedSourceMove(id: "legacy", from: original.path, to: payload.path)
+        let move = ConvertedSourceMove(id: "unbound", from: original.path, to: payload.path)
         try JSONStore<ConvertedSourceMove>(fileURL: journal).upsert(move, id: \.id)
         let roots = [fixture.root.path]
         let plan = try ConvertedSourceRecovery.preview(ids: [move.id], roots: roots, journalURL: journal, trashRoots: [trash.path])
@@ -195,7 +194,7 @@ final class QuarantineParityTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.blob.path))
     }
 
-    func testSourceHistoryKeepsLegacyMissingAndRestoredStatesDistinct() throws {
+    func testSourceHistoryKeepsUnboundMissingAndRestoredStatesDistinct() throws {
         let root = try makeRoot(), fm = FileManager.default
         let journal = root.appendingPathComponent("journal.json"), trash = root.appendingPathComponent("trash")
         try fm.createDirectory(at: trash, withIntermediateDirectories: true)
@@ -204,20 +203,20 @@ final class QuarantineParityTests: XCTestCase {
         var restored = ConvertedSourceMove(id: "restored", from: root.appendingPathComponent("restored.gguf").path, to: trash.appendingPathComponent("gone.gguf").path)
         restored.restoredAt = now
         let records = [
-            ConvertedSourceMove(id: "legacy", from: root.appendingPathComponent("present.gguf").path, to: present.path),
+            ConvertedSourceMove(id: "unbound", from: root.appendingPathComponent("present.gguf").path, to: present.path),
             ConvertedSourceMove(id: "missing", from: root.appendingPathComponent("missing.gguf").path, to: trash.appendingPathComponent("missing.gguf").path),
             ConvertedSourceMove(id: "interrupted", from: root.appendingPathComponent("interrupted.gguf").path, to: nil), restored
         ]
         try JSONStore<ConvertedSourceMove>(fileURL: journal).replaceAll(records)
         let history = try ConvertedSourceRecovery.history(roots: [root.path], journalURL: journal, trashRoots: [trash.path])
         let states = Dictionary(uniqueKeysWithValues: history.flatMap(\.items).map { ($0.id, $0.state) })
-        XCTAssertEqual(states["legacy"], .inTrash)
+        XCTAssertEqual(states["unbound"], .inTrash)
         XCTAssertEqual(states["missing"], .unavailable)
         XCTAssertEqual(states["interrupted"], .incomplete)
         XCTAssertEqual(states["restored"], .restored)
         XCTAssertTrue(history.allSatisfy { $0.movedAt == nil && $0.bytes == nil })
-        let preview = try ConvertedSourceRecovery.preview(ids: ["legacy"], roots: [root.path], journalURL: journal, trashRoots: [trash.path])
-        XCTAssertTrue(preview.includesLegacyRecords)
+        let preview = try ConvertedSourceRecovery.preview(ids: ["unbound"], roots: [root.path], journalURL: journal, trashRoots: [trash.path])
+        XCTAssertTrue(preview.includesItemsWithoutRecordedIdentity)
         XCTAssertEqual(preview.bytes, 7)
     }
 
@@ -259,9 +258,9 @@ final class QuarantineParityTests: XCTestCase {
         await reclaim.checkSources(workflows: [fixture.workflow])
         XCTAssertNil(reclaim.sourceCandidates.first?.bytes)
         XCTAssertNotNil(reclaim.sourceCandidates.first?.reason)
-        let payload = trash.appendingPathComponent("legacy.gguf")
+        let payload = trash.appendingPathComponent("unbound.gguf")
         try Data("weights".utf8).write(to: payload)
-        let move = ConvertedSourceMove(id: "cancel", from: fixture.root.appendingPathComponent("legacy.gguf").path, to: payload.path)
+        let move = ConvertedSourceMove(id: "cancel", from: fixture.root.appendingPathComponent("unbound.gguf").path, to: payload.path)
         try JSONStore<ConvertedSourceMove>(fileURL: journal).upsert(move, id: \.id)
         await reclaim.previewSourceRestore(ids: [move.id])
         XCTAssertNotNil(reclaim.sourceRestorePlan)
@@ -769,6 +768,42 @@ final class QuarantineParityTests: XCTestCase {
         XCTAssertEqual(Quarantine.ledger(quarantineDir: missing.path), [])
     }
 
+    func testLedgerReportCountsAnUnreadableLineAndKeepsTheReadableRecord() throws {
+        let quarantineDir = try makeRoot()
+        let record = QuarantineRecord(movedAt: ISO8601DateFormatter().string(from: now),
+                                      from: "/Models/a.gguf", to: "/q/a.gguf", bytes: 42)
+        var data = try JSONEncoder().encode(record)
+        data.append(Data("\n{\"from\": \"/Models/b.gguf\", \"to\"\n".utf8))
+        try data.write(to: quarantineDir.appendingPathComponent(Quarantine.ledgerName))
+        let expected = QuarantineLedgerReport(records: [record], skippedLines: 1, problem: nil)
+
+        XCTAssertEqual(Quarantine.ledgerReport(quarantineDir: quarantineDir.path), expected)
+        let readsAfterFirst = Quarantine.currentLedgerDiskReadCount()
+        XCTAssertEqual(Quarantine.ledger(quarantineDir: quarantineDir.path), [record])
+        XCTAssertEqual(Quarantine.ledgerReport(quarantineDir: quarantineDir.path), expected)
+        XCTAssertEqual(Quarantine.currentLedgerDiskReadCount(), readsAfterFirst)
+    }
+
+    func testLedgerReportNamesAnOversizedLedger() throws {
+        let quarantineDir = try makeRoot()
+        try Data(repeating: 0x0A, count: Quarantine.maxLedgerBytes + 1)
+            .write(to: quarantineDir.appendingPathComponent(Quarantine.ledgerName))
+
+        XCTAssertEqual(
+            Quarantine.ledgerReport(quarantineDir: quarantineDir.path),
+            QuarantineLedgerReport(records: [], skippedLines: 0,
+                                   problem: "Quarantine history is larger than 4 MB and was not read.")
+        )
+    }
+
+    func testLedgerReportForAMissingLedgerIsEmptyWithoutAProblem() throws {
+        let quarantineDir = try makeRoot()
+        XCTAssertEqual(
+            Quarantine.ledgerReport(quarantineDir: quarantineDir.path),
+            QuarantineLedgerReport(records: [], skippedLines: 0, problem: nil)
+        )
+    }
+
     // MARK: - Restore (put back)
 
     func testRestoreMovesTheFileBackToItsOrigin() throws {
@@ -821,7 +856,7 @@ final class QuarantineParityTests: XCTestCase {
         }
     }
 
-    // MARK: - Symlink refusal (P1-6 parity with mlx_workbench/quarantine.py)
+    // MARK: - Symlink refusal
 
     func testMoveRefusesSymlinkedSource() throws {
         let root = try makeRoot()

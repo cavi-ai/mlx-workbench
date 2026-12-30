@@ -22,7 +22,7 @@ be saved.
 | `use-defaults.json` | Request defaults and the selected work session |
 | `serving-profiles.json` | Saved serving profiles and their verification |
 | `model-defaults.json` | Per-model serving defaults: inference settings, memory policy, load on request, Splash preset and serving profile id. An endpoint slot's `overrides` lists the fields it sets itself; every other field follows the model's defaults. A slot without `overrides` (every endpoint saved by an earlier release) keeps all of its own values. A record also holds `profiles`: named settings sets (`id`, `name`, `settings` with the same fields as `defaults`); files without `profiles` load with none, and a record may hold profiles without `defaults` |
-| `endpoint-fleet.json` | Always-on endpoints (up to 16) and their memory policies; the Workbench API port and key digest. A slot's `role` is one of `embedding` (8091), `general` (8092), `vision` (8093), `reasoning` (8094), `coding` (8095), `classification` (8096), `image` (8097), `mesh` (8098), `voice` (8099), `transcription` (8100), `music` (8101), `video` (8102); the port is the role's canonical port when no slot holds the role |
+| `endpoint-fleet.json` | Always-on endpoints (up to 16) and their memory policies; the Workbench API port and key digest. A slot's `role` is one of `embedding` (8091), `general` (8092), `vision` (8093), `reasoning` (8094), `coding` (8095), `classification` (8096), `image` (8097), `mesh` (8098), `voice` (8099), `transcription` (8100), `music` (8101), `video` (8102); the port is the role's canonical port when no slot holds the role. A file that cannot be read stays in place until **Set aside and start empty** in Serving renames it to `endpoint-fleet.unreadable-<yyyyMMdd-HHmmss>.json` (UTC) in the same folder |
 | `task-endpoints.json` | Typed task endpoint origins, verified job identities and unresolved-submission blocks; contains no API keys or model weights |
 | `recommendation-preferences.json` | Preferred model per use case |
 | `usage-stamps.json` | When each model was last served, verified or benchmarked |
@@ -40,9 +40,7 @@ be saved.
 | `use-inputs/` | Verified PNG and JPEG chat inputs, addressed by content digest |
 | `runtimes/<manifest-sha256>/` | Prepared bundled engine sources and their explicitly installed Python environment; existing versions are retained |
 
-Existing `model-workflows.json`, `verification-reports.json`, `comparison-runs.json` and `hosted-comparison-runs.json` arrays migrate once into their SQLite archives. Migration validates every record in one transaction and leaves the original JSON files untouched as backups. Later edits use the archives; editing a backup does not update current history. Preserve the archives when backing up or moving app state.
-
-`endpoint-config.json` from earlier releases is migrated once into `endpoint-fleet.json` and then only read.
+Preserve the archives when backing up or moving app state.
 
 ## Other locations
 

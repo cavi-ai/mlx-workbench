@@ -4,7 +4,7 @@ import Foundation
 // MARK: - EndpointFleetPersistence
 //
 // Stamp-cached load and drift-checked save for the supervisor's fleet file.
-// EndpointFleetStore still owns JSON I/O and legacy migration.
+// EndpointFleetStore owns JSON I/O.
 
 struct EndpointFleetStamp: Equatable {
     let exists: Bool
@@ -35,9 +35,16 @@ struct EndpointFleetStamp: Equatable {
 }
 
 final class EndpointFleetPersistence {
+    struct UnreadableFleet: LocalizedError {
+        let problem: String
+        var errorDescription: String? {
+            "Saved endpoint settings cannot be read. Set the file aside in Serving to start with no endpoints"
+        }
+    }
+
     let store: EndpointFleetStore
     let initialLoad: EndpointFleetLoad
-    private var cached: (fleetStamp: EndpointFleetStamp, legacyStamp: EndpointFleetStamp, load: EndpointFleetLoad)?
+    private var cached: (fleetStamp: EndpointFleetStamp, load: EndpointFleetLoad)?
 
     var fleetFileURL: URL { store.fleetStore.url }
 
@@ -47,23 +54,18 @@ final class EndpointFleetPersistence {
         self.initialLoad = loaded
         self.cached = (
             EndpointFleetStamp.capture(at: store.fleetStore.url),
-            EndpointFleetStamp.capture(at: store.legacyStore.url),
             loaded
         )
     }
 
     func load() -> EndpointFleetLoad {
         let fleetStamp = EndpointFleetStamp.capture(at: store.fleetStore.url)
-        let legacyStamp = EndpointFleetStamp.capture(at: store.legacyStore.url)
-        if let cached,
-           cached.fleetStamp == fleetStamp,
-           cached.legacyStamp == legacyStamp {
+        if let cached, cached.fleetStamp == fleetStamp {
             return cached.load
         }
         let loaded = store.load()
         cached = (
             EndpointFleetStamp.capture(at: store.fleetStore.url),
-            EndpointFleetStamp.capture(at: store.legacyStore.url),
             loaded
         )
         return loaded
@@ -72,15 +74,24 @@ final class EndpointFleetPersistence {
     /// Persist `candidate` only when the on-disk fleet still matches `current`.
     func save(_ candidate: EndpointFleetConfig, matching current: EndpointFleetConfig) throws {
         let saved = load()
-        guard saved.problem == nil, saved.config == current else {
-            throw WorkflowEvidenceError.invalid("Saved endpoint settings changed or are unavailable. Reopen Workbench before editing them.")
+        if let problem = saved.problem {
+            throw UnreadableFleet(problem: problem)
+        }
+        guard saved.config == current else {
+            throw WorkflowEvidenceError.invalid("Saved endpoint settings changed on disk. Reopen Workbench before editing them")
         }
         try store.save(candidate)
         cached = (
             EndpointFleetStamp.capture(at: store.fleetStore.url),
-            EndpointFleetStamp.capture(at: store.legacyStore.url),
             EndpointFleetLoad(config: candidate, problem: nil)
         )
+    }
+
+    /// Keeps the current fleet file under a sibling name and loads the empty fleet that replaces it.
+    func setAside(at date: Date) throws -> (kept: URL, load: EndpointFleetLoad) {
+        let kept = try store.setAside(at: date)
+        invalidateCache()
+        return (kept, load())
     }
 
     func invalidateCache() {

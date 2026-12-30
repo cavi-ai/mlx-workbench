@@ -128,7 +128,7 @@ struct ServingProfile: Codable, Equatable, Identifiable, Sendable {
     var verification: ServingProfileVerification? = nil
     var sourceRunID: UUID? = nil
     var sourceLaneID: String? = nil
-    /// Runtime this profile targets ("strata" or "splash"). Absent in legacy profiles, which target Strata.
+    /// Runtime this profile targets ("strata" or "splash"). Nil targets Strata.
     var runtime: String? = nil
 
     var effectiveRuntime: String { runtime ?? "strata" }

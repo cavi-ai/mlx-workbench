@@ -24,15 +24,19 @@ independently. The application has no web server.
   Check the pinned CLI when changing a command, its output or the operator guide.
 - `scripts/mlx-workbench` → `mlx_workbench/__main__.py`: opens the built app
   (`--app`, `$MLX_WORKBENCH_APP`, or the Release build under `.run/swift-build`).
-- `mlx_workbench/`: Python configuration and compatibility utilities used by
-  `make install`/`make check`. `config.py` preserves keys it does not manage;
-  `serve_presets.py` validates `serve-presets.json`; `convert_queue.py`
-  imports the engine's `mlx_agent.convert_queue`.
+- `mlx_workbench/`: Python configuration utilities used by `make install`/`make check`.
+  `config.py` preserves keys it does not manage; `deps.py` reports converter and
+  serving dependencies.
 - `tests/`: Python unit and release-doc coverage. `tests/fixtures/` is shared
   by the Python and XCTest suites; a fixture change keeps both green
   (`tests/fixtures/README.md`).
-- `mlx-mac/`: the native app. `project.pbxproj` has an explicit file list:
-  register new sources there. `make test-swift` runs the XCTest suite;
+- `mlx-mac/`: the native app. The three source folders are synchronized
+  groups: a file placed under them joins its target with no project edit.
+  Exceptions in the project file keep `Info.plist` and the UI-test
+  entitlements out of the build, compile `mlx-macUITests/VisibleTiming.swift`
+  in the app target only and add `Services/InlineReasoning.swift` to the
+  UI-test target.
+  `make test-swift` runs the XCTest suite;
   `make dmg` packages a distribution build (no source path compiled in);
   `DEVELOPER_TEAM=<team id>` and `DEVELOPER_ID_IDENTITY=<certificate SHA-1>`
   sign, notarize and staple it. The app icon
@@ -62,13 +66,15 @@ Behavior detail for each area is in the operator guide; this lists owners.
   `BoundedProcessCapture` runs other commands from blocking workers with an
   output limit and a deadline, including update installation, login-item
   commands and speech-canary preparation. Async callers propagate cancellation.
+  `ChildProcess` (`Bridge/ChildProcess.swift`) owns launch, group registration, pipe draining,
+  the deadline and stop for `CLIProcess`, `AgentWorker`, `BoundedProcessCapture` and `RuntimeInstaller`.
 - Python resolution: `Services/WorkbenchPython.swift` (env → repo `.venv` →
   PATH), shared by every launcher.
 - Durable JSON state: `JSONStore` (one lock per file path shared by every
   instance, decoded-value cache keyed by inode/size/mtime, temporary file and
   directory fsync around the replace, symlinks refused). Workflow,
   verification and comparison histories use `RecordArchive` (transactional
-  per-record storage, one-time JSON migration, legacy JSON kept as backup)
+  per-record storage)
   through `ModelWorkflowStore`, `VerificationStore` and
   `ComparisonRecordArchive`, on their coordinators' serial I/O queues.
   `ModelDefaultsStore` (`model-defaults.json`) holds per-model serving defaults on a serial queue;
@@ -80,7 +86,8 @@ Behavior detail for each area is in the operator guide; this lists owners.
   `HFRepoID.Identity`), `ModelOccupancy` via `AppHost.occupancy`; Stop
   and Unload ask `ServedModelChange` before they run. Reclaim and guidance
   refuse claimed models.
-- Library: `AppHost.loadLibraryIfNeeded()` shares initial discovery across windows.
+- Library: `LibraryCoordinator` (`AppHost.library`) owns the Library snapshot, its index, scan state and rescans; `loadIfNeeded()`
+  shares initial discovery across windows.
   `ModelLibraryBuilder` bounds concurrent output reads. `LibraryProjectionWorker`
   prepares the rows and summary together for `LibraryView`. Inspector tasks
   (`InferenceTaskCoordinator`, `InferenceTaskPanels`, `TaskDestinationPanel`; `ServedTaskSessions` and `ServedTaskAPI` bind served jobs to their original process and engine-owned artifact root); LM Studio source
@@ -101,8 +108,8 @@ Behavior detail for each area is in the operator guide; this lists owners.
   `ConversionWorkflow`; Quality Gate: `VerificationCoordinator` with
   per-task canaries in `Models/VerificationModels.swift`; source cleanup:
   `ConvertedSourceCleanup`.
-- Run and endpoints: `ServingInspector` (`UI/Views/ServingInspector.swift`) owns the selected endpoint's form sections, captions, and failed-slot recovery actions; `ServedModelsView` and `MenuBarView` share `EndpointSupervisor` (fleet in `endpoint-fleet.json`,
-  JIT gateway, memory policy, source-bound acceleration settings). `EndpointFleetPersistence` owns stamp-cached fleet load and drift-checked save; `EndpointReconciler` owns the timer pass and per-slot start/readback. `ServeLaunch` decides which runtime,
+- Run and endpoints: `ServingInspector` (`UI/Views/ServingInspector.swift`) owns the selected endpoint's form sections, captions, and failed-slot recovery actions. `ServeView` composes the section views in `UI/Views/Serve/`; each keeps its state and decisions in its own model. `ServedModelsView` and `MenuBarView` share `EndpointSupervisor` (fleet in `endpoint-fleet.json`,
+  JIT gateway, memory policy, source-bound acceleration settings). `EndpointFleetPersistence` owns stamp-cached fleet load and drift-checked save; `EndpointReconciler` owns the timer pass and per-slot start/readback. `SlotDecision` holds the per-slot decision as ordered steps the reconciler applies. `ServeLaunch` decides which runtime,
   Splash preset, and memory policy may be combined. Transient endpoint prompts (`EndpointTestCoordinator`,
   `EndpointTestSheet`, existing bounded `OpenAIEndpointProber`), `FitAdvisor`, `FleetFitAdvisor`, role router
   via `mlx-agent fleet render/apply`, `LaunchAgentManager` (RunAtLoad only).
@@ -122,7 +129,7 @@ Behavior detail for each area is in the operator guide; this lists owners.
   fleet's `frontDoor` port. It passes the verified shared key digest. Selecting a file
   copies the key once and leaves the source untouched. Rotation requires a separate review.
   `WorkbenchAPIRowView` on Serving presents start, stop, copy and setup; `FrontDoorEditor` in Settings holds the port; `ClientSetupSession` offers it to OpenCode as one address for every routed model.
-  `QuickConnectSnippets` builds the copyable curl and Python calls shown by `QuickConnectStrip`; protected routes reference `MLX_AGENT_API_KEY`.
+  `QuickConnectSnippets` builds the copyable curl, Python and JavaScript calls shown by `QuickConnectStrip`; protected routes reference `MLX_AGENT_API_KEY`.
 - Quick chat: `LocalChatView` and `QuickChatSession` own the temporary exchange in Setup and Use.
   `OnDeviceChat` uses Apple’s system model when available. `LocalChat` checks the selected loopback server.
 - Use: `UseWorkspaceCoordinator`, `UseSessionStore` (`RecordArchive` on a serial I/O queue),
@@ -152,6 +159,7 @@ Behavior detail for each area is in the operator guide; this lists owners.
 - Wire: `WiringCoordinator` (allowlisted client configs, endpoint-bound inference-key handoffs,
   owner-only writes and backups, content-digest rollback fences and persisted progress for partial rollback retries).
   Client adapters own credential fields; Zed keys stay in its own credential store.
+  Config readers return a digest of a saved key, never the key, so the board can flag a key the endpoint no longer accepts.
 - Duplicates: `ReclaimAdvisor`, `ReclaimCoordinator`, `Services/Quarantine.swift`.
   `DiskLedger` builds Reclaim's per-model disk table, version groups and suggested removals.
   `ReclaimOwnership` is the protected-path answer; unloaded history refuses a move instead of treating every model root as protected.
@@ -170,6 +178,7 @@ Behavior detail for each area is in the operator guide; this lists owners.
   and `AppHostModelUpdatePreparation`; downloads and conversion completion
   remain engine-owned, and `ManagedModelInstallStore` records source evidence.
   `ManagedModelRecordsCoordinator` publishes those records for Library, Discover, and Scout.
+- Diagnostics: `DiagnosticsLog` (`Services/Diagnostics.swift`) records write-path failures to one `Logger` subsystem and keeps the newest 200 for Health's **Copy diagnostics**. Entries hold no keys, prompts or model output.
 - Compare file checks run on the ComparisonFiles serial queue. ComparisonMediaIndex
   resolves cells from the current run. WorkflowEvidenceStore serializes imports.
 - Workflow evidence: `WorkflowReport` (schema 1) in `workflow-evidence.json`,
@@ -200,6 +209,9 @@ Behavior detail for each area is in the operator guide; this lists owners.
   Intake never executes repository code or passes `--trust-remote-code`.
 - `make accept-native-gguf RUNTIME_MANIFEST=…` is the only real-data
   acceptance run; never invoke it with an arbitrary local model.
+- The app target builds with complete concurrency checking
+  (`SWIFT_STRICT_CONCURRENCY = complete`); new code adds no
+  `@unchecked Sendable` or `nonisolated(unsafe)`.
 
 ## Fast onboarding
 
@@ -225,15 +237,12 @@ Behavior detail for each area is in the operator guide; this lists owners.
 - `config.json` accepts only loopback hosts (`127.0.0.1`, `localhost`,
   `::1`); its key universe is closed (`config._ALLOWED_KEYS`), and Settings
   edits only its visible controls.
-- Job arguments are argv tokens (no shell string execution); agent
-  subprocesses get an allowlisted environment (`bridge.agent_environment`).
+- Job arguments are argv tokens (no shell string execution).
 - Quarantine is constrained to configured model roots; purge moves files to
   the macOS Trash and never touches the ledger.
 - Durable state writes are atomic and refuse symbolic links at the target or
   temporary path (`mlx_workbench/atomicio.py`, `JSONStore`, Swift
   `Quarantine`, `WiringCoordinator`).
-- `mlx_workbench/audit.py` appends a bounded local audit trail; durable stores
-  stay authoritative.
 - Convert/serve dependencies are pinned in `requirements.txt` and
   `vendor/mlx-agent/requirements-lab.txt`; `make pip-audit` checks them and
   every optional backend lock (`PIP_AUDIT_IGNORES` lists accepted risks).

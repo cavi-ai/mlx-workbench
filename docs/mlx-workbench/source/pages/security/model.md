@@ -24,7 +24,7 @@ Protected endpoints and the Workbench API share one Workbench key stored in Keyc
 
 ## Experiments
 
-The engine owns the experiment database and conversion queue. Experiment artifacts are integrity-checked and reviewer-scoped. Blind-review scores become immutable receipts before sealed assignments are revealed. Legacy queue import preserves its source and an exact backup.
+The engine owns the experiment database and conversion queue. Experiment artifacts are integrity-checked and reviewer-scoped. Blind-review scores become immutable receipts before sealed assignments are revealed. Importing an earlier queue file preserves its source and an exact backup.
 
 ## Dependencies
 

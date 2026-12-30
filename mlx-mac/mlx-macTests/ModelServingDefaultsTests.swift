@@ -17,20 +17,16 @@ final class ModelServingDefaultsTests: XCTestCase {
         let fleet = JSONStore<EndpointFleetConfig>(fileURL: root.appendingPathComponent("fleet.json"))
         try fleet.replaceAll([EndpointFleetConfig(slots: slots, installedAtLogin: false)])
         let supervisor = EndpointSupervisor(lifecycle: lifecycle, statusProvider: { try world.status() },
-            store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")), fleetStore: fleet)
+            fleetStore: fleet)
         supervisor.inferenceLifecycle = { _ in lifecycle }
         let defaults = ModelDefaultsStore(store: JSONStore(fileURL: root.appendingPathComponent("model-defaults.json")))
         supervisor.modelDefaultsStore = defaults
         return (supervisor, defaults)
     }
 
-    func testLegacySlotJSONDecodesWithoutOverridesAndKeepsItsOwnValues() throws {
-        let json = """
-        {"id":"\(UUID().uuidString)","enabled":true,"port":8925,"modelPath":"/Models/a","loadOnRequest":true,
-         "acceleration":{"temperature":0.7,"systemPrompt":"Be brief"}}
-        """
-        let slot = try JSONDecoder().decode(EndpointSlot.self, from: Data(json.utf8))
-        XCTAssertNil(slot.overrides)
+    func testSlotWithoutOverridesKeepsItsOwnValues() throws {
+        var slot = EndpointSlot(enabled: true, port: 8925, modelPath: "/Models/a", loadOnRequest: true)
+        slot.acceleration = LocalInferenceOptions(systemPrompt: "Be brief", temperature: 0.7)
         let defaults = ModelServingDefaults(inference: LocalInferenceOptions(systemPrompt: "Other", temperature: 0.1))
         let resolved = ServingSettings.effective(slot: slot, defaults: defaults)
         XCTAssertEqual(resolved.inferenceOptions.temperature, 0.7)
@@ -96,20 +92,19 @@ final class ModelServingDefaultsTests: XCTestCase {
         XCTAssertNil(reopened.defaults(for: "/Models/b"))
     }
 
-    func testProfileSurvivesReloadAndLegacyFileHasNone() throws {
+    func testProfileSurvivesReloadBesideSavedDefaults() throws {
         let root = try makeRoot(); defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("model-defaults.json")
-        let legacy = ModelServingDefaults(inference: LocalInferenceOptions(maximumTokens: 512))
-        let encoded = String(decoding: try JSONEncoder().encode(legacy), as: UTF8.self)
-        try Data("[{\"modelPath\":\"/Models/a\",\"defaults\":\(encoded)}]".utf8).write(to: file)
+        let settings = ModelServingDefaults(inference: LocalInferenceOptions(maximumTokens: 512))
         let store = ModelDefaultsStore(store: JSONStore(fileURL: file))
-        XCTAssertEqual(store.defaults(for: "/Models/a"), legacy)
+        try store.save(settings, for: "/Models/a")
+        XCTAssertEqual(store.defaults(for: "/Models/a"), settings)
         XCTAssertEqual(store.profiles(for: "/Models/a"), [])
         let profile = ServingSettingsProfile(name: "Terse", settings: ModelServingDefaults(inference: LocalInferenceOptions(systemPrompt: "Be terse", temperature: 0.2)))
         try store.saveProfile(profile, for: "/Models/a")
         let reopened = ModelDefaultsStore(store: JSONStore(fileURL: file))
         XCTAssertEqual(reopened.profiles(for: "/Models/a"), [profile])
-        XCTAssertEqual(reopened.defaults(for: "/Models/a"), legacy)
+        XCTAssertEqual(reopened.defaults(for: "/Models/a"), settings)
         try reopened.save(nil, for: "/Models/a")
         XCTAssertEqual(reopened.profiles(for: "/Models/a"), [profile])
     }
@@ -196,8 +191,8 @@ final class ModelServingDefaultsTests: XCTestCase {
         following.overrides = []
         var stopped = EndpointSlot(enabled: false, port: 8926, modelPath: "/Models/a", loadOnRequest: false)
         stopped.overrides = []
-        let legacy = EndpointSlot(enabled: true, port: 8927, modelPath: "/Models/a", loadOnRequest: false)
-        let (supervisor, defaults) = try makeSupervisor(root: root, slots: [following, stopped, legacy], world: world)
+        let ownValues = EndpointSlot(enabled: true, port: 8927, modelPath: "/Models/a", loadOnRequest: false)
+        let (supervisor, defaults) = try makeSupervisor(root: root, slots: [following, stopped, ownValues], world: world)
         await supervisor.reconcile()
         await supervisor.reconcile()
         return (supervisor, defaults, world, following, stopped, root)

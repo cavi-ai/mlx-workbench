@@ -60,6 +60,7 @@ make docs-verify
 make docs-release
 ```
 
-Published releases require `CONSUMER_DISPATCH_TOKEN` and dispatch the
-verified artifact envelope to cavi-home. `make docs-release` builds the same
-archive locally and never uploads or dispatches.
+Published releases dispatch the verified artifact envelope to cavi-home with
+`CONSUMER_DISPATCH_TOKEN`. A missing token or a failed dispatch logs a warning
+and leaves the release, with its attached assets, successful. `make docs-release`
+builds the same archive locally and never uploads or dispatches.

@@ -146,7 +146,7 @@ struct PromoteWinnerSheet: View {
 
     private var winnerPath: String { context.winner.modelPath }
     private var winnerName: String {
-        ComparePresentation.displayName(for: winnerPath, models: appHost.librarySnapshot?.models ?? [])
+        ComparePresentation.displayName(for: winnerPath, models: appHost.library.snapshot?.models ?? [])
     }
     private var winnerVerified: Bool { appHost.isModelVerified(winnerPath) }
     private var targets: [EndpointSlot] {
@@ -190,7 +190,7 @@ struct PromoteWinnerSheet: View {
             }
             if let plan = review?.plan {
                 LabeledContent("Current model", value: ComparePresentation.displayName(for: plan.previous.modelPath,
-                    models: appHost.librarySnapshot?.models ?? []))
+                    models: appHost.library.snapshot?.models ?? []))
                 LabeledContent("Endpoint", value: "127.0.0.1:\(plan.previous.port)")
                 LabeledContent("Load mode", value: plan.effective.usesJIT ? "Load on request" : "Load at startup")
                 Text("Switching stops the current server. Clients keep the same port and API key; update requests that name the previous model.")

@@ -65,6 +65,7 @@ final class WiringCoordinator: ObservableObject {
     /// Moves a file to the macOS Trash; rollback never deletes permanently.
     private let moveToTrash: (URL) throws -> Void
     private let now: () -> Date
+    private let diagnostics: DiagnosticsLog
     private var readGeneration = 0
     private var readQueued = false
     private var transactionObserver: AnyCancellable?
@@ -173,7 +174,8 @@ final class WiringCoordinator: ObservableObject {
             try await Task.detached(priority: .utility) { try EndpointCredentialStore.token(for: hash) }.value
         },
         moveToTrash: ((URL) throws -> Void)? = nil,
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init,
+        diagnostics: DiagnosticsLog = .shared
     ) {
         self.adapters = adapters
         self.home = home
@@ -184,6 +186,7 @@ final class WiringCoordinator: ObservableObject {
         self.store = store
         self.moveToTrash = moveToTrash ?? { try fileManager.trashItem(at: $0, resultingItemURL: nil) }
         self.now = now
+        self.diagnostics = diagnostics
         do {
             transactions = try store.load().sorted { $0.appliedAt > $1.appliedAt }
         } catch {
@@ -584,9 +587,16 @@ final class WiringCoordinator: ObservableObject {
             }
         } catch {
             if let backupPath {
-                try? restore(backup: backupPath, to: plan.configPath)
+                do { try restore(backup: backupPath, to: plan.configPath) } catch let failure {
+                    diagnostics.record(.wiring, "Could not restore \(plan.displayName)'s config at \(plan.configPath) from its backup", error: failure)
+                }
             } else {
-                try? fileManager.removeItem(at: fileURL)
+                do { try fileManager.removeItem(at: fileURL) } catch let failure {
+                    // A write that created nothing leaves nothing to remove.
+                    if (try? fileManager.attributesOfItem(atPath: plan.configPath)) != nil {
+                        diagnostics.record(.wiring, "Could not remove the config created for \(plan.displayName) at \(plan.configPath)", error: failure)
+                    }
+                }
             }
             throw error
         }

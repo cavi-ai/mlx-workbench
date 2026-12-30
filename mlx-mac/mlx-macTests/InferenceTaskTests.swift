@@ -1484,7 +1484,7 @@ final class InferenceTaskTests: XCTestCase {
     }
 
     @MainActor
-    func testBoundedLegacyHistoryClearsUnknownOnlyWhenItCoversTheStart() async throws {
+    func testBoundedHistoryClearsUnknownOnlyWhenItCoversTheStart() async throws {
         for (coversStart, completeActiveList) in [(true, false), (false, false), (false, true)] {
             let formatter = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
             let timestamp = formatter.format(Date().addingTimeInterval(coversStart ? -3600 : 3600))
@@ -1898,43 +1898,6 @@ final class InferenceTaskTests: XCTestCase {
         XCTAssertEqual(coordinator.activity.records.first?.state, .succeeded)
         XCTAssertEqual(coordinator.activity.records.first?.progress, reported.progress)
         XCTAssertTrue(coordinator.canStart)
-    }
-
-    func testActiveListFallsBackOnlyForTheLegacyCLIOptionRejection() async throws {
-        let fixture = try ArtifactFixture()
-        defer { fixture.remove() }
-        let scripts = fixture.root.appendingPathComponent("scripts", isDirectory: true)
-        try FileManager.default.createDirectory(at: scripts, withIntermediateDirectories: true)
-        let script = scripts.appendingPathComponent("mlx-agent")
-        let mode = fixture.root.appendingPathComponent("mode")
-        let source = """
-        import pathlib, sys
-        assert sys.argv[1:3] == ['task', 'list']
-        if '--active' in sys.argv:
-            mode = (pathlib.Path(__file__).parent.parent / 'mode').read_text()
-            if mode == 'legacy':
-                sys.stderr.write('usage: mlx-agent ' + ('subcommand ' * 60) + '\\n')
-                sys.stderr.write('mlx-agent: error: unrecognized arguments: --active\\n')
-            elif mode == 'malformed':
-                print('{')
-                sys.stderr.write('usage: mlx-agent task list\\nmlx-agent: error: unrecognized arguments: --active\\n')
-            else:
-                sys.stderr.write('authentication failed: unrecognized arguments: --active\\n')
-            sys.exit(2)
-        print('{"status":"ok","data":{"tasks":[],"has_more":true}}')
-        """
-        try source.write(to: script, atomically: true, encoding: .utf8)
-        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: fixture.root.path, taskStateDirectory: fixture.root)
-        try "legacy".write(to: mode, atomically: true, encoding: .utf8)
-        let legacy = try await api.taskActiveList()
-        XCTAssertTrue(legacy.hasMore)
-        XCTAssertTrue(legacy.tasks.isEmpty)
-
-        for failure in ["auth", "malformed"] {
-            try failure.write(to: mode, atomically: true, encoding: .utf8)
-            do { _ = try await api.taskActiveList(); XCTFail("\(failure) must not trigger compatibility fallback") }
-            catch BridgeError.skillOutputUnreadable { }
-        }
     }
 
     @MainActor

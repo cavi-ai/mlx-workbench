@@ -56,7 +56,7 @@ extension AppHost {
                         managedBundle: capture.managedBundle, bundleFiles: capture.bundleFiles)
                 } }.get()
                 try await self.managedModels.forget(path: review.previous.path)
-                await self.rescan()
+                await self.library.rescan()
             })
         integration.prepareWithOptions = { [weak self] repo, previous, settings in
             guard let self else { throw ModelUpdateError.unavailable }
@@ -133,14 +133,14 @@ extension AppHost {
     func updateCandidates(repo: String) async throws -> [ModelUpdatePreviousModel] {
         await modelPurposes.waitForHistory()
         guard modelPurposes.hasLoadedHistory else { throw ModelUpdateError.invalid("Saved model purposes are unavailable. Resolve them before reviewing replacement.") }
-        if librarySnapshot == nil {
-            await loadLibraryIfNeeded().value
+        if library.snapshot == nil {
+            await library.loadIfNeeded().value
         }
         let records = try await managedModels.records()
         let jobs = try await api.convertStatus()
         let root = URL(fileURLWithPath: config.outputDir).standardizedFileURL.path
         var result: [ModelUpdatePreviousModel] = []
-        for model in librarySnapshot?.models ?? [] {
+        for model in library.snapshot?.models ?? [] {
             let path = model.item.path
             let recorded = records.first { $0.path == path }
             let cachedRepo = HFRepoID.forPath(path)
@@ -232,8 +232,8 @@ extension AppHost {
         let cleanupDone = modelUpdates.activeRecord?.cleanupCompleted == true
         let signature = cleanupDone ? review.previous.signature : try await WorkbenchIO.perform { Result { try ManagedModelInstallStore.signature(path: oldPath) } }.get()
         guard signature == review.previous.signature else { throw ModelUpdateError.invalid("The previous model changed. Its files were kept; review the update again.") }
-        if librarySnapshot == nil {
-            await loadLibraryIfNeeded().value
+        if library.snapshot == nil {
+            await library.loadIfNeeded().value
         }
         let records = try await managedModels.records()
         guard cleanupDone || records.first(where: { $0.path == oldPath }) == modelUpdateCaptures[review.id]?.sourceInstall else {
@@ -280,7 +280,7 @@ extension AppHost {
             }
             await modelWorkflow.refreshServers()
             await servingInventory.refresh(refreshHosts: true)
-            guard modelWorkflow.serversError == nil, servingInventory.supportsEngineDiscovery, servingInventory.snapshot.sourceErrors.isEmpty,
+            guard modelWorkflow.serversError == nil, servingInventory.snapshot.sourceErrors.isEmpty,
                   !servingInventory.snapshot.services.contains(where: { $0.isLocal && ($0.stale || $0.modelPath == oldPath && $0.server?.state == "running" || $0.modelID == oldPath && $0.residency == .loaded) }),
                   !occupancy.excluding(.modelUpdate).protectedPaths.contains(oldPath) else {
                 throw ModelUpdateError.invalid("The previous model is still in use or serving status is incomplete. Its files were kept.")

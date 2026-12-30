@@ -47,12 +47,12 @@ final class LibraryViewTests: XCTestCase {
                 ok: true
             )
         )
-        host.beginLibraryRefreshTimingForTesting()
-        XCTAssertNotNil(host.libraryRefreshTiming)
-        host.recordLibraryDraw(version: host.librarySnapshotVersion &+ 1)
-        XCTAssertNotNil(host.libraryRefreshTiming)
-        host.recordLibraryDraw(version: host.librarySnapshotVersion)
-        XCTAssertNil(host.libraryRefreshTiming)
+        host.library.beginRefreshTimingForTesting()
+        XCTAssertNotNil(host.library.refreshTiming)
+        host.library.recordDraw(version: host.library.snapshotVersion &+ 1)
+        XCTAssertNotNil(host.library.refreshTiming)
+        host.library.recordDraw(version: host.library.snapshotVersion)
+        XCTAssertNil(host.library.refreshTiming)
     }
 
     func testProjectionWorkerDropsCancelledQueriesAndReindexesSameSizeScans() async {

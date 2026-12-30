@@ -337,8 +337,6 @@ final class ModelHostClientTests: XCTestCase {
         let local = ServingRows.build(slots: [], snapshot: snapshot)
         XCTAssertEqual(Set(local.map { ServingWorkspacePresentation.modelID($0) }), Set(["local-cloud:latest", "cloud-tag", "local-tag"]))
         XCTAssertThrowsError(try OllamaHostAdapter().validateRelease(of: inventory.models[0], selection: HostResourceSelection(modelID: "remote")))
-        let old = try JSONDecoder().decode(HostedModel.self, from: Data(#"{"hostID":"00000000-0000-0000-0000-000000000001","modelID":"legacy","name":"legacy"}"#.utf8))
-        XCTAssertFalse(old.isCloudModel)
         let unavailable = HostInventory(host: inventory.host, models: [inventory.models[0]], capturedAt: Date())
         XCTAssertEqual(unavailable.loadedStateSummary, "Loaded state unknown")
     }

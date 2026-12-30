@@ -33,7 +33,7 @@ git -C vendor/mlx-agent rev-parse HEAD
 
 ## Layout
 
-- `mlx_workbench/` — configuration, subprocess bridge, compatibility utilities
+- `mlx_workbench/` — configuration and dependency checks
 - `vendor/mlx-agent/` — git submodule (CLI source of truth)
 - `.venv/` — local Python 3.12 + convert/serve packages (gitignored)
 - `mlx-mac/` — native SwiftUI app; `mlx-mac/assets/app-icon.svg` is the icon

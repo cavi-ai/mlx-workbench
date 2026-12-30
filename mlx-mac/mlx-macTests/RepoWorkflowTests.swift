@@ -15,7 +15,7 @@ final class RepoWorkflowTests: XCTestCase {
          "verdict":"\(verdict.rawValue)","reasons":[],"backend":\(backend.map { "\"\($0)\"" } ?? "null"),"backend_installed":true,"model_type":"whisper",
          "components":[],"task":{"type":"speech_to_text","use_cases":["transcription"],"source":"pipeline_tag","confidence":"confirmed"},
          "custom_code":false,"gated":false,"library_name":"transformers","pipeline_tag":"automatic-speech-recognition","transformers_version":null,
-         "bytes":151000000,"files":{"safetensors":1,"gguf":[],"python":[]},"warnings":[]}
+         "bytes":151000000,"q_bits":[4,8],"files":{"safetensors":1,"gguf":[],"python":[]},"warnings":[]}
         """
         return try JSONDecoder().decode(IntakeResolution.self, from: Data(json.utf8))
     }
@@ -24,7 +24,12 @@ final class RepoWorkflowTests: XCTestCase {
         var api = ModelWorkflowAPI(
             convertPreview: { _, _, _ in XCTFail("GGUF preview must not run for a repo source"); return [:] },
             convertStart: { _, _, _, _ in XCTFail("GGUF start must not run for a repo source"); return [:] },
-            convertStatus: { [] },
+            convertStatus: { [weak self] in
+                (self?.repoStarts ?? []).map {
+                    Job(receipt: "repo-receipt", repo: $0.repo, source: nil, qBits: $0.qBits, out: $0.output, pid: 42,
+                        logPath: nil, startedAt: nil, completedAt: nil, state: "running")
+                }
+            },
             servePreview: { _, _, _ in [:] },
             serveStart: { _, _, _, _ in [:] },
             serveStatus: { [] },
@@ -37,7 +42,7 @@ final class RepoWorkflowTests: XCTestCase {
         }
         api.convertRepoStart = { [weak self] request, _ in
             self?.repoStarts.append(request)
-            return ["receipt": "repo-receipt"]
+            return ["receipt": ["pid": 42]]
         }
         return ModelWorkflowCoordinator(api: api, persistence: ModelWorkflowPersistence(load: { [] }, upsert: { _ in }))
     }

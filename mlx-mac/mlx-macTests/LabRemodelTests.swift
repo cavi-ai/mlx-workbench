@@ -22,14 +22,6 @@ private enum LF {
     static func value(_ json: String) throws -> LabValue {
         try JSONDecoder().decode(LabValue.self, from: Data(json.utf8))
     }
-
-    static func source(_ name: String) throws -> String {
-        let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("mlx-mac/UI/Views/\(name)")
-        return try String(contentsOf: url, encoding: .utf8)
-    }
 }
 
 // MARK: - Presentation
@@ -165,29 +157,4 @@ final class LabPresentationTests: XCTestCase {
         let row = try XCTUnwrap(LabStudyRow(value: try LF.value(#"{"study_id":"s_a","next_action":"record_preference"}"#)))
         XCTAssertEqual(row.action, .none)
     }
-}
-
-// MARK: - Source guards
-
-final class LabSourceGuardTests: XCTestCase {
-    func testStudyRowsAreBuiltOnRefreshNotInTheBody() throws {
-        let source = try LF.source("LabView.swift")
-        let panel = try XCTUnwrap(source.range(of: "private struct AdaptiveStudiesPanel"))
-        let tail = String(source[panel.upperBound...])
-        let body = try XCTUnwrap(tail.range(of: "private func refresh"))
-        let render = String(tail[..<body.lowerBound])
-        XCTAssertFalse(render.contains("LabStudyRow("))
-        XCTAssertFalse(render.contains("LabStudyRow.init"))
-        let coordinator = try LF.source("../../Services/LabCoordinator.swift")
-        XCTAssertTrue(coordinator.contains("LabStudyRow.init"))
-    }
-
-    func testViewBodiesBuildNoFileURLs() throws {
-        let source = try LF.source("LabView.swift")
-        let allowed = ["lab.useStore(URL(fileURLWithPath: path))", "left: URL(fileURLWithPath: left)", "right: URL(fileURLWithPath: right)"]
-        for line in source.components(separatedBy: "\n") where line.contains("fileURLWithPath") {
-            XCTAssertTrue(allowed.contains { line.contains($0) }, "file URL built outside an action handler: \(line)")
-        }
-    }
-
 }

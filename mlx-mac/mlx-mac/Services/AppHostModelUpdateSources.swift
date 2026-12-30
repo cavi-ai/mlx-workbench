@@ -48,7 +48,6 @@ extension AppHost {
             main: resolution.source.file, available: resolution.files.gguf.map(\.name))
         let projector = bundleSelection.projector, additional = bundleSelection.additionalFiles
         let needsProjector = resolution.verdict == .gguf && bundleSelection.requiresProjector
-        try await api.requireModelUpdatePreparation()
         guard let proposedDirectory = ManagedModelInstallStore.directory(root: config.outputDir, source: resolution.source) else {
             throw ModelUpdateError.invalid("The managed source directory is unavailable.")
         }
@@ -440,8 +439,9 @@ extension AppHost {
             throw ModelUpdateError.invalid("No failed staged files need recovery. Continue the saved update to recheck its current progress.")
         }
         let root = config.outputDir, protected = Array(occupancy.excluding(.modelUpdate).protectedPaths)
+        let stagedPaths = paths.sorted()
         let snapshots = try await WorkbenchIO.perform { Result {
-            try paths.sorted().map { try Quarantine.updateStagingSnapshot(target: $0, roots: [root], protected: protected) }
+            try stagedPaths.map { try Quarantine.updateStagingSnapshot(target: $0, roots: [root], protected: protected) }
         } }.get()
         return .init(recordID: record.id, snapshots: snapshots, failedReceipts: receipts.sorted(), queueItems: queueItems.sorted(), resetsDownload: resetDownload)
     }
@@ -467,7 +467,7 @@ extension AppHost {
         recovered.switchedEndpoints = nil; recovered.cleanupCompleted = nil
         recovered.state = .interrupted; recovered.stage = preview.resetsDownload ? .downloading : .awaitingPreparation
         recovered.error = nil; recovered.updatedAt = Date()
-        await rescan()
+        await library.rescan()
         return recovered
     }
 }

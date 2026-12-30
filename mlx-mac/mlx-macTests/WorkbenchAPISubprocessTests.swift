@@ -291,44 +291,6 @@ final class WorkbenchAPISubprocessTests: XCTestCase {
         XCTAssertFalse(argv.contains("--gguf"))
     }
 
-    func testPreparedUpdateCapabilityCannotSurviveAnEngineChange() async throws {
-        let recorder = AgentCallRecorder()
-        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/new", command: { path, argv, scout, timeout in
-            recorder.record(path: path, argv: argv, isScout: scout, timeout: timeout)
-            return ["schema_version": 1, "services": [], "capabilities": ["model_update_preparation": path == "/new"]]
-        })
-        try await api.requireModelUpdatePreparation()
-        await api.setAgentPath("/old")
-        do {
-            _ = try await api.modelUpdateConversionPreview(updatePreparation(kind: .gguf), subfolder: nil)
-            XCTFail("An old engine must not prepare a source-bound revision update")
-        } catch let error as BridgeError { XCTAssertEqual(error.code, "engine_update_required") }
-        XCTAssertFalse(recorder.values.contains { $0.argv.prefix(2) == ["convert", "start"] })
-    }
-
-    func testLatePreparedUpdateDiscoveryCannotAuthorizeAnotherEngine() async throws {
-        let recorder = AgentCallRecorder()
-        let entered = expectation(description: "preparation discovery entered")
-        let release = DispatchSemaphore(value: 0)
-        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/new", command: { path, argv, scout, timeout in
-            recorder.record(path: path, argv: argv, isScout: scout, timeout: timeout)
-            if path == "/new", argv.prefix(2) == ["serve", "discover"] {
-                entered.fulfill(); _ = release.wait(timeout: .now() + 5)
-            }
-            return ["schema_version": 1, "services": [], "capabilities": ["model_update_preparation": path == "/new"]]
-        })
-        let preparation = updatePreparation(kind: .gguf)
-        let request = Task { try await api.modelUpdateConversionPreview(preparation, subfolder: nil) }
-        await fulfillment(of: [entered], timeout: 2)
-        await api.setAgentPath("/old")
-        release.signal()
-        do { _ = try await request.value; XCTFail("Changed engine must invalidate preparation discovery") }
-        catch let error as BridgeError { XCTAssertEqual(error.code, "engine_changed") }
-        do { try await api.requireModelUpdatePreparation(); XCTFail("Stale capability must not be retained") }
-        catch let error as BridgeError { XCTAssertEqual(error.code, "engine_update_required") }
-        XCTAssertFalse(recorder.values.contains { $0.argv.prefix(2) == ["convert", "start"] })
-    }
-
     func testServingPreviewFromAnEarlierEngineGenerationIsRefused() async throws {
         let entered = expectation(description: "preview started")
         let release = DispatchSemaphore(value: 0)
@@ -390,21 +352,6 @@ final class WorkbenchAPISubprocessTests: XCTestCase {
             "--additional-file", "vision/mmproj.gguf", "--additional-file", "weights/part-2.gguf", "--local-dir", "/models/pinned download"]
         XCTAssertEqual(recorder.values[0].argv, prefix + ["--receipts-dir", "/state/workbench"])
         XCTAssertEqual(recorder.values[1].argv, prefix + ["--confirm", "--preview-hash", "pinned-fetch", "--receipts-dir", "/state/workbench"])
-    }
-
-    func testModelStorageCapabilityCannotSurviveAnEngineChange() async throws {
-        let recorder = AgentCallRecorder()
-        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/new", command: { path, argv, scout, timeout in
-            recorder.record(path: path, argv: argv, isScout: scout, timeout: timeout)
-            return ["schema_version": 1, "services": [], "capabilities": ["model_storage_admission": path == "/new"]]
-        })
-        try await api.requireModelStorageAdmission()
-        await api.setAgentPath("/old")
-        do {
-            _ = try await api.intakeFetchPreview(.init(source: "org/model", revision: String(repeating: "a", count: 40), file: nil, localDir: "/models/model"))
-            XCTFail("An engine without storage admission must not download managed weights")
-        } catch let error as BridgeError { XCTAssertEqual(error.code, "engine_update_required") }
-        XCTAssertFalse(recorder.values.contains { $0.argv.prefix(2) == ["intake", "fetch"] })
     }
 
     func testUnresolvedManagedDownloadCannotCallTheEngine() async throws {
@@ -537,47 +484,6 @@ final class WorkbenchAPISubprocessTests: XCTestCase {
         XCTAssertFalse(snapshot.argv.contains("--no-hf-cache"))
     }
 
-    func testLateDiscoveryCannotAuthorizeWatchForAnotherEngine() async throws {
-        let recorder = AgentCallRecorder()
-        let entered = expectation(description: "discovery started")
-        let release = DispatchSemaphore(value: 0)
-        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/new", command: { path, argv, scout, timeout in
-            recorder.record(path: path, argv: argv, isScout: scout, timeout: timeout)
-            if path == "/new" && argv.prefix(2) == ["serve", "discover"] {
-                entered.fulfill()
-                _ = release.wait(timeout: .now() + 5)
-            }
-            return ["schema_version": 1, "services": [], "capabilities": ["scoped_watch": path == "/new"]]
-        })
-        let check = Task { try await api.watchSnapshot(stateDirectory: "/state/watch", scope: WatchInventoryScope(hfCache: nil, ownedRepos: [])) }
-        await fulfillment(of: [entered], timeout: 2)
-        await api.setAgentPath("/old")
-        release.signal()
-        do { try await check.value; XCTFail("Expected engine drift to invalidate discovery") }
-        catch let error as BridgeError { XCTAssertEqual(error.code, "engine_changed") }
-        XCTAssertFalse(recorder.values.contains { $0.argv.first == "watch" })
-        do {
-            try await api.watchSnapshot(stateDirectory: "/state/watch", scope: WatchInventoryScope(hfCache: nil, ownedRepos: []))
-            XCTFail("Old engine must remain scoped out")
-        } catch let error as BridgeError { XCTAssertEqual(error.code, "engine_update_required") }
-        XCTAssertFalse(recorder.values.contains { $0.argv.first == "watch" })
-    }
-
-    func testOldEngineCannotWidenWatchOrKeepCapabilityAfterEngineChange() async throws {
-        let recorder = AgentCallRecorder()
-        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/new", command: { path, argv, scout, timeout in
-            recorder.record(path: path, argv: argv, isScout: scout, timeout: timeout)
-            return ["schema_version": 1, "services": [], "capabilities": ["scoped_watch": path == "/new"]]
-        })
-        try await api.watchSnapshot(stateDirectory: "/state/watch", scope: WatchInventoryScope(hfCache: nil, ownedRepos: []))
-        await api.setAgentPath("/old")
-        do {
-            _ = try await api.watchDiff(stateDirectory: "/state/watch", scope: WatchInventoryScope(hfCache: nil, ownedRepos: []))
-            XCTFail("Expected a scoped engine capability requirement")
-        } catch let error as BridgeError { XCTAssertEqual(error.code, "engine_update_required") }
-        XCTAssertFalse(recorder.values.contains { $0.path == "/old" && $0.argv.first == "watch" })
-    }
-
     func testContainedDoctorExcludesAnUnselectedCacheWhenSupported() async throws {
         let recorder = AgentCallRecorder()
         let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/fixture", receiptDirectory: "/state/workbench", command: { path, argv, scout, timeout in
@@ -593,22 +499,6 @@ final class WorkbenchAPISubprocessTests: XCTestCase {
         XCTAssertTrue(doctor.argv.contains("--no-hf-cache"))
         XCTAssertFalse(doctor.argv.contains("--hf-cache"))
         XCTAssertFalse(doctor.argv.contains("/"))
-    }
-
-    func testOldEngineCannotWidenAContainedDoctorRequest() async throws {
-        let recorder = AgentCallRecorder()
-        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: "/fixture", command: { path, argv, scout, timeout in
-            recorder.record(path: path, argv: argv, isScout: scout, timeout: timeout)
-            if argv.prefix(2) == ["serve", "discover"] {
-                throw BridgeError.remote(code: "skill_output_unreadable", message: "invalid choice: discover", remediation: "")
-            }
-            return ["servers": []]
-        })
-        do {
-            _ = try await api.doctor(wiredRoots: [], hfCache: nil, excludeHFCache: true)
-            XCTFail("Expected a scoped engine capability requirement")
-        } catch let error as BridgeError { XCTAssertEqual(error.code, "engine_update_required") }
-        XCTAssertFalse(recorder.values.contains { $0.argv.first == "doctor" })
     }
 
     func testExternalServerProcessDriftRefusesStop() async throws {
@@ -978,20 +868,16 @@ final class WorkbenchAPISubprocessTests: XCTestCase {
         XCTAssertNil(incompleteRecommendation.evidenceStrength)
     }
 
-    func testAdoptDecoderSupportsLegacyFlatResultsAndExplicitPathTakesPrecedence() throws {
-        let payload: [String: Any] = [
-            "state": "legacy-state.json", "role": "general", "model": "org/legacy",
+    func testAdoptDecoderTakesTheExplicitPathAndRoundTrips() throws {
+        let result = WorkbenchAPI.adopt(from: ["state": [
             "status": "complete", "message": "Reported message", "manager": "reported-manager",
-        ]
-        let legacy = WorkbenchAPI.adopt(from: payload)
-        XCTAssertEqual(legacy, AdoptResult(
-            state: "legacy-state.json", role: "general", model: "org/legacy", status: "complete",
+            "request": ["roles": ["general"]], "recommendations": [["repo": "org/model"]],
+        ]], statePath: "explicit-state.json")
+        XCTAssertEqual(result, AdoptResult(
+            state: "explicit-state.json", role: "general", model: "org/model", status: "complete",
             message: "Reported message", manager: "reported-manager"
         ))
-        XCTAssertEqual(WorkbenchAPI.adopt(from: payload, statePath: "explicit-state.json").state, "explicit-state.json")
-        let encodedLegacy = try JSONSerialization.data(withJSONObject: payload)
-        XCTAssertEqual(try JSONDecoder().decode(AdoptResult.self, from: encodedLegacy), legacy)
-        XCTAssertEqual(try JSONDecoder().decode(AdoptResult.self, from: JSONEncoder().encode(legacy)), legacy)
+        XCTAssertEqual(try JSONDecoder().decode(AdoptResult.self, from: JSONEncoder().encode(result)), result)
     }
 
     func testScanRunsFixtureAgentAndPreservesReportedBytes() async throws {
@@ -1252,18 +1138,6 @@ final class WorkbenchAPISubprocessTests: XCTestCase {
         XCTAssertEqual(Array(argv[0].prefix(8)), ["convert", "transcribe", "--path", "/m/whisper", "--audio", "/tmp/clip.wav", "--language", "en"])
         XCTAssertEqual(Array(argv[1].prefix(6)), ["convert", "transcribe", "--path", "/m/whisper", "--audio", "/tmp/clip.wav"])
         XCTAssertFalse(argv[1].contains("--language"), "a user clip lets the model detect its language")
-    }
-
-    func testConvertPreviewAcceptsFlatLegacyShape() async throws {
-        let agent = try FixtureAgent(
-            convertPreviewPayload: ["preview_hash": "hash-flat", "out": "/out"]
-        )
-        defer { agent.remove() }
-
-        let api = WorkbenchAPI(cli: CLIProcess(), agentPath: agent.root.path)
-        let result = try await api.convertPreview(ggufPath: "/m/a.gguf", qBits: 4, out: nil)
-
-        XCTAssertEqual(result["preview_hash"] as? String, "hash-flat")
     }
 
     func testRunPrependsInterpreterDirectoryToPath() async throws {

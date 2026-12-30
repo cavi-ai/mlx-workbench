@@ -14,35 +14,13 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from mlx_workbench import bridge, config, quarantine
-from tests.engine_queue import convert_queue
+from mlx_workbench import config
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 def _fixture(name):
     return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
-
-
-class ScanContractFixtureTests(unittest.TestCase):
-    def test_valid_scan_payload_is_accepted_with_expected_bytes(self):
-        payload = bridge.validate_scan(_fixture("convert-scan-valid.json"))
-        self.assertEqual(
-            [model["bytes"] for model in payload["models"]],
-            [903453952, 29047084448],
-        )
-        self.assertEqual(payload["totals"]["bytes"], 29950538400)
-        self.assertEqual(len(payload["outputs"]), 1)
-
-    def test_scan_task_labels_survive_validation(self):
-        payload = bridge.validate_scan(_fixture("convert-scan-valid.json"))
-        self.assertEqual(payload["models"][0]["task"]["type"], "text_llm")
-        self.assertEqual(payload["outputs"][0]["task"]["use_cases"], ["transcription"])
-
-    def test_missing_model_bytes_is_rejected(self):
-        with self.assertRaises(bridge.BridgeError) as caught:
-            bridge.validate_scan(_fixture("convert-scan-missing-bytes.json"))
-        self.assertEqual(caught.exception.code, "scan_contract_invalid")
 
 
 class TaskCapabilityContractFixtureTests(unittest.TestCase):
@@ -95,57 +73,6 @@ class ConfigContractFixtureTests(unittest.TestCase):
             "comparison_max_tokens",
         ):
             self.assertEqual(saved[key], loaded[key])
-
-
-class QuarantineLedgerFixtureTests(unittest.TestCase):
-    def setUp(self):
-        self.directory = TemporaryDirectory()
-        self.addCleanup(self.directory.cleanup)
-        shutil.copy(
-            FIXTURES / "quarantine-ledger.jsonl",
-            Path(self.directory.name) / quarantine.LEDGER_NAME,
-        )
-
-    def test_ledger_reads_newest_first_with_expected_fields(self):
-        records = quarantine.ledger(self.directory.name)
-        self.assertEqual(len(records), 3)
-        self.assertEqual(records[0]["kind"], "mlxDirectory")
-        self.assertEqual(records[0]["bytes"], 4096)
-        records = records[1:]
-        self.assertEqual(records[0]["from"], "/fixtures/gguf/newer.gguf")
-        self.assertEqual(records[0]["bytes"], 2048)
-        self.assertEqual(records[0]["moved_at"], "2026-08-02T11:00:00+00:00")
-        self.assertEqual(records[1]["from"], "/fixtures/gguf/older.gguf")
-        self.assertEqual(records[1]["bytes"], 1024)
-        # The quarantined files do not exist on disk in the fixture.
-        self.assertFalse(any(record["exists"] for record in records))
-
-
-class ConvertQueueFixtureTests(unittest.TestCase):
-    def test_current_queue_loads_three_items_in_order(self):
-        queue = convert_queue.ConvertQueue(path=FIXTURES / "convert-queue.json")
-        self.assertIsNone(queue.load_error)
-        items = queue.snapshot()
-        self.assertEqual([item["id"] for item in items], ["cq-1", "cq-2", "cq-3"])
-        self.assertEqual(
-            [item["state"] for item in items],
-            ["queued", "starting", "failed"],
-        )
-        self.assertEqual(items[0]["kind"], "gguf")
-        self.assertEqual(items[1]["kind"], "repo")
-        self.assertEqual(items[1]["repo"], "mlx-community/Qwen3-8B-8bit")
-        self.assertEqual(items[2]["failure"]["code"], "convert_failed")
-
-    def test_legacy_queue_migrates_items_with_null_failure(self):
-        queue = convert_queue.ConvertQueue(
-            path=FIXTURES / "convert-queue-legacy.json"
-        )
-        self.assertIsNone(queue.load_error)
-        items = queue.snapshot()
-        self.assertEqual(len(items), 1)
-        self.assertEqual(items[0]["id"], "cq-7")
-        self.assertEqual(items[0]["state"], "queued")
-        self.assertIsNone(items[0]["failure"])
 
 
 if __name__ == "__main__":

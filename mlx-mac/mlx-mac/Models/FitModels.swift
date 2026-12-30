@@ -91,7 +91,7 @@ struct MemorySnapshot: Codable, Equatable, Sendable {
         }
     }
 
-    static func probe() -> MemorySnapshot? {
+    @Sendable static func probe() -> MemorySnapshot? {
         var total: UInt64 = 0
         var size = MemoryLayout<UInt64>.size
         guard sysctlbyname("hw.memsize", &total, &size, nil, 0) == 0 else { return nil }

@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Settings > Serving: the Workbench API port. Start, stop and copy live on the Serving row.
 struct FrontDoorEditor: View {
-    static let defaultPort = ServingRole.workbenchAPIDefaultPort
+    nonisolated static let defaultPort = ServingRole.workbenchAPIDefaultPort
     @ObservedObject var coordinator: FrontDoorCoordinator
     @ObservedObject var endpoint: EndpointSupervisor
     @State private var portText = ""
@@ -169,6 +169,10 @@ struct WorkbenchAPIRowView: View {
             ForEach(collisions) { collision in
                 InlineMessage(kind: .warning, text: collision.warningMessage)
                     .accessibilityIdentifier("front-door-collision-\(collision.modelName)")
+            }
+            if let problem = coordinator.keyFileProblem {
+                InlineMessage(kind: .error, text: problem)
+                    .accessibilityIdentifier("front-door-key-file-problem")
             }
             if let error = message ?? coordinator.error { InlineMessage(kind: .error, text: error) }
         }

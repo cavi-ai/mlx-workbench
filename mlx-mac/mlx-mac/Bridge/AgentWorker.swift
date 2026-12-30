@@ -242,12 +242,7 @@ final class AgentWorker: Sendable {
                 if exitCode != 0 {
                     let envelope = CLIProcess.extractEnvelope(from: stdoutData)
                     let hasErrorEnvelope = (envelope?["status"] as? String) == "error" && (envelope?["error"] as? [String: Any]) != nil
-                    let isUnsupportedTaskActiveList = argv.starts(with: ["task", "list", "--active"])
-                        && exitCode == 2
-                        && stdoutData.isEmpty
-                        && stderr.hasPrefix("usage: ")
-                        && stderr.split(whereSeparator: \.isNewline).last?.hasSuffix(": error: unrecognized arguments: --active") == true
-                    if !hasErrorEnvelope && !isUnsupportedTaskActiveList {
+                    if !hasErrorEnvelope {
                         stopRunning()
                         throw CLIProcess.nonZeroExitError(
                             exitReason: .exit,
@@ -258,9 +253,9 @@ final class AgentWorker: Sendable {
                         )
                     }
                 }
-                let completed = DispatchTime.now()
+                let completed = DispatchTime.now(), idle = current
                 state.withLock {
-                    $0.running = current
+                    $0.running = idle
                     $0.lastReply = completed
                 }
                 DispatchQueue.global(qos: .utility).asyncAfter(deadline: completed + idleTimeout) { [weak self] in
@@ -307,8 +302,7 @@ final class AgentWorker: Sendable {
             }
             guard let current else { return }
             try? current.input.close()
-            AgentProcessGroup.stop([current.group], grace: CLIProcess.terminationGrace)
-            current.registry.unregister(current.group)
+            ChildProcess.stop(current.group, grace: CLIProcess.terminationGrace, registry: current.registry)
             try? current.output.close()
         }
     }
@@ -440,37 +434,30 @@ final class AgentWorker: Sendable {
         guard lstat(script.path, &scriptInfo) == 0, (scriptInfo.st_mode & S_IFMT) == S_IFREG else {
             return .failed(stderr: "Agent worker script is missing or not a regular file.")
         }
-        let process = Process()
-        process.executableURL = python
-        process.arguments = [script.path, agentRoot.path]
-        process.environment = environment
-        let input = Pipe(), output = Pipe(), stderr = Pipe()
-        process.standardInput = input
-        process.standardOutput = output
-        process.standardError = stderr
-        do { try process.run() } catch { return .failed(stderr: "") }
-        let stderrDrain = BoundedStderrDrain(handle: stderr.fileHandleForReading)
-        let group = AgentProcessGroup(pid: process.processIdentifier)
-        guard registry.register(group) else {
-            try? input.fileHandleForWriting.close()
+        let command = ChildProcess.Command(executable: python, arguments: [script.path, agentRoot.path],
+                                           environment: environment, currentDirectory: nil, input: .pipe)
+        guard let child = try? ChildProcess.spawn(command, mergesStandardError: false, registry: registry),
+              let input = child.input, let stderr = child.stderr else { return .failed(stderr: "") }
+        let stderrDrain = BoundedStderrDrain(handle: stderr)
+        let group = child.group
+        guard child.registered else {
+            try? input.close()
             AgentProcessGroup.stop([group], grace: CLIProcess.terminationGrace)
-            try? output.fileHandleForReading.close()
+            try? child.stdout.close()
             return .failed(stderr: "")
         }
-        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-        let flags = fcntl(input.fileHandleForWriting.fileDescriptor, F_GETFL)
-        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETFL, flags | O_NONBLOCK)
-        var started = Running(key: key, process: process, input: input.fileHandleForWriting,
-                              output: output.fileHandleForReading, stderrDrain: stderrDrain,
-                              group: group, registry: registry)
+        _ = fcntl(input.fileDescriptor, F_SETNOSIGPIPE, 1)
+        let flags = fcntl(input.fileDescriptor, F_GETFL)
+        _ = fcntl(input.fileDescriptor, F_SETFL, flags | O_NONBLOCK)
+        var started = Running(key: key, process: child.process, input: input, output: child.stdout,
+                              stderrDrain: stderrDrain, group: group, registry: registry)
         var accepted = false
         var cleanedUp = false
         func cleanup() {
             guard !cleanedUp else { return }
             cleanedUp = true
             try? started.input.close()
-            AgentProcessGroup.stop([group], grace: CLIProcess.terminationGrace)
-            registry.unregister(group)
+            ChildProcess.stop(group, grace: CLIProcess.terminationGrace, registry: registry)
             try? started.output.close()
         }
         defer {

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 // MARK: - JSONStore
 //
@@ -8,20 +9,22 @@ import Foundation
 // (upsert loads first, so corruption blocks writes until a human looks).
 // New state stores should use this instead of cloning the pattern.
 
-final class JSONStore<Value: Codable> {
+final class JSONStore<Value: Codable>: Sendable {
     private let fileURL: URL
-    private let fileManager: FileManager
-    private let replaceItem: (URL, URL) throws -> Void
+    private let sharedFileManager: SharedFileManager
+    private var fileManager: FileManager { sharedFileManager.value }
+    private let replaceItem: @Sendable (URL, URL) throws -> Void
     private let file: JSONStoreFile
 
     /// The on-disk location, for stores that derive sibling files.
     var url: URL { fileURL }
 
     init(fileURL: URL, fileManager: FileManager = .default) {
+        let shared = SharedFileManager(fileManager)
         self.fileURL = fileURL
-        self.fileManager = fileManager
+        self.sharedFileManager = shared
         self.replaceItem = { existingURL, temporaryURL in
-            _ = try fileManager.replaceItemAt(
+            _ = try shared.value.replaceItemAt(
                 existingURL,
                 withItemAt: temporaryURL,
                 backupItemName: nil,
@@ -34,10 +37,10 @@ final class JSONStore<Value: Codable> {
     init(
         fileURL: URL,
         fileManager: FileManager = .default,
-        replaceItem: @escaping (URL, URL) throws -> Void
+        replaceItem: @escaping @Sendable (URL, URL) throws -> Void
     ) {
         self.fileURL = fileURL
-        self.fileManager = fileManager
+        self.sharedFileManager = SharedFileManager(fileManager)
         self.replaceItem = replaceItem
         file = JSONStoreFile.shared(for: fileURL)
     }
@@ -273,7 +276,7 @@ final class JSONStore<Value: Codable> {
     }
 }
 
-final class JSONStoreFile {
+final class JSONStoreFile: Sendable {
     struct Stamp: Equatable {
         let device: Int32
         let inode: UInt64
@@ -295,15 +298,19 @@ final class JSONStoreFile {
         }
     }
 
+    /// Held for a whole read or read-modify-write; `cached` is only used under it.
     let lock = NSLock()
-    var cached: (stamp: Stamp, values: Any)?
+    private let cache = OSAllocatedUnfairLock<(stamp: Stamp, values: Any)?>(uncheckedState: nil)
+    var cached: (stamp: Stamp, values: Any)? {
+        get { cache.withLockUnchecked { $0 } }
+        set { cache.withLockUnchecked { $0 = newValue } }
+    }
 
-    private static let registryLock = NSLock()
-    private static var registry: [String: JSONStoreFile] = [:]
+    private static let registry = OSAllocatedUnfairLock(initialState: [String: JSONStoreFile]())
 
     static func shared(for url: URL) -> JSONStoreFile {
         let key = url.standardizedFileURL.path
-        return registryLock.withLock {
+        return registry.withLock { registry in
             if let file = registry[key] { return file }
             let file = JSONStoreFile()
             registry[key] = file

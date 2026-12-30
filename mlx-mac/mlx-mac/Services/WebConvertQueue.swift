@@ -1,9 +1,8 @@
 import Foundation
 import CoreFoundation
 
-/// One item in a conversion-queue snapshot. Field contract mirrors
-/// mlx_workbench/convert_queue.py and is pinned by
-/// tests/fixtures/convert-queue.json on both sides.
+/// One item in a conversion-queue snapshot, with the fields the engine writes
+/// for each queued conversion.
 struct WebQueueItem: Equatable, Sendable, Identifiable {
     enum Kind: String, Sendable {
         case gguf, repo
@@ -51,8 +50,6 @@ enum WebConvertQueue {
 
     static let fileName = "convert-queue.json"
     static let currentSchemaVersion = "1.2"
-    static let previousSchemaVersion = "1.1"
-    static let legacySchemaVersion = "1.0"
 
     /// Mirrors convert_queue.queue_path: beside an explicit
     /// MLX_WORKBENCH_CONFIG profile, else $XDG_STATE_HOME/mlx-workbench/,
@@ -133,23 +130,20 @@ enum WebConvertQueue {
         guard Set(payload.keys) == ["schema_version", "items"] else {
             throw LoadError.invalidSchema("queue state fields do not match schema")
         }
-        guard let version = payload["schema_version"] as? String,
-              version == currentSchemaVersion || version == previousSchemaVersion || version == legacySchemaVersion else {
+        guard payload["schema_version"] as? String == currentSchemaVersion else {
             throw LoadError.invalidSchema("queue schema version is unsupported")
         }
-        let legacy = version == legacySchemaVersion
         guard let rawItems = payload["items"] as? [Any] else {
             throw LoadError.invalidSchema("queue items must be a list")
         }
-        return try rawItems.map { try parseItem($0, legacy: legacy, preparation: version == currentSchemaVersion) }
+        return try rawItems.map(parseItem)
     }
 
-    private static func parseItem(_ raw: Any, legacy: Bool, preparation: Bool) throws -> WebQueueItem {
+    private static func parseItem(_ raw: Any) throws -> WebQueueItem {
         guard let item = raw as? [String: Any] else {
             throw LoadError.invalidSchema("queue item fields do not match schema")
         }
-        let expected = legacy ? itemKeys.subtracting(["failure"]) : itemKeys
-        guard expected.isSubset(of: Set(item.keys)), Set(item.keys).isSubset(of: expected.union(preparation ? preparationKeys : [])) else {
+        guard itemKeys.isSubset(of: Set(item.keys)), Set(item.keys).isSubset(of: itemKeys.union(preparationKeys)) else {
             throw LoadError.invalidSchema("queue item fields do not match schema")
         }
         guard let id = item["id"] as? String,
@@ -167,25 +161,23 @@ enum WebConvertQueue {
         }
         guard let qBitsValue = item["q_bits"], !(qBitsValue is Bool),
               let number = qBitsValue as? NSNumber, let qBits = Int(exactly: number.doubleValue),
-              Config.Q_BITS_CHOICES.contains(qBits) || preparation && qBits == 32 && item["kind"] as? String == "repo" else {
+              Config.Q_BITS_CHOICES.contains(qBits) || qBits == 32 && item["kind"] as? String == "repo" else {
             throw LoadError.invalidSchema("queue item q_bits is invalid")
         }
-        if preparation {
-            for field in ["backend", "model_type", "subfolder", "source_path", "projector", "fetch_receipt", "downloads_dir", "attempt_id"] {
-                _ = try optionalString(item[field], field: field)
+        for field in ["backend", "model_type", "subfolder", "source_path", "projector", "fetch_receipt", "downloads_dir", "attempt_id"] {
+            _ = try optionalString(item[field], field: field)
+        }
+        if let attempt = try optionalString(item["attempt_id"], field: "attempt_id") {
+            guard attempt.range(of: "^[a-f0-9]{32}$", options: .regularExpression) != nil else {
+                throw LoadError.invalidSchema("queue item attempt_id is invalid")
             }
-            if let attempt = try optionalString(item["attempt_id"], field: "attempt_id") {
-                guard attempt.range(of: "^[a-f0-9]{32}$", options: .regularExpression) != nil else {
-                    throw LoadError.invalidSchema("queue item attempt_id is invalid")
-                }
-            }
-            for field in ["require_projector", "require_completion"] where item[field] != nil {
-                guard let value = item[field] as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() else { throw LoadError.invalidSchema("queue item \(field) is invalid") }
-            }
-            if let receipts = item["dependency_fetch_receipts"] {
-                guard let values = receipts as? [String], values.count <= 32, values.allSatisfy({ !$0.isEmpty }) else {
-                    throw LoadError.invalidSchema("queue dependency receipts are invalid")
-                }
+        }
+        for field in ["require_projector", "require_completion"] where item[field] != nil {
+            guard let value = item[field] as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() else { throw LoadError.invalidSchema("queue item \(field) is invalid") }
+        }
+        if let receipts = item["dependency_fetch_receipts"] {
+            guard let values = receipts as? [String], values.count <= 32, values.allSatisfy({ !$0.isEmpty }) else {
+                throw LoadError.invalidSchema("queue dependency receipts are invalid")
             }
         }
         let out = try optionalString(item["out"], field: "out")
@@ -196,8 +188,7 @@ enum WebConvertQueue {
             throw LoadError.invalidSchema("queue item label is invalid")
         }
         guard let stateRaw = item["state"] as? String,
-              let state = WebQueueItem.State(rawValue: stateRaw),
-              !legacy || state != .failed else {
+              let state = WebQueueItem.State(rawValue: stateRaw) else {
             throw LoadError.invalidSchema("queue item state is invalid")
         }
         switch kind {
@@ -209,13 +200,6 @@ enum WebConvertQueue {
             guard repo != nil, path == nil else {
                 throw LoadError.invalidSchema("repo queue item requires only repo")
             }
-        }
-        if legacy {
-            return WebQueueItem(
-                id: id, kind: kind, previewHash: previewHash, qBits: qBits,
-                out: out, path: path, repo: repo, hfCache: hfCache,
-                label: label, state: state, failure: nil
-            )
         }
         var failure: WebQueueItem.Failure?
         if state == .failed {

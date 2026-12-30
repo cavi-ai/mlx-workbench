@@ -13,9 +13,8 @@ struct EndpointServingProfileReview {
 // by reconciling desired state (persisted fleet config) against
 // authoritative serve status on a timer and on app launch.
 //
-// The legacy single-slot API (`config`, `state`, `restartAttempts`,
-// `enable`/`swap`/`disable`) is kept as a shim over the first slot so the
-// existing call sites and tests stay green during the transition.
+// `config`, `state`, `restartAttempts`, `enable`, `swap` and `disable` act on
+// the first slot; Home, the resource header and model guidance read them.
 //
 // Boundaries: serving goes through mlx-agent's serve preview/confirm/start/
 // stop (argv tokens, preview hashes); the supervisor never invents process
@@ -38,6 +37,10 @@ final class EndpointSupervisor: ObservableObject {
     @Published private(set) var restartAttempts = 0
     @Published internal(set) var lastError: String?
     @Published internal(set) var persistenceError: String?
+    /// Set while the saved fleet file cannot be read.
+    @Published private(set) var fleetLoadProblem: String?
+    /// Where the unreadable fleet file was kept after it was set aside.
+    @Published private(set) var fleetFileKeptAs: URL?
     /// Stops awaiting confirmation, including saved removals recovered at launch.
     @Published private(set) var pendingStops: [UUID: EndpointSlot] = [:]
     @Published private(set) var isUnloading = false
@@ -57,8 +60,7 @@ final class EndpointSupervisor: ObservableObject {
     func lastError(for slotID: UUID) -> String? { slotLastErrors[slotID] }
     func lastLogPath(for slotID: UUID) -> String? { slotLastLogPaths[slotID] }
 
-    /// Legacy single-slot view: the first slot plus the login-item flag.
-    /// Removed when the transition shim is dropped (spec 09 rollout).
+    /// The first slot plus the login-item flag.
     var config: EndpointConfig {
         let slot = fleet.slots.first
         return EndpointConfig(
@@ -100,6 +102,7 @@ final class EndpointSupervisor: ObservableObject {
     private let persistence: EndpointFleetPersistence
     var fleetFileURL: URL { persistence.fleetFileURL }
     let now: () -> Date
+    let diagnostics: DiagnosticsLog
     let maxRestarts: Int
     let restartWindow: TimeInterval
 
@@ -125,29 +128,56 @@ final class EndpointSupervisor: ObservableObject {
     init(
         lifecycle: ServeLifecycle,
         statusProvider: @escaping @Sendable () async throws -> [ServerInfo],
-        store: JSONStore<EndpointConfig>,
-        fleetStore: JSONStore<EndpointFleetConfig>? = nil,
+        fleetStore: JSONStore<EndpointFleetConfig>,
         now: @escaping () -> Date = Date.init,
         maxRestarts: Int = 3,
-        restartWindow: TimeInterval = 300
+        restartWindow: TimeInterval = 300,
+        diagnostics: DiagnosticsLog = .shared
     ) {
         self.lifecycle = lifecycle
         self.statusProvider = statusProvider
-        self.persistence = EndpointFleetPersistence(
-            store: EndpointFleetStore(
-                fleetStore: fleetStore ?? EndpointFleetStore.defaultFleetStore(legacyStore: store),
-                legacyStore: store
-            )
-        )
+        self.persistence = EndpointFleetPersistence(store: EndpointFleetStore(fleetStore: fleetStore))
         self.now = now
         self.maxRestarts = maxRestarts
         self.restartWindow = restartWindow
+        self.diagnostics = diagnostics
         let loaded = persistence.initialLoad
         self.fleet = loaded.config
         for slot in loaded.config.slots where slot.removalStopPending == true {
             pendingStops[slot.id] = slot
         }
         self.persistenceError = loaded.problem
+        self.fleetLoadProblem = loaded.problem
+    }
+
+    /// Adopts the saved fleet if it reads again; otherwise keeps the file under a sibling name and starts empty.
+    func setAsideUnreadableFleet() {
+        guard fleetLoadProblem != nil else { return }
+        persistence.invalidateCache()
+        let current = persistence.load()
+        guard current.problem != nil else {
+            adopt(current)
+            return
+        }
+        do {
+            let result = try persistence.setAside(at: now())
+            adopt(result.load)
+            fleetFileKeptAs = result.kept
+        } catch {
+            persistenceError = "The unreadable endpoint file could not be set aside: \(AppHost.render(error))"
+            lastError = persistenceError
+        }
+    }
+
+    private func adopt(_ loaded: EndpointFleetLoad) {
+        fleet = loaded.config
+        for slot in loaded.config.slots where slot.removalStopPending == true {
+            pendingStops[slot.id] = slot
+        }
+        fleetLoadProblem = loaded.problem
+        persistenceError = loaded.problem
+        lastError = nil
+        syncShim()
     }
 
     // MARK: - User actions (single-slot shim)
@@ -866,7 +896,7 @@ final class EndpointSupervisor: ObservableObject {
         else { snapshot = ServingEngineSnapshot(servers: try await statusProvider()) }
         let candidates = snapshot.servers.filter { $0.port == port && $0.state != "stopped" }
         if let root = managedReceiptsDirectory {
-            guard snapshot.supportsDiscovery, snapshot.problem(reading: root) == nil,
+            guard snapshot.problem(reading: root) == nil,
                   candidates.allSatisfy({ $0.receiptsDirectory == root }) else {
                 throw WorkflowEvidenceError.invalid("The role's receipt location is unavailable or the port belongs to another service.")
             }
@@ -2616,18 +2646,21 @@ final class EndpointSupervisor: ObservableObject {
         do {
             try persistence.save(candidate, matching: fleet)
             fleet = candidate
+            fleetLoadProblem = nil
             persistenceError = nil
             lastError = nil
             return true
         } catch {
             persistence.invalidateCache()
+            fleetLoadProblem = (error as? EndpointFleetPersistence.UnreadableFleet)?.problem
+            diagnostics.record(.serving, "Could not save the endpoint fleet", error: error)
             persistenceError = "Endpoint fleet could not be saved: \(AppHost.render(error))"
             lastError = persistenceError
             return false
         }
     }
 
-    /// Keep the legacy single-slot published surface in sync with slot 0.
+    /// Keeps `state` and `restartAttempts` in step with the first slot.
     func syncShim() {
         let nextState: EndpointState
         let nextRestartAttempts: Int

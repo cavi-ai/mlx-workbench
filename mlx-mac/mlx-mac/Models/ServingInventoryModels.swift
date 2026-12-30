@@ -110,7 +110,6 @@ struct ServingServiceObservation: Identifiable, Equatable {
 struct ServingEngineSnapshot {
     let servers: [ServerInfo]
     var errors: [String: String] = [:]
-    var supportsDiscovery = true
 
     func problem(reading directory: String) -> String? {
         let path = URL(fileURLWithPath: directory).standardizedFileURL.path
