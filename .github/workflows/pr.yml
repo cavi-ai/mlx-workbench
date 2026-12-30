@@ -8,7 +8,8 @@ on:
 permissions: {}
 
 concurrency:
-  group: pr-gates-${{ github.ref }}
+  # Engine pin pull requests share one group: a newer pin cancels the run of the pin it replaces.
+  group: pr-gates-${{ startsWith(github.head_ref, 'bot/pin-engine-') && 'engine-pin' || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -49,6 +50,7 @@ jobs:
       pull-requests: read
     outputs:
       tested: ${{ steps.pr.outputs.tested }}
+      docs_only: ${{ steps.paths.outputs.docs_only }}
     steps:
       - id: pr
         if: github.event_name == 'push'
@@ -62,6 +64,17 @@ jobs:
           workflow=${GITHUB_WORKFLOW_REF#"$GITHUB_REPOSITORY/"}
           passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request&status=success&head_sha=$head" --jq "[.workflow_runs[] | select(.path == \"${workflow%@*}\")] | length" || echo 0)
           if [ "$passed" -gt 0 ]; then echo "tested=true" >> "$GITHUB_OUTPUT"; fi
+
+      # A pull request that changes only docs/ or Markdown files skips the Swift suite.
+      - id: paths
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)' || true)
+          [ -n "$files" ] || exit 0
+          if ! printf '%s\n' "$files" | grep -qvE '^docs/|\.md$'; then echo "docs_only=true" >> "$GITHUB_OUTPUT"; fi
 
   python-and-docs:
     needs: [pin-guard, merged-pr]
@@ -90,7 +103,7 @@ jobs:
 
   swift:
     needs: [pin-guard, merged-pr]
-    if: ${{ !failure() && !cancelled() && needs.merged-pr.outputs.tested != 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.merged-pr.outputs.tested != 'true' && needs.merged-pr.outputs.docs_only != 'true' }}
     runs-on: macos-latest
     timeout-minutes: 25
     steps:
