@@ -104,7 +104,10 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           version: "0.13.13"
-          enable-cache: false
+          enable-cache: true
+          cache-python: true
+          cache-dependency-glob: requirements.txt
+          ignore-nothing-to-cache: true
 
       # Engine-backed tests run mlx-agent with the repository's .venv interpreter.
       - name: Create the engine environment
@@ -116,6 +119,12 @@ jobs:
 
       - name: Run Apple Silicon Python tests
         run: make test-macos
+
+      - name: Cache Swift packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .run/swift-build/SourcePackages
+          key: swift-packages-${{ hashFiles('mlx-mac/mlx-mac.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
       - name: Run Swift unit tests
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
