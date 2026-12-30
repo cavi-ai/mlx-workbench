@@ -33,7 +33,7 @@ jobs:
   dmg:
     if: github.event_name != 'release' || github.event.release.tag_name != 'nightly'
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 15
     permissions:
       contents: write
     env:
@@ -124,6 +124,26 @@ jobs:
             echo "dmg=$dmg" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Enable the build cache
+        # Xcode keeps packages and compiled objects under the derived data folder. A build reuses the set an earlier build saved.
+        id: build
+        if: steps.skip.outputs.skip != 'true'
+        run: |
+          printf 'COMPILATION_CACHE_ENABLE_CACHING = YES\n' > "$RUNNER_TEMP/build-cache.xcconfig"
+          echo "XCODE_XCCONFIG_FILE=$RUNNER_TEMP/build-cache.xcconfig" >> "$GITHUB_ENV"
+          echo "tree=$(git rev-parse HEAD:mlx-mac)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the release build cache
+        id: release-cache
+        if: steps.skip.outputs.skip != 'true' && steps.existing.outputs.dmg == ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ${{ runner.temp }}/mlx-build-dist/SourcePackages
+            ${{ runner.temp }}/mlx-build-dist/CompilationCache.noindex
+          key: release-build-${{ steps.build.outputs.tree }}
+          restore-keys: release-build-
+
       - name: Import Developer ID certificate
         if: steps.skip.outputs.skip != 'true' && steps.existing.outputs.dmg == ''
         env:
@@ -201,6 +221,15 @@ jobs:
             MLX_SWIFT_DD="$RUNNER_TEMP/mlx-build" \
             ASC_KEY_PATH="$RUNNER_TEMP/AuthKey.p8" ASC_KEY_ID="$ASC_KEY_ID" ASC_ISSUER_ID="$ASC_ISSUER_ID"
 
+      - name: Save the release build cache
+        if: steps.skip.outputs.skip != 'true' && steps.existing.outputs.dmg == '' && steps.release-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ${{ runner.temp }}/mlx-build-dist/SourcePackages
+            ${{ runner.temp }}/mlx-build-dist/CompilationCache.noindex
+          key: release-build-${{ steps.build.outputs.tree }}
+
       - name: Verify the disk image
         if: steps.skip.outputs.skip != 'true'
         id: verify
@@ -225,13 +254,24 @@ jobs:
           trap - EXIT
           echo "dmg=$dmg" >> "$GITHUB_OUTPUT"
 
+      # The acceptance test build reuses the Swift build cache that main saves for pull requests.
+      - name: Restore the test build cache
+        if: steps.skip.outputs.skip != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            .run/swift-build/SourcePackages
+            .run/swift-build/CompilationCache.noindex
+          key: swift-build-${{ steps.build.outputs.tree }}
+          restore-keys: swift-build-
+
       - name: Validate candidate installation and runtime sources
         if: steps.skip.outputs.skip != 'true'
         env:
           DMG: ${{ steps.verify.outputs.dmg }}
         run: |
           set -euo pipefail
-          make accept-release-candidate RELEASE_DMG="$DMG" MLX_SWIFT_DD="$RUNNER_TEMP/candidate-tests"
+          make accept-release-candidate RELEASE_DMG="$DMG"
 
       - name: Retain unpublished candidate
         if: env.CHANNEL == 'candidate'

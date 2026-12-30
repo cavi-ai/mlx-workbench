@@ -51,6 +51,7 @@ jobs:
     outputs:
       tested: ${{ steps.pr.outputs.tested }}
       docs_only: ${{ steps.paths.outputs.docs_only }}
+      seed: ${{ steps.cache.outputs.seed }}
     steps:
       - id: pr
         if: github.event_name == 'push'
@@ -64,6 +65,17 @@ jobs:
           workflow=${GITHUB_WORKFLOW_REF#"$GITHUB_REPOSITORY/"}
           passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request&status=success&head_sha=$head" --jq "[.workflow_runs[] | select(.path == \"${workflow%@*}\")] | length" || echo 0)
           if [ "$passed" -gt 0 ]; then echo "tested=true" >> "$GITHUB_OUTPUT"; fi
+
+      # Main keeps one Swift build cache for each state of mlx-mac/. A merge that leaves none starts the build.
+      - id: cache
+        if: steps.pr.outputs.tested == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/trees/$GITHUB_SHA" --jq '.tree[] | select(.path == "mlx-mac") | .sha' || true)
+          [ -n "$tree" ] || exit 0
+          saved=$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=swift-build-$tree&ref=refs/heads/main" --jq .total_count || echo 1)
+          if [ "$saved" = "0" ]; then echo "seed=true" >> "$GITHUB_OUTPUT"; fi
 
       # A pull request that changes only docs/ or Markdown files skips the Swift suite.
       - id: paths
@@ -105,7 +117,7 @@ jobs:
     needs: [pin-guard, merged-pr]
     if: ${{ !failure() && !cancelled() && needs.merged-pr.outputs.tested != 'true' && needs.merged-pr.outputs.docs_only != 'true' }}
     runs-on: macos-26
-    timeout-minutes: 25
+    timeout-minutes: 15
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
@@ -119,10 +131,6 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           version: "0.13.13"
-          enable-cache: true
-          cache-python: true
-          cache-dependency-glob: requirements.txt
-          ignore-nothing-to-cache: true
 
       # Engine-backed tests run mlx-agent with the repository's .venv interpreter.
       - name: Create the engine environment
@@ -135,19 +143,74 @@ jobs:
       - name: Run Apple Silicon Python tests
         run: make test-macos
 
-      - name: Cache Swift packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      # Xcode keeps packages and compiled objects under the derived data folder. Pull requests reuse the set saved from main.
+      - name: Enable the Swift build cache
+        id: build
+        run: |
+          printf 'COMPILATION_CACHE_ENABLE_CACHING = YES\n' > "$RUNNER_TEMP/build-cache.xcconfig"
+          echo "XCODE_XCCONFIG_FILE=$RUNNER_TEMP/build-cache.xcconfig" >> "$GITHUB_ENV"
+          echo "key=swift-build-$(git rev-parse HEAD:mlx-mac)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Swift build cache
+        id: build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: .run/swift-build/SourcePackages
-          key: swift-packages-${{ hashFiles('mlx-mac/mlx-mac.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          path: |
+            .run/swift-build/SourcePackages
+            .run/swift-build/CompilationCache.noindex
+          key: ${{ steps.build.outputs.key }}
+          restore-keys: ${{ github.event_name == 'pull_request' && 'swift-build-' || '' }}
 
       - name: Run Swift unit tests
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
         run: make test-swift
 
+      - name: Save the Swift build cache
+        if: github.event_name == 'push' && steps.build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            .run/swift-build/SourcePackages
+            .run/swift-build/CompilationCache.noindex
+          key: ${{ steps.build.outputs.key }}
+
       - name: Audit Python dependencies
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
         run: make pip-audit
+
+  swift-build-cache:
+    needs: merged-pr
+    if: needs.merged-pr.outputs.seed == 'true'
+    runs-on: macos-26
+    timeout-minutes: 15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - name: Check out source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          submodules: true
+
+      - name: Enable the Swift build cache
+        id: build
+        run: |
+          printf 'COMPILATION_CACHE_ENABLE_CACHING = YES\n' > "$RUNNER_TEMP/build-cache.xcconfig"
+          echo "XCODE_XCCONFIG_FILE=$RUNNER_TEMP/build-cache.xcconfig" >> "$GITHUB_ENV"
+          echo "key=swift-build-$(git rev-parse HEAD:mlx-mac)" >> "$GITHUB_OUTPUT"
+
+      - name: Build the app and its tests
+        run: |
+          xcodebuild -skipPackagePluginValidation -project mlx-mac/mlx-mac.xcodeproj -scheme mlx-workbench \
+            -configuration Debug -destination 'platform=macOS' -derivedDataPath .run/swift-build build-for-testing
+
+      - name: Save the Swift build cache
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            .run/swift-build/SourcePackages
+            .run/swift-build/CompilationCache.noindex
+          key: ${{ steps.build.outputs.key }}
 
   merge-engine-pin:
     needs: [python-and-docs, swift]
