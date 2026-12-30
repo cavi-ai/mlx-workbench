@@ -553,9 +553,9 @@ final class ModelWorkflowCoordinator: ObservableObject {
         let output = safeOutputOverride(out) ?? Self.repoOutputPath(directory: directory, repo: repo, subfolder: workflow.subfolder, qBits: qBits)
         var detectedPrecision = currentSourcePrecision()
         if detectedPrecision == nil, let localPath = workflow.localSourcePath, !localPath.isEmpty {
-            let manager = fileManager
+            let manager = SharedFileManager(fileManager)
             detectedPrecision = try? await WorkbenchIO.perform {
-                Result { SourcePrecision.inspectLocalCheckpoint(at: localPath, fileManager: manager) }
+                Result { SourcePrecision.inspectLocalCheckpoint(at: localPath, fileManager: manager.value) }
             }.get()
             guard workflow == requested else { return }
         }

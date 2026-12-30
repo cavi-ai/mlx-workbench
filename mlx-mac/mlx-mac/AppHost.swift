@@ -1065,10 +1065,10 @@ class AppHost {
         return task
     }
 
-    private static let runtimeConvertModules = ["torch", "transformers", "gguf", "accelerate"]
-    private static let runtimeConvertExecutables = ["mlx_lm.convert"]
-    private static let runtimeServeExecutables = ["mlx_lm.server"]
-    private static let runtimeInstallHint = "make install"
+    private nonisolated static let runtimeConvertModules = ["torch", "transformers", "gguf", "accelerate"]
+    private nonisolated static let runtimeConvertExecutables = ["mlx_lm.convert"]
+    private nonisolated static let runtimeServeExecutables = ["mlx_lm.server"]
+    private nonisolated static let runtimeInstallHint = "make install"
 
     private struct CoalescedRuntimeSnapshot: Decodable {
         let modules: [String: Bool]

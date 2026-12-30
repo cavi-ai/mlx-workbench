@@ -204,6 +204,9 @@ Behavior detail for each area is in the operator guide; this lists owners.
   Intake never executes repository code or passes `--trust-remote-code`.
 - `make accept-native-gguf RUNTIME_MANIFEST=…` is the only real-data
   acceptance run; never invoke it with an arbitrary local model.
+- The app target builds with complete concurrency checking
+  (`SWIFT_STRICT_CONCURRENCY = complete`); new code adds no
+  `@unchecked Sendable` or `nonisolated(unsafe)`.
 
 ## Fast onboarding
 

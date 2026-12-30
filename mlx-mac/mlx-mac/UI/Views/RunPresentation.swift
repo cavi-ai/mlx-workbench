@@ -541,7 +541,7 @@ extension AppHost {
 
 /// Tiles its children cleanly across the offered width and shrinks proportionally when overflowing.
 struct RunSegmentsLayout: Layout {
-    let widths: (CGFloat) -> [CGFloat]
+    let widths: @Sendable (CGFloat) -> [CGFloat]
 
     static func spans(width: CGFloat, widths: (CGFloat) -> [CGFloat]) -> [(x: CGFloat, width: CGFloat)] {
         let total = max(width, 0)

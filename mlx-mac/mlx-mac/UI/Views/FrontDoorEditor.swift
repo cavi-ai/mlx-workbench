@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Settings > Serving: the Workbench API port. Start, stop and copy live on the Serving row.
 struct FrontDoorEditor: View {
-    static let defaultPort = ServingRole.workbenchAPIDefaultPort
+    nonisolated static let defaultPort = ServingRole.workbenchAPIDefaultPort
     @ObservedObject var coordinator: FrontDoorCoordinator
     @ObservedObject var endpoint: EndpointSupervisor
     @State private var portText = ""

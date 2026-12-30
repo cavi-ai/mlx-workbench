@@ -238,7 +238,7 @@ protocol ReleaseInstalling: Sendable {
         replacing bundle: URL,
         log: @escaping @Sendable (String) -> Void
     ) async throws -> InstalledBuild
-    func relaunch(_ bundle: URL)
+    @MainActor func relaunch(_ bundle: URL)
 }
 
 struct DMGReleaseInstaller: ReleaseInstalling {
@@ -359,7 +359,7 @@ struct DMGReleaseInstaller: ReleaseInstalling {
     }
 
     /// Reopens the bundle once this process has exited; gives up after 60 s.
-    func relaunch(_ bundle: URL) {
+    @MainActor func relaunch(_ bundle: URL) {
         let waiter = Process()
         waiter.executableURL = URL(fileURLWithPath: "/bin/sh")
         // Fixed script; the pid and bundle path arrive as $0 and $1.

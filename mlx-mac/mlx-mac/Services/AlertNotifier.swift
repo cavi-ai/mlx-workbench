@@ -37,13 +37,12 @@ enum AlertNotifier {
     }
 
     static func post(title: String, body: String, identifier: String) {
-        let center = UNUserNotificationCenter.current()
-        center.requestAuthorization(options: [.alert]) { granted, _ in
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { granted, _ in
             guard granted else { return }
             let content = UNMutableNotificationContent()
             content.title = title
             content.body = body
-            center.add(UNNotificationRequest(
+            UNUserNotificationCenter.current().add(UNNotificationRequest(
                 identifier: identifier,
                 content: content,
                 trigger: nil

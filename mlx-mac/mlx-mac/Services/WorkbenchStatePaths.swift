@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // MARK: - WorkbenchStatePaths
 //
@@ -7,10 +8,9 @@ import Foundation
 // Application Support, config, or XDG state directories.
 
 enum WorkbenchStatePaths {
-    private static let lock = NSLock()
-    private static var testRoot = FileManager.default.temporaryDirectory
+    private static let testRoot = OSAllocatedUnfairLock(initialState: FileManager.default.temporaryDirectory
         .appendingPathComponent("mlx-workbench-tests", isDirectory: true)
-        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        .appendingPathComponent(UUID().uuidString, isDirectory: true))
 
     /// Hosted unit tests run inside this app (TEST_HOST). xcodebuild sets
     /// `XCTestConfigurationFilePath` in that process; an app launched by
@@ -22,16 +22,8 @@ enum WorkbenchStatePaths {
     /// Stands in for the user's home in a hosted unit-test process; the test
     /// bundle replaces it before every test.
     static var hostedTestRoot: URL {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return testRoot
-        }
-        set {
-            lock.lock()
-            defer { lock.unlock() }
-            testRoot = newValue
-        }
+        get { testRoot.withLock { $0 } }
+        set { testRoot.withLock { $0 = newValue } }
     }
 
     /// The home directory client configs are read from; a hosted unit-test process gets an empty directory beneath its test root.

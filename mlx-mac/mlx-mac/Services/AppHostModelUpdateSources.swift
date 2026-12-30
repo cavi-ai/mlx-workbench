@@ -439,8 +439,9 @@ extension AppHost {
             throw ModelUpdateError.invalid("No failed staged files need recovery. Continue the saved update to recheck its current progress.")
         }
         let root = config.outputDir, protected = Array(occupancy.excluding(.modelUpdate).protectedPaths)
+        let stagedPaths = paths.sorted()
         let snapshots = try await WorkbenchIO.perform { Result {
-            try paths.sorted().map { try Quarantine.updateStagingSnapshot(target: $0, roots: [root], protected: protected) }
+            try stagedPaths.map { try Quarantine.updateStagingSnapshot(target: $0, roots: [root], protected: protected) }
         } }.get()
         return .init(recordID: record.id, snapshots: snapshots, failedReceipts: receipts.sorted(), queueItems: queueItems.sorted(), resetsDownload: resetDownload)
     }

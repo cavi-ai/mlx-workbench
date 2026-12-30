@@ -49,7 +49,7 @@ struct ModelDefaultsRecord: Codable, Equatable, Sendable {
 }
 
 /// Durable `model-defaults.json`; records match models by `HFRepoID.Identity`. Reads and writes run on one serial queue.
-final class ModelDefaultsStore: @unchecked Sendable {
+final class ModelDefaultsStore: Sendable {
     private let store: JSONStore<ModelDefaultsRecord>
     private let queue = DispatchQueue(label: "mlx-workbench.model-defaults")
     var url: URL { store.url }

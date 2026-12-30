@@ -253,9 +253,9 @@ final class AgentWorker: Sendable {
                         )
                     }
                 }
-                let completed = DispatchTime.now()
+                let completed = DispatchTime.now(), idle = current
                 state.withLock {
-                    $0.running = current
+                    $0.running = idle
                     $0.lastReply = completed
                 }
                 DispatchQueue.global(qos: .utility).asyncAfter(deadline: completed + idleTimeout) { [weak self] in

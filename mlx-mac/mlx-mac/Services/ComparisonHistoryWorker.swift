@@ -11,14 +11,16 @@ enum ComparisonRecordArchive<Value: Codable & Identifiable> where Value.ID == UU
             guard run?["historyDetailsOmitted"] as? Bool != true else {
                 throw WorkflowEvidenceError.invalid("Load the complete comparison before saving changes.")
             }
-            return try summary(payload)
+            return try ComparisonSummary.make(payload)
         }
     }
     static func summarized(_ value: Value) throws -> Value {
-        try JSONDecoder().decode(Value.self, from: summary(JSONEncoder().encode(value)))
+        try JSONDecoder().decode(Value.self, from: ComparisonSummary.make(JSONEncoder().encode(value)))
     }
+}
 
-    private static func summary(_ payload: Data) throws -> Data {
+private enum ComparisonSummary {
+    static func make(_ payload: Data) throws -> Data {
         guard var root = try JSONSerialization.jsonObject(with: payload) as? [String: Any] else {
             throw WorkflowEvidenceError.invalid("Invalid comparison record.")
         }
@@ -49,7 +51,7 @@ enum ComparisonRecordArchive<Value: Codable & Identifiable> where Value.ID == UU
 }
 
 /// Serial durability boundary. Cancellation never abandons a write or ownership receipt.
-final class RecordHistoryWorker<Value: Codable & Identifiable & Sendable>: @unchecked Sendable where Value.ID == UUID {
+final class RecordHistoryWorker<Value: Codable & Identifiable & Sendable>: Sendable where Value.ID == UUID {
     private let store: JSONStore<Value>
     private let archive: RecordArchive<Value>?
     private let queue = DispatchQueue(label: "comparison-history", qos: .utility)

@@ -2,7 +2,7 @@ import SwiftUI
 
 struct TrainedAdapterRunPanel: View {
     @ObservedObject var coordinator: TrainedAdapterServingCoordinator
-    var reviewEndpoint: ((TrainedAdapterServePreview) async throws -> TrainedAdapterEndpointReview)? = nil
+    var reviewEndpoint: (@MainActor (TrainedAdapterServePreview) async throws -> TrainedAdapterEndpointReview)? = nil
     var saveAsEndpoint: ((TrainedAdapterEndpointReview) async -> String?)? = nil
     let refresh: () async -> Void
     @State private var confirmingSave = false

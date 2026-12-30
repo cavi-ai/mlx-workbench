@@ -259,7 +259,8 @@ enum LibrarySortColumn: String, CaseIterable, Identifiable {
     static func resolve(from sortOrder: [KeyPathComparator<LibraryRow>]) -> (column: LibrarySortColumn, ascending: Bool) {
         guard let first = sortOrder.first else { return (.name, true) }
         let ascending = first.order == .forward
-        switch first.keyPath {
+        let keyPath: PartialKeyPath<LibraryRow> = first.keyPath
+        switch keyPath {
         case \LibraryRow.kindTitle: return (.type, ascending)
         case \LibraryRow.bytes: return (.size, ascending)
         case \LibraryRow.fitSortKey: return (.fits, ascending)

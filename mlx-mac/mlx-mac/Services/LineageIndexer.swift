@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // MARK: - LineageIndexer
 //
@@ -8,8 +9,7 @@ import Foundation
 // with signature-based staleness dimming.
 
 enum LineageIndexer {
-    private static let isoFormatterLock = NSLock()
-    private static let isoFormatter = ISO8601DateFormatter()
+    private static let isoFormatter = OSAllocatedUnfairLock(uncheckedState: ISO8601DateFormatter())
 
     static func assemble(
         modelPath: String,
@@ -189,7 +189,7 @@ enum LineageIndexer {
     ) -> [LineageEvent] {
         records.compactMap { record in
             guard canonical(record.from) == target else { return nil }
-            let date = isoFormatterLock.withLock { isoFormatter.date(from: record.movedAt) } ?? .distantPast
+            let date = isoFormatter.withLock { $0.date(from: record.movedAt) } ?? .distantPast
             return LineageEvent(
                 kind: .quarantined,
                 at: date,

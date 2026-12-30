@@ -306,8 +306,9 @@ final class EndpointReconciler {
                     guard let jitPreview = lifecycle.jitPreview, let jitStart = lifecycle.jitStart else {
                         throw WorkflowEvidenceError.invalid("JIT serving is unavailable in this runtime.")
                     }
-                    preview = { model, port in try await jitPreview(model, port, activeSlot.memoryPolicy) }
-                    start = { model, port, hash in try await jitStart(model, port, hash, activeSlot.memoryPolicy) }
+                    let policy = activeSlot.memoryPolicy
+                    preview = { model, port in try await jitPreview(model, port, policy) }
+                    start = { model, port, hash in try await jitStart(model, port, hash, policy) }
                 } else {
                     preview = lifecycle.preview
                     start = lifecycle.start

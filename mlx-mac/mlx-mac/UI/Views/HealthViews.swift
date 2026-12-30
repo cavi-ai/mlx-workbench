@@ -49,7 +49,7 @@ enum HealthAnchor: Hashable {
 }
 
 struct HealthAnchorKey: PreferenceKey {
-    static var defaultValue: [HealthAnchor: Anchor<CGRect>] = [:]
+    static var defaultValue: [HealthAnchor: Anchor<CGRect>] { [:] }
 
     static func reduce(value: inout [HealthAnchor: Anchor<CGRect>], nextValue: () -> [HealthAnchor: Anchor<CGRect>]) {
         value.merge(nextValue()) { _, new in new }

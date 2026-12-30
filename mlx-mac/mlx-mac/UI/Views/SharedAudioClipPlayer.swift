@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 import SwiftUI
 
 @MainActor
@@ -12,6 +13,14 @@ protocol AudioClipPlayback: AnyObject {
 
 extension AVAudioPlayer: AudioClipPlayback {}
 
+/// Stops its timer when released.
+private final class PlaybackTimer {
+    private let timer: Timer
+    init(_ timer: Timer) { self.timer = timer }
+    func invalidate() { timer.invalidate() }
+    deinit { timer.invalidate() }
+}
+
 @MainActor
 final class AudioClipPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published private(set) var isPlaying = false
@@ -21,7 +30,7 @@ final class AudioClipPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published private(set) var failure: String?
     @Published private(set) var failureURL: URL?
     private var player: AudioClipPlayback?
-    private var timer: Timer?
+    private var timer: PlaybackTimer?
     private let makePlayer: (URL) throws -> AudioClipPlayback
     private let scheduleTimer: (TimeInterval, @escaping @Sendable (Timer) -> Void) -> Timer
 
@@ -32,8 +41,6 @@ final class AudioClipPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         self.scheduleTimer = scheduleTimer
         super.init()
     }
-
-    deinit { timer?.invalidate() }
 
     func toggle(_ url: URL) {
         if activeURL == url, let player {
@@ -73,12 +80,12 @@ final class AudioClipPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         failure = nil
         failureURL = nil
         timer?.invalidate()
-        timer = scheduleTimer(0.1) { [weak self] _ in
+        timer = PlaybackTimer(scheduleTimer(0.1) { [weak self] _ in
             Task { @MainActor in
                 guard let self, let player = self.player else { return }
                 self.position = min(max(player.currentTime, 0), self.duration)
             }
-        }
+        })
     }
 
     func pause() {
@@ -110,8 +117,9 @@ final class AudioClipPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let finished = OSAllocatedUnfairLock(uncheckedState: player)
         Task { @MainActor in
-            guard self.player === player else { return }
+            guard self.player === finished.withLockUnchecked({ $0 }) else { return }
             self.timer?.invalidate()
             self.timer = nil
             self.position = self.duration

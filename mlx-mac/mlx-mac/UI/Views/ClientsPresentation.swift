@@ -450,7 +450,8 @@ enum ClientsRefresh {
     /// Reads the config files and the serve status concurrently, so status never waits behind file reads.
     @MainActor
     static func run(
-        readConfigs: @escaping @MainActor () async -> Void, readStatus: @escaping @MainActor () async -> Bool
+        readConfigs: @escaping @MainActor @Sendable () async -> Void,
+        readStatus: @escaping @MainActor @Sendable () async -> Bool
     ) async -> Bool {
         async let readings: Void = readConfigs()
         async let status = readStatus()

@@ -967,7 +967,7 @@ private struct UseComposerEditorView: View {
     let onUpdate: (String) -> Void
 
     var body: some View {
-        TextEditor(text: Binding(get: { composer.text }, set: onUpdate))
+        TextEditor(text: Binding(get: { composer.text }, set: { onUpdate($0) }))
             .font(WorkbenchTypography.body)
             .scrollContentBackground(.hidden)
             .frame(minHeight: WorkbenchSize.Use.composerMinimum, maxHeight: 180)

@@ -653,7 +653,7 @@ struct WireView: View {
         guard !isRefreshingServer else { return }
         isRefreshingServer = true
         defer { isRefreshingServer = false }
-        let status = await ClientsRefresh.run(readConfigs: readConfigs, readStatus: readServingStatus)
+        let status = await ClientsRefresh.run(readConfigs: { await readConfigs() }, readStatus: { await readServingStatus() })
         guard status else {
             selectedServerID = nil; serverMessage = "Server status unavailable. Refresh before previewing client wiring."
             return

@@ -1,10 +1,10 @@
 import Foundation
 
-protocol CatalogMetadataProviding {
+protocol CatalogMetadataProviding: Sendable {
     func fetchCatalogMetadata() async throws -> CatalogSnapshot
 }
 
-protocol CatalogRefreshing {
+protocol CatalogRefreshing: Sendable {
     var isConfigured: Bool { get }
     var unavailableMessage: String { get }
 

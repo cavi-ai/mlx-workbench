@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import Darwin
+import os
 
 // MARK: - Quarantine
 //
@@ -293,7 +294,7 @@ enum Quarantine {
         let destination = URL(fileURLWithPath: destinationRoot)
             .appendingPathComponent(UUID().uuidString + "-" + URL(fileURLWithPath: expected.path).lastPathComponent).path
         try fileManager.moveItem(atPath: expected.path, toPath: destination)
-        let record = QuarantineRecord(movedAt: isoFormatter.string(from: now), from: expected.path, to: destination,
+        let record = QuarantineRecord(movedAt: isoTimestamp(now), from: expected.path, to: destination,
             bytes: expected.bytes, kind: kind)
         do { try appendLedger(record, quarantineDir: destinationRoot, fileManager: fileManager, diagnostics: diagnostics) }
         catch {
@@ -461,7 +462,7 @@ enum Quarantine {
         }
         let destination = URL(fileURLWithPath: destinationRoot).appendingPathComponent(UUID().uuidString + "-" + URL(fileURLWithPath: current.path).lastPathComponent).path
         try fileManager.moveItem(atPath: current.path, toPath: destination)
-        let record = QuarantineRecord(movedAt: isoFormatter.string(from: now), from: current.path, to: destination, bytes: current.bytes, kind: .mlxDirectory)
+        let record = QuarantineRecord(movedAt: isoTimestamp(now), from: current.path, to: destination, bytes: current.bytes, kind: .mlxDirectory)
         // A folder must remain recoverable through its ledger. Roll back if
         // recording fails, rather than reporting an unrecorded move as success.
         do {
@@ -596,7 +597,7 @@ enum Quarantine {
                 try fileManager.moveItem(atPath: expected.modelsRoot + "/blobs/" + blob, toPath: bundle + "/blobs/" + blob)
                 moved.append((expected.modelsRoot + "/blobs/" + blob, bundle + "/blobs/" + blob))
             }
-            let record = QuarantineRecord(movedAt: isoFormatter.string(from: now), from: expected.manifest, to: bundle,
+            let record = QuarantineRecord(movedAt: isoTimestamp(now), from: expected.manifest, to: bundle,
                 bytes: expected.bytes, kind: .ollamaModel)
             try appendLedger(record, quarantineDir: destinationRoot, fileManager: fileManager, diagnostics: diagnostics)
             return record
@@ -895,7 +896,7 @@ enum Quarantine {
             }
             throw QuarantineError.changedSincePreview
         }
-        let record = QuarantineRecord(movedAt: isoFormatter.string(from: now), from: review.source.item.path,
+        let record = QuarantineRecord(movedAt: isoTimestamp(now), from: review.source.item.path,
                                       to: destination, bytes: review.source.item.bytes, kind: .assetFile)
         do {
             guard try assetReview(review.keeper.item, roots: roots, protected: [], quarantineDir: quarantineDir,
@@ -957,7 +958,7 @@ enum Quarantine {
         }
 
         let record = QuarantineRecord(
-            movedAt: isoFormatter.string(from: now),
+            movedAt: isoTimestamp(now),
             from: location,
             to: destination,
             bytes: size
@@ -1007,37 +1008,37 @@ enum Quarantine {
         let ledgerURL = URL(fileURLWithPath: resolve(expandedDir)).appendingPathComponent(ledgerName)
         let ledgerPath = ledgerURL.path
         guard (try? fileManager.destinationOfSymbolicLink(atPath: ledgerPath)) == nil else {
-            ledgerLock.withLock { _ = ledgerCache.removeValue(forKey: ledgerPath) }
+            ledgerLock.withLock { forgetLedger(ledgerPath) }
             return unread(linkProblem)
         }
         return ledgerLock.withLock {
             guard let stamp = LedgerStamp(path: ledgerPath) else {
-                ledgerCache.removeValue(forKey: ledgerPath)
+                forgetLedger(ledgerPath)
                 return unread(isMissing(ledgerPath) ? nil : readProblem)
             }
             guard stamp.size <= Int64(maxLedgerBytes) else {
-                ledgerCache.removeValue(forKey: ledgerPath)
+                forgetLedger(ledgerPath)
                 return unread("Quarantine history is larger than 4 MB and was not read.")
             }
-            if let cached = ledgerCache[ledgerPath], cached.stamp == stamp {
+            if let cached = ledgerCache.withLock({ $0.ledgers[ledgerPath] }), cached.stamp == stamp {
                 return QuarantineLedgerReport(records: Array(cached.records.prefix(limit)), skippedLines: cached.skippedLines, problem: nil)
             }
             guard let data = try? Data(contentsOf: ledgerURL),
                   let text = String(data: data, encoding: .utf8) else {
-                ledgerCache.removeValue(forKey: ledgerPath)
+                forgetLedger(ledgerPath)
                 return unread(readProblem)
             }
-            ledgerDiskReadCount &+= 1
+            ledgerCache.withLock { $0.diskReads &+= 1 }
             let decoder = JSONDecoder()
             let lines = text.split(separator: "\n")
             let records: [QuarantineRecord] = lines.compactMap { line in
                 try? decoder.decode(QuarantineRecord.self, from: Data(line.utf8))
             }.reversed()
             let skippedLines = lines.count - records.count
-            if ledgerCache.count >= maximumCachedLedgers {
-                ledgerCache.removeAll(keepingCapacity: true)
+            ledgerCache.withLock {
+                if $0.ledgers.count >= maximumCachedLedgers { $0.ledgers.removeAll(keepingCapacity: true) }
+                $0.ledgers[ledgerPath] = (stamp: stamp, records: records, skippedLines: skippedLines)
             }
-            ledgerCache[ledgerPath] = (stamp: stamp, records: records, skippedLines: skippedLines)
             return QuarantineLedgerReport(records: Array(records.prefix(limit)), skippedLines: skippedLines, problem: nil)
         }
     }
@@ -1116,13 +1117,13 @@ enum Quarantine {
             let lines = try text.split(separator: "\n").map { line -> String in
                 guard var json = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
                       json["to"] as? String == record.to, json["moved_at"] as? String == record.movedAt else { return String(line) }
-                json["deleted_at"] = isoFormatter.string(from: now)
+                json["deleted_at"] = isoTimestamp(now)
                 return String(decoding: try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys]), as: UTF8.self)
             }
             try refuseRootDrift(quarantineDir, expected: quarantineRoot, fileManager: fileManager)
             try JSONStore<QuarantineRecord>.refuseSymlink(ledgerURL, fileManager: fileManager)
             try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: ledgerURL, options: .atomic)
-            ledgerCache.removeValue(forKey: ledgerURL.path)
+            forgetLedger(ledgerURL.path)
             return QuarantineTrashResult(bytes: current.bytes, ledgerWarning: nil)
         } catch {
             return QuarantineTrashResult(bytes: current.bytes, ledgerWarning: "Moved to Trash, but could not update quarantine history: \(error.localizedDescription)")
@@ -1189,7 +1190,11 @@ enum Quarantine {
         return formatter
     }()
 
-    private static let isoFormatter: ISO8601DateFormatter = ISO8601DateFormatter()
+    private static let isoFormatter = OSAllocatedUnfairLock(uncheckedState: ISO8601DateFormatter())
+
+    private static func isoTimestamp(_ date: Date) -> String {
+        isoFormatter.withLock { $0.string(from: date) }
+    }
 
     private struct LedgerStamp: Equatable {
         let device: Int32
@@ -1220,11 +1225,21 @@ enum Quarantine {
 
     private static let ledgerLock = NSLock()
     private static let maximumCachedLedgers = 64
-    private static var ledgerCache: [String: (stamp: LedgerStamp, records: [QuarantineRecord], skippedLines: Int)] = [:]
-    private static var ledgerDiskReadCount = 0
+
+    private struct LedgerCache {
+        var ledgers: [String: (stamp: LedgerStamp, records: [QuarantineRecord], skippedLines: Int)] = [:]
+        var diskReads = 0
+    }
+
+    /// Changed only while `ledgerLock` is held, so an entry always matches the file it was read from.
+    private static let ledgerCache = OSAllocatedUnfairLock(initialState: LedgerCache())
+
+    private static func forgetLedger(_ path: String) {
+        ledgerCache.withLock { _ = $0.ledgers.removeValue(forKey: path) }
+    }
 
     static func currentLedgerDiskReadCount() -> Int {
-        ledgerLock.withLock { ledgerDiskReadCount }
+        ledgerLock.withLock { ledgerCache.withLock { $0.diskReads } }
     }
 
     private static func appendLedger(_ record: QuarantineRecord, quarantineDir: String, fileManager: FileManager, diagnostics: DiagnosticsLog) throws {
@@ -1238,7 +1253,7 @@ enum Quarantine {
         ledgerLock.lock()
         defer { ledgerLock.unlock() }
         let ledgerURL = URL(fileURLWithPath: quarantineDir).appendingPathComponent(ledgerName)
-        ledgerCache.removeValue(forKey: ledgerURL.path)
+        forgetLedger(ledgerURL.path)
         try refuseLinks(in: quarantineDir, fileManager: fileManager)
         try JSONStore<QuarantineRecord>.refuseSymlink(ledgerURL, fileManager: fileManager)
         var data = Data()
@@ -1260,7 +1275,7 @@ enum Quarantine {
         let handle = try FileHandle(forWritingTo: ledgerURL)
         defer { try? handle.close() }
         try handle.synchronize()
-        ledgerCache.removeValue(forKey: ledgerURL.path)
+        forgetLedger(ledgerURL.path)
     }
 }
 
