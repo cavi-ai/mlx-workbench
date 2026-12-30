@@ -168,7 +168,6 @@ final class ServingInspectorPresentationTests: XCTestCase {
         let supervisor = EndpointSupervisor(
             lifecycle: world.lifecycle,
             statusProvider: { try world.status() },
-            store: JSONStore(fileURL: dir.appendingPathComponent("legacy.json")),
             fleetStore: fleetStore
         )
         supervisor.modelDefaultsStore = defaultsStore

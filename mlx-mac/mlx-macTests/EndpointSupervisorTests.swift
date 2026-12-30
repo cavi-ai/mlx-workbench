@@ -7,19 +7,14 @@ import XCTest
 
 @MainActor
 final class EndpointSupervisorTests: XCTestCase {
-    func testLegacyFleetStillSavesAfterARefusedSave() async throws {
+    func testFleetStillSavesAfterARefusedSave() async throws {
         let home = try makeHome(); defer { try? FileManager.default.removeItem(at: home) }
         let world = FakeServeWorld()
-        let id = UUID()
-        let json = """
-        [{"slots":[{"id":"\(id.uuidString)","enabled":false,"port":8925,"modelPath":"/Models/a"}],\
-        "installedAtLogin":false,"roleDefaults":{"coding":"\(id.uuidString)"}}]
-        """
-        let fleetURL = home.appendingPathComponent("fleet.json")
-        try Data(json.utf8).write(to: fleetURL)
+        let fleetStore = JSONStore<EndpointFleetConfig>(fileURL: home.appendingPathComponent("fleet.json"))
+        try fleetStore.replaceAll([EndpointFleetConfig(
+            slots: [EndpointSlot(enabled: false, port: 8925, modelPath: "/Models/a")], installedAtLogin: false)])
         let supervisor = EndpointSupervisor(lifecycle: world.lifecycle, statusProvider: { try world.status() },
-            store: JSONStore(fileURL: home.appendingPathComponent("legacy.json")),
-            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: fleetURL))
+            fleetStore: fleetStore)
         await supervisor.addSlot(modelPath: "/Models/b", port: 8926)
         XCTAssertEqual(supervisor.fleet.slots.count, 2)
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: home.path)
@@ -32,30 +27,6 @@ final class EndpointSupervisorTests: XCTestCase {
         XCTAssertEqual(supervisor.fleet.slots.last?.modelPath, "/Models/d")
     }
 
-    func testRemovingARoleSlotFreesTheRoleAndWritesNoRoleDefaults() async throws {
-        let home = try makeHome(); defer { try? FileManager.default.removeItem(at: home) }
-        let world = FakeServeWorld()
-        let coding = UUID()
-        let eager = UUID()
-        let json = """
-        [{"slots":[\
-        {"id":"\(coding.uuidString)","enabled":false,"port":8925,"modelPath":"/Models/splash","loadOnRequest":true},\
-        {"id":"\(eager.uuidString)","enabled":false,"port":8926,"modelPath":"/Models/eager","role":"general_chat"}],\
-        "installedAtLogin":false,"roleDefaults":{"coding":"\(coding.uuidString)"}}]
-        """
-        let fleetURL = home.appendingPathComponent("fleet.json")
-        try Data(json.utf8).write(to: fleetURL)
-        let supervisor = EndpointSupervisor(lifecycle: world.lifecycle, statusProvider: { try world.status() },
-            store: JSONStore(fileURL: home.appendingPathComponent("legacy.json")),
-            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: fleetURL))
-        XCTAssertEqual(supervisor.fleet.slot(for: .coding)?.id, coding)
-        await supervisor.removeSlot(id: coding)
-        let reopened = try XCTUnwrap(JSONStore<EndpointFleetConfig>(fileURL: fleetURL).load().first)
-        XCTAssertNil(reopened.slot(for: .coding))
-        XCTAssertEqual(reopened.slot(for: .general)?.id, eager)
-        XCTAssertNil(reopened.roleDefaults)
-        XCTAssertFalse(try String(contentsOf: fleetURL, encoding: .utf8).contains("roleDefaults"))
-    }
     func testSplashPresetRefusesBusyUnknownAndStaleGeneration() async throws {
         let home = try makeHome(); defer { try? FileManager.default.removeItem(at: home) }
         let world = SplashPresetWorld(root: home)
@@ -64,7 +35,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let store = JSONStore<EndpointFleetConfig>(fileURL: home.appendingPathComponent("fleet.json"))
         try store.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false)])
         let supervisor = EndpointSupervisor(lifecycle: world.lifecycle, statusProvider: { world.status() },
-            store: JSONStore(fileURL: home.appendingPathComponent("legacy.json")), fleetStore: store)
+            fleetStore: store)
         let preset = try XCTUnwrap(SplashPreset(name: "editing", settings: ["splash_max_memory_gb": 24.0,
             "min_headroom_gb": 4.0, "idle_timeout": 300, "keep_loaded": false, "unload_under_pressure": true]))
         supervisor.splashLifecycle = { _ in world.lifecycle }
@@ -97,7 +68,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let store = JSONStore<EndpointFleetConfig>(fileURL: home.appendingPathComponent("fleet.json"))
         try store.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false)])
         let supervisor = EndpointSupervisor(lifecycle: world.lifecycle, statusProvider: { world.status() },
-            store: JSONStore(fileURL: home.appendingPathComponent("legacy.json")), fleetStore: store)
+            fleetStore: store)
         let preset = try XCTUnwrap(SplashPreset(name: "editing", settings: ["splash_max_memory_gb": 24.0,
             "min_headroom_gb": 4.0, "idle_timeout": 300, "keep_loaded": false, "unload_under_pressure": true]))
         supervisor.splashLifecycle = { _ in world.lifecycle }
@@ -119,7 +90,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let store = JSONStore<EndpointFleetConfig>(fileURL: home.appendingPathComponent("fleet.json"))
         try store.replaceAll([EndpointFleetConfig(slots: [stoppedSlot], installedAtLogin: false)])
         let supervisor = EndpointSupervisor(lifecycle: world.lifecycle, statusProvider: { world.status() },
-            store: JSONStore(fileURL: home.appendingPathComponent("legacy.json")), fleetStore: store)
+            fleetStore: store)
         let preset = try XCTUnwrap(SplashPreset(name: "editing", settings: ["splash_max_memory_gb": 24.0,
             "min_headroom_gb": 4.0, "idle_timeout": 300, "keep_loaded": false, "unload_under_pressure": true]))
         supervisor.splashLifecycle = { _ in world.lifecycle }
@@ -142,7 +113,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let world = SplashPresetWorld(root: home)
         let store = JSONStore<EndpointFleetConfig>(fileURL: home.appendingPathComponent("fleet.json"))
         let supervisor = EndpointSupervisor(lifecycle: world.lifecycle, statusProvider: { [] },
-            store: JSONStore(fileURL: home.appendingPathComponent("legacy.json")), fleetStore: store)
+            fleetStore: store)
         let badID = await supervisor.addSlot(modelPath: "/Models/splash", port: 8926, runtime: "invalid-runtime")
         XCTAssertNil(badID)
         XCTAssertNotNil(supervisor.lastError)
@@ -166,9 +137,9 @@ final class EndpointSupervisorTests: XCTestCase {
         XCTAssertFalse(strata.isDefault)
     }
 
-    func testInferenceOptionBoundsAndLegacyFleetDecoding() throws {
-        let legacy = try JSONDecoder().decode(LocalInferenceOptions.self, from: Data(#"{"promptLookup":true}"#.utf8))
-        XCTAssertTrue(legacy.promptLookup); XCTAssertFalse(legacy.thinkingOff); XCTAssertNil(legacy.maximumTokens)
+    func testInferenceOptionBoundsAndPartialDecoding() throws {
+        let partial = try JSONDecoder().decode(LocalInferenceOptions.self, from: Data(#"{"promptLookup":true}"#.utf8))
+        XCTAssertTrue(partial.promptLookup); XCTAssertFalse(partial.thinkingOff); XCTAssertNil(partial.maximumTokens)
         for value in [255, 1_048_577] { XCTAssertNotNil(LocalInferenceOptions(maximumTokens: value).validationError) }
         XCTAssertNotNil(LocalInferenceOptions(visionCache: true, thinkingOff: true).validationError)
         XCTAssertNil(LocalInferenceOptions(thinkingOff: true, maximumTokens: 2048).validationError)
@@ -229,7 +200,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let store = JSONStore<EndpointFleetConfig>(fileURL: root.appendingPathComponent("fleet.json"))
         try store.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false)])
         let supervisor = EndpointSupervisor(lifecycle: Self.authenticationLifecycle(), statusProvider: { [] },
-            store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")), fleetStore: store)
+            fleetStore: store)
         let token = "mlxw_" + String(repeating: "c", count: 64)
         var saved: [String] = []
         supervisor.requestAPIKey = { _ in token }
@@ -267,7 +238,7 @@ final class EndpointSupervisorTests: XCTestCase {
         try store.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false,
                                                   frontDoor: FrontDoorSettings(port: 8939, apiKeySHA256: digest))])
         let supervisor = EndpointSupervisor(lifecycle: Self.authenticationLifecycle(), statusProvider: { [] },
-            store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")), fleetStore: store)
+            fleetStore: store)
         let defaults = ModelDefaultsStore(store: JSONStore(fileURL: root.appendingPathComponent("defaults.json")))
         try defaults.save(.init(loadOnRequest: false), for: slot.modelPath)
         supervisor.modelDefaultsStore = defaults
@@ -311,7 +282,6 @@ final class EndpointSupervisorTests: XCTestCase {
         )
         let fleetURL = root.appendingPathComponent("fleet.json")
         let supervisor = EndpointSupervisor(lifecycle: .live(api: api), statusProvider: { [] },
-            store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")),
             fleetStore: JSONStore(fileURL: fleetURL))
         supervisor.inferenceLifecycle = { .live(api: api, acceleration: $0) }
         supervisor.requestAPIKey = { _ in token }
@@ -342,7 +312,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let store = JSONStore<EndpointFleetConfig>(fileURL: root.appendingPathComponent("fleet.json"))
         try store.replaceAll([EndpointFleetConfig(slots: [first, second], installedAtLogin: false)])
         let supervisor = EndpointSupervisor(lifecycle: Self.authenticationLifecycle(), statusProvider: { [] },
-            store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")), fleetStore: store)
+            fleetStore: store)
         let token = "mlxw_" + String(repeating: "e", count: 64)
         let digest = EndpointCredentialStore.digest(token)
         var saved: [String] = [], removed: [String] = []
@@ -399,7 +369,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let source = root.appendingPathComponent("router.key")
         let token = UUID().uuidString
         let supervisor = EndpointSupervisor(lifecycle: Self.authenticationLifecycle(), statusProvider: { [] },
-            store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")))
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: root.appendingPathComponent("endpoint-fleet.json")))
         var requests = 0, saves = 0
         supervisor.requestAPIKey = { [unowned supervisor] file in
             requests += 1
@@ -428,7 +398,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let store = JSONStore<EndpointFleetConfig>(fileURL: root.appendingPathComponent("fleet.json"))
         try store.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false)])
         let supervisor = EndpointSupervisor(lifecycle: Self.authenticationLifecycle(), statusProvider: { [] },
-            store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")), fleetStore: store)
+            fleetStore: store)
         supervisor.requestAPIKey = { _ in "mlxw_" + String(repeating: "d", count: 64) }
         supervisor.saveAPIKey = { _ in throw WorkflowEvidenceError.invalid("Credential store unavailable") }
         do {
@@ -456,7 +426,7 @@ final class EndpointSupervisorTests: XCTestCase {
         try store.replaceAll([EndpointFleetConfig(slots: [a, b, own, plain], installedAtLogin: false,
                                                   frontDoor: FrontDoorSettings(port: 8939, apiKeySHA256: oldDigest))])
         let supervisor = EndpointSupervisor(lifecycle: Self.authenticationLifecycle(), statusProvider: { [] },
-            store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")), fleetStore: store)
+            fleetStore: store)
         var saved: [String] = [], removed: [String] = [], restarted: [FrontDoorSettings] = []
         supervisor.requestAPIKey = { _ in new }
         supervisor.saveAPIKey = { saved.append($0) }
@@ -490,7 +460,7 @@ final class EndpointSupervisorTests: XCTestCase {
         try store.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false,
                                                   frontDoor: FrontDoorSettings(port: 8939, apiKeySHA256: oldDigest))])
         let supervisor = EndpointSupervisor(lifecycle: Self.authenticationLifecycle(), statusProvider: { [] },
-            store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")), fleetStore: store)
+            fleetStore: store)
         var removed: [String] = []
         supervisor.requestAPIKey = { _ in "mlxw_" + String(repeating: "2", count: 64) }
         supervisor.saveAPIKey = { _ in }
@@ -523,7 +493,7 @@ final class EndpointSupervisorTests: XCTestCase {
         try store.replaceAll([EndpointFleetConfig(slots: slots, installedAtLogin: false,
                                                   frontDoor: FrontDoorSettings(port: 8939, apiKeySHA256: oldDigest))])
         let supervisor = EndpointSupervisor(lifecycle: world.lifecycle(digest: nil), statusProvider: { world.status() },
-            store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")), fleetStore: store)
+            fleetStore: store)
         var saved: [String] = [], removed: [String] = []
         supervisor.requestAPIKey = { _ in new }
         supervisor.saveAPIKey = { saved.append($0) }
@@ -580,7 +550,7 @@ final class EndpointSupervisorTests: XCTestCase {
         try store.replaceAll([EndpointFleetConfig(slots: slots, installedAtLogin: false,
                                                   frontDoor: FrontDoorSettings(port: 8939, apiKeySHA256: doorDigest))])
         let supervisor = EndpointSupervisor(lifecycle: world.lifecycle(digest: nil), statusProvider: { world.status() },
-            store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")), fleetStore: store)
+            fleetStore: store)
         return (supervisor, world, slots)
     }
 
@@ -691,7 +661,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let fleet = JSONStore<EndpointFleetConfig>(fileURL: root.appendingPathComponent("fleet.json"))
         try fleet.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false)])
         let supervisor = EndpointSupervisor(lifecycle: world.lifecycle, statusProvider: { world.status() },
-            store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")), fleetStore: fleet)
+            fleetStore: fleet)
         supervisor.isVerified = { _ in true }
 
         let changed = await supervisor.replaceModelForUpdate(expected: [slot], modelPath: "/Models/new")
@@ -764,7 +734,7 @@ final class EndpointSupervisorTests: XCTestCase {
         active.servingProfile = original; active.acceleration = .init()
         active.profilePreviewHash = ProfileRevisionServeWorld.hash(original, port: active.port)
         var inactive = EndpointSlot(enabled: false, port: 8921, modelPath: original.modelPath, role: .general,
-            loadOnRequest: false, memoryPolicy: .legacy)
+            loadOnRequest: false, memoryPolicy: .unmanaged)
         inactive.servingProfile = original; inactive.profilePreviewHash = "previous-disabled-preview"
         let expected = [active, inactive]
         let (supervisor, world, _) = try revisionSupervisor(root: root, slots: expected, profiles: [original, replacement])
@@ -955,7 +925,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let store = JSONStore<EndpointFleetConfig>(fileURL: root.appendingPathComponent("fleet.json"))
         try store.replaceAll([EndpointFleetConfig(slots: slots, installedAtLogin: false)])
         let supervisor = EndpointSupervisor(lifecycle: world.lifecycle(), statusProvider: { try world.status() },
-            store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")), fleetStore: store)
+            fleetStore: store)
         supervisor.profileLifecycle = { profile in world.lifecycle(try coordinator.resolve(profile)) }
         supervisor.isVerified = { _ in false }
         return (supervisor, world, savedProfiles)
@@ -976,7 +946,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let fleet = JSONStore<EndpointFleetConfig>(fileURL: temporaryURL("login-fleet.json"))
         try fleet.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: true)])
         let supervisor = EndpointSupervisor(lifecycle: world.lifecycle, statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL), fleetStore: fleet)
+            fleetStore: fleet)
         supervisor.inferenceLifecycle = { _ in
             var selected = world.lifecycle
             selected.preview = { _, _ in hash }
@@ -1003,11 +973,10 @@ final class EndpointSupervisorTests: XCTestCase {
         let root = evidenceRoot.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let api = WorkbenchAPI(cli: CLIProcess(), agentPath: manifest.agentPath, receiptDirectory: root.path)
-        let legacy = JSONStore<EndpointConfig>(fileURL: root.appendingPathComponent("legacy.json"))
         let fleet = JSONStore<EndpointFleetConfig>(fileURL: root.appendingPathComponent("fleet.json"))
         func supervisor() -> EndpointSupervisor {
             let owner = EndpointSupervisor(lifecycle: .live(api: api), statusProvider: { try await api.serveStatus() },
-                store: legacy, fleetStore: fleet)
+                fleetStore: fleet)
             owner.inferenceLifecycle = { .live(api: api, acceleration: $0) }
             return owner
         }
@@ -1149,7 +1118,7 @@ final class EndpointSupervisorTests: XCTestCase {
             let fleet = JSONStore<EndpointFleetConfig>(fileURL: temporaryURL("accelerated-\(matchingReceipt).json"))
             try fleet.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false)])
             let supervisor = EndpointSupervisor(lifecycle: world.lifecycle, statusProvider: { try world.status() },
-                store: JSONStore<EndpointConfig>(fileURL: storeURL), fleetStore: fleet)
+                fleetStore: fleet)
             await supervisor.reconcile()
             if matchingReceipt {
                 XCTAssertEqual(supervisor.slotStates[slot.id], .running(modelPath: slot.modelPath, port: slot.port))
@@ -1173,7 +1142,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let store = JSONStore<EndpointFleetConfig>(fileURL: url)
         try store.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false)])
         let supervisor = EndpointSupervisor(lifecycle: world.lifecycle, statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL), fleetStore: store)
+            fleetStore: store)
         supervisor.profileLifecycle = { _ in world.lifecycle }
         let review = try await supervisor.previewSlotProfile(slot: slot, profile: profile)
         world.preload(repo: "/Models/other", port: slot.port)
@@ -1230,7 +1199,7 @@ final class EndpointSupervisorTests: XCTestCase {
         try JSONStore<EndpointFleetConfig>(fileURL: url).replaceAll([original])
         let store = JSONStore<EndpointFleetConfig>(fileURL: url, replaceItem: { _, _ in throw StubError.offline })
         let supervisor = EndpointSupervisor(lifecycle: world.lifecycle, statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL), fleetStore: store)
+            fleetStore: store)
         supervisor.inferenceLifecycle = { _ in world.lifecycle }
         let preview = try await supervisor.previewSlotInference(id: slot.id, options: .init(promptLookup: true))
         let saved = await supervisor.confirmSlotInference(preview)
@@ -1243,7 +1212,7 @@ final class EndpointSupervisorTests: XCTestCase {
     func testAccelerationRequiresDisabledEndpointAndReviewedUnchangedOptions() async throws {
         let world = FakeServeWorld()
         let supervisor = EndpointSupervisor(lifecycle: world.lifecycle, statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL))
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: storeURL))
         supervisor.inferenceLifecycle = { _ in world.lifecycle }
         await supervisor.enable(modelPath: "/Models/a", port: 8766)
         let id = try XCTUnwrap(supervisor.fleet.slots.first?.id)
@@ -1258,7 +1227,7 @@ final class EndpointSupervisorTests: XCTestCase {
         XCTAssertTrue(saved)
         XCTAssertEqual(supervisor.fleet.slots.first?.acceleration, options)
         let persisted = EndpointSupervisor(lifecycle: world.lifecycle, statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL))
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: storeURL))
         XCTAssertEqual(persisted.fleet.slots.first?.acceleration, options)
         await supervisor.updateSlot(id: id, modelPath: "/Models/b", port: 8766, role: nil)
         let rejected = await supervisor.confirmSlotInference(preview)
@@ -1269,7 +1238,7 @@ final class EndpointSupervisorTests: XCTestCase {
     func testAccelerationPreviewDriftOrOccupiedPortDoesNotSaveSettings() async throws {
         let world = FakeServeWorld()
         let supervisor = EndpointSupervisor(lifecycle: world.lifecycle, statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL))
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: storeURL))
         supervisor.inferenceLifecycle = { _ in world.lifecycle }
         await supervisor.enable(modelPath: "/Models/a", port: 8766)
         await supervisor.disable()
@@ -1289,7 +1258,7 @@ final class EndpointSupervisorTests: XCTestCase {
         XCTAssertNil(supervisor.fleet.slots.first?.acceleration)
     }
 
-    func testLegacyEndpointsDefaultToNativeAccelerationAndMalformedMetadataIsRefused() throws {
+    func testEndpointsDefaultToNativeAccelerationAndMalformedMetadataIsRefused() throws {
         let slot = EndpointSlot(enabled: false, port: 8766, modelPath: "/Models/a")
         let restored = try JSONDecoder().decode(EndpointSlot.self, from: JSONEncoder().encode(slot))
         XCTAssertFalse(restored.inferenceOptions.requested)
@@ -1309,7 +1278,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let supervisor = EndpointSupervisor(
             lifecycle: lifecycle,
             statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL)
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: storeURL)
         )
         supervisor.inferenceLifecycle = { _ in lifecycle }
         await supervisor.enable(modelPath: "/Models/a", port: 8766)
@@ -1365,7 +1334,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let gate = RetryableEndpointStop(stop: operations.stop)
         let supervisor = EndpointSupervisor(lifecycle: ServeLifecycle(preview: operations.preview, start: operations.start,
             stop: { try await gate.stop($0) }), statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL))
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: storeURL))
         var observed: [String] = []
         supervisor.onUserServeStarted = { observed.append($0) }
         await supervisor.enable(modelPath: "/Models/a", port: 8766)
@@ -1385,9 +1354,9 @@ final class EndpointSupervisorTests: XCTestCase {
             let world = FakeServeWorld()
             let live = world.lifecycle
             let gate = RetryableEndpointStop(stop: live.stop)
-            let store = JSONStore<EndpointConfig>(fileURL: temporaryURL("\(action).json"))
+            let fleetStore = JSONStore<EndpointFleetConfig>(fileURL: temporaryURL("endpoint-fleet.json"))
             let lifecycle = ServeLifecycle(preview: live.preview, start: live.start, stop: { try await gate.stop($0) })
-            var supervisor = EndpointSupervisor(lifecycle: lifecycle, statusProvider: { try world.status() }, store: store)
+            var supervisor = EndpointSupervisor(lifecycle: lifecycle, statusProvider: { try world.status() }, fleetStore: fleetStore)
             await supervisor.enable(modelPath: "/Models/a", port: 8766)
             let id = try XCTUnwrap(supervisor.fleet.slots.first?.id)
             switch action {
@@ -1399,7 +1368,7 @@ final class EndpointSupervisorTests: XCTestCase {
             XCTAssertEqual(supervisor.pendingStops[id]?.port, 8766, action)
             XCTAssertNotNil(supervisor.lastError, action)
             if action == "remove" {
-                supervisor = EndpointSupervisor(lifecycle: lifecycle, statusProvider: { try world.status() }, store: store)
+                supervisor = EndpointSupervisor(lifecycle: lifecycle, statusProvider: { try world.status() }, fleetStore: fleetStore)
                 let retained = try XCTUnwrap(supervisor.fleet.slots.first { $0.id == id })
                 XCTAssertFalse(retained.enabled)
                 XCTAssertEqual(retained.removalStopPending, true)
@@ -1428,7 +1397,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let lifecycle = world.lifecycle
         let supervisor = EndpointSupervisor(lifecycle: ServeLifecycle(preview: lifecycle.preview, start: lifecycle.start,
             stop: { _ in }), statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL))
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: storeURL))
         await supervisor.enable(modelPath: "/Models/a", port: 8766)
         await supervisor.disable()
         XCTAssertEqual(supervisor.pendingStops.count, 1)
@@ -1441,7 +1410,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let live = world.lifecycle
         let supervisor = EndpointSupervisor(lifecycle: ServeLifecycle(preview: live.preview, start: live.start,
             stop: { _ in throw StubError.offline }), statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL))
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: storeURL))
         await supervisor.enable(modelPath: "/Models/a", port: 8766)
         await supervisor.disable()
         XCTAssertFalse(supervisor.config.enabled)
@@ -1458,7 +1427,6 @@ final class EndpointSupervisorTests: XCTestCase {
             let world = FakeServeWorld()
             world.preload(repo: "/Models/a", port: 8766)
             let supervisor = EndpointSupervisor(lifecycle: world.lifecycle, statusProvider: { try world.status() },
-                store: JSONStore<EndpointConfig>(fileURL: storeURL),
                 fleetStore: JSONStore(fileURL: fleetURL, replaceItem: { _, _ in throw StubError.offline }))
             switch action {
             case "enable": await supervisor.enable(modelPath: "/Models/b", port: 8766)
@@ -1494,7 +1462,7 @@ final class EndpointSupervisorTests: XCTestCase {
             try await stop(port)
         }
         let supervisor = EndpointSupervisor(lifecycle: lifecycle, statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL), fleetStore: JSONStore(fileURL: fleetURL))
+            fleetStore: JSONStore(fileURL: fleetURL))
         let removal = Task { await supervisor.removeSlot(id: slot.id) }
         await fulfillment(of: [entered], timeout: 5)
         await supervisor.updateSlot(id: slot.id, modelPath: "/Models/a", port: 8766, role: .coding)
@@ -1519,7 +1487,7 @@ final class EndpointSupervisorTests: XCTestCase {
         try original.write(to: fleetURL)
         let world = FakeServeWorld()
         let supervisor = EndpointSupervisor(lifecycle: world.lifecycle, statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL), fleetStore: JSONStore(fileURL: fleetURL))
+            fleetStore: JSONStore(fileURL: fleetURL))
         await supervisor.enable(modelPath: "/Models/a", port: 8766)
         XCTAssertTrue(supervisor.fleet.slots.isEmpty)
         XCTAssertTrue(try world.status().isEmpty)
@@ -1558,7 +1526,7 @@ final class EndpointSupervisorTests: XCTestCase {
         var lifecycle = world.lifecycle
         lifecycle.configureMemory = { _, _, _ in XCTFail("A base endpoint must not configure an adapter server") }
         let supervisor = EndpointSupervisor(lifecycle: lifecycle, statusProvider: { [adapter] },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL))
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: storeURL))
         await supervisor.enable(modelPath: "/Models/a", port: 8766, loadOnRequest: true)
         let id = try XCTUnwrap(supervisor.fleet.slots.first?.id)
         guard case .modelMismatch(let name, _)? = supervisor.slotStates[id] else { return XCTFail("Adapter server must not be adopted as the base") }
@@ -1584,7 +1552,7 @@ final class EndpointSupervisorTests: XCTestCase {
             world.preload(repo: model, port: port, jit: true, modelState: "unloaded", memoryPolicy: policy)
         }
         let supervisor = EndpointSupervisor(lifecycle: lifecycle, statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL))
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: storeURL))
         await supervisor.enable(modelPath: "/Models/a", port: 8766)
         await supervisor.reconcile()
         XCTAssertTrue(try XCTUnwrap(supervisor.fleet.slots.first).usesJIT)
@@ -1604,7 +1572,7 @@ final class EndpointSupervisorTests: XCTestCase {
             world.configureMemory(port: port, policy: policy)
         }
         let supervisor = EndpointSupervisor(lifecycle: lifecycle, statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL))
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: storeURL))
         await supervisor.enable(modelPath: "/Models/a", port: 8766, loadOnRequest: true)
         let id = try XCTUnwrap(supervisor.fleet.slots.first?.id)
         let policy = EndpointMemoryPolicy(idleTimeoutSeconds: 60, keepLoaded: true, minimumHeadroomGB: 4)
@@ -1626,7 +1594,6 @@ final class EndpointSupervisorTests: XCTestCase {
         let slot = EndpointSlot(enabled: true, port: 8766, modelPath: "/Models/a", loadOnRequest: true)
         try JSONStore<EndpointFleetConfig>(fileURL: fleetURL).replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false)])
         let supervisor = EndpointSupervisor(lifecycle: lifecycle, statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL),
             fleetStore: JSONStore<EndpointFleetConfig>(fileURL: fleetURL, replaceItem: { _, _ in throw StubError.offline }))
         await supervisor.setSlotMemoryPolicy(id: slot.id, .automatic)
         XCTAssertNotNil(supervisor.lastError)
@@ -1640,7 +1607,7 @@ final class EndpointSupervisorTests: XCTestCase {
         var lifecycle = world.lifecycle
         lifecycle.unload = { port, _ in world.unloadModel(port: port) }
         let supervisor = EndpointSupervisor(lifecycle: lifecycle, statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL))
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: storeURL))
         await supervisor.enable(modelPath: "/Models/a", port: 8766, loadOnRequest: true)
         let before = try XCTUnwrap(try world.status().first)
         let unloaded = await supervisor.unloadServer(before)
@@ -1659,7 +1626,7 @@ final class EndpointSupervisorTests: XCTestCase {
         var lifecycle = world.lifecycle
         lifecycle.unload = { _, _ in throw StubError.offline }
         let supervisor = EndpointSupervisor(lifecycle: lifecycle, statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL))
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: storeURL))
         await supervisor.enable(modelPath: "/Models/a", port: 8766, loadOnRequest: true)
         let server = try XCTUnwrap(try world.status().first)
         let unloaded = await supervisor.unloadServer(server)
@@ -1676,7 +1643,6 @@ final class EndpointSupervisorTests: XCTestCase {
         let damaged = Data("damaged fleet".utf8)
         try damaged.write(to: fleetURL)
         let supervisor = EndpointSupervisor(lifecycle: world.lifecycle, statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL),
             fleetStore: JSONStore<EndpointFleetConfig>(fileURL: fleetURL))
         world.preload(repo: "/Models/a", port: 8766)
         world.preload(repo: "/Models/b", port: 8767)
@@ -1692,7 +1658,6 @@ final class EndpointSupervisorTests: XCTestCase {
         let world = FakeServeWorld()
         let fleetURL = temporaryURL("fleet.json")
         let supervisor = EndpointSupervisor(lifecycle: world.lifecycle, statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL),
             fleetStore: JSONStore<EndpointFleetConfig>(fileURL: fleetURL, replaceItem: { _, _ in throw StubError.offline }))
         await supervisor.enable(modelPath: "/Models/a", port: 8766)
         let server = try XCTUnwrap(try world.status().first)
@@ -1708,7 +1673,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let live = world.lifecycle
         let supervisor = EndpointSupervisor(lifecycle: ServeLifecycle(preview: live.preview, start: live.start,
             stop: { _ in throw StubError.offline }), statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL))
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: storeURL))
         await supervisor.enable(modelPath: "/Models/a", port: 8766)
         let server = try XCTUnwrap(try world.status().first)
         let unloaded = await supervisor.unloadServer(server)
@@ -1802,7 +1767,7 @@ final class EndpointSupervisorTests: XCTestCase {
     }
 
     func testFailedStartAndRejectedUserOperationsDoNotRecordServing() async {
-        let failing = EndpointSupervisor(lifecycle: ServeLifecycle(preview: { _, _ in "hash" }, start: { _, _, _ in throw StubError.offline }, stop: { _ in }), statusProvider: { [] }, store: JSONStore<EndpointConfig>(fileURL: storeURL))
+        let failing = EndpointSupervisor(lifecycle: ServeLifecycle(preview: { _, _ in "hash" }, start: { _, _, _ in throw StubError.offline }, stop: { _ in }), statusProvider: { [] }, fleetStore: JSONStore<EndpointFleetConfig>(fileURL: storeURL))
         var served: [String] = []
         failing.onUserServeStarted = { served.append($0) }
         await failing.enable(modelPath: "/Models/a", port: 8766)
@@ -2064,7 +2029,7 @@ final class EndpointSupervisorTests: XCTestCase {
                     return launched
                 })
             let supervisor = EndpointSupervisor(lifecycle: lifecycle, statusProvider: { installed.withLock { $0 } },
-                store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")), fleetStore: fleet)
+                fleetStore: fleet)
             supervisor.managedReceiptsDirectory = root.path
             let review = try await supervisor.previewRolePromotion(slotID: target.id, modelPath: winner, allowUnverified: true)
             if scenario == .sourceReplaced { _ = try put(target.modelPath, target.port, 22, "changed") }
@@ -2141,11 +2106,7 @@ final class EndpointSupervisorTests: XCTestCase {
 
         XCTAssertEqual(supervisor.state, .disabled)
         XCTAssertEqual(lifecycle.events, ["stop:8766"])
-        // Persistence moved to the fleet store in spec 09 P1; the legacy
-        // endpoint-config.json is now a read-only migration source.
-        let fleetURL = storeURL.deletingLastPathComponent()
-            .appendingPathComponent("endpoint-fleet.json")
-        let persisted = try JSONStore<EndpointFleetConfig>(fileURL: fleetURL).load()
+        let persisted = try JSONStore<EndpointFleetConfig>(fileURL: storeURL).load()
         XCTAssertEqual(persisted.first?.slots.first?.enabled, false)
     }
 
@@ -2211,7 +2172,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let binding = try XCTUnwrap(TrainedAdapterBinding.decode(TrainedAdapterEndpointFixture.binding))
         let world = FakeServeWorld()
         let supervisor = EndpointSupervisor(lifecycle: world.lifecycle, statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL))
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: storeURL))
         supervisor.isVerified = { _ in true }
         supervisor.adapterLaunch = AdapterEndpointLaunch(
             preview: { receipt, base, _ in
@@ -2249,7 +2210,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let binding = try XCTUnwrap(TrainedAdapterBinding.decode(TrainedAdapterEndpointFixture.binding))
         let adapter = try TrainedAdapterEndpointFixture.server()
         let supervisor = EndpointSupervisor(lifecycle: FakeServeWorld().lifecycle, statusProvider: { [adapter] },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL))
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: storeURL))
         supervisor.adapterLaunch = AdapterEndpointLaunch(
             preview: { _, _, _ in XCTFail("A matching adapter server must be adopted"); return ("", binding) },
             start: { _, _, _ in XCTFail("A matching adapter server must be adopted") }
@@ -2282,7 +2243,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let fleet = JSONStore<EndpointFleetConfig>(fileURL: temporaryURL("fleet-adapter-auth.json"))
         try fleet.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false)])
         let supervisor = EndpointSupervisor(lifecycle: Self.authenticationLifecycle(), statusProvider: { [] },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL), fleetStore: fleet)
+            fleetStore: fleet)
         supervisor.requestAPIKey = { _ in token }
         var saved = [String]()
         supervisor.saveAPIKey = { saved.append($0) }
@@ -2339,7 +2300,6 @@ final class EndpointSupervisorTests: XCTestCase {
         let world = FakeServeWorld()
         let fleetURL = temporaryURL("fleet-adapter-jit.json")
         let supervisor = EndpointSupervisor(lifecycle: world.lifecycle, statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL),
             fleetStore: JSONStore<EndpointFleetConfig>(fileURL: fleetURL))
         supervisor.saveAPIKey = { _ in }
         supervisor.removeAPIKey = { _ in }
@@ -2436,7 +2396,6 @@ final class EndpointSupervisorTests: XCTestCase {
         let supervisor = EndpointSupervisor(
             lifecycle: lifecycle,
             statusProvider: { reads.withLock { $0 += 1 }; return [] },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL),
             fleetStore: fleetStore
         )
 
@@ -2465,7 +2424,7 @@ final class EndpointSupervisorTests: XCTestCase {
             preview: { _, _ in XCTFail("Cannot preview a restart from this inventory"); return "" },
             start: { _, _, _ in XCTFail("Cannot start this endpoint") },
             stop: { _ in XCTFail("Cannot stop a foreign process") }
-        ), statusProvider: { [] }, store: JSONStore<EndpointConfig>(fileURL: storeURL), fleetStore: fleetStore)
+        ), statusProvider: { [] }, fleetStore: fleetStore)
         supervisor.managedReceiptsDirectory = root
         supervisor.reconcileStatus = { _ in
             ServingEngineSnapshot(servers: [foreign], errors: coverage.withLock { partial in
@@ -2490,7 +2449,7 @@ final class EndpointSupervisorTests: XCTestCase {
         try fleetStore.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false)])
         let owned = ServerInfo(path: slot.modelPath, port: slot.port, pid: 77, state: "running", receiptsDirectory: root)
         let supervisor = EndpointSupervisor(lifecycle: FakeServeWorld().lifecycle, statusProvider: { [] },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL), fleetStore: fleetStore)
+            fleetStore: fleetStore)
         supervisor.managedReceiptsDirectory = root
         supervisor.reconcileStatus = { _ in ServingEngineSnapshot(servers: [owned], errors: ["engine:/receipts/other": "unavailable"]) }
 
@@ -2553,7 +2512,6 @@ final class EndpointSupervisorTests: XCTestCase {
         let supervisor = EndpointSupervisor(
             lifecycle: lifecycle,
             statusProvider: { await gate.status(slotA: slotA, slotB: slotB) },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL),
             fleetStore: fleetStore
         )
         var intentionalModels: [String] = []
@@ -2645,7 +2603,6 @@ final class EndpointSupervisorTests: XCTestCase {
         let supervisor = EndpointSupervisor(
             lifecycle: lifecycle,
             statusProvider: { gateway.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL),
             fleetStore: JSONStore<EndpointFleetConfig>(fileURL: fleetURL)
         )
 
@@ -2707,7 +2664,6 @@ final class EndpointSupervisorTests: XCTestCase {
         let splashSupervisor = EndpointSupervisor(
             lifecycle: baseLifecycle,
             statusProvider: { [] },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL),
             fleetStore: JSONStore<EndpointFleetConfig>(fileURL: splashFleetURL)
         )
         splashSupervisor.splashLifecycle = { _ in
@@ -2755,7 +2711,6 @@ final class EndpointSupervisorTests: XCTestCase {
         let strataSupervisor = EndpointSupervisor(
             lifecycle: strataBaseLifecycle,
             statusProvider: { [] },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL),
             fleetStore: JSONStore<EndpointFleetConfig>(fileURL: strataFleetURL)
         )
         strataSupervisor.profileLifecycle = { _ in strataBaseLifecycle }
@@ -2868,7 +2823,7 @@ final class EndpointSupervisorTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        storeURL = temporaryURL("endpoint-config.json")
+        storeURL = temporaryURL("endpoint-fleet.json")
     }
 
     private func makeSupervisor(
@@ -2882,7 +2837,7 @@ final class EndpointSupervisorTests: XCTestCase {
         let supervisor = EndpointSupervisor(
             lifecycle: world.lifecycle,
             statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: storeURL),
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: storeURL),
             now: now,
             maxRestarts: 3,
             restartWindow: 300
@@ -2920,7 +2875,6 @@ final class EndpointSupervisorTests: XCTestCase {
                 statusCalls += 1
                 return []
             },
-            store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")),
             fleetStore: JSONStore(fileURL: fleetURL)
         )
 
@@ -2995,7 +2949,6 @@ final class EndpointSupervisorTests: XCTestCase {
         let supervisor = EndpointSupervisor(
             lifecycle: ServeLifecycle(preview: { _, _ in "hash" }, start: { _, _, _ in }, stop: { _ in }),
             statusProvider: { [] },
-            store: JSONStore(fileURL: home.appendingPathComponent("legacy.json")),
             fleetStore: fleetStore
         )
         supervisor.portInUse = { $0 == 49153 }
@@ -3023,7 +2976,6 @@ final class EndpointSupervisorTests: XCTestCase {
         let supervisor = EndpointSupervisor(
             lifecycle: lifecycle,
             statusProvider: { [] },
-            store: JSONStore(fileURL: home.appendingPathComponent("legacy.json")),
             fleetStore: fleetStore
         )
         supervisor.portInUse = { $0 == 8766 }
@@ -3057,7 +3009,6 @@ final class EndpointSupervisorTests: XCTestCase {
         let supervisor = EndpointSupervisor(
             lifecycle: lifecycle,
             statusProvider: { [] },
-            store: JSONStore(fileURL: home.appendingPathComponent("legacy.json")),
             fleetStore: fleetStore,
             now: { now },
             maxRestarts: 2,

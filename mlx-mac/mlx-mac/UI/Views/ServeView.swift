@@ -2192,7 +2192,7 @@ struct ServeView: View {
     /// Residency, memory check with reserve, and execution wait for a load-on-request endpoint.
     @ViewBuilder
     private func residencyRows(_ slot: EndpointSlot) -> some View {
-        let policy = slot.memoryPolicy ?? endpoint.slotMemoryPolicies[slot.id] ?? .legacy
+        let policy = slot.memoryPolicy ?? endpoint.slotMemoryPolicies[slot.id] ?? .unmanaged
         let residency = EndpointResidency(policy)
         Group {
             if let presetName = slot.splashPresetName {

@@ -229,7 +229,6 @@ final class FrontDoorTests: XCTestCase {
         let supervisor = EndpointSupervisor(
             lifecycle: ServeLifecycle(preview: { _, _ in "unused" }, start: { _, _, _ in }, stop: { _ in }),
             statusProvider: { [ServerInfo(path: slot.modelPath, port: slot.port, pid: 42, state: "running", apiKeySHA256: keyDigest)] },
-            store: JSONStore<EndpointConfig>(fileURL: tempDir.appendingPathComponent("endpoint.json")),
             fleetStore: fleetStore
         )
 

@@ -757,7 +757,7 @@ final class VerificationCoordinatorTests: XCTestCase {
         let endpoint = EndpointSupervisor(lifecycle: ServeLifecycle(preview: { _, _ in "unused" },
             start: { _, _, _ in XCTFail("Management must not start a server") }, stop: { _ in XCTFail("Management must not stop a server") }),
             statusProvider: { XCTFail("Management must not probe a server"); return [] },
-            store: JSONStore(fileURL: temporaryURL("endpoint.json")), fleetStore: fleetStore)
+            fleetStore: fleetStore)
         var slot = EndpointSlot(enabled: false, port: 9999, modelPath: original.modelPath)
         slot.servingProfile = original
         try fleetStore.replaceAll([EndpointFleetConfig(slots: [slot], installedAtLogin: false)])
@@ -1041,7 +1041,7 @@ final class VerificationCoordinatorTests: XCTestCase {
         await workflow.stopServer(modelPath: manifest.modelPath)
 
         let endpoint = EndpointSupervisor(lifecycle: .live(api: api), statusProvider: { try await api.serveStatus() },
-            store: JSONStore(fileURL: root.appendingPathComponent("endpoint.json")))
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: root.appendingPathComponent("endpoint-fleet.json")))
         endpoint.profileLifecycle = { .verifiedProfile(try coordinator.resolve($0), api: api) }
         let jitPort = try XCTUnwrap(EphemeralPort.pick())
         await endpoint.enableProfile(verified, port: jitPort, loadOnRequest: true)

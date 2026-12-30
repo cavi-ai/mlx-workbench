@@ -93,7 +93,6 @@ final class ModelManagementAndRolesTests: XCTestCase {
         let supervisor = EndpointSupervisor(
             lifecycle: lifecycle,
             statusProvider: { state.isRunning ? [runningReceipt] : [stoppedReceipt] },
-            store: JSONStore<EndpointConfig>(fileURL: root.appendingPathComponent("legacy.json")),
             fleetStore: JSONStore<EndpointFleetConfig>(fileURL: root.appendingPathComponent("fleet.json")),
             now: { clock },
             maxRestarts: 2,
@@ -602,7 +601,6 @@ final class ModelManagementAndRolesTests: XCTestCase {
                 if state.isRunning { return [runningReceipt] }
                 return state.staleReceiptPresent ? [staleReceipt] : []
             },
-            store: JSONStore<EndpointConfig>(fileURL: root.appendingPathComponent("legacy.json")),
             fleetStore: JSONStore<EndpointFleetConfig>(fileURL: root.appendingPathComponent("fleet.json")),
             now: { Date(timeIntervalSince1970: 2_000_000) }
         )
@@ -828,7 +826,6 @@ final class ModelManagementAndRolesTests: XCTestCase {
                     jit: false
                 )]
             },
-            store: JSONStore<EndpointConfig>(fileURL: root.appendingPathComponent("legacy.json")),
             fleetStore: JSONStore<EndpointFleetConfig>(fileURL: root.appendingPathComponent("fleet.json")),
             now: { Date(timeIntervalSince1970: 2_000_000) }
         )

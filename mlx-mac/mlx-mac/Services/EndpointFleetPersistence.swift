@@ -4,7 +4,7 @@ import Foundation
 // MARK: - EndpointFleetPersistence
 //
 // Stamp-cached load and drift-checked save for the supervisor's fleet file.
-// EndpointFleetStore still owns JSON I/O and legacy migration.
+// EndpointFleetStore owns JSON I/O.
 
 struct EndpointFleetStamp: Equatable {
     let exists: Bool
@@ -37,7 +37,7 @@ struct EndpointFleetStamp: Equatable {
 final class EndpointFleetPersistence {
     let store: EndpointFleetStore
     let initialLoad: EndpointFleetLoad
-    private var cached: (fleetStamp: EndpointFleetStamp, legacyStamp: EndpointFleetStamp, load: EndpointFleetLoad)?
+    private var cached: (fleetStamp: EndpointFleetStamp, load: EndpointFleetLoad)?
 
     var fleetFileURL: URL { store.fleetStore.url }
 
@@ -47,23 +47,18 @@ final class EndpointFleetPersistence {
         self.initialLoad = loaded
         self.cached = (
             EndpointFleetStamp.capture(at: store.fleetStore.url),
-            EndpointFleetStamp.capture(at: store.legacyStore.url),
             loaded
         )
     }
 
     func load() -> EndpointFleetLoad {
         let fleetStamp = EndpointFleetStamp.capture(at: store.fleetStore.url)
-        let legacyStamp = EndpointFleetStamp.capture(at: store.legacyStore.url)
-        if let cached,
-           cached.fleetStamp == fleetStamp,
-           cached.legacyStamp == legacyStamp {
+        if let cached, cached.fleetStamp == fleetStamp {
             return cached.load
         }
         let loaded = store.load()
         cached = (
             EndpointFleetStamp.capture(at: store.fleetStore.url),
-            EndpointFleetStamp.capture(at: store.legacyStore.url),
             loaded
         )
         return loaded
@@ -81,7 +76,6 @@ final class EndpointFleetPersistence {
         try store.save(candidate)
         cached = (
             EndpointFleetStamp.capture(at: store.fleetStore.url),
-            EndpointFleetStamp.capture(at: store.legacyStore.url),
             EndpointFleetLoad(config: candidate, problem: nil)
         )
     }

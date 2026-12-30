@@ -313,7 +313,7 @@ class AppHost {
         let supervised = endpoint ?? EndpointSupervisor(
             lifecycle: .live(api: api),
             statusProvider: { try await api.serveStatus() },
-            store: JSONStore<EndpointConfig>(fileURL: JSONStore<EndpointConfig>.defaultFileURL("endpoint-config.json"))
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: JSONStore<EndpointFleetConfig>.defaultFileURL("endpoint-fleet.json"))
         )
         if endpoint == nil {
             supervised.requestAPIKey = { try await api.servingKey(from: $0) }

@@ -17,7 +17,7 @@ final class ModelServingDefaultsTests: XCTestCase {
         let fleet = JSONStore<EndpointFleetConfig>(fileURL: root.appendingPathComponent("fleet.json"))
         try fleet.replaceAll([EndpointFleetConfig(slots: slots, installedAtLogin: false)])
         let supervisor = EndpointSupervisor(lifecycle: lifecycle, statusProvider: { try world.status() },
-            store: JSONStore(fileURL: root.appendingPathComponent("legacy.json")), fleetStore: fleet)
+            fleetStore: fleet)
         supervisor.inferenceLifecycle = { _ in lifecycle }
         let defaults = ModelDefaultsStore(store: JSONStore(fileURL: root.appendingPathComponent("model-defaults.json")))
         supervisor.modelDefaultsStore = defaults

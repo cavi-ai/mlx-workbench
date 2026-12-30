@@ -42,8 +42,6 @@ be saved.
 
 Existing `model-workflows.json`, `verification-reports.json`, `comparison-runs.json` and `hosted-comparison-runs.json` arrays migrate once into their SQLite archives. Migration validates every record in one transaction and leaves the original JSON files untouched as backups. Later edits use the archives; editing a backup does not update current history. Preserve the archives when backing up or moving app state.
 
-`endpoint-config.json` from earlier releases is migrated once into `endpoint-fleet.json` and then only read.
-
 ## Other locations
 
 | Location | Holds | Owner |

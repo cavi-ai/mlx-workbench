@@ -3,8 +3,7 @@ import XCTest
 
 @testable import mlx_workbench
 
-/// Spec 09 P1: fleet store migration + invariants, and the fleet-shaped
-/// supervisor internals behind the single-slot shim.
+/// Fleet store loading and invariants, and the supervisor's per-slot reconcile.
 @MainActor
 final class EndpointFleetTests: XCTestCase {
     func testSplashPresetArgumentsAndFleetReference() throws {
@@ -107,44 +106,9 @@ final class EndpointFleetTests: XCTestCase {
         XCTAssertThrowsError(try invalid.validated())
     }
 
-    // MARK: - Migration
+    // MARK: - Loading
 
-    func testLegacyEnabledConfigMigratesToOneSlotFleet() throws {
-        let urls = makeStoreURLs()
-        let legacy = EndpointConfig(enabled: true, port: 8767, modelPath: "/Models/q4", installedAtLogin: true)
-        try JSONStore<EndpointConfig>(fileURL: urls.legacy).replaceAll([legacy])
-
-        let loaded = makeStore(urls).load()
-
-        XCTAssertNil(loaded.problem)
-        XCTAssertEqual(loaded.config.slots.count, 1)
-        XCTAssertEqual(loaded.config.slots[0].enabled, true)
-        XCTAssertEqual(loaded.config.slots[0].port, 8767)
-        XCTAssertEqual(loaded.config.slots[0].modelPath, "/Models/q4")
-        XCTAssertNil(loaded.config.slots[0].role)
-        XCTAssertFalse(loaded.config.slots[0].usesJIT)
-        XCTAssertTrue(loaded.config.installedAtLogin)
-        // Migration persists once...
-        XCTAssertTrue(FileManager.default.fileExists(atPath: urls.fleet.path))
-        // ...and the legacy file stays readable and untouched.
-        let reread = try JSONStore<EndpointConfig>(fileURL: urls.legacy).load()
-        XCTAssertEqual(reread.first, legacy)
-    }
-
-    func testDisabledButRememberedLegacyConfigMigrates() throws {
-        let urls = makeStoreURLs()
-        let legacy = EndpointConfig(enabled: false, port: 9000, modelPath: "/Models/q8", installedAtLogin: false)
-        try JSONStore<EndpointConfig>(fileURL: urls.legacy).replaceAll([legacy])
-
-        let loaded = makeStore(urls).load()
-
-        XCTAssertEqual(loaded.config.slots.count, 1)
-        XCTAssertFalse(loaded.config.slots[0].enabled)
-        XCTAssertEqual(loaded.config.slots[0].port, 9000)
-        XCTAssertEqual(loaded.config.slots[0].modelPath, "/Models/q8")
-    }
-
-    func testNoLegacyConfigYieldsAnEmptyFleetWithoutCreatingAFile() {
+    func testMissingFleetFileYieldsAnEmptyFleetWithoutCreatingAFile() {
         let urls = makeStoreURLs()
 
         let loaded = makeStore(urls).load()
@@ -152,22 +116,6 @@ final class EndpointFleetTests: XCTestCase {
         XCTAssertNil(loaded.problem)
         XCTAssertEqual(loaded.config, .empty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: urls.fleet.path))
-    }
-
-    func testExistingFleetFileWinsOverLegacy() throws {
-        let urls = makeStoreURLs()
-        try JSONStore<EndpointConfig>(fileURL: urls.legacy).replaceAll([
-            EndpointConfig(enabled: true, port: 8766, modelPath: "/Models/legacy", installedAtLogin: false),
-        ])
-        let fleet = EndpointFleetConfig(
-            slots: [EndpointSlot(enabled: true, port: 8770, modelPath: "/Models/fleet", role: .coding)],
-            installedAtLogin: false
-        )
-        try JSONStore<EndpointFleetConfig>(fileURL: urls.fleet).replaceAll([fleet])
-
-        let loaded = makeStore(urls).load()
-
-        XCTAssertEqual(loaded.config, fleet)
     }
 
     func testCorruptFleetFileReportsAProblemAndStaysInPlace() throws {
@@ -185,10 +133,6 @@ final class EndpointFleetTests: XCTestCase {
         let urls = makeStoreURLs()
         let original = Data("not-json".utf8)
         try original.write(to: urls.fleet)
-        let singleEndpointURL = urls.root.appendingPathComponent("endpoint-config.json")
-        try JSONStore<EndpointConfig>(fileURL: singleEndpointURL).replaceAll([
-            EndpointConfig(enabled: true, port: 8766, modelPath: "/Models/earlier", installedAtLogin: false)
-        ])
         let supervisor = makeSupervisor(urls: urls)
         XCTAssertNotNil(supervisor.fleetLoadProblem)
 
@@ -278,28 +222,6 @@ final class EndpointFleetTests: XCTestCase {
     }
 
     // MARK: - Serving roles
-
-    func testLegacyFleetRolesMigrateToServingRoles() throws {
-        let general = UUID()
-        let coding = UUID()
-        let json = """
-        {"slots":[
-          {"id":"\(general.uuidString)","enabled":true,"port":8766,"modelPath":"/a","role":"general_chat"},
-          {"id":"\(coding.uuidString)","enabled":true,"port":8767,"modelPath":"/b"}
-        ],"installedAtLogin":false,"roleDefaults":{"coding":"\(coding.uuidString)"}}
-        """
-        let decoded = try JSONDecoder().decode(EndpointFleetConfig.self, from: Data(json.utf8))
-        XCTAssertEqual(decoded.slots[0].role, .general)
-        XCTAssertNil(decoded.slots[1].role)
-        let migrated = decoded.migratingRoleDefaults()
-        XCTAssertEqual(migrated.slots.first { $0.id == general }?.role, .general)
-        XCTAssertEqual(migrated.slots.first { $0.id == coding }?.role, .coding)
-        XCTAssertEqual(migrated.roleDefaults, decoded.roleDefaults)
-        let reencoded = try JSONEncoder().encode(migrated)
-        let keys = try XCTUnwrap(try JSONSerialization.jsonObject(with: reencoded) as? [String: Any]).keys
-        XCTAssertFalse(keys.contains("roleDefaults"))
-        XCTAssertNil(try JSONDecoder().decode(EndpointFleetConfig.self, from: reencoded).roleDefaults)
-    }
 
     func testSixteenSlotsPassAndSeventeenAreRejected() {
         func fleet(_ count: Int) -> EndpointFleetConfig {
@@ -543,7 +465,6 @@ final class EndpointFleetTests: XCTestCase {
 
     private struct StoreURLs {
         let root: URL
-        let legacy: URL
         let fleet: URL
     }
 
@@ -554,16 +475,12 @@ final class EndpointFleetTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         return StoreURLs(
             root: root,
-            legacy: root.appendingPathComponent("endpoint-config.json"),
             fleet: root.appendingPathComponent("endpoint-fleet.json")
         )
     }
 
     private func makeStore(_ urls: StoreURLs) -> EndpointFleetStore {
-        EndpointFleetStore(
-            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: urls.fleet),
-            legacyStore: JSONStore<EndpointConfig>(fileURL: urls.legacy)
-        )
+        EndpointFleetStore(fleetStore: JSONStore<EndpointFleetConfig>(fileURL: urls.fleet))
     }
 
     private final class TestClock { var date = Date() }
@@ -573,7 +490,6 @@ final class EndpointFleetTests: XCTestCase {
         return EndpointSupervisor(
             lifecycle: world.lifecycle,
             statusProvider: { try world.status() },
-            store: JSONStore<EndpointConfig>(fileURL: urls.legacy),
             fleetStore: JSONStore<EndpointFleetConfig>(fileURL: urls.fleet),
             now: clock.map { clock in { clock.date } } ?? Date.init,
             maxRestarts: 3,

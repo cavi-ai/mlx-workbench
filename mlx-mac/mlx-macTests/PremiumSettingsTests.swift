@@ -275,7 +275,7 @@ final class PremiumSettingsTests: XCTestCase {
             endpoint: EndpointSupervisor(
                 lifecycle: FakeServeWorld().lifecycle,
                 statusProvider: { [] },
-                store: JSONStore<EndpointConfig>(fileURL: root.appendingPathComponent("endpoint-config.json"))
+                fleetStore: JSONStore<EndpointFleetConfig>(fileURL: root.appendingPathComponent("endpoint-fleet.json"))
             ),
             watch: WatchCoordinator(
                 watchDiff: { [] },

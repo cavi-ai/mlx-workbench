@@ -19,6 +19,10 @@ and is versioned independently; its pin follows mlx-agent `main`.
 - ServingInspector owns failed-slot recovery actions; ServeView keeps route selection.
 - Native UI tests clone one shared prepared Tart VM, `workbench`, from Tart's shared storage in every checkout instead of a per-checkout VM store.
 
+### Removed
+
+- Serving no longer imports `endpoint-config.json` or the `roleDefaults` field of `endpoint-fleet.json`.
+
 ### Fixed
 
 - **Settings → Updates** shows a release without its disk image, or a nightly that is being replaced, as not ready with a prompt to check again instead of **Update failed**.

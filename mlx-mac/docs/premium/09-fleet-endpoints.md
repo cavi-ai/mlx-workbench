@@ -73,11 +73,7 @@ struct EndpointFleetConfig: Codable {
 }
 ```
 
-- Store: `endpoint-fleet.json` (JSONStore conventions). On first launch
-  after upgrade, a legacy `endpoint-config.json` migrates to a one-slot
-  fleet (same port, same model, same login-item flag) and is left in place
-  read-only for downgrade safety — never deleted, same discipline as
-  quarantine and corrupt-queue preservation.
+- Store: `endpoint-fleet.json` (JSONStore conventions).
 - Uniqueness invariants enforced in the store layer, not the view: distinct
   ports, at most one slot per role, model may repeat across slots only with
   distinct ports.

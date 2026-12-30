@@ -13,9 +13,8 @@ struct EndpointServingProfileReview {
 // by reconciling desired state (persisted fleet config) against
 // authoritative serve status on a timer and on app launch.
 //
-// The legacy single-slot API (`config`, `state`, `restartAttempts`,
-// `enable`/`swap`/`disable`) is kept as a shim over the first slot so the
-// existing call sites and tests stay green during the transition.
+// `config`, `state`, `restartAttempts`, `enable`, `swap` and `disable` act on
+// the first slot; Home, the resource header and model guidance read them.
 //
 // Boundaries: serving goes through mlx-agent's serve preview/confirm/start/
 // stop (argv tokens, preview hashes); the supervisor never invents process
@@ -61,8 +60,7 @@ final class EndpointSupervisor: ObservableObject {
     func lastError(for slotID: UUID) -> String? { slotLastErrors[slotID] }
     func lastLogPath(for slotID: UUID) -> String? { slotLastLogPaths[slotID] }
 
-    /// Legacy single-slot view: the first slot plus the login-item flag.
-    /// Removed when the transition shim is dropped (spec 09 rollout).
+    /// The first slot plus the login-item flag.
     var config: EndpointConfig {
         let slot = fleet.slots.first
         return EndpointConfig(
@@ -129,20 +127,14 @@ final class EndpointSupervisor: ObservableObject {
     init(
         lifecycle: ServeLifecycle,
         statusProvider: @escaping @Sendable () async throws -> [ServerInfo],
-        store: JSONStore<EndpointConfig>,
-        fleetStore: JSONStore<EndpointFleetConfig>? = nil,
+        fleetStore: JSONStore<EndpointFleetConfig>,
         now: @escaping () -> Date = Date.init,
         maxRestarts: Int = 3,
         restartWindow: TimeInterval = 300
     ) {
         self.lifecycle = lifecycle
         self.statusProvider = statusProvider
-        self.persistence = EndpointFleetPersistence(
-            store: EndpointFleetStore(
-                fleetStore: fleetStore ?? EndpointFleetStore.defaultFleetStore(legacyStore: store),
-                legacyStore: store
-            )
-        )
+        self.persistence = EndpointFleetPersistence(store: EndpointFleetStore(fleetStore: fleetStore))
         self.now = now
         self.maxRestarts = maxRestarts
         self.restartWindow = restartWindow
@@ -2662,7 +2654,7 @@ final class EndpointSupervisor: ObservableObject {
         }
     }
 
-    /// Keep the legacy single-slot published surface in sync with slot 0.
+    /// Keeps `state` and `restartAttempts` in step with the first slot.
     func syncShim() {
         let nextState: EndpointState
         let nextRestartAttempts: Int

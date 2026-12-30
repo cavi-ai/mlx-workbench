@@ -100,7 +100,7 @@ final class LaunchAgentManagerTests: XCTestCase {
         let defaults = ModelDefaultsStore(store: JSONStore(fileURL: home.appendingPathComponent("model-defaults.json")))
         try defaults.save(.init(inference: .init(temperature: 0.4), loadOnRequest: true), for: slot.modelPath)
         let supervisor = EndpointSupervisor(lifecycle: FakeServeWorld().lifecycle, statusProvider: { [] },
-            store: JSONStore(fileURL: home.appendingPathComponent("endpoint.json")), fleetStore: fleet)
+            fleetStore: fleet)
         supervisor.modelDefaultsStore = defaults
         let api = WorkbenchAPI(cli: CLIProcess(), agentPath: agent.path, receiptDirectory: home.path, command: { _, argv, _, _ in
             XCTAssertTrue(argv.contains("--jit"))

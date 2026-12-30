@@ -1116,7 +1116,7 @@ extension RunRemodelTests {
                 stop: { _ in endpointCalls.hit("stop") }
             ),
             statusProvider: { endpointCalls.hit("status"); return [server] },
-            store: JSONStore<EndpointConfig>(fileURL: directory.appendingPathComponent("endpoint.json"))
+            fleetStore: JSONStore<EndpointFleetConfig>(fileURL: directory.appendingPathComponent("endpoint-fleet.json"))
         )
         let hostedComparison = HostedComparisonCoordinator(
             store: JSONStore(fileURL: directory.appendingPathComponent("hosted-runs.json")),
@@ -1312,7 +1312,7 @@ enum ServingWorld {
         let fleet = JSONStore<EndpointFleetConfig>(fileURL: root.appendingPathComponent("serving-fleet-\(UUID().uuidString).json"))
         try fleet.replaceAll([EndpointFleetConfig(slots: initialSlots ?? (populated ? [slot] : []), installedAtLogin: false)])
         let supervisor = EndpointSupervisor(lifecycle: world.lifecycle, statusProvider: { try world.status() },
-            store: JSONStore(fileURL: root.appendingPathComponent("serving-endpoint-\(UUID().uuidString).json")), fleetStore: fleet)
+            fleetStore: fleet)
         let workflowServers = populated ? [endpointServer, bare] : []
         let api = ModelWorkflowAPI(
             convertPreview: { _, _, _ in [:] }, convertStart: { _, _, _, _ in [:] }, convertStatus: { [] },
