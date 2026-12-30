@@ -656,7 +656,7 @@ final class ComparisonMediaTests: XCTestCase {
             setup.draft.prompts[0].duration = value
             XCTAssertThrowsError(try setup.draft.promptSet(), value)
         }
-        for value in ["0", "31", "2.5"] {
+        for value in ["0", "65", "2.5"] {
             var setup = try ComparisonRunSetup(run: run)
             setup.draft.prompts[0].steps = value
             XCTAssertThrowsError(try setup.draft.promptSet(), value)
@@ -925,7 +925,7 @@ final class ComparisonMediaTests: XCTestCase {
         XCTAssertTrue(requests.isEmpty, "Saving must not generate audio")
         XCTAssertEqual(run.promptEntries, original.prompts)
         for name in ["", " \n ", "Name\u{0}"] { XCTAssertThrowsError(try setup.savedDraft(named: name).promptSet()) }
-        setup.draft.prompts[0].steps = "31"
+        setup.draft.prompts[0].steps = "65"
         XCTAssertThrowsError(try setup.savedDraft(named: "Invalid settings").promptSet())
     }
 
@@ -1165,8 +1165,8 @@ final class ComparisonMediaTests: XCTestCase {
         draft.prompts[0].text = "Solo piano"
         draft.addPrompt(); draft.prompts[1].text = "Acoustic guitar"
         let saved = try draft.promptSet()
-        draft.prompts[1].steps = "31"
-        let message = "Steps must be a whole number from 1 to 30."
+        draft.prompts[1].steps = "65"
+        let message = "Steps must be a whole number from 1 to 64."
         XCTAssertNil(draft.prompts[0].validationError(for: .musicGeneration))
         XCTAssertEqual(draft.prompts[1].validationError(for: .musicGeneration), message)
         XCTAssertEqual(draft.validationError, "Prompt 2: \(message)")
@@ -1732,7 +1732,7 @@ final class ComparisonMediaTests: XCTestCase {
         }
         let invalidFields: [(WritableKeyPath<PromptSetDraft.Prompt, String>, String)] = [
                                (\.duration, "nan"), (\.duration, "361"),
-                               (\.steps, "31"), (\.steps, "0"), (\.seed, "-1"), (\.seed, "4294967296"),
+                               (\.steps, "65"), (\.steps, "0"), (\.seed, "-1"), (\.seed, "4294967296"),
                                (\.text, " \n "), (\.lyrics, " \n ")]
         for (field, value) in invalidFields {
             var invalid = draft; invalid.prompts[0][keyPath: field] = value

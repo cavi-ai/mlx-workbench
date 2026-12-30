@@ -69,6 +69,14 @@ struct MeshGenerationTaskDraft: Equatable, Sendable {
     var resolution = ""
     var guidance = ""
     var maxFaces = ""
+    var noTexture = false
+    var decimateAggression = ""
+    var ssSteps = ""
+    var slatSteps = ""
+    var texSteps = ""
+    var ssGuidance = ""
+    var slatGuidance = ""
+    var texGuidance = ""
     var reuse = MediaReuseSettings()
 
     private static let integerSettings: [(String, IntegerSetting)] = [
@@ -76,25 +84,53 @@ struct MeshGenerationTaskDraft: Equatable, Sendable {
         ("seed", InferenceSettings.seed),
         ("resolution", IntegerSetting(title: "Resolution", range: 16...4096)),
         ("max_faces", IntegerSetting(title: "Maximum faces", range: 1000...10_000_000)),
+        ("decimate_aggression", IntegerSetting(title: "Decimate aggression", range: 1...10)),
+        ("ss_steps", IntegerSetting(title: "Shape steps", range: 1...100)),
+        ("slat_steps", IntegerSetting(title: "Structure steps", range: 1...100)),
+        ("tex_steps", IntegerSetting(title: "Texture steps", range: 1...100)),
     ]
-    private static let guidanceSetting = NumberSetting(title: "Guidance", range: 1...20)
+    private static let guidanceSettings: [(String, NumberSetting)] = [
+        ("guidance", NumberSetting(title: "Guidance", range: 1...20)),
+        ("ss_guidance", NumberSetting(title: "Shape guidance", range: 1...20)),
+        ("slat_guidance", NumberSetting(title: "Structure guidance", range: 1...20)),
+        ("tex_guidance", NumberSetting(title: "Texture guidance", range: 1...20)),
+    ]
 
     var validationError: String? { InferenceSettings.problem { _ = try parameters() } }
 
     private func parameters() throws -> [String: JSONValue] {
-        let values = ["steps": steps, "seed": seed, "resolution": resolution, "max_faces": maxFaces]
+        let intValues: [String: String] = [
+            "steps": steps, "seed": seed, "resolution": resolution, "max_faces": maxFaces,
+            "decimate_aggression": decimateAggression,
+            "ss_steps": ssSteps, "slat_steps": slatSteps, "tex_steps": texSteps,
+        ]
+        let guidanceValues: [String: String] = [
+            "guidance": guidance, "ss_guidance": ssGuidance,
+            "slat_guidance": slatGuidance, "tex_guidance": texGuidance,
+        ]
         var parameters: [String: JSONValue] = ["image_path": .string(imagePath)]
         for (name, setting) in Self.integerSettings {
-            if let value = try setting.value(values[name] ?? "") { parameters[name] = .number(Double(value)) }
+            if let value = try setting.value(intValues[name] ?? "") { parameters[name] = .number(Double(value)) }
         }
-        if let value = try Self.guidanceSetting.value(guidance) { parameters["guidance"] = .number(value) }
+        for (name, setting) in Self.guidanceSettings {
+            if let value = try setting.value(guidanceValues[name] ?? "") { parameters[name] = .number(value) }
+        }
+        if noTexture { parameters["no_texture"] = .bool(true) }
         parameters.merge(try reuse.parameters) { _, value in value }
         try Self.validate(parameters)
         return parameters
     }
 
     static func validate(_ parameters: [String: JSONValue]) throws {
-        guard Set(parameters.keys).isSubset(of: ["image_path", "steps", "seed", "resolution", "guidance", "max_faces", "denoiser_cache", "cache_memory_mib"]),
+        let allowed: Set<String> = [
+            "image_path", "steps", "seed", "resolution", "guidance", "max_faces",
+            "denoiser_cache", "cache_memory_mib",
+            "views", "guide", "bbox",
+            "ss_steps", "slat_steps", "tex_steps",
+            "ss_guidance", "slat_guidance", "tex_guidance",
+            "no_texture", "decimate_aggression",
+        ]
+        guard Set(parameters.keys).isSubset(of: allowed),
               let path = parameters["image_path"]?.stringValue, path.hasPrefix("/"),
               !path.unicodeScalars.contains(where: { $0.value < 0x20 }),
               ["png", "jpg", "jpeg", "webp"].contains(URL(fileURLWithPath: path).pathExtension.lowercased()) else {
@@ -104,9 +140,12 @@ struct MeshGenerationTaskDraft: Equatable, Sendable {
             guard let value = parameters[name]?.integerValue else { throw TaskProtocolError.invalidRequest }
             try setting.check(value)
         }
-        if let guidance = parameters["guidance"] {
-            guard let value = guidance.numberValue else { throw TaskProtocolError.invalidRequest }
-            try guidanceSetting.check(value)
+        for (name, setting) in guidanceSettings where parameters[name] != nil {
+            guard let value = parameters[name]?.numberValue else { throw TaskProtocolError.invalidRequest }
+            try setting.check(value)
+        }
+        if let noTex = parameters["no_texture"], noTex.boolValue == nil {
+            throw TaskProtocolError.invalidRequest
         }
         try MediaReuseSettings.validate(parameters)
     }
@@ -126,6 +165,14 @@ struct MeshGenerationTaskDraft: Equatable, Sendable {
         draft.resolution = request.parameters["resolution"]?.integerValue.map(String.init) ?? ""
         draft.guidance = request.parameters["guidance"]?.numberValue.map { String($0) } ?? ""
         draft.maxFaces = request.parameters["max_faces"]?.integerValue.map(String.init) ?? ""
+        draft.noTexture = request.parameters["no_texture"]?.boolValue ?? false
+        draft.decimateAggression = request.parameters["decimate_aggression"]?.integerValue.map(String.init) ?? ""
+        draft.ssSteps = request.parameters["ss_steps"]?.integerValue.map(String.init) ?? ""
+        draft.slatSteps = request.parameters["slat_steps"]?.integerValue.map(String.init) ?? ""
+        draft.texSteps = request.parameters["tex_steps"]?.integerValue.map(String.init) ?? ""
+        draft.ssGuidance = request.parameters["ss_guidance"]?.numberValue.map { String($0) } ?? ""
+        draft.slatGuidance = request.parameters["slat_guidance"]?.numberValue.map { String($0) } ?? ""
+        draft.texGuidance = request.parameters["tex_guidance"]?.numberValue.map { String($0) } ?? ""
         draft.reuse = try MediaReuseSettings(parameters: request.parameters)
         _ = try draft.parameters()
         self = draft

@@ -18,12 +18,15 @@ and is versioned independently; its pin follows mlx-agent `main`.
 - Health has **Copy diagnostics**: the newest 200 write failures the app recorded since it started.
 - The wiring board, Check existing setup and Launch OpenCode flag a client whose saved API key the endpoint no longer accepts.
 - **Settings → Updates** checks a not-ready release once more after 15 minutes and sends a notification when it can be installed.
+- Use offers source separation and image segmentation tasks; the music form adds cover, repaint and added-track modes with musical structure and ACE-Step tuning.
 
 ### Changed
 
 - EndpointSupervisor keeps the serving interface while fleet persistence and slot reconcile live in EndpointFleetPersistence and EndpointReconciler.
 - AppHost keeps startLiveServices as the launch entry while managed-model record publication lives in ManagedModelRecordsCoordinator.
 - ServingInspector owns failed-slot recovery actions; ServeView keeps route selection.
+- Use keeps work sessions in a resizable **Sessions** rail and **Request settings** beside the conversation instead of a sheet.
+- Serving endpoint details show labelled fields with **Technical details** instead of raw key/value and JSON dumps.
 - Native UI tests clone one shared prepared Tart VM, `workbench`, from Tart's shared storage in every checkout instead of a per-checkout VM store.
 
 ### Removed
@@ -37,6 +40,7 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 ### Fixed
 
+- Windows keep the selected appearance through full-screen transitions.
 - **Settings → Updates** shows a release without its disk image, or a nightly that is being replaced, as not ready with a prompt to check again instead of **Update failed**.
 - Disk space shows how many quarantine history entries could not be read, or why the whole history was not read, above the quarantine list.
 - The Workbench API row on Serving shows an error with the file path when the key file local clients read cannot be written; the Workbench API keeps running.

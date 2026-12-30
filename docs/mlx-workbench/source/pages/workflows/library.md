@@ -200,9 +200,12 @@ ground-truth checks or an automatic quality verdict. To grade models against
 expected answers, use [Compare's Classification mode](compare.md#classification).
 
 For **Generate music**, enter a caption and optional lyrics. Blank lyrics mean
-instrumental music. Defaults are 15 seconds, 30 steps and seed 42. The engine
+instrumental music. Defaults are 15 seconds, 30 steps and seed 42. ACE-Step
+Turbo defaults to 20 steps. The engine
 accepts captions up to 2,000 characters, lyrics up to 10,000, duration above
-zero through 360 seconds, 1–30 steps and seeds from 0 through 4,294,967,295.
+zero through 360 seconds, and seeds from 0 through 4,294,967,295. The step
+limit is 20 for ACE-Step Turbo, 64 for other ACE-Step checkpoints and 30 for
+mlx-audio music models.
 Completed tasks offer WAV playback and recorded generation settings. A valid
 audio file does not establish musical quality. Playback stops when you leave
 the inspector or select another model or task.

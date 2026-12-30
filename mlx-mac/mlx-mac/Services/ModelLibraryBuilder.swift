@@ -137,6 +137,9 @@ enum ModelLibraryBuilder {
                 splashFamily: output.splashFamily
             )
             item.repo = output.repo
+            if output.task?.type == .musicGeneration {
+                item.musicIsTurbo = config?["is_turbo"] as? Bool
+            }
             return LibraryModel(
                 item: item,
                 normalizedFamilyKey: normalizedFamilyKey(

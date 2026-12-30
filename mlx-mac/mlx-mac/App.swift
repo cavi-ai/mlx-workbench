@@ -134,15 +134,22 @@ enum WorkbenchThemeAppearance {
 
     static func paint(_ window: NSWindow) {
         guard window.styleMask.contains(.titled) else { return }
-        // A window keeps a forced appearance after the theme returns to System unless it is cleared.
-        if WorkbenchThemeState.shared.theme.colorScheme == nil, window.appearance != nil { window.appearance = nil }
+        // AppKit creates a separate toolbar host during a full-screen transition.
+        // Keep the titled window in the selected appearance and clear it for System.
+        let appearance = WorkbenchThemeState.shared.theme.colorScheme.flatMap {
+            NSAppearance(named: $0 == .dark ? .darkAqua : .aqua)
+        }
+        if window.appearance?.name != appearance?.name { window.appearance = appearance }
         window.backgroundColor = NSColor(WorkbenchColor.canvas)
     }
 
-    static func observeWindows() -> NSObjectProtocol {
-        NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { note in
-            guard let window = note.object as? NSWindow else { return }
-            MainActor.assumeIsolated { paint(window) }
+    static func observeWindows() -> [NSObjectProtocol] {
+        [NSWindow.didBecomeKeyNotification, NSWindow.willEnterFullScreenNotification,
+         NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { note in
+                guard let window = note.object as? NSWindow else { return }
+                MainActor.assumeIsolated { paint(window) }
+            }
         }
     }
 }
@@ -151,9 +158,9 @@ enum WorkbenchThemeAppearance {
 final class WorkbenchApplicationDelegate: NSObject, NSApplicationDelegate {
     var startLiveServices: (() -> Void)?
     var prepareToQuit: (() async -> Bool)?
-    private var windowObserver: NSObjectProtocol?
+    private var windowObservers: [NSObjectProtocol] = []
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if !WorkbenchStatePaths.isHostedUnitTest() { windowObserver = WorkbenchThemeAppearance.observeWindows() }
+        if !WorkbenchStatePaths.isHostedUnitTest() { windowObservers = WorkbenchThemeAppearance.observeWindows() }
         startLiveServices?()
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

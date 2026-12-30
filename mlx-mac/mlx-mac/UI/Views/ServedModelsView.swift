@@ -269,56 +269,251 @@ struct ServingServiceRow: View {
     }
 }
 
+struct ServiceMetricTile: View {
+    let icon: String
+    let label: String
+    let value: String
+    var detail: String? = nil
+    var tint: Color = WorkbenchColor.accent
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+            HStack(spacing: WorkbenchSpacing.xxs) {
+                Image(systemName: icon)
+                    .font(WorkbenchTypography.metadata)
+                    .foregroundStyle(tint)
+                Text(label)
+                    .font(WorkbenchTypography.metadata)
+                    .foregroundStyle(WorkbenchColor.muted)
+                    .lineLimit(1)
+            }
+            Text(value)
+                .font(WorkbenchTypography.secondaryTabular.weight(.semibold))
+                .foregroundStyle(WorkbenchColor.ink)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if let detail, !detail.isEmpty {
+                Text(detail)
+                    .font(WorkbenchTypography.metadata)
+                    .foregroundStyle(WorkbenchColor.muted)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, WorkbenchSpacing.sm)
+        .padding(.vertical, WorkbenchSpacing.xs)
+        .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+        .overlay {
+            RoundedRectangle(cornerRadius: WorkbenchRadius.control)
+                .strokeBorder(WorkbenchColor.hairline, lineWidth: 1)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct ServingServiceDetails: View {
     enum Section: Hashable { case source, memory }
     let service: ServingServiceObservation
     @ObservedObject var inventory: ServingInventoryCoordinator
     var sections: Set<Section> = [.source, .memory]
+    @State private var copiedEndpoint = false
+    @State private var showTechnicalDetails = false
+
+    private struct MetricItem: Identifiable {
+        let id: String
+        let icon: String
+        let label: String
+        let value: String
+        let detail: String?
+        let tint: Color
+    }
+
+    private var memoryMetrics: [MetricItem] {
+        var items: [MetricItem] = []
+        if let pid = service.modelProcessID, let text = memoryText(for: pid) {
+            items.append(MetricItem(id: "model-pid", icon: "cpu", label: "Model process", value: text, detail: "PID \(String(pid))", tint: WorkbenchColor.accent))
+        }
+        if let pid = service.server?.pid, pid != service.modelProcessID, let text = memoryText(for: pid) {
+            items.append(MetricItem(id: "server-pid", icon: "server.rack", label: "Server process", value: text, detail: "PID \(String(pid))", tint: WorkbenchColor.muted))
+        }
+        if let pid = service.hostProcessID, let text = memoryText(for: pid) {
+            items.append(MetricItem(id: "host-pid", icon: "desktopcomputer", label: "Shared host", value: text, detail: "PID \(String(pid))", tint: WorkbenchColor.muted))
+        }
+        if let bytes = service.reportedMemoryBytes {
+            items.append(MetricItem(id: "provider-alloc", icon: "memorychip", label: "Provider alloc", value: byteCount(bytes), detail: nil, tint: WorkbenchColor.accent))
+        }
+        if let reading = service.server?.workerMemory {
+            items.append(MetricItem(id: "allocator", icon: "square.stack.3d.up", label: "MLX allocator", value: ServingInventoryPresentation.allocatorSummary(reading), detail: nil, tint: WorkbenchColor.accent))
+        }
+        if let allocation = service.server?.memoryAllocation {
+            if let bytes = allocation.estimatedResidentBytes {
+                items.append(MetricItem(id: "estimate", icon: "chart.bar", label: "Source estimate", value: byteCount(bytes), detail: nil, tint: WorkbenchColor.muted))
+            }
+            if let bytes = allocation.budgetBytes {
+                items.append(MetricItem(id: "budget", icon: "gauge.medium", label: "Memory budget", value: byteCount(bytes), detail: nil, tint: WorkbenchColor.success))
+            }
+        }
+        return items
+    }
+
+    private var hasTechnicalDetails: Bool {
+        service.modelPath != nil
+            || service.server?.receiptsDirectory != nil
+            || service.server?.memoryAllocation?.mode != nil
+            || inventory.processMemoryCapturedAt != nil
+    }
+
+    private var displayModelLabel: String? {
+        guard service.hostedModel != nil || service.server != nil else { return nil }
+        let raw = service.modelID
+        if !raw.hasPrefix("/") { return raw }
+        let parts = raw.split(separator: "/").map(String.init)
+        if let idx = parts.firstIndex(where: { $0.hasPrefix("models--") }) {
+            return parts[idx].replacingOccurrences(of: "models--", with: "").replacingOccurrences(of: "--", with: "/")
+        }
+        return URL(fileURLWithPath: raw).lastPathComponent
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             if sections.contains(.source) {
-                MonitorField(label: "Model", value: service.hostedModel == nil && service.server == nil ? "Not reported" : service.modelID)
-                MonitorField(label: "Endpoint", value: service.baseURL ?? "Not reported", monospaced: true)
-                MonitorField(label: "Model path", value: service.modelPath ?? "Not reported", monospaced: true)
-                if let receipts = service.server?.receiptsDirectory {
-                    MonitorField(label: "Receipts", value: receipts, monospaced: true)
+                ReclaimFlowLayout(spacing: WorkbenchSpacing.xs, lineSpacing: WorkbenchSpacing.xs) {
+                    if let runtime = service.runtime {
+                        let title = ServingWorkspacePresentation.runtimeTitle(runtime) ?? runtime
+                        pill(icon: "bolt.fill", text: title, tint: WorkbenchColor.accent)
+                    }
+                    if let active = service.server?.activeRequests {
+                        pill(
+                            icon: active > 0 ? "waveform.path.ecg" : "checkmark.circle",
+                            text: active == 1 ? "1 active" : "\(active.formatted()) active",
+                            tint: active > 0 ? WorkbenchColor.success : WorkbenchColor.muted
+                        )
+                    }
+                    if let label = displayModelLabel, !label.isEmpty {
+                        pill(icon: "cube", text: label, tint: WorkbenchColor.ink)
+                    }
                 }
-                if let runtime = service.runtime {
-                    MonitorField(label: "Runtime", value: ServingWorkspacePresentation.runtimeTitle(runtime) ?? runtime)
+                if let baseURL = service.baseURL {
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        Image(systemName: "network")
+                            .font(WorkbenchTypography.metadata)
+                            .foregroundStyle(WorkbenchColor.accent)
+                        Text(baseURL)
+                            .font(WorkbenchTypography.compactValue)
+                            .foregroundStyle(WorkbenchColor.ink)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                        Spacer(minLength: WorkbenchSpacing.xs)
+                        Button {
+                            ServedModelsSelection.copy(baseURL)
+                            copiedEndpoint = true
+                            Task {
+                                try? await Task.sleep(for: .seconds(1.5))
+                                copiedEndpoint = false
+                            }
+                        } label: {
+                            Image(systemName: copiedEndpoint ? "checkmark" : "doc.on.doc")
+                                .foregroundStyle(copiedEndpoint ? WorkbenchColor.success : WorkbenchColor.muted)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(copiedEndpoint ? "Copied endpoint" : "Copy endpoint")
+                        .help("Copy base URL")
+                    }
+                    .padding(.horizontal, WorkbenchSpacing.sm)
+                    .padding(.vertical, WorkbenchSpacing.xs)
+                    .background(WorkbenchColor.well, in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: WorkbenchRadius.control)
+                            .strokeBorder(WorkbenchColor.hairline, lineWidth: 1)
+                    }
                 }
-                if let active = service.server?.activeRequests { MonitorField(label: "Active requests", value: active.formatted()) }
             }
+
             if sections.contains(.memory) {
-                MonitorField(label: "Model process", value: service.modelProcessID.map { memory(for: $0) + " · PID \($0)" } ?? "Unknown")
-                if let pid = service.server?.pid, pid != service.modelProcessID {
-                    MonitorField(label: "Server process", value: memory(for: pid) + " · PID \(pid)")
-                }
-                if let pid = service.hostProcessID {
-                    MonitorField(label: "Shared host", value: memory(for: pid) + " · PID \(pid)")
-                }
-                if let reading = service.server?.workerMemory {
-                    MonitorField(label: "MLX allocator", value: ServingInventoryPresentation.allocatorSummary(reading))
-                }
-                if let bytes = service.reportedMemoryBytes {
-                    MonitorField(label: "Provider allocation", value: byteCount(bytes))
-                }
-                if let allocation = service.server?.memoryAllocation {
-                    if let bytes = allocation.estimatedResidentBytes { MonitorField(label: "Source estimate", value: byteCount(bytes)) }
-                    if let bytes = allocation.budgetBytes { MonitorField(label: "Memory budget", value: byteCount(bytes)) }
-                    if let mode = allocation.mode { MonitorField(label: "Allocation mode", value: mode) }
-                }
-                if let date = inventory.processMemoryCapturedAt, service.modelProcessID != nil || service.server?.pid != nil {
-                    MonitorField(label: "Process memory read", value: date.formatted(date: .omitted, time: .standard))
+                let metrics = memoryMetrics
+                if !metrics.isEmpty {
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: 150, maximum: 260), spacing: WorkbenchSpacing.xs)],
+                        alignment: .leading,
+                        spacing: WorkbenchSpacing.xs
+                    ) {
+                        ForEach(metrics) { item in
+                            ServiceMetricTile(
+                                icon: item.icon,
+                                label: item.label,
+                                value: item.value,
+                                detail: item.detail,
+                                tint: item.tint
+                            )
+                        }
+                    }
                 }
             }
-            MonitorField(label: "Last observed", value: service.capturedAt.formatted(date: .abbreviated, time: .standard))
+
+            if hasTechnicalDetails {
+                DisclosureGroup("Technical details", isExpanded: $showTechnicalDetails) {
+                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                        if let path = service.modelPath {
+                            HStack(alignment: .top, spacing: WorkbenchSpacing.xs) {
+                                MonitorField(label: "Model path", value: (path as NSString).abbreviatingWithTildeInPath, monospaced: true)
+                                if path.hasPrefix("/") {
+                                    Button("Reveal") {
+                                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .controlSize(.small)
+                                }
+                            }
+                        }
+                        if let receipts = service.server?.receiptsDirectory {
+                            MonitorField(label: "Receipts", value: (receipts as NSString).abbreviatingWithTildeInPath, monospaced: true)
+                        }
+                        if let mode = service.server?.memoryAllocation?.mode {
+                            MonitorField(label: "Allocation mode", value: mode)
+                        }
+                        if let date = inventory.processMemoryCapturedAt, service.modelProcessID != nil || service.server?.pid != nil {
+                            MonitorField(label: "Memory read", value: date.formatted(date: .omitted, time: .standard))
+                        }
+                        MonitorField(label: "Last observed", value: service.capturedAt.formatted(date: .abbreviated, time: .standard))
+                    }
+                    .padding(.top, WorkbenchSpacing.xs)
+                }
+                .font(WorkbenchTypography.metadata)
+                .foregroundStyle(WorkbenchColor.muted)
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func memory(for pid: Int) -> String {
-        guard !service.stale, let bytes = inventory.processMemory[pid] else { return "Unknown" }
+    private func pill(icon: String, text: String, tint: Color) -> some View {
+        HStack(spacing: WorkbenchSpacing.xxxs) {
+            Image(systemName: icon)
+                .font(WorkbenchTypography.metadata)
+                .foregroundStyle(tint)
+            Text(text)
+                .font(WorkbenchTypography.metadata.weight(.medium))
+                .foregroundStyle(tint == WorkbenchColor.ink ? WorkbenchColor.ink : tint)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .padding(.horizontal, WorkbenchSpacing.xs)
+        .padding(.vertical, WorkbenchSpacing.xxxs)
+        .background(
+            tint == WorkbenchColor.ink ? WorkbenchColor.well : tint.opacity(WorkbenchTint.fill),
+            in: Capsule()
+        )
+        .overlay {
+            Capsule().strokeBorder(
+                tint == WorkbenchColor.ink ? WorkbenchColor.hairline : tint.opacity(WorkbenchTint.stroke),
+                lineWidth: 1
+            )
+        }
+    }
+
+    private func memoryText(for pid: Int) -> String? {
+        guard !service.stale, let bytes = inventory.processMemory[pid] else { return nil }
         return byteCount(Int64(clamping: bytes))
     }
 

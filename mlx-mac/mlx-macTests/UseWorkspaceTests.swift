@@ -1393,4 +1393,109 @@ extension UseWorkspaceTests {
         XCTAssertNoThrow(try UseRequestDefaults(maximumTokens: 1_048_576).validate())
         XCTAssertThrowsError(try UseRequestDefaults(maximumTokens: 1_048_577).validate())
     }
+
+    func testResolveWidthsConservesAvailableWidthAndProtectsMainPaneMinimum() {
+        for width: CGFloat in [800, 900, 1050, 1180, 1440] {
+            let cols = UseWorkspaceLayout.columns(forWidth: width, mode: .chat, hasSessions: true)
+            let resolved = UseWorkspaceLayout.resolveWidths(
+                availableWidth: width,
+                columns: cols,
+                sidebarHidden: false,
+                preferredHistory: 600,
+                preferredContext: 600
+            )
+            XCTAssertEqual(
+                resolved.history + resolved.main + resolved.context + resolved.dividerWidth,
+                width,
+                accuracy: 0.001,
+                "Width \(width) must be conserved without overflow or clipping"
+            )
+            if cols.showHistory {
+                XCTAssertGreaterThanOrEqual(resolved.history, WorkbenchSize.Use.historyMinWidth)
+                XCTAssertLessThanOrEqual(resolved.history, resolved.maxHistory)
+                XCTAssertGreaterThanOrEqual(resolved.main, WorkbenchSize.Use.taskComposerMinWidth)
+            }
+            if cols.showContext {
+                XCTAssertGreaterThanOrEqual(resolved.context, WorkbenchSize.Use.contextMinWidth)
+                XCTAssertLessThanOrEqual(resolved.context, resolved.maxContext)
+                XCTAssertGreaterThanOrEqual(resolved.main, WorkbenchSize.Use.taskComposerMinWidth)
+            }
+            XCTAssertLessThanOrEqual(
+                resolved.maxHistory + WorkbenchSize.Use.taskComposerMinWidth + resolved.context + resolved.dividerWidth,
+                width + 0.001
+            )
+            XCTAssertLessThanOrEqual(
+                resolved.history + WorkbenchSize.Use.taskComposerMinWidth + resolved.maxContext + resolved.dividerWidth,
+                width + 0.001
+            )
+
+            let hidden = UseWorkspaceLayout.resolveWidths(
+                availableWidth: width,
+                columns: cols,
+                sidebarHidden: true,
+                preferredHistory: WorkbenchSize.Use.historyIdealWidth,
+                preferredContext: WorkbenchSize.Use.contextIdealWidth
+            )
+            XCTAssertEqual(hidden.history, 0)
+            XCTAssertEqual(hidden.maxHistory, 0)
+            XCTAssertEqual(
+                hidden.main + hidden.context + hidden.dividerWidth,
+                width,
+                accuracy: 0.001
+            )
+        }
+    }
+
+    func testRequestSettingsDraftParsesAllFieldsAndValidatesBounds() throws {
+        var draft = UseRequestSettingsDraft()
+        draft.limit = "1,048,576"
+        draft.temperature = "1.15"
+        draft.topP = "0.92"
+        draft.topK = "40"
+        draft.minP = "0.05"
+        draft.repetitionPenalty = "1.1"
+        draft.presencePenalty = "0.25"
+        draft.frequencyPenalty = "-0.25"
+        draft.seed = "42"
+        draft.instructions = "Respond concisely."
+        draft.structured = true
+        draft.definition = "answer: string\ncount: integer"
+
+        XCTAssertTrue(draft.hasAdvancedSampling)
+        let built = try draft.build()
+        XCTAssertEqual(built.maximumTokens, 1_048_576)
+        XCTAssertEqual(built.temperature, 1.15)
+        XCTAssertEqual(built.topP, 0.92)
+        XCTAssertEqual(built.topK, 40)
+        XCTAssertEqual(built.minP, 0.05)
+        XCTAssertEqual(built.repetitionPenalty, 1.1)
+        XCTAssertEqual(built.presencePenalty, 0.25)
+        XCTAssertEqual(built.frequencyPenalty, -0.25)
+        XCTAssertEqual(built.seed, 42)
+        XCTAssertEqual(built.systemPrompt, "Respond concisely.")
+        XCTAssertEqual(built.schema?.fields.count, 2)
+        XCTAssertTrue(draft.matches(built))
+
+        draft.limit = "2048"
+        XCTAssertFalse(draft.matches(built))
+
+        draft.clearAdvancedSampling()
+        XCTAssertFalse(draft.hasAdvancedSampling)
+        let cleared = try draft.build()
+        XCTAssertNil(cleared.topP)
+        XCTAssertNil(cleared.topK)
+        XCTAssertNil(cleared.minP)
+        XCTAssertNil(cleared.repetitionPenalty)
+        XCTAssertNil(cleared.presencePenalty)
+        XCTAssertNil(cleared.frequencyPenalty)
+        XCTAssertNil(cleared.seed)
+
+        var invalidLimit = UseRequestSettingsDraft()
+        invalidLimit.limit = "1,048,577"
+        XCTAssertThrowsError(try invalidLimit.build())
+
+        var invalidSampling = UseRequestSettingsDraft()
+        invalidSampling.topP = "abc"
+        XCTAssertThrowsError(try invalidSampling.build())
+    }
 }

@@ -175,30 +175,194 @@ struct ClassificationDraft: Equatable, Sendable {
     }
 }
 
+enum MusicTaskMode: String, CaseIterable, Identifiable, Sendable {
+    case text2music, cover, repaint, complete
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .text2music: "Text to music"
+        case .cover: "Cover"
+        case .repaint: "Repaint"
+        case .complete: "Complete"
+        }
+    }
+}
+
+enum MusicPlannerMode: String, CaseIterable, Identifiable, Sendable {
+    case auto, off
+    var id: String { rawValue }
+    var label: String { self == .auto ? "Auto" : "Off" }
+}
+
+enum MusicCompletionTrack: String, CaseIterable, Identifiable, Sendable {
+    case vocals, backing_vocals, drums, bass, guitar, keyboard, percussion, strings, synth, fx, brass, woodwinds
+    var id: String { rawValue }
+    var label: String { rawValue.replacingOccurrences(of: "_", with: " ").capitalized }
+}
+
+extension LibraryModel {
+    var isAceStepMusic: Bool { item.architecture == "acestep" || item.backend?.id == "ace-step" }
+
+    var musicModes: [MusicTaskMode] {
+        guard isAceStepMusic else { return [.text2music] }
+        let name = URL(fileURLWithPath: item.path).lastPathComponent.lowercased()
+        let words = Set(name.split(whereSeparator: { "._-".contains($0) }))
+        if words.contains("base"), words.isDisjoint(with: ["sft", "turbo"]) {
+            return MusicTaskMode.allCases
+        }
+        return [.text2music, .cover, .repaint]
+    }
+
+    var musicStepLimit: Int {
+        if isAceStepMusic { return item.musicIsTurbo == true ? 20 : 64 }
+        return 30
+    }
+
+    var requiresSeparationPrompt: Bool { item.architecture == "sam_audio" }
+    var supportsVideoConditioning: Bool { item.architecture == "ltx2" }
+}
+
 struct MusicTaskDraft: Equatable, Sendable {
     var caption = ""
     var lyrics = ""
+    var instrumental = false
     var duration = 15.0
-    var steps = 30
+    var steps: Int?
     var seed = 42
     var purpose = AudioGenerationPurpose.music
+    var task = MusicTaskMode.text2music
+    var sourcePath = ""
+    var referencePath = ""
+    var coverStrength = ""
+    var repaintStart = ""
+    var repaintEnd = ""
+    var selectedTracks: Set<String> = []
+    var bpm = ""
+    var timeSignature: Int? = nil
+    var key = ""
+    var language = ""
+    var guidance = ""
+    var shift = ""
+    var plannerMode: MusicPlannerMode? = nil
+    var plannerTemp = ""
+    var keepCaption = false
+    var loraPath = ""
 
-    var validationError: String? {
+    static let timeSignatures = [2, 3, 4, 6]
+    static let defaultSteps = 30
+
+    func forModel(_ model: LibraryModel) -> Self {
+        guard model.isAceStepMusic else {
+            return Self(caption: caption, lyrics: lyrics, instrumental: instrumental,
+                        duration: duration, steps: steps, seed: seed, purpose: purpose)
+        }
+        var draft = self
+        if !model.musicModes.contains(task) { draft.task = .text2music }
+        return draft
+    }
+
+    var validationError: String? { validationError(maximumSteps: 64) }
+
+    func validationError(maximumSteps: Int) -> String? {
         guard !caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "Describe the audio to generate." }
         return InferenceSettings.problem {
             try InferenceSettings.Music.caption.check(purpose.caption(caption))
-            if purpose == .music, !lyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { try InferenceSettings.Music.lyrics.check(lyrics) }
+            if purpose == .music && !instrumental && !lyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                try InferenceSettings.Music.lyrics.check(lyrics)
+            }
             try InferenceSettings.Music.duration.check(duration)
-            try InferenceSettings.Music.steps.check(steps)
+            try IntegerSetting(title: "Steps", range: 1...maximumSteps).check(steps ?? min(Self.defaultSteps, maximumSteps))
             try InferenceSettings.seed.check(seed)
+            if task != .text2music {
+                guard sourcePath.hasPrefix("/"), !sourcePath.unicodeScalars.contains(where: { $0.value < 0x20 }) else {
+                    throw InferenceSettingError(message: "Choose a source audio file for \(task.label.lowercased()).")
+                }
+            }
+            if !referencePath.isEmpty && !referencePath.hasPrefix("/") {
+                throw InferenceSettingError(message: "Reference audio must be an absolute local path.")
+            }
+            if !loraPath.isEmpty && !loraPath.hasPrefix("/") {
+                throw InferenceSettingError(message: "LoRA path must be an absolute local path.")
+            }
+            if !bpm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard let val = Int(bpm.trimmingCharacters(in: .whitespacesAndNewlines)), (30...300).contains(val) else {
+                    throw InferenceSettingError(message: "BPM must be between 30 and 300.")
+                }
+            }
+            if task == .cover && !coverStrength.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard let val = Double(coverStrength.trimmingCharacters(in: .whitespacesAndNewlines)), val.isFinite, (0...1).contains(val) else {
+                    throw InferenceSettingError(message: "Cover strength must be between 0 and 1.")
+                }
+            }
+            if task == .repaint {
+                let startText = repaintStart.trimmingCharacters(in: .whitespacesAndNewlines)
+                let endText = repaintEnd.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let start = Double(startText), let end = Double(endText),
+                      start >= 0, start < end, end <= 600 else {
+                    throw InferenceSettingError(message: "Enter a repaint start and end between 0 and 600 seconds, with end after start.")
+                }
+            }
+            if task == .complete && selectedTracks.isEmpty {
+                throw InferenceSettingError(message: "Select at least one track to add.")
+            }
+            if !guidance.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard let val = Double(guidance.trimmingCharacters(in: .whitespacesAndNewlines)), val.isFinite, (0...20).contains(val) else {
+                    throw InferenceSettingError(message: "Guidance must be between 0 and 20.")
+                }
+            }
+            if !shift.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard let val = Double(shift.trimmingCharacters(in: .whitespacesAndNewlines)), val.isFinite, (0.1...10).contains(val) else {
+                    throw InferenceSettingError(message: "Shift must be between 0.1 and 10.")
+                }
+            }
+            if !plannerTemp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard let val = Double(plannerTemp.trimmingCharacters(in: .whitespacesAndNewlines)), val.isFinite, (0...2).contains(val) else {
+                    throw InferenceSettingError(message: "Planner temperature must be between 0 and 2.")
+                }
+            }
         }
     }
 
-    func request(modelPath: String) throws -> TaskRequest {
-        guard validationError == nil else { throw TaskProtocolError.invalidRequest }
-        var parameters: [String: JSONValue] = ["caption": .string(purpose.caption(caption)), "duration": .number(duration), "steps": .number(Double(steps)), "seed": .number(Double(seed))]
-        if purpose != .music { parameters["lyrics"] = .string("[instrumental]") }
-        else if !lyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { parameters["lyrics"] = .string(lyrics) }
+    func request(modelPath: String, maximumSteps: Int = 64) throws -> TaskRequest {
+        guard validationError(maximumSteps: maximumSteps) == nil else { throw TaskProtocolError.invalidRequest }
+        var parameters: [String: JSONValue] = [
+            "caption": .string(purpose.caption(caption)),
+            "duration": .number(duration),
+            "steps": .number(Double(steps ?? min(Self.defaultSteps, maximumSteps))),
+            "seed": .number(Double(seed)),
+        ]
+        if purpose != .music || instrumental {
+            parameters["lyrics"] = .string("[instrumental]")
+        } else if !lyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            parameters["lyrics"] = .string(lyrics)
+        }
+        if task != .text2music {
+            parameters["task"] = .string(task.rawValue)
+            parameters["source"] = .string(sourcePath)
+        }
+        if task == .cover, let val = Double(coverStrength.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            parameters["cover_strength"] = .number(val)
+        }
+        if task == .repaint {
+            if let val = Double(repaintStart.trimmingCharacters(in: .whitespacesAndNewlines)) { parameters["repaint_start"] = .number(val) }
+            if let val = Double(repaintEnd.trimmingCharacters(in: .whitespacesAndNewlines)) { parameters["repaint_end"] = .number(val) }
+        }
+        if task == .complete && !selectedTracks.isEmpty {
+            parameters["tracks"] = .array(selectedTracks.sorted().map(JSONValue.string))
+        }
+        if let val = Int(bpm.trimmingCharacters(in: .whitespacesAndNewlines)) { parameters["bpm"] = .number(Double(val)) }
+        if let timeSignature { parameters["time_signature"] = .number(Double(timeSignature)) }
+        let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedKey.isEmpty { parameters["key"] = .string(trimmedKey) }
+        let trimmedLang = language.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedLang.isEmpty { parameters["language"] = .string(trimmedLang) }
+        if !referencePath.isEmpty { parameters["reference"] = .string(referencePath) }
+        if let val = Double(guidance.trimmingCharacters(in: .whitespacesAndNewlines)) { parameters["guidance"] = .number(val) }
+        if let val = Double(shift.trimmingCharacters(in: .whitespacesAndNewlines)) { parameters["shift"] = .number(val) }
+        if let plannerMode { parameters["planner_mode"] = .string(plannerMode.rawValue) }
+        if let val = Double(plannerTemp.trimmingCharacters(in: .whitespacesAndNewlines)) { parameters["planner_temp"] = .number(val) }
+        if keepCaption { parameters["keep_caption"] = .bool(true) }
+        if !loraPath.isEmpty { parameters["lora"] = .string(loraPath) }
         let request = TaskRequest(kind: .musicGeneration, modelPath: modelPath, parameters: parameters)
         try request.validate()
         return request
@@ -209,23 +373,256 @@ struct MusicTaskDraft: Equatable, Sendable {
               let caption = request.parameters["caption"]?.stringValue else { throw TaskProtocolError.invalidRequest }
         var draft = MusicTaskDraft()
         (draft.purpose, draft.caption) = AudioGenerationPurpose.restore(caption)
-        draft.lyrics = request.parameters["lyrics"]?.stringValue ?? ""
+        let rawLyrics = request.parameters["lyrics"]?.stringValue ?? ""
+        if rawLyrics == "[instrumental]" && draft.purpose == .music {
+            draft.instrumental = true
+            draft.lyrics = ""
+        } else {
+            draft.lyrics = rawLyrics
+        }
         draft.duration = request.parameters["duration"]?.numberValue ?? 15
-        draft.steps = request.parameters["steps"]?.integerValue ?? 30
+        draft.steps = request.parameters["steps"]?.integerValue
         draft.seed = request.parameters["seed"]?.integerValue ?? 42
+        if let modeRaw = request.parameters["task"]?.stringValue, let mode = MusicTaskMode(rawValue: modeRaw) {
+            draft.task = mode
+        }
+        draft.sourcePath = request.parameters["source"]?.stringValue ?? ""
+        draft.referencePath = request.parameters["reference"]?.stringValue ?? ""
+        draft.coverStrength = request.parameters["cover_strength"]?.numberValue.map { String($0) } ?? ""
+        draft.repaintStart = request.parameters["repaint_start"]?.numberValue.map { String($0) } ?? ""
+        draft.repaintEnd = request.parameters["repaint_end"]?.numberValue.map { String($0) } ?? ""
+        draft.selectedTracks = Set(request.parameters["tracks"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+        draft.bpm = request.parameters["bpm"]?.integerValue.map(String.init) ?? ""
+        draft.timeSignature = request.parameters["time_signature"]?.integerValue
+        draft.key = request.parameters["key"]?.stringValue ?? ""
+        draft.language = request.parameters["language"]?.stringValue ?? ""
+        draft.guidance = request.parameters["guidance"]?.numberValue.map { String($0) } ?? ""
+        draft.shift = request.parameters["shift"]?.numberValue.map { String($0) } ?? ""
+        draft.plannerMode = request.parameters["planner_mode"]?.stringValue.flatMap(MusicPlannerMode.init(rawValue:))
+        draft.plannerTemp = request.parameters["planner_temp"]?.numberValue.map { String($0) } ?? ""
+        draft.keepCaption = request.parameters["keep_caption"]?.boolValue ?? false
+        draft.loraPath = request.parameters["lora"]?.stringValue ?? ""
         try request.validate()
         guard draft.validationError == nil else { throw TaskProtocolError.invalidRequest }
         self = draft
     }
 }
 
+enum SeparationPart: String, CaseIterable, Identifiable, Sendable {
+    case stem, rest
+    var id: String { rawValue }
+    var label: String { self == .stem ? "Target stem" : "Remainder (minus stem)" }
+}
+
+struct SeparationAnchorDraft: Identifiable, Equatable, Sendable {
+    var id = UUID()
+    var include = true
+    var start = "0"
+    var end = "2"
+}
+
+struct SourceSeparationTaskDraft: Equatable, Sendable {
+    static let audioExtensions = ["wav", "flac", "mp3"]
+
+    var audioPath = ""
+    var part = SeparationPart.stem
+    var prompt = ""
+    var anchors: [SeparationAnchorDraft] = []
+
+    func validationError(requiresPrompt: Bool) -> String? {
+        guard audioPath.hasPrefix("/"), !audioPath.unicodeScalars.contains(where: { $0.value < 0x20 }) else {
+            return "Choose a readable local audio file."
+        }
+        guard Self.audioExtensions.contains(URL(fileURLWithPath: audioPath).pathExtension.lowercased()) else {
+            return "Choose a WAV, FLAC, or MP3 file."
+        }
+        guard requiresPrompt else { return nil }
+        let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedPrompt.isEmpty {
+            return "Name the sound to separate (for example: drums, vocals, or footsteps)."
+        }
+        if !trimmedPrompt.isEmpty && trimmedPrompt.count > 500 {
+            return "Sound prompt must be 500 characters or fewer."
+        }
+        if !anchors.isEmpty {
+            if anchors.count > 64 {
+                return "At most 64 time anchors are supported."
+            }
+            var spans: [(Double, Double)] = []
+            for anchor in anchors {
+                guard let start = Double(anchor.start.trimmingCharacters(in: .whitespacesAndNewlines)),
+                      let end = Double(anchor.end.trimmingCharacters(in: .whitespacesAndNewlines)),
+                      start.isFinite, end.isFinite, start >= 0, end <= 10, start < end else {
+                    return "Each time anchor must use seconds between 0 and 10 with start < end."
+                }
+                if spans.contains(where: { $0.0 < end && start < $0.1 }) {
+                    return "Time anchor spans must not overlap."
+                }
+                spans.append((start, end))
+            }
+        }
+        return nil
+    }
+
+    func request(modelPath: String, requiresPrompt: Bool = false) throws -> TaskRequest {
+        guard validationError(requiresPrompt: requiresPrompt) == nil else { throw TaskProtocolError.invalidRequest }
+        var parameters: [String: JSONValue] = ["audio_path": .string(audioPath)]
+        if part != .stem { parameters["part"] = .string(part.rawValue) }
+        let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if requiresPrompt { parameters["prompt"] = .string(trimmedPrompt) }
+        if requiresPrompt && !anchors.isEmpty {
+            let encoded: [JSONValue] = anchors.compactMap { anchor in
+                guard let start = Double(anchor.start.trimmingCharacters(in: .whitespacesAndNewlines)),
+                      let end = Double(anchor.end.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+                return .array([.string(anchor.include ? "+" : "-"), .number(start), .number(end)])
+            }
+            parameters["anchors"] = .array(encoded)
+        }
+        let request = TaskRequest(kind: .sourceSeparation, modelPath: modelPath, parameters: parameters)
+        try request.validate()
+        return request
+    }
+
+    mutating func load(_ request: TaskRequest, retainedAudioPath: String) throws {
+        guard request.kind == .sourceSeparation else { throw TaskProtocolError.invalidRequest }
+        var parameters = request.parameters
+        parameters["audio_path"] = .string(retainedAudioPath)
+        let reused = TaskRequest(kind: .sourceSeparation, modelPath: request.modelPath, parameters: parameters)
+        try reused.validate()
+        audioPath = retainedAudioPath
+        part = parameters["part"]?.stringValue.flatMap(SeparationPart.init(rawValue:)) ?? .stem
+        prompt = parameters["prompt"]?.stringValue ?? ""
+        anchors = (parameters["anchors"]?.arrayValue ?? []).compactMap { rowValue in
+            guard let row = rowValue.arrayValue, row.count == 3,
+                  let sign = row[0].stringValue,
+                  let start = row[1].numberValue, let end = row[2].numberValue else { return nil }
+            return SeparationAnchorDraft(include: sign == "+", start: String(start), end: String(end))
+        }
+    }
+}
+
+struct SegmentationPointDraft: Identifiable, Equatable, Sendable {
+    var id = UUID()
+    var x = ""
+    var y = ""
+    var include = true
+}
+
+struct ImageSegmentationTaskDraft: Equatable, Sendable {
+    var imagePath = ""
+    var x1 = "0"
+    var y1 = "0"
+    var x2 = "256"
+    var y2 = "256"
+    var maskThreshold = "0.0"
+    var points: [SegmentationPointDraft] = []
+
+    var validationError: String? {
+        guard imagePath.hasPrefix("/"), !imagePath.unicodeScalars.contains(where: { $0.value < 0x20 }) else {
+            return "Choose a readable local image file."
+        }
+        guard let ix1 = Int(x1.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let iy1 = Int(y1.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let ix2 = Int(x2.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let iy2 = Int(y2.trimmingCharacters(in: .whitespacesAndNewlines)),
+              ix1 >= 0, iy1 >= 0, ix1 < ix2, iy1 < iy2 else {
+            return "Bounding box needs integer coordinates with 0 ≤ x1 < x2 and 0 ≤ y1 < y2."
+        }
+        guard let threshold = Double(maskThreshold.trimmingCharacters(in: .whitespacesAndNewlines)), threshold.isFinite else {
+            return "Mask threshold must be a finite number."
+        }
+        for pt in points {
+            guard let px = Int(pt.x.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  let py = Int(pt.y.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  px >= 0, py >= 0 else {
+                return "Point prompts need non-negative integer coordinates."
+            }
+        }
+        return nil
+    }
+
+    func request(modelPath: String) throws -> TaskRequest {
+        guard validationError == nil else { throw TaskProtocolError.invalidRequest }
+        let ix1 = Int(x1.trimmingCharacters(in: .whitespacesAndNewlines))!
+        let iy1 = Int(y1.trimmingCharacters(in: .whitespacesAndNewlines))!
+        let ix2 = Int(x2.trimmingCharacters(in: .whitespacesAndNewlines))!
+        let iy2 = Int(y2.trimmingCharacters(in: .whitespacesAndNewlines))!
+        let threshold = Double(maskThreshold.trimmingCharacters(in: .whitespacesAndNewlines))!
+        var parameters: [String: JSONValue] = [
+            "image_path": .string(imagePath),
+            "box": .array([.number(Double(ix1)), .number(Double(iy1)), .number(Double(ix2)), .number(Double(iy2))]),
+            "mask_threshold": .number(threshold),
+        ]
+        if !points.isEmpty {
+            let pts: [JSONValue] = points.map { pt in
+                let px = Int(pt.x.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+                let py = Int(pt.y.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+                return .array([.number(Double(px)), .number(Double(py))])
+            }
+            let labels: [JSONValue] = points.map { .number($0.include ? 1 : 0) }
+            parameters["points"] = .array(pts)
+            parameters["labels"] = .array(labels)
+        }
+        let request = TaskRequest(kind: .imageSegmentation, modelPath: modelPath, parameters: parameters)
+        try request.validate()
+        return request
+    }
+
+    mutating func load(_ request: TaskRequest, retainedImagePath: String) throws {
+        guard request.kind == .imageSegmentation else { throw TaskProtocolError.invalidRequest }
+        var parameters = request.parameters
+        parameters["image_path"] = .string(retainedImagePath)
+        let reused = TaskRequest(kind: .imageSegmentation, modelPath: request.modelPath, parameters: parameters)
+        try reused.validate()
+        imagePath = retainedImagePath
+        if let box = parameters["box"]?.arrayValue, box.count == 4 {
+            x1 = box[0].integerValue.map(String.init) ?? "0"
+            y1 = box[1].integerValue.map(String.init) ?? "0"
+            x2 = box[2].integerValue.map(String.init) ?? "256"
+            y2 = box[3].integerValue.map(String.init) ?? "256"
+        }
+        maskThreshold = parameters["mask_threshold"]?.numberValue.map { String($0) } ?? "0.0"
+        let pts = parameters["points"]?.arrayValue ?? []
+        let labels = parameters["labels"]?.arrayValue ?? []
+        points = zip(pts, labels).compactMap { ptVal, lblVal in
+            guard let pt = ptVal.arrayValue, pt.count == 2,
+                  let px = pt[0].integerValue, let py = pt[1].integerValue,
+                  let lbl = lblVal.integerValue else { return nil }
+            return SegmentationPointDraft(x: String(px), y: String(py), include: lbl == 1)
+        }
+    }
+}
+
 struct TranscribeTaskDraft: Equatable, Sendable {
     var audioPath = ""
     var language = ""
+    var words = false
+    var prompt = ""
+    var temperature = ""
+    var delayMs = ""
+    var frameLen = ""
 
     var validationError: String? {
         guard audioPath.hasPrefix("/"), !audioPath.unicodeScalars.contains(where: { $0.value < 0x20 }) else {
             return "Choose a readable local audio file."
+        }
+        if !prompt.isEmpty && prompt.count > 2000 {
+            return "Context prompt must be 2,000 characters or fewer."
+        }
+        if !temperature.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard let val = Double(temperature.trimmingCharacters(in: .whitespacesAndNewlines)), val.isFinite, (0...2).contains(val) else {
+                return "Temperature must be between 0 and 2."
+            }
+        }
+        if !delayMs.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard let val = Int(delayMs.trimmingCharacters(in: .whitespacesAndNewlines)), (0...10_000).contains(val) else {
+                return "Delay must be between 0 and 10,000 ms."
+            }
+        }
+        if !frameLen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard let val = Double(frameLen.trimmingCharacters(in: .whitespacesAndNewlines)), val.isFinite, (0.01...60.0).contains(val) else {
+                return "Frame length must be between 0.01 and 60 seconds."
+            }
         }
         return nil
     }
@@ -234,6 +631,12 @@ struct TranscribeTaskDraft: Equatable, Sendable {
         guard validationError == nil else { throw TaskProtocolError.invalidRequest }
         var parameters: [String: JSONValue] = ["audio_path": .string(audioPath)]
         if !language.isEmpty { parameters["language"] = .string(language) }
+        if words { parameters["words"] = .bool(true) }
+        let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedPrompt.isEmpty { parameters["prompt"] = .string(trimmedPrompt) }
+        if let val = Double(temperature.trimmingCharacters(in: .whitespacesAndNewlines)) { parameters["temperature"] = .number(val) }
+        if let val = Int(delayMs.trimmingCharacters(in: .whitespacesAndNewlines)) { parameters["delay_ms"] = .number(Double(val)) }
+        if let val = Double(frameLen.trimmingCharacters(in: .whitespacesAndNewlines)) { parameters["frame_len"] = .number(val) }
         let request = TaskRequest(kind: .transcribe, modelPath: modelPath, parameters: parameters)
         try request.validate()
         return request
@@ -247,31 +650,89 @@ struct TranscribeTaskDraft: Equatable, Sendable {
         try reused.validate()
         audioPath = retainedAudioPath
         language = parameters["language"]?.stringValue ?? ""
+        words = parameters["words"]?.boolValue ?? false
+        prompt = parameters["prompt"]?.stringValue ?? ""
+        temperature = parameters["temperature"]?.numberValue.map { String($0) } ?? ""
+        delayMs = parameters["delay_ms"]?.integerValue.map(String.init) ?? ""
+        frameLen = parameters["frame_len"]?.numberValue.map { String($0) } ?? ""
+    }
+}
+
+enum SpeakVoiceMode: String, CaseIterable, Identifiable, Sendable {
+    case standard, clone, design
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .standard: "Standard voice"
+        case .clone: "Clone voice"
+        case .design: "Voice design"
+        }
     }
 }
 
 struct SpeakTaskDraft: Equatable, Sendable {
+    var mode = SpeakVoiceMode.standard
     var text = ""
     var voice = ""
     var speed = ""
     var languageCode = ""
+    var refAudioPath = ""
+    var refText = ""
+    var instruct = ""
+    var temperature = ""
+    var topP = ""
+    var seed = ""
 
     var validationError: String? {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "Enter text to speak." }
         return InferenceSettings.problem {
             try InferenceSettings.Speech.text.check(text)
             _ = try InferenceSettings.Speech.speed.value(speed)
+            if mode == .clone {
+                guard refAudioPath.hasPrefix("/"), !refAudioPath.unicodeScalars.contains(where: { $0.value < 0x20 }) else {
+                    throw InferenceSettingError(message: "Choose a reference audio file to clone.")
+                }
+            }
+            if mode == .design && instruct.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw InferenceSettingError(message: "Describe the target voice and delivery.")
+            }
+            if !temperature.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard let val = Double(temperature.trimmingCharacters(in: .whitespacesAndNewlines)), val.isFinite, (0...2).contains(val) else {
+                    throw InferenceSettingError(message: "Temperature must be between 0 and 2.")
+                }
+            }
+            if !topP.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard let val = Double(topP.trimmingCharacters(in: .whitespacesAndNewlines)), val.isFinite, val > 0, val <= 1 else {
+                    throw InferenceSettingError(message: "Top-p must be greater than 0 and at most 1.")
+                }
+            }
+            _ = try InferenceSettings.seed.value(seed)
         }
     }
     /// Any field was filled in; an untouched form shows no validation message.
-    var hasInput: Bool { !(text.isEmpty && voice.isEmpty && speed.isEmpty && languageCode.isEmpty) }
+    var hasInput: Bool {
+        !(text.isEmpty && voice.isEmpty && speed.isEmpty && languageCode.isEmpty
+          && refAudioPath.isEmpty && refText.isEmpty && instruct.isEmpty)
+    }
 
     func request(modelPath: String) throws -> TaskRequest {
         guard validationError == nil else { throw TaskProtocolError.invalidRequest }
         var parameters: [String: JSONValue] = ["text": .string(text)]
-        if !voice.isEmpty { parameters["voice"] = .string(voice) }
+        if mode == .standard && !voice.isEmpty { parameters["voice"] = .string(voice) }
         if let value = try InferenceSettings.Speech.speed.value(speed) { parameters["speed"] = .number(value) }
         if !languageCode.isEmpty { parameters["lang_code"] = .string(languageCode) }
+        if mode == .clone && !refAudioPath.isEmpty {
+            parameters["ref_audio"] = .string(refAudioPath)
+            let trimmedRef = refText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedRef.isEmpty { parameters["ref_text"] = .string(trimmedRef) }
+        }
+        if mode == .design {
+            let trimmedInstruct = instruct.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedInstruct.isEmpty { parameters["instruct"] = .string(trimmedInstruct) }
+        }
+        if let val = Double(temperature.trimmingCharacters(in: .whitespacesAndNewlines)) { parameters["temperature"] = .number(val) }
+        if let val = Double(topP.trimmingCharacters(in: .whitespacesAndNewlines)) { parameters["top_p"] = .number(val) }
+        if let val = try InferenceSettings.seed.value(seed) { parameters["seed"] = .number(Double(val)) }
         let request = TaskRequest(kind: .speak, modelPath: modelPath, parameters: parameters)
         try request.validate()
         return request
@@ -284,6 +745,15 @@ struct SpeakTaskDraft: Equatable, Sendable {
         voice = request.parameters["voice"]?.stringValue ?? ""
         speed = request.parameters["speed"]?.numberValue.map { String($0) } ?? ""
         languageCode = request.parameters["lang_code"]?.stringValue ?? ""
+        refAudioPath = request.parameters["ref_audio"]?.stringValue ?? ""
+        refText = request.parameters["ref_text"]?.stringValue ?? ""
+        instruct = request.parameters["instruct"]?.stringValue ?? ""
+        temperature = request.parameters["temperature"]?.numberValue.map { String($0) } ?? ""
+        topP = request.parameters["top_p"]?.numberValue.map { String($0) } ?? ""
+        seed = request.parameters["seed"]?.integerValue.map(String.init) ?? ""
+        if !refAudioPath.isEmpty { mode = .clone }
+        else if !instruct.isEmpty { mode = .design }
+        else { mode = .standard }
     }
 }
 
@@ -457,12 +927,36 @@ struct VideoGenerationTaskDraft: Equatable, Sendable {
     var fps = ""
     var steps = ""
     var seed = ""
+    var imagePath = ""
+    var audioPath = ""
+    var audioStart = ""
     var reuse = MediaReuseSettings()
+
+    func forModel(_ model: LibraryModel) -> Self {
+        guard !model.supportsVideoConditioning else { return self }
+        var draft = self
+        draft.imagePath = ""
+        draft.audioPath = ""
+        draft.audioStart = ""
+        return draft
+    }
 
     var validationError: String? {
         guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "Describe the video to generate." }
         return InferenceSettings.problem {
             try InferenceSettings.VideoGeneration.prompt.check(prompt)
+            if !imagePath.isEmpty && !imagePath.hasPrefix("/") {
+                throw InferenceSettingError(message: "Conditioning image must be an absolute local path.")
+            }
+            if !audioPath.isEmpty && !audioPath.hasPrefix("/") {
+                throw InferenceSettingError(message: "Conditioning audio must be an absolute local path.")
+            }
+            let offset = audioStart.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !audioPath.isEmpty && !offset.isEmpty {
+                guard let val = Double(offset), (0...3600).contains(val) else {
+                    throw InferenceSettingError(message: "Audio start must be between 0 and 3,600 seconds.")
+                }
+            }
             _ = try settings()
         }
     }
@@ -487,6 +981,9 @@ struct VideoGenerationTaskDraft: Equatable, Sendable {
             ?? request.parameters["fps"]?.numberValue.map { String($0) } ?? ""
         steps = request.parameters["steps"]?.integerValue.map(String.init) ?? ""
         seed = request.parameters["seed"]?.integerValue.map(String.init) ?? ""
+        imagePath = request.parameters["image"]?.stringValue ?? ""
+        audioPath = request.parameters["audio"]?.stringValue ?? ""
+        audioStart = request.parameters["audio_start"]?.numberValue.map { String($0) } ?? ""
         reuse = try MediaReuseSettings(parameters: request.parameters)
     }
 
@@ -500,6 +997,13 @@ struct VideoGenerationTaskDraft: Equatable, Sendable {
         if let value = try Rules.fps.value(fps) { values["fps"] = .number(Double(value)) }
         if let value = try Rules.steps.value(steps) { values["steps"] = .number(Double(value)) }
         if let value = try InferenceSettings.seed.value(seed) { values["seed"] = .number(Double(value)) }
+        if !imagePath.isEmpty { values["image"] = .string(imagePath) }
+        if !audioPath.isEmpty {
+            values["audio"] = .string(audioPath)
+            if let val = Double(audioStart.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                values["audio_start"] = .number(val)
+            }
+        }
         values.merge(try reuse.parameters) { _, value in value }
         return values
     }
@@ -512,6 +1016,8 @@ final class InferenceTaskCoordinator: ObservableObject {
     @Published var embeddingDraft = EmbeddingTaskDraft()
     @Published var meshGenerationDraft = MeshGenerationTaskDraft()
     @Published var musicDraft = MusicTaskDraft()
+    @Published var sourceSeparationDraft = SourceSeparationTaskDraft()
+    @Published var imageSegmentationDraft = ImageSegmentationTaskDraft()
     @Published var transcribeDraft = TranscribeTaskDraft()
     @Published var speakDraft = SpeakTaskDraft()
     @Published var imageGenerationDraft = ImageGenerationTaskDraft()
@@ -771,13 +1277,17 @@ final class InferenceTaskCoordinator: ObservableObject {
             case .embedding: request = try embeddingDraft.request(modelPath: model.item.path)
             case .meshGeneration: request = try meshGenerationDraft.request(modelPath: model.item.path)
             case .classification: request = try classificationDraft.request(modelPath: model.item.path)
-            case .musicGeneration: request = try musicDraft.request(modelPath: model.item.path)
+            case .musicGeneration:
+                request = try musicDraft.forModel(model).request(modelPath: model.item.path, maximumSteps: model.musicStepLimit)
+            case .sourceSeparation:
+                request = try sourceSeparationDraft.request(modelPath: model.item.path, requiresPrompt: model.requiresSeparationPrompt)
+            case .imageSegmentation: request = try imageSegmentationDraft.request(modelPath: model.item.path)
             case .transcribe: request = try transcribeDraft.request(modelPath: model.item.path)
             case .speak: request = try speakDraft.request(modelPath: model.item.path)
             case .imageGeneration: request = try imageGenerationDraft.request(modelPath: model.item.path)
             case .imageUnderstanding: request = try imageUnderstandingDraft.request(modelPath: model.item.path)
             case .videoUnderstanding: request = try videoUnderstandingDraft.request(modelPath: model.item.path)
-            case .videoGeneration: request = try videoGenerationDraft.request(modelPath: model.item.path)
+            case .videoGeneration: request = try videoGenerationDraft.forModel(model).request(modelPath: model.item.path)
             case .unsupported: throw TaskProtocolError.invalidRequest
             }
         }
@@ -964,14 +1474,14 @@ final class InferenceTaskCoordinator: ObservableObject {
                 }
                 output = try await TaskArtifactVerifier.verifyMesh(reference: reference, taskID: id, root: artifactRoot)
             }
-            if response.task.kind == .speak || response.task.kind == .musicGeneration,
+            if response.task.kind == .speak || response.task.kind == .musicGeneration || response.task.kind == .sourceSeparation,
                let raw = payload?.objectValue?["output_artifact"],
                let reference = try? JSONDecoder().decode(TaskArtifactReference.self, from: JSONEncoder().encode(raw)) {
                 if URL(fileURLWithPath: reference.path).lastPathComponent == "output.wav" {
                     output = try await TaskArtifactVerifier.verify(reference: reference, taskID: id, root: artifactRoot)
                 }
             }
-            if response.task.kind == .imageGeneration,
+            if response.task.kind == .imageGeneration || response.task.kind == .imageSegmentation,
                let raw = payload?.objectValue?["output_artifact"],
                let reference = try? JSONDecoder().decode(TaskArtifactReference.self, from: JSONEncoder().encode(raw)) {
                 guard URL(fileURLWithPath: reference.path).lastPathComponent == "output.png" else {
@@ -995,12 +1505,12 @@ final class InferenceTaskCoordinator: ObservableObject {
                 if let image = recorded.imagePath {
                     input = try await TaskArtifactVerifier.verifyImage(reference: image, taskID: id, root: artifactRoot)
                 }
-            } else if response.task.kind == .transcribe || response.task.kind == .imageUnderstanding || response.task.kind == .meshGeneration {
+            } else if response.task.kind == .transcribe || response.task.kind == .sourceSeparation || response.task.kind == .imageUnderstanding || response.task.kind == .imageSegmentation || response.task.kind == .meshGeneration {
                 guard let recorded = response.task.inputArtifact,
                       let returned = payload?.objectValue?["input_artifact"],
                       let reference = try? JSONDecoder().decode(TaskArtifactReference.self, from: JSONEncoder().encode(returned)),
                       reference == recorded else { throw TaskArtifactVerificationError.invalidReference }
-                input = response.task.kind != .transcribe
+                input = (response.task.kind != .transcribe && response.task.kind != .sourceSeparation)
                     ? try await TaskArtifactVerifier.verifyImage(reference: recorded, taskID: id, root: artifactRoot)
                     : try await TaskArtifactVerifier.verify(reference: recorded, taskID: id, root: artifactRoot)
             }
@@ -1061,6 +1571,14 @@ final class InferenceTaskCoordinator: ObservableObject {
                 try meshGenerationDraft.load(request, retainedImagePath: input.path)
             case .classification: try classificationDraft.load(request)
             case .musicGeneration: try musicDraft.load(request)
+            case .sourceSeparation:
+                guard let input = record.inputArtifact else { throw TaskArtifactVerificationError.unavailable }
+                _ = try await TaskArtifactVerifier.verify(reference: input, taskID: id, root: artifactRoot)
+                try sourceSeparationDraft.load(request, retainedAudioPath: input.path)
+            case .imageSegmentation:
+                guard let input = record.inputArtifact else { throw TaskArtifactVerificationError.unavailable }
+                _ = try await TaskArtifactVerifier.verifyImage(reference: input, taskID: id, root: artifactRoot)
+                try imageSegmentationDraft.load(request, retainedImagePath: input.path)
             case .transcribe:
                 guard let input = record.inputArtifact else { throw TaskArtifactVerificationError.unavailable }
                 _ = try await TaskArtifactVerifier.verify(reference: input, taskID: id, root: artifactRoot)
@@ -1113,7 +1631,7 @@ final class InferenceTaskCoordinator: ObservableObject {
 
     func exportAudio(id: String, to destination: URL) async throws {
         let response = try await api.taskResult(id: id)
-        guard response.task.kind == .speak || response.task.kind == .musicGeneration else {
+        guard response.task.kind == .speak || response.task.kind == .musicGeneration || response.task.kind == .sourceSeparation else {
             throw TaskArtifactVerificationError.unavailable
         }
         let result = try await TaskArtifactVerifier.verify(reference: response.artifact, taskID: id, root: artifactRoot)
@@ -1145,7 +1663,7 @@ final class InferenceTaskCoordinator: ObservableObject {
 
     func exportImage(id: String, to destination: URL) async throws {
         let response = try await api.taskResult(id: id)
-        guard response.task.kind == .imageGeneration else { throw TaskArtifactVerificationError.unavailable }
+        guard response.task.kind == .imageGeneration || response.task.kind == .imageSegmentation else { throw TaskArtifactVerificationError.unavailable }
         let result = try await TaskArtifactVerifier.verify(reference: response.artifact, taskID: id, root: artifactRoot)
         guard let raw = try verifiedResultPayload(response, artifact: result)?.objectValue?["output_artifact"],
               let reference = try? JSONDecoder().decode(TaskArtifactReference.self, from: JSONEncoder().encode(raw)) else {
@@ -1262,18 +1780,20 @@ final class InferenceTaskCoordinator: ObservableObject {
         return verified
     }
 
-    func isDraftValid(for kind: TaskKind) -> Bool {
+    func isDraftValid(for kind: TaskKind, model: LibraryModel) -> Bool {
         switch kind {
         case .embedding: embeddingDraft.validationError == nil
         case .meshGeneration: meshGenerationDraft.validationError == nil
         case .classification: classificationDraft.validationError == nil
-        case .musicGeneration: musicDraft.validationError == nil
+        case .musicGeneration: musicDraft.forModel(model).validationError(maximumSteps: model.musicStepLimit) == nil
+        case .sourceSeparation: sourceSeparationDraft.validationError(requiresPrompt: model.requiresSeparationPrompt) == nil
+        case .imageSegmentation: imageSegmentationDraft.validationError == nil
         case .transcribe: transcribeDraft.validationError == nil
         case .speak: speakDraft.validationError == nil
         case .imageGeneration: imageGenerationDraft.validationError == nil
         case .imageUnderstanding: imageUnderstandingDraft.validationError == nil
         case .videoUnderstanding: videoUnderstandingDraft.validationError == nil
-        case .videoGeneration: videoGenerationDraft.validationError == nil
+        case .videoGeneration: videoGenerationDraft.forModel(model).validationError == nil
         case .unsupported: false
         }
     }
@@ -1479,6 +1999,8 @@ extension TaskKind {
         case .meshGeneration: .meshGeneration
         case .classification: .classification
         case .musicGeneration: .musicGeneration
+        case .sourceSeparation: .sourceSeparation
+        case .imageSegmentation: .imageSegmentation
         case .transcribe: .speechToText
         case .speak: .textToSpeech
         case .imageGeneration: .imageGeneration

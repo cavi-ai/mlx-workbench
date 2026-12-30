@@ -12,9 +12,11 @@ enum ModelTaskType: String, Codable, CaseIterable, Identifiable {
     case speechToText = "speech_to_text"
     case textToSpeech = "text_to_speech"
     case musicGeneration = "music_generation"
+    case sourceSeparation = "source_separation"
     case embedding = "embedding"
     case classification = "classification"
     case imageGeneration = "image_generation"
+    case imageSegmentation = "image_segmentation"
     case videoGeneration = "video_generation"
     case meshGeneration = "mesh_generation"
     case visionProjector = "vision_projector"
@@ -35,9 +37,11 @@ enum ModelTaskType: String, Codable, CaseIterable, Identifiable {
         case .speechToText: return "Speech-to-text"
         case .textToSpeech: return "Text-to-speech"
         case .musicGeneration: return "Music generation"
+        case .sourceSeparation: return "Audio separation"
         case .embedding: return "Embedding"
         case .classification: return "Classification"
         case .imageGeneration: return "Image generation"
+        case .imageSegmentation: return "Image segmentation"
         case .videoGeneration: return "Video generation"
         case .meshGeneration: return "3D generation"
         case .visionProjector: return "Vision projector"
@@ -55,9 +59,11 @@ enum ModelTaskType: String, Codable, CaseIterable, Identifiable {
         case .speechToText: aliases = ["stt", "asr", "speech recognition", "transcribe"]
         case .textToSpeech: aliases = ["tts", "speech synthesis"]
         case .musicGeneration: aliases = ["audio generation"]
+        case .sourceSeparation: aliases = ["sam", "sam-audio", "stem", "vocals", "separate", "audio separation"]
         case .embedding: aliases = ["embeddings"]
         case .classification: aliases = ["classify"]
         case .imageGeneration: aliases = ["text-to-image", "diffusion"]
+        case .imageSegmentation: aliases = ["sam", "mask", "segment", "segmentation"]
         case .videoGeneration: aliases = ["text-to-video"]
         case .meshGeneration: aliases = ["mesh"]
         case .visionProjector: aliases = ["mmproj"]
@@ -75,9 +81,11 @@ enum ModelTaskType: String, Codable, CaseIterable, Identifiable {
         case .speechToText: return "Transcription"
         case .textToSpeech: return "Voice"
         case .musicGeneration: return "Music"
+        case .sourceSeparation: return "Separation"
         case .embedding: return "Embedding"
         case .classification: return "Classifier"
         case .imageGeneration: return "Image"
+        case .imageSegmentation: return "Segment"
         case .videoGeneration: return "Video"
         case .meshGeneration: return "3D"
         case .visionProjector: return "Projector"
@@ -95,9 +103,11 @@ enum ModelTaskType: String, Codable, CaseIterable, Identifiable {
         case .speechToText: return "waveform"
         case .textToSpeech: return "speaker.wave.2"
         case .musicGeneration: return "music.note"
+        case .sourceSeparation: return "waveform.badge.magnifyingglass"
         case .embedding: return "point.3.connected.trianglepath.dotted"
         case .classification: return "tag"
         case .imageGeneration: return "photo"
+        case .imageSegmentation: return "square.dashed"
         case .videoGeneration: return "film"
         case .meshGeneration: return "cube.transparent"
         case .visionProjector: return "eye"
