@@ -462,7 +462,7 @@ final class RecommendationEngineTests: XCTestCase {
             watch: makeFixedEnvironmentWatch()
         )
         await host.comparison.waitForHistory()
-        host.librarySnapshot = makeSnapshot(models: [first, second], memoryBytes: 16_000)
+        host.library.snapshot = makeSnapshot(models: [first, second], memoryBytes: 16_000)
         host.catalog = .current(
             makeCatalogSnapshot(
                 records: [
@@ -532,7 +532,7 @@ final class RecommendationEngineTests: XCTestCase {
             watch: makeFixedEnvironmentWatch()
         )
         await host.comparison.waitForHistory()
-        host.librarySnapshot = makeSnapshot(models: [first], memoryBytes: 16_000)
+        host.library.snapshot = makeSnapshot(models: [first], memoryBytes: 16_000)
         host.catalog = .current(
             makeCatalogSnapshot(
                 records: [
@@ -560,7 +560,7 @@ final class RecommendationEngineTests: XCTestCase {
 
         // Replacing snapshot even with identical generatedAt invalidates the cache.
         let second = readyModel(path: "/mlx/second", name: "Coder Second", modelKey: "org/coder-second", bytes: 2_000)
-        host.librarySnapshot = makeSnapshot(models: [first, second], memoryBytes: 16_000)
+        host.library.snapshot = makeSnapshot(models: [first, second], memoryBytes: 16_000)
         host.catalog = .current(
             makeCatalogSnapshot(
                 records: [

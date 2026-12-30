@@ -466,7 +466,7 @@ extension AppHost {
         recovered.switchedEndpoints = nil; recovered.cleanupCompleted = nil
         recovered.state = .interrupted; recovered.stage = preview.resetsDownload ? .downloading : .awaitingPreparation
         recovered.error = nil; recovered.updatedAt = Date()
-        await rescan()
+        await library.rescan()
         return recovered
     }
 }

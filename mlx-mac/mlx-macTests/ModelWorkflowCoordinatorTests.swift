@@ -179,7 +179,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
         let host = await makeHost(snapshot: snapshotWithEquivalentMLX())
 
         await MainActor.run {
-            host.modelWorkflow.inspect(source: ggufSource, snapshot: host.librarySnapshot)
+            host.modelWorkflow.inspect(source: ggufSource, snapshot: host.library.snapshot)
             XCTAssertEqual(host.modelWorkflow.workflow.state, .inspectingSource)
             XCTAssertNil(host.modelWorkflow.workflow.completedModelPath)
             XCTAssertTrue(host.modelWorkflow.workflow.outputPath.hasSuffix("-MLX-4bit"))
@@ -398,7 +398,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
         )
         await MainActor.run { host.modelWorkflow.restore(makeWorkflow(state: .running, receipt: "receipt-1")) }
 
-        await host.rescan()
+        await host.library.rescan()
 
         let state = await MainActor.run { (host.modelWorkflow.workflow.state, host.modelWorkflow.workflow.completedModelPath) }
         let scanCount = await scans.count
@@ -548,7 +548,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
             return (record.id, verifier)
         }
 
-        await host.rescan()
+        await host.library.rescan()
 
         await MainActor.run {
             XCTAssertEqual(host.modelWorkflow.workflow.state, .verifying)
@@ -571,7 +571,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
             host.modelWorkflow.completionVerifier = verifier
             return verifier
         }
-        await host.rescan()
+        await host.library.rescan()
         await host.refreshWorkflowStatus()
         await host.refreshWorkflowStatus()
         await MainActor.run {
@@ -593,7 +593,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
         )
         await MainActor.run { host.modelWorkflow.restore(makeWorkflow(state: .running, receipt: "receipt-1")) }
 
-        await host.rescan()
+        await host.library.rescan()
 
         await MainActor.run {
             XCTAssertEqual(host.modelWorkflow.workflow.state, .completed)
@@ -782,7 +782,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
             return verifier
         }
 
-        await host.rescan()
+        await host.library.rescan()
 
         await MainActor.run {
             XCTAssertEqual(verifier.calls.map { $0.0 }, [newer.id])
@@ -1263,7 +1263,7 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
                 modelWorkflowAPI: api,
                 modelWorkflowPersistence: .live(store: store)
             )
-            host.librarySnapshot = snapshot
+            host.library.snapshot = snapshot
             return host
         }
         await host.modelWorkflow.waitForHistory()

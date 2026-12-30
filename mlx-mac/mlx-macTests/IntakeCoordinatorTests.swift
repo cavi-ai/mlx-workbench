@@ -120,7 +120,7 @@ final class IntakeCoordinatorTests: XCTestCase {
             scanOperation: { _, _, _, _, _, exclusions in scan.reportingExclusions(exclusions) },
             modelPurposes: ModelPurposeStore(store: JSONStore(fileURL: root.appendingPathComponent("purposes.json"))),
             workbenchAPI: api, managedModels: ManagedModelInstallStore(store: JSONStore(fileURL: root.appendingPathComponent("models.json"))))
-        host.librarySnapshot = ModelLibraryBuilder.build(scan: scan, hardware: host.hardwareProfile, now: Date())
+        host.library.snapshot = ModelLibraryBuilder.build(scan: scan, hardware: host.hardwareProfile, now: Date())
         return host
     }
 

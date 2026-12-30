@@ -877,12 +877,14 @@ struct LibraryView: View {
         !servingModelPaths.isEmpty && !row.servingLookupPaths.isDisjoint(with: servingModelPaths)
     }
 
+    private var library: LibraryCoordinator { appHost.library }
+
     private var snapshot: LibrarySnapshot? {
-        appHost.librarySnapshot
+        library.snapshot
     }
 
     private var loadState: LibraryLoadState {
-        .derive(hasSnapshot: snapshot != nil, isScanning: appHost.isScanning, error: appHost.lastError)
+        .derive(hasSnapshot: snapshot != nil, isScanning: library.isScanning, error: appHost.lastError)
     }
 
     /// A pasted Hugging Face link is an intake request, not a filter.
@@ -892,7 +894,7 @@ struct LibraryView: View {
 
     private var quantizationOptions: [String] {
         guard let snapshot else { return [] }
-        return viewCache.quantizationOptions(for: snapshot, version: appHost.librarySnapshotVersion)
+        return viewCache.quantizationOptions(for: snapshot, version: library.snapshotVersion)
     }
 
     private var usesInspectorColumn: Bool { LibraryInspectorPresentation.usesColumn(in: viewport) }
@@ -949,7 +951,7 @@ struct LibraryView: View {
 
     private func projectionKey(for query: String) -> LibraryProjectionWorker.ProjectionKey {
         LibraryProjectionWorker.ProjectionKey(
-            snapshotVersion: appHost.librarySnapshotVersion,
+            snapshotVersion: library.snapshotVersion,
             search: IntakeCoordinator.looksLikeHFLink(query) ? "" : query,
             readiness: readinessFilter,
             quantization: quantizationFilter,
@@ -980,7 +982,7 @@ struct LibraryView: View {
                         SetupNextStepView(appHost: appHost, workflow: appHost.modelWorkflow, endpoint: appHost.endpoint,
                                           verification: appHost.verification, startVersion: version, navigate: onRouteSelection)
                     }
-                    if let errors = appHost.scanResult?.rootErrors, !errors.isEmpty {
+                    if let errors = library.scanResult?.rootErrors, !errors.isEmpty {
                         DisclosureGroup(errors.count == 1 ? "1 model folder could not be scanned" : "\(errors.count) model folders could not be scanned") {
                             VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
                                 ForEach(errors, id: \.path) { error in
@@ -1044,7 +1046,7 @@ struct LibraryView: View {
                                 Task {
                                     await reclaim.confirmLibraryTrash()
                                     if let error = reclaim.libraryTrashError { trashError = error }
-                                    else { appHost.requestRescan() }
+                                    else { library.requestRescan() }
                                 }
                             }.buttonStyle(.workbenchPrimary)
                         }.disabled(reclaim.isApplying)
@@ -1133,7 +1135,7 @@ struct LibraryView: View {
             .onReceive(appHost.servingInventory.$snapshot.map(Self.servingPaths(in:)).removeDuplicates()) { servingModelPaths = $0 }
             .task(id: isRouteActive ? projectionKey : nil) {
                 guard isRouteActive, let snapshot, visibleProjection?.key != projectionKey else { return }
-                appHost.libraryRefreshTiming?.mark(.projecting)
+                library.refreshTiming?.mark(.projecting)
                 guard let projected = await viewCache.worker.projection(for: projectionKey, snapshot: snapshot),
                       !Task.isCancelled, projectionKey == currentProjectionKey else { return }
                 publish(projected, for: projectionKey)
@@ -1144,7 +1146,7 @@ struct LibraryView: View {
                 if sortOrder != savedOrder { sortOrder = savedOrder }
                 syncColumnCustomizationFromVisibleColumns()
                 showInspector = usesInspectorColumn && showDetails
-                appHost.loadLibraryIfNeeded()
+                library.loadIfNeeded()
                 if !refreshing, visibleProjection != nil { syncSelection(in: projection.visiblePaths) }
             }
             .onChange(of: selection) { _, newValue in
@@ -1277,9 +1279,9 @@ struct LibraryView: View {
                             hasOtherFilters: verificationFilter != .all || updatesOnlyFilter || !sidebarFilterRaw.isEmpty
                         ),
                         intake: appHost.intake,
-                        isScanning: appHost.isScanning,
+                        isScanning: library.isScanning,
                         onSettings: { onRouteSelection(.settings) },
-                        onRescan: { appHost.requestRescan() },
+                        onRescan: { library.requestRescan() },
                         onClearSearch: { search = "" },
                         onClearFilters: {
                             readinessFilter = nil
@@ -1308,9 +1310,9 @@ struct LibraryView: View {
             } description: {
                 FailureNotice(error: error, details: .whenDifferent)
             } actions: {
-                Button("Retry scan") { appHost.requestRescan() }
+                Button("Retry scan") { library.requestRescan() }
                     .buttonStyle(.workbenchPrimary)
-                    .disabled(appHost.isScanning)
+                    .disabled(library.isScanning)
                 Button("Open Settings") { onRouteSelection(.settings) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1320,9 +1322,9 @@ struct LibraryView: View {
             } description: {
                 Text("Run a local scan to populate the native Library inventory.")
             } actions: {
-                Button("Scan library") { appHost.requestRescan() }
+                Button("Scan library") { library.requestRescan() }
                     .buttonStyle(.workbenchPrimary)
-                    .disabled(appHost.isScanning)
+                    .disabled(library.isScanning)
                 Button("Open Settings") { onRouteSelection(.settings) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1979,7 +1981,7 @@ struct LibraryView: View {
         let selectedModel = visibleProjection?.value.contextModel(for: selection)
 
         return HStack(spacing: WorkbenchSpacing.md) {
-            if appHost.isScanning { ProgressView().controlSize(.small) }
+            if library.isScanning { ProgressView().controlSize(.small) }
             if verification.activeModelPath != nil {
                 Button {
                     verification.cancelVerification()
@@ -2113,11 +2115,11 @@ struct LibraryView: View {
             .accessibilityIdentifier("task-history-open")
             .help("Review recent inference tasks")
             Button {
-                appHost.requestRescan()
+                library.requestRescan()
             } label: {
                 Label("Refresh", systemImage: "arrow.clockwise")
             }
-            .disabled(appHost.isScanning)
+            .disabled(library.isScanning)
             .accessibilityIdentifier("library-refresh")
             .help("Refresh library scan")
             Button {
@@ -2160,7 +2162,7 @@ struct LibraryView: View {
             syncSelection(in: projected.visiblePaths)
         }
         visibleProjection = (projectionKey, projected)
-        appHost.libraryRefreshTiming?.mark(.rows)
+        library.refreshTiming?.mark(.rows)
 #if DEBUG
         if !projectionKey.search.isEmpty, let first = projected.rows.first {
             VisibleTiming.published("search", target: first.id)
@@ -2285,10 +2287,12 @@ private struct SetupNextStepView: View {
     let startVersion: UInt64
     let navigate: (AppRoute) -> Void
 
+    private var library: LibraryCoordinator { appHost.library }
+
     private var step: SetupNextStep {
-        SetupNextStep.select(scanning: appHost.isScanning, failed: appHost.scanError != nil,
-            partial: !(appHost.scanResult?.rootErrors ?? []).isEmpty,
-            models: startVersion == appHost.librarySnapshotVersion ? nil : appHost.librarySnapshot?.models,
+        SetupNextStep.select(scanning: library.isScanning, failed: library.scanError != nil,
+            partial: !(library.scanResult?.rootErrors ?? []).isEmpty,
+            models: startVersion == library.snapshotVersion ? nil : library.snapshot?.models,
             slots: endpoint.fleet.slots, servers: workflow.serversError == nil ? workflow.servers : []) {
                 verification.status(for: $0.item.path, signature: $0.item.signature)
             }
@@ -2296,7 +2300,7 @@ private struct SetupNextStepView: View {
 
     var body: some View {
         let current = step
-        let model = appHost.librarySnapshot?.models.first { $0.item.path == current.path }
+        let model = library.snapshot?.models.first { $0.item.path == current.path }
         let name = model?.displayName ?? "this model"
         let copy: (String, String) = switch current.action {
         case .pending: ("Checking your model folders…", "")

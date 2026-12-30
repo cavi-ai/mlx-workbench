@@ -254,7 +254,7 @@ private struct SidebarContainerView: View {
 
     var body: some View {
         AppSidebar(selectedRoute: $selectedRoute, badges: sidebarBadges,
-                   counts: appHost.libraryIndex.sidebarCounts)
+                   counts: appHost.library.index.sidebarCounts)
             // An opaque sidebar instead of the vibrant list material, so the desktop never shows through.
             .scrollContentBackground(.hidden)
             .workbenchScrollBoundary()

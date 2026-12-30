@@ -580,7 +580,7 @@ struct WireView: View {
                 throw WorkflowEvidenceError.invalid("Server status unavailable. Refresh before measuring this workflow.")
             }
             guard isRouteActive, let currentTransaction = wiredTransaction, currentTransaction.id == transaction.id else { return }
-            let models = (appHost.librarySnapshot?.models ?? []).filter { $0.readiness == .ready }
+            let models = (appHost.library.snapshot?.models ?? []).filter { $0.readiness == .ready }
                 .map { WorkflowCaptureModel(path: $0.item.path, name: $0.displayName, signature: $0.item.signature) }
             capture = try WiredWorkflowCapture.make(reviewedServer: wiredServer, currentServers: appHost.modelWorkflow.servers,
                 transaction: currentTransaction, models: models)

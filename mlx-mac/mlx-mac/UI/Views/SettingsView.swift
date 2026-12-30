@@ -178,10 +178,10 @@ struct SettingsView: View {
             ggufRoots: ggufRoots,
             mlxRoots: mlxRoots,
             outputDir: outputDir,
-            snapshot: appHost.librarySnapshot,
-            scannedRoots: appHost.scannedRoots,
+            snapshot: appHost.library.snapshot,
+            scannedRoots: appHost.library.scannedRoots,
             directories: directories,
-            isScanning: appHost.isScanning
+            isScanning: appHost.library.isScanning
         )
     }
 
@@ -280,7 +280,7 @@ struct SettingsView: View {
     private var locationsSection: some View {
         let ledger = presentation
         return SettingsSection(
-            title: "Model locations", symbol: "externaldrive", pulses: appHost.isScanning && isRouteActive,
+            title: "Model locations", symbol: "externaldrive", pulses: appHost.library.isScanning && isRouteActive,
             isHero: true
         ) {
             rootsBlock(
@@ -292,10 +292,10 @@ struct SettingsView: View {
         } footer: {
             if isRouteActive && scenePhase == .active {
                 TimelineView(.everyMinute) { context in
-                    Text(SettingsPresentation.footer(snapshot: appHost.librarySnapshot, now: context.date))
+                    Text(SettingsPresentation.footer(snapshot: appHost.library.snapshot, now: context.date))
                 }
             } else {
-                Text(SettingsPresentation.footer(snapshot: appHost.librarySnapshot, now: .now))
+                Text(SettingsPresentation.footer(snapshot: appHost.library.snapshot, now: .now))
             }
             if let outside = SettingsPresentation.outsideText(ledger.outsideModels) {
                 Text(outside)
@@ -319,9 +319,9 @@ struct SettingsView: View {
                         row: row,
                         stacksFigures: layout.stacksLedgerFigures,
                         isRouteActive: isRouteActive,
-                        stamp: appHost.librarySnapshot?.generatedAt,
-                        isScanning: appHost.isScanning,
-                        onRescan: { appHost.requestRescan() },
+                        stamp: appHost.library.snapshot?.generatedAt,
+                        isScanning: appHost.library.isScanning,
+                        onRescan: { appHost.library.requestRescan() },
                         onRemove: { roots.wrappedValue.removeAll { SettingsPath.trimmed($0) == row.path } }
                     )
                 }
@@ -356,8 +356,8 @@ struct SettingsView: View {
                     SettingsPathField(label: "Output directory", text: $outputDir, placeholder: "~/models/mlx")
                     if let row = presentation.output {
                         SettingsFigureLine(
-                            row: row, isRouteActive: isRouteActive, stamp: appHost.librarySnapshot?.generatedAt,
-                            isScanning: appHost.isScanning, onRescan: { appHost.requestRescan() }
+                            row: row, isRouteActive: isRouteActive, stamp: appHost.library.snapshot?.generatedAt,
+                            isScanning: appHost.library.isScanning, onRescan: { appHost.library.requestRescan() }
                         )
                     } else {
                         Text("Saving uses the default folder.")
@@ -812,7 +812,7 @@ struct SettingsView: View {
         let paths = ([mlxAgentPath, outputDir, quarantineDir] + ggufRoots + mlxRoots)
             .map(SettingsPath.trimmed)
             .filter { !$0.isEmpty }
-        return ProbeKey(paths: paths, scannedAt: appHost.librarySnapshot?.generatedAt)
+        return ProbeKey(paths: paths, scannedAt: appHost.library.snapshot?.generatedAt)
     }
 
     private func runProbe() async {
@@ -1032,7 +1032,7 @@ struct DuplicationPolicyEditor: View {
     @ObservedObject var coordinator: DuplicationPolicyCoordinator
 
     var body: some View {
-        let models = appHost.librarySnapshot?.models ?? []
+        let models = appHost.library.snapshot?.models ?? []
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
             if let allowlist = coordinator.allowlist {
                 if allowlist.isEmpty {

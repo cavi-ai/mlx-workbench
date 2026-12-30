@@ -218,11 +218,11 @@ struct ServeView: View {
 
     // MARK: - State
 
-    private var models: [LibraryModel] { appHost.librarySnapshot?.models ?? [] }
+    private var models: [LibraryModel] { appHost.library.snapshot?.models ?? [] }
 
     private var selectedModel: LibraryModel? {
         guard let path = RunPresentation.shownModelPath(workflow: modelWorkflow.workflow, selectedModelPath: appHost.selectedModelPath) else { return nil }
-        return appHost.libraryIndex.model(at: path)
+        return appHost.library.index.model(at: path)
     }
 
     private var presentation: RunPresentation {
@@ -249,7 +249,7 @@ struct ServeView: View {
     var body: some View {
         let structural = appHost.servingInventory.structural
         let allModels = models
-        let modelIndex = appHost.libraryIndex
+        let modelIndex = appHost.library.index
         let allRows = ServingRows.build(slots: endpoint.fleet.slots, snapshot: structural.snapshot)
         let rows = ServingWorkspacePresentation.rows(allRows, includeAvailable: includesAvailable)
         let isWideSplit = viewport.width >= WorkbenchSize.Serving.splitMinimum
@@ -645,9 +645,9 @@ struct ServeView: View {
             }
             HStack {
                 Text("Model")
-                ReadyModelPicker(catalog: readyModels, version: appHost.librarySnapshotVersion,
+                ReadyModelPicker(catalog: readyModels, version: appHost.library.snapshotVersion,
                                  selectedPath: selectedModel?.item.path) { path in
-                    guard let model = appHost.libraryIndex.readyEndpoint(at: path) else { return }
+                    guard let model = appHost.library.index.readyEndpoint(at: path) else { return }
                     appHost.selectedModelPath = path
                     modelWorkflow.prepareServe(model: model)
                     showsServerSetup = true
@@ -2176,7 +2176,7 @@ struct ServeView: View {
                     }
                 }
             }
-            if appHost.libraryIndex.model(at: slot.modelPath) != nil {
+            if appHost.library.index.model(at: slot.modelPath) != nil {
                 Button("Show in Library") { revealModel(slot.modelPath) }
             }
             Divider()
@@ -2882,7 +2882,7 @@ struct EndpointChanges {
         case refused(String)
     }
 
-    private var models: [LibraryModel] { appHost.librarySnapshot?.models ?? [] }
+    private var models: [LibraryModel] { appHost.library.snapshot?.models ?? [] }
 
     /// Live servers whose ports a new endpoint must not take. Stopped or stale receipts do not hold ports.
     var occupiedServers: [ServerInfo] {
@@ -2916,7 +2916,7 @@ struct EndpointChanges {
     }
 
     func review(slot: EndpointSlot, remove: Bool) -> EndpointChangeReview {
-        EndpointChangeReview(model: appHost.libraryIndex.model(at: slot.modelPath),
+        EndpointChangeReview(model: appHost.library.index.model(at: slot.modelPath),
             slot: slot, port: slot.port, role: slot.role, loadOnRequest: slot.usesJIT, keepLoaded: false, requireKey: false,
             memoryWarning: remove ? nil : memoryWarning(for: slot.modelPath),
             unverified: !remove && !appHost.isModelVerified(slot.modelPath), remove: remove)

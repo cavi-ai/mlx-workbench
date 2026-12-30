@@ -1053,7 +1053,7 @@ final class ComparisonCoordinatorTests: XCTestCase {
         let item = ModelItem(path: path, name: "Model", bytes: 1, modifiedAt: nil, shard: nil, modelKey: nil,
             architecture: nil, quantization: nil, parameters: nil, structure: nil, signature: signature,
             companion: nil, readable: true, status: "ready", outputs: [], tensorCount: nil, error: nil)
-        host.librarySnapshot = LibrarySnapshot(models: [LibraryModel(item: item)], groups: [], hardware: host.hardwareProfile, generatedAt: Date())
+        host.library.snapshot = LibrarySnapshot(models: [LibraryModel(item: item)], groups: [], hardware: host.hardwareProfile, generatedAt: Date())
         try await host.checkPromotionFiles(run: run, winner: winner, enginePath: host.config.mlxAgentPath)
         try Data(#"{"revision":2}"#.utf8).write(to: config, options: .atomic)
         do {

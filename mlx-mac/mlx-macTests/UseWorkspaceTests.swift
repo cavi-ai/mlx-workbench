@@ -566,7 +566,7 @@ final class UseWorkspaceTests: XCTestCase {
     private func roleHost() async throws -> (AppHost, LibraryModel) {
         let taken = EndpointSlot(enabled: true, port: 8766, modelPath: "/models/Alder", role: .general)
         let app = try await ServingWorld.host(populated: false, initialSlots: [taken])
-        let model = try XCTUnwrap(app.librarySnapshot?.models.first { $0.item.path == ServingWorld.selectedModel })
+        let model = try XCTUnwrap(app.library.snapshot?.models.first { $0.item.path == ServingWorld.selectedModel })
         return (app, model)
     }
 
@@ -905,7 +905,7 @@ final class UseWorkspaceTests: XCTestCase {
         })
         let verifiedHost = try await ServingWorld.host(populated: false, verification: verification, initialSlots: [slot],
                                                        resources: resources)
-        let savedModel = try XCTUnwrap(verifiedHost.librarySnapshot?.models.first { $0.item.path == ServingWorld.selectedModel })
+        let savedModel = try XCTUnwrap(verifiedHost.library.snapshot?.models.first { $0.item.path == ServingWorld.selectedModel })
         if case .ready = UseChatServerSetup.inlineDirectReview(model: savedModel, appHost: verifiedHost) {
             return XCTFail("Without a live memory reading, Start & Chat must open the review sheet")
         }

@@ -484,7 +484,7 @@ struct ModelRuntimeRecoveryView: View {
                     onReturn()
                 } catch { returnError = AppHost.render(error) }
             }
-        }.buttonStyle(.bordered).disabled(appHost.isScanning || !isCurrent)
+        }.buttonStyle(.bordered).disabled(appHost.library.isScanning || !isCurrent)
     }
 }
 

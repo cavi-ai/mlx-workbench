@@ -134,8 +134,8 @@ struct IntakeSheet: View {
         .onChange(of: intake.resolution?.source.reference) { _, _ in
             selectedQBits = nil
         }
-        .onChange(of: appHost.librarySnapshot?.generatedAt, initial: true) {
-            readyPaths = IntakeLibraryMatch.sourcePaths(in: appHost.librarySnapshot)
+        .onChange(of: appHost.library.snapshot?.generatedAt, initial: true) {
+            readyPaths = IntakeLibraryMatch.sourcePaths(in: appHost.library.snapshot)
         }
         .onChange(of: intake.activity) {
             logOverride = IntakeLogPresentation.override(logOverride, after: intake.activity)

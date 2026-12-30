@@ -374,7 +374,7 @@ private struct ResourcePanelContent<Content: View>: View {
         // A scroll view with only a maximum can give AppKit an empty fitting size.
         // Start with a usable viewport and fit it to the unscrolled content.
         ScrollView {
-            content(appHost.librarySnapshot?.models ?? [], appHost.occupancy, comparison.hasLoadedHistory)
+            content(appHost.library.snapshot?.models ?? [], appHost.occupancy, comparison.hasLoadedHistory)
                 .onGeometryChange(for: CGFloat.self) { proxy in
                     min(proxy.size.height.rounded(.up), WorkbenchSize.ResourceHeader.popoverMaxHeight)
                 } action: { measured in

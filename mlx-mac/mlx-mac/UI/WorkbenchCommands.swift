@@ -18,7 +18,7 @@ struct WorkbenchCommands: Commands {
         CommandMenu("Models") {
             IntakeMenuCommand(intake: appHost.intake)
             Button("Rescan Models") {
-                appHost.requestRescan()
+                appHost.library.requestRescan()
             }
             .keyboardShortcut("r", modifiers: [.command])
         }

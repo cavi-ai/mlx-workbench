@@ -35,7 +35,7 @@ extension AppHost {
         try await managedModels.record(ManagedModelInstall(repo: review.repo, revision: review.targetRevision,
             path: source.path, signature: source.signature, installedAt: Date(), file: selection.file,
             subfolder: selection.subfolder, additionalFiles: review.additionalFiles, projectorFile: review.projectorFile, requiresProjector: review.requiresProjector))
-        await rescan()
+        await library.rescan()
         return source
     }
 
@@ -231,7 +231,7 @@ extension AppHost {
                     try await managedModels.record(ManagedModelInstall(repo: review.repo, revision: review.targetRevision,
                         path: output.path, signature: output.signature, installedAt: Date(), file: review.resolution.source.file,
                         subfolder: review.resolution.source.subfolder, preparation: origin))
-                    await rescan()
+                    await library.rescan()
                     return .installed(installation)
                 }
                 guard ["running", "queued", "starting"].contains(job.state) else {

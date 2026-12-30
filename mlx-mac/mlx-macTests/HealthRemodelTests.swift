@@ -178,14 +178,14 @@ final class HealthBackendTests: XCTestCase {
                 if outcome == "failed" { throw NSError(domain: "scan-failed", code: 1) }
                 return scan.reportingExclusions(exclusions)
             })
-            host.librarySnapshot = LibrarySnapshot(models: [model], groups: [], hardware: host.hardwareProfile, generatedAt: Date())
+            host.library.snapshot = LibrarySnapshot(models: [model], groups: [], hardware: host.hardwareProfile, generatedAt: Date())
             host.handoffs.send(request, as: .recoverModelRuntime)
             let source = host.config.mlxAgentPath
             do {
                 try await host.returnFromRuntimeRecovery(request, source: source)
                 XCTAssertEqual(outcome, "installed")
                 XCTAssertEqual(host.handoffs[.revealModel]?.modelPath, original.path)
-                XCTAssertEqual(host.librarySnapshot?.models.first?.readiness, .ready)
+                XCTAssertEqual(host.library.snapshot?.models.first?.readiness, .ready)
                 XCTAssertNil(host.handoffs[.recoverModelRuntime])
             } catch {
                 XCTAssertNotEqual(outcome, "installed", error.localizedDescription)

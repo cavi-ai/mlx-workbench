@@ -79,7 +79,8 @@ Behavior detail for each area is in the operator guide; this lists owners.
   `HFRepoID.Identity`), `ModelOccupancy` via `AppHost.occupancy`; Stop
   and Unload ask `ServedModelChange` before they run. Reclaim and guidance
   refuse claimed models.
-- Library: `AppHost.loadLibraryIfNeeded()` shares initial discovery across windows.
+- Library: `LibraryCoordinator` (`AppHost.library`) owns the Library snapshot, its index, scan state and rescans; `loadIfNeeded()`
+  shares initial discovery across windows.
   `ModelLibraryBuilder` bounds concurrent output reads. `LibraryProjectionWorker`
   prepares the rows and summary together for `LibraryView`. Inspector tasks
   (`InferenceTaskCoordinator`, `InferenceTaskPanels`, `TaskDestinationPanel`; `ServedTaskSessions` and `ServedTaskAPI` bind served jobs to their original process and engine-owned artifact root); LM Studio source

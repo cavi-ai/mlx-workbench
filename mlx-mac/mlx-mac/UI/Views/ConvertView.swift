@@ -542,11 +542,11 @@ struct ConvertView: View {
 
     private var presentation: PrepareWorkflowPresentation {
         let workflow = modelWorkflow.workflow
-        let taskType = PrepareWorkflowPresentation(workflow: workflow).outputModel(in: appHost.librarySnapshot)?.item.task?.type
+        let taskType = PrepareWorkflowPresentation(workflow: workflow).outputModel(in: appHost.library.snapshot)?.item.task?.type
         return PrepareWorkflowPresentation(workflow: workflow, taskType: taskType)
     }
 
-    private var sourceModel: LibraryModel? { presentation.sourceModel(in: appHost.librarySnapshot) }
+    private var sourceModel: LibraryModel? { presentation.sourceModel(in: appHost.library.snapshot) }
 
     private var sourcePrecision: SourcePrecision? {
         SourcePrecision.parse(
@@ -578,11 +578,11 @@ struct ConvertView: View {
         )
     }
 
-    private var outputModel: LibraryModel? { presentation.outputModel(in: appHost.librarySnapshot) }
+    private var outputModel: LibraryModel? { presentation.outputModel(in: appHost.library.snapshot) }
 
     private var existingModel: LibraryModel? {
         guard presentation.state == .existingModelFound else { return nil }
-        return appHost.librarySnapshot?.models.first { $0.item.path == presentation.destinationPath }
+        return appHost.library.snapshot?.models.first { $0.item.path == presentation.destinationPath }
     }
 
     private var agentReadiness: AgentReadiness? {
@@ -597,7 +597,7 @@ struct ConvertView: View {
     }
 
     private var actionPlan: PrepareActionPlan {
-        let onward = ActivityWorkflowCardPresentation(workflow: modelWorkflow.workflow, job: currentJob, snapshot: appHost.librarySnapshot).actions
+        let onward = ActivityWorkflowCardPresentation(workflow: modelWorkflow.workflow, job: currentJob, snapshot: appHost.library.snapshot).actions
         let existing = existingModel.map { PrepareExistingModel(path: $0.item.path, isServable: ModelTaskPresentation.supportsEndpoint($0)) }
         return PrepareActionPlan.make(presentation: presentation, onward: onward, existing: existing, isSubmitting: modelWorkflow.isConversionSubmissionInFlight)
     }
@@ -772,7 +772,7 @@ struct ConvertView: View {
     }
 
     @ViewBuilder private var alternatives: some View {
-        let matches = PrepareAlternatives.find(source: sourceModel, repoID: presentation.repoID, models: appHost.librarySnapshot?.models ?? [])
+        let matches = PrepareAlternatives.find(source: sourceModel, repoID: presentation.repoID, models: appHost.library.snapshot?.models ?? [])
         if !matches.isEmpty {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
                 Text("Already in your library").font(WorkbenchTypography.label).foregroundStyle(WorkbenchColor.muted)
@@ -800,7 +800,7 @@ struct ConvertView: View {
         let recovery = HigherPrecisionRecovery.resolve(
             source: sourceModel,
             workflow: modelWorkflow.workflow,
-            allModels: appHost.librarySnapshot?.models ?? []
+            allModels: appHost.library.snapshot?.models ?? []
         )
         WorkbenchSurface {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
@@ -819,7 +819,7 @@ struct ConvertView: View {
                             Button("Switch to \(candidate.displayName) (\(label))") {
                                 appHost.modelWorkflow.inspect(
                                     source: candidate.item,
-                                    snapshot: appHost.librarySnapshot,
+                                    snapshot: appHost.library.snapshot,
                                     qBits: appHost.config.qBits
                                 )
                             }
@@ -1043,7 +1043,7 @@ struct ConvertView: View {
         case .openActivity:
             onRouteSelection(.activity)
         case .rescan:
-            Task { await appHost.rescan() }
+            Task { await appHost.library.rescan() }
         case .onward(let onward):
             performOnward(onward)
         }
@@ -1057,7 +1057,7 @@ struct ConvertView: View {
             onRouteSelection(.library)
         case .runModel(let record):
             guard let path = record.completedModelPath else { return }
-            guard let model = appHost.librarySnapshot?.models.first(where: { $0.item.path == path || $0.outputPaths.contains(path) }) else { return }
+            guard let model = appHost.library.snapshot?.models.first(where: { $0.item.path == path || $0.outputPaths.contains(path) }) else { return }
             guard record.state == .completed || record.state == .verified, model.readiness == .ready else { return }
             appHost.modelWorkflow.restore(record)
             appHost.modelWorkflow.prepareServe(model: model, exactPath: path)
@@ -1138,7 +1138,7 @@ struct ConvertView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                if let existing = presentation.outputModel(in: appHost.librarySnapshot) {
+                if let existing = presentation.outputModel(in: appHost.library.snapshot) {
                     Button("Show in Library") {
                         appHost.handoffs.send(LibraryRevealRequest(modelPath: existing.item.path), as: .revealModel)
                         onRouteSelection(.library)
@@ -1164,7 +1164,7 @@ struct ConvertView: View {
                 }
                 HStack {
                     Button("Move originals to Trash") {
-                        Task { await reclaim.confirmSource(modelWorkflow.workflow); await appHost.rescan() }
+                        Task { await reclaim.confirmSource(modelWorkflow.workflow); await appHost.library.rescan() }
                     }
                     Button("Cancel") { reclaim.cancelSource() }
                 }

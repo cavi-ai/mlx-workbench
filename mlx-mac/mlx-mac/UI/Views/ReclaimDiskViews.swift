@@ -86,11 +86,11 @@ struct ReclaimDiskPanel: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: WorkbenchSpacing.lg) {
                     ReclaimSystemSection(resources: appHost.resources, inventory: appHost.servingInventory,
-                                         volumePath: appHost.scanResult?.storage?.roots.first?.root)
-                    if let storage = appHost.scanResult?.storage {
+                                         volumePath: appHost.library.scanResult?.storage?.roots.first?.root)
+                    if let storage = appHost.library.scanResult?.storage {
                         content(storage)
                     } else {
-                        ReclaimDesignedState(symbol: "internaldrive", text: appHost.isScanning
+                        ReclaimDesignedState(symbol: "internaldrive", text: appHost.library.isScanning
                             ? "Scanning model folders…"
                             : "This engine does not report disk use per model yet. Update mlx-agent, then rescan.")
                     }
@@ -110,14 +110,14 @@ struct ReclaimDiskPanel: View {
         let staleDays = staleDaysOverride ?? appHost.config.reclaimStaleDays
         let snapshot = ledgerCache.resolve(
             storage: storage,
-            families: appHost.scanResult?.families ?? [],
-            duplicates: appHost.scanResult?.duplicates ?? [],
+            families: appHost.library.scanResult?.families ?? [],
+            duplicates: appHost.library.scanResult?.duplicates ?? [],
             lastUsedByPath: usage.lastUsedByPath,
             protectedPaths: ownership.paths,
             ownershipReady: ownership.ready,
             keep: keep,
             staleDays: staleDays,
-            librarySnapshot: appHost.librarySnapshot,
+            librarySnapshot: appHost.library.snapshot,
             filter: filter,
             sortOrder: sortOrder,
             selected: selected
@@ -147,7 +147,7 @@ struct ReclaimDiskPanel: View {
                                 comparisonCancelled = Task.isCancelled
                                 compareTask = nil
                             }
-                        }.disabled(appHost.isScanning || reclaim.isApplying).controlSize(.small)
+                        }.disabled(appHost.library.isScanning || reclaim.isApplying).controlSize(.small)
                             .help("Reads each same-size model file in full to compare its bytes.")
                     }
                     Picker("Show", selection: $filter) {
@@ -196,15 +196,15 @@ struct ReclaimDiskPanel: View {
     private var assetStatus: String {
         if compareTask != nil { return "Comparing complete model files…" }
         if comparisonCancelled { return "Comparison cancelled; previous results retained." }
-        if let error = appHost.scanError { return "Comparison unavailable: " + error }
-        guard let scan = appHost.scanResult?.assetScan else { return "Update the engine to compare standalone model files." }
+        if let error = appHost.library.scanError { return "Comparison unavailable: " + error }
+        guard let scan = appHost.library.scanResult?.assetScan else { return "Update the engine to compare standalone model files." }
         if let problem = scan.errors.first {
             return scan.compared
                 ? "Comparison incomplete: \(scan.checked) of \(scan.candidates) files checked. \(problem.message)"
                 : "Model-file scan incomplete: \(problem.message)"
         }
         if !scan.compared { return "Standalone model files have not been compared." }
-        let count = (appHost.scanResult?.duplicates ?? []).filter { $0.verification == "full_sha256" }.count
+        let count = (appHost.library.scanResult?.duplicates ?? []).filter { $0.verification == "full_sha256" }.count
         return count == 0 ? "No identical standalone model files found." : "Found \(ReclaimFormat.count(count, "group")) of identical model files."
     }
 
@@ -268,7 +268,7 @@ struct ReclaimDiskPanel: View {
                     .help("Show the versions so you can mark the one to keep")
             } else {
                 Button(removalNeedsServingCheck ? "Retry removal…" : "Remove…") {
-                    Task { await reclaim.previewCopies(Set(suggestion.remove), items: items, duplicates: appHost.scanResult?.duplicates ?? [], keep: keep) }
+                    Task { await reclaim.previewCopies(Set(suggestion.remove), items: items, duplicates: appHost.library.scanResult?.duplicates ?? [], keep: keep) }
                 }
                     .controlSize(.small)
                     .disabled(reclaim.isApplying)
@@ -443,7 +443,7 @@ struct ReclaimDiskPanel: View {
                 Button("Clear") { selected = [] }.controlSize(.small)
             }
             Button(removalNeedsServingCheck ? "Retry removal…" : "Remove selected…") {
-                Task { await reclaim.previewCopies(selection, items: items, duplicates: appHost.scanResult?.duplicates ?? [], keep: keep) }
+                Task { await reclaim.previewCopies(selection, items: items, duplicates: appHost.library.scanResult?.duplicates ?? [], keep: keep) }
             }
                 .buttonStyle(.workbenchPrimary)
                 .disabled(selection.isEmpty || reclaim.isApplying)

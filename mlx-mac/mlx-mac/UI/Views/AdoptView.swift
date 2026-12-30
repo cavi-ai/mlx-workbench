@@ -105,8 +105,8 @@ struct AdoptView: View {
         .frame(maxWidth: WorkbenchSize.contentMaxWidth)
         .padding(WorkbenchSpacing.pageInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .onChange(of: appHost.librarySnapshot?.generatedAt, initial: true) {
-            libraryModels = DiscoverPresentation.libraryModels(in: appHost.librarySnapshot, managedInstalls: appHost.managedModelRecords)
+        .onChange(of: appHost.library.snapshot?.generatedAt, initial: true) {
+            libraryModels = DiscoverPresentation.libraryModels(in: appHost.library.snapshot, managedInstalls: appHost.managedModelRecords)
         }
     }
 

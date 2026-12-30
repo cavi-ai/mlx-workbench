@@ -347,7 +347,7 @@ final class SettingsScannedRootsTests: XCTestCase {
 
     func testNothingIsRecordedBeforeTheFirstScan() {
         let host = makeHost(SettingsFixtures.config(gguf: ["/m"]), recorder: Recorder())
-        XCTAssertNil(host.scannedRoots)
+        XCTAssertNil(host.library.scannedRoots)
     }
 
     func testRecordedRootsAreExactlyTheRootsPassedToTheScan() async {
@@ -360,30 +360,30 @@ final class SettingsScannedRootsTests: XCTestCase {
         for (gguf, mlx, output) in cases {
             let recorder = Recorder()
             let host = makeHost(SettingsFixtures.config(gguf: gguf, mlx: mlx, output: output), recorder: recorder)
-            await host.rescan()
+            await host.library.rescan()
             let call = await recorder.calls[0]
-            XCTAssertEqual(host.scannedRoots, ScanRoots(gguf: call.gguf, mlx: call.mlx), "\(gguf) \(mlx) \(output)")
+            XCTAssertEqual(host.library.scannedRoots, ScanRoots(gguf: call.gguf, mlx: call.mlx), "\(gguf) \(mlx) \(output)")
         }
     }
 
     func testEmptyMLXRootsUseOnlyTheManagedFolder() async {
         let host = makeHost(SettingsFixtures.config(gguf: ["/m"], output: "/elsewhere/mlx"), recorder: Recorder())
-        await host.rescan()
-        XCTAssertEqual(host.scannedRoots, ScanRoots(gguf: ["/m", "/elsewhere/mlx"], mlx: ["/elsewhere/mlx"]))
+        await host.library.rescan()
+        XCTAssertEqual(host.library.scannedRoots, ScanRoots(gguf: ["/m", "/elsewhere/mlx"], mlx: ["/elsewhere/mlx"]))
     }
 
     func testOutputInsideARootIsNotAppended() async {
         let host = makeHost(SettingsFixtures.config(gguf: ["/m"], output: "/m/mlx"), recorder: Recorder())
-        await host.rescan()
-        XCTAssertEqual(host.scannedRoots, ScanRoots(gguf: ["/m"], mlx: ["/m/mlx"]))
+        await host.library.rescan()
+        XCTAssertEqual(host.library.scannedRoots, ScanRoots(gguf: ["/m"], mlx: ["/m/mlx"]))
     }
 
     func testEmptyGGUFRootsUseOnlyTheManagedFolder() async {
         let recorder = Recorder()
         let host = makeHost(SettingsFixtures.config(gguf: [], output: "/elsewhere/mlx"), recorder: recorder)
-        await host.rescan()
+        await host.library.rescan()
         let call = await recorder.calls[0]
-        XCTAssertEqual(host.scannedRoots?.gguf, ["/elsewhere/mlx"])
+        XCTAssertEqual(host.library.scannedRoots?.gguf, ["/elsewhere/mlx"])
         XCTAssertEqual(call.gguf, ["/elsewhere/mlx"])
     }
 
@@ -395,11 +395,11 @@ final class SettingsScannedRootsTests: XCTestCase {
             if await calls.calls.count > 1 { throw CancellationError() }
             return result.reportingExclusions(exclusions)
         }
-        await host.rescan()
-        let first = host.scannedRoots
-        await host.rescan()
+        await host.library.rescan()
+        let first = host.library.scannedRoots
+        await host.library.rescan()
         XCTAssertNotNil(first)
-        XCTAssertEqual(host.scannedRoots, first)
+        XCTAssertEqual(host.library.scannedRoots, first)
     }
 }
 

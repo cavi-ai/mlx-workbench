@@ -255,8 +255,8 @@ final class RunRemodelTests: XCTestCase {
         let app = AppHost(config: config, discoveredRoots: [], vendorAgentPath: input.agentPath,
             configPath: root.appendingPathComponent("config.json").path, modelWorkflowPersistence: .live(store: store))
         XCTAssertFalse(app.runtimeReport.serve.ok, "This acceptance requires the base mlx-lm check to be unavailable.")
-        await app.rescan()
-        let model = try XCTUnwrap(app.librarySnapshot?.models.first { $0.item.path == input.modelPath })
+        await app.library.rescan()
+        let model = try XCTUnwrap(app.library.snapshot?.models.first { $0.item.path == input.modelPath })
         XCTAssertEqual(model.item.servingRuntime, "strata")
         app.selectedModelPath = model.item.path
         let before = try await app.api.serveStatus()
@@ -1339,7 +1339,7 @@ enum ServingWorld {
             + extraModels.map { ($0.0, "/models/\($0.0)", $0.1) }).map { name, path, bytes in
             model(name, path: path, bytes: bytes)
         }
-        app.librarySnapshot = LibrarySnapshot(models: library, groups: [], hardware: app.hardwareProfile, generatedAt: Date())
+        app.library.snapshot = LibrarySnapshot(models: library, groups: [], hardware: app.hardwareProfile, generatedAt: Date())
         app.selectedModelPath = selectedModel
         await app.modelWorkflow.refreshServers()
         await inventory.refresh()
@@ -1483,12 +1483,12 @@ extension RunRemodelTests {
     }
 
     private func libraryModel(_ app: AppHost, _ path: String) throws -> LibraryModel {
-        try XCTUnwrap(app.librarySnapshot?.models.first { $0.item.path == path })
+        try XCTUnwrap(app.library.snapshot?.models.first { $0.item.path == path })
     }
 
     private func replaceLibrary(_ app: AppHost, _ transform: ([LibraryModel]) -> [LibraryModel]) throws {
-        let snapshot = try XCTUnwrap(app.librarySnapshot)
-        app.librarySnapshot = LibrarySnapshot(models: transform(snapshot.models), groups: [], hardware: snapshot.hardware, generatedAt: snapshot.generatedAt)
+        let snapshot = try XCTUnwrap(app.library.snapshot)
+        app.library.snapshot = LibrarySnapshot(models: transform(snapshot.models), groups: [], hardware: snapshot.hardware, generatedAt: snapshot.generatedAt)
     }
 
     private func settle(_ milliseconds: Int = 500) async {

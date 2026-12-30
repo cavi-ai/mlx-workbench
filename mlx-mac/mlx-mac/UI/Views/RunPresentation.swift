@@ -517,7 +517,7 @@ extension AppHost {
         RunFleet.verdict(
             slots: endpoint.fleet.slots,
             servers: modelWorkflow.servers,
-            models: librarySnapshot?.models ?? [],
+            models: library.snapshot?.models ?? [],
             adding: adding,
             memory: resources.memory,
             contextTokens: resources.contextTokens,
@@ -530,7 +530,7 @@ extension AppHost {
         RunFleet.verdict(
             slots: endpoint.fleet.slots,
             servers: [],
-            models: librarySnapshot?.models ?? [],
+            models: library.snapshot?.models ?? [],
             adding: nil,
             memory: resources.memory,
             contextTokens: resources.contextTokens,

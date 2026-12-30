@@ -323,8 +323,8 @@ struct TrainingView: View {
         .onChange(of: lab.workspaceContext, initial: true) {
             bindEvaluationWorkspace()
         }
-        .onChange(of: appHost.librarySnapshot?.generatedAt, initial: true) {
-            baseModels = TrainingPresentation.baseModels(appHost.librarySnapshot)
+        .onChange(of: appHost.library.snapshot?.generatedAt, initial: true) {
+            baseModels = TrainingPresentation.baseModels(appHost.library.snapshot)
         }
         .sheet(isPresented: $creatingDataset) {
             TrainingDatasetSheet(batchSize: Int(session.draft.batchSize.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 4) {

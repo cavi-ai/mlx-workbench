@@ -43,7 +43,7 @@ struct UseWorkspaceView: View {
         _workflow = ObservedObject(wrappedValue: appHost.modelWorkflow)
         _servedTasks = ObservedObject(wrappedValue: appHost.servedTasks)
     }
-    private var libraryIndex: UseLibraryIndex { libraryIndexCache.index(for: appHost.librarySnapshot) }
+    private var libraryIndex: UseLibraryIndex { libraryIndexCache.index(for: appHost.library.snapshot) }
     private func endpointIsLive(_ server: ServerInfo) -> Bool {
         workflow.servers.contains { $0.sameProcess(as: server) && $0.state == "running" }
     }
@@ -107,7 +107,7 @@ struct UseWorkspaceView: View {
                 }
             }
         }
-        .task(id: "\(isRouteActive):\(appHost.handoffs[.useModel]?.id.uuidString ?? ""):\(appHost.librarySnapshot?.models.count ?? 0):\(coordinator.isSending)") {
+        .task(id: "\(isRouteActive):\(appHost.handoffs[.useModel]?.id.uuidString ?? ""):\(appHost.library.snapshot?.models.count ?? 0):\(coordinator.isSending)") {
             guard isRouteActive else { return }
             await coordinator.load()
             await servedTasks.load()
@@ -847,7 +847,7 @@ struct UseWorkspaceView: View {
         .accessibilityIdentifier(overrideTitle != nil ? "use-switch-model" : "use-model-switcher")
     }
     private func consumeHandoff() async {
-        guard let request = appHost.handoffs[.useModel], coordinator.hasLoaded, appHost.librarySnapshot != nil else { return }
+        guard let request = appHost.handoffs[.useModel], coordinator.hasLoaded, appHost.library.snapshot != nil else { return }
         guard let model = libraryIndex.model(for: request.modelPath) else {
             coordinator.showError(UseSessionError.modelUnavailable)
             appHost.handoffs.finish(request, as: .useModel)
@@ -1067,7 +1067,7 @@ enum UseChatServerSetup {
     /// Library display name of the model an endpoint serves.
     @MainActor
     static func modelName(for slot: EndpointSlot, appHost: AppHost) -> String {
-        let models = appHost.librarySnapshot?.models ?? []
+        let models = appHost.library.snapshot?.models ?? []
         return models.first { $0.item.path == slot.modelPath || $0.outputPaths.contains(slot.modelPath) }?.displayName
             ?? URL(fileURLWithPath: slot.modelPath).lastPathComponent
     }

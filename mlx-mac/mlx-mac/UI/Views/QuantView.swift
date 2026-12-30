@@ -162,7 +162,7 @@ struct QuantView: View {
     @State private var viewCache = QuantViewCache()
 
     private func reviewWorkflowModel(_ task: AgentTaskGuidance, path: String) async throws -> ModelGuidanceReview {
-        var evidence = ComparisonInsights.agentEvidence(models: appHost.librarySnapshot?.models ?? [], runs: [],
+        var evidence = ComparisonInsights.agentEvidence(models: appHost.library.snapshot?.models ?? [], runs: [],
             workflow: appHost.workflowEvidence.records, environment: appHost.watch.currentFingerprintDescription,
             hardware: appHost.hardwareProfile, memory: appHost.resources.memory,
             capturedAt: appHost.resources.capturedAt, contextTokens: appHost.resources.contextTokens,
@@ -323,7 +323,7 @@ struct QuantView: View {
     private func importPreviewSheet(_ preview: WorkflowImportPreview) -> some View {
         WorkflowImportPreviewView(
             preview: preview,
-            models: (appHost.librarySnapshot?.models ?? []).map {
+            models: (appHost.library.snapshot?.models ?? []).map {
                 WorkflowCaptureModel(path: $0.item.path, name: $0.displayName, signature: $0.item.signature)
             },
             environment: appHost.watch.currentFingerprintDescription,
@@ -387,7 +387,7 @@ struct QuantView: View {
                             compactRunTopBar(scrollProxy)
                         }
                         resultsArea
-                        WorkflowChartsView(workflow: appHost.workflowEvidence, models: appHost.librarySnapshot?.models ?? [],
+                        WorkflowChartsView(workflow: appHost.workflowEvidence, models: appHost.library.snapshot?.models ?? [],
                             environment: appHost.watch.currentFingerprintDescription, hardware: appHost.hardwareProfile,
                             mode: mode, activeRunID: comparison.activeRunID, onCompare: loadWorkflowComparison,
                             onReview: reviewWorkflowModel,
@@ -495,7 +495,7 @@ struct QuantView: View {
             reuseError = "Finish the current comparison, save, editor or profile verification, then use the selected Library model."
             return
         }
-        guard let model = request.resolve(in: appHost.librarySnapshot?.models ?? []) else {
+        guard let model = request.resolve(in: appHost.library.snapshot?.models ?? []) else {
             reuseError = "The selected Library model is no longer ready for this comparison mode. Refresh Library and select it again."
             appHost.handoffs.finish(request, as: .compareModel)
             return
@@ -532,7 +532,7 @@ struct QuantView: View {
         guard canApplyLibrarySelection else {
             reuseError = "Finish the current comparison or editor, then use the selected showdown models."; return
         }
-        guard let models = request.resolve(in: appHost.librarySnapshot?.models ?? []) else {
+        guard let models = request.resolve(in: appHost.library.snapshot?.models ?? []) else {
             reuseError = "A showdown model changed or is unavailable. Select the entrants again in Disk space."
             appHost.handoffs.finish(request, as: .compareFamily); return
         }
@@ -557,7 +557,7 @@ struct QuantView: View {
         }
         do {
             _ = try servingProfiles.prepareComparison(baseline: request.baseline, candidate: request.candidate)
-            guard let model = ComparisonViewLogic.candidates(from: appHost.librarySnapshot?.models ?? [], mode: .chat)
+            guard let model = ComparisonViewLogic.candidates(from: appHost.library.snapshot?.models ?? [], mode: .chat)
                 .first(where: { $0.item.path == request.baseline.modelPath && $0.item.servingRuntime == "strata" }) else {
                 throw WorkflowEvidenceError.invalid("The profiles' local Strata model is unavailable in Library.")
             }
@@ -672,7 +672,7 @@ struct QuantView: View {
     // MARK: - Measured comparison setup
 
     private var readyModelsEntry: (key: QuantViewCache.ReadyKey, models: [LibraryModel]) {
-        viewCache.readyModels(snapshot: appHost.librarySnapshot, mode: mode)
+        viewCache.readyModels(snapshot: appHost.library.snapshot, mode: mode)
     }
 
     private var readyModels: [LibraryModel] {
@@ -1177,7 +1177,7 @@ struct QuantView: View {
     }
 
     private var championsMenu: some View {
-        let champions = ComparisonInsights.champions(models: appHost.librarySnapshot?.models ?? [], runs: comparison.runs,
+        let champions = ComparisonInsights.champions(models: appHost.library.snapshot?.models ?? [], runs: comparison.runs,
             environment: appHost.watch.currentFingerprintDescription)
         return Menu {
             if champions.isEmpty {
@@ -1410,7 +1410,7 @@ struct QuantView: View {
     private func loadWorkflowComparison(_ taskID: String) -> WorkflowCharts.ComparisonSelection {
         // Rebuild from current identities at click time; never apply the view's
         // older snapshot after inventory, evidence, environment or run state changes.
-        let models = appHost.librarySnapshot?.models ?? []
+        let models = appHost.library.snapshot?.models ?? []
         let tasks = AgentTaskAdvisor.guidance(models: models, runs: [], workflow: appHost.workflowEvidence.records,
             environment: appHost.watch.currentFingerprintDescription, hardware: appHost.hardwareProfile,
             memory: nil, contextTokens: 8192, reserveGB: 0)
@@ -1547,7 +1547,7 @@ struct QuantView: View {
     }
 
     private func shortName(_ path: String) -> String {
-        ComparePresentation.displayName(for: path, models: appHost.librarySnapshot?.models ?? [])
+        ComparePresentation.displayName(for: path, models: appHost.library.snapshot?.models ?? [])
     }
 }
 

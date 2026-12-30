@@ -197,8 +197,8 @@ struct JobsView: View {
             workflow: modelWorkflow.workflow,
             history: modelWorkflow.history,
             jobs: modelWorkflow.jobs,
-            snapshot: appHost.librarySnapshot,
-            scanModels: appHost.scanResult?.models ?? [],
+            snapshot: appHost.library.snapshot,
+            scanModels: appHost.library.scanResult?.models ?? [],
             agentReady: agentReady,
             convertRuntimeReady: appHost.runtimeReport.convert.ok
         )
@@ -248,7 +248,7 @@ struct JobsView: View {
 
     var body: some View {
         let page = ActivityTimeline.page(
-            cards: matchingCards, snapshot: appHost.librarySnapshot, verification: verificationStatuses, now: Date()
+            cards: matchingCards, snapshot: appHost.library.snapshot, verification: verificationStatuses, now: Date()
         )
         let studyJobs = lab.snapshot.queue ?? []
         let studiesPool = filteredStudyJobs
@@ -365,7 +365,7 @@ struct JobsView: View {
         .onChange(of: verification.reports, initial: true) { refreshVerification() }
         .onChange(of: modelWorkflow.history) { refreshVerification() }
         .onChange(of: modelWorkflow.workflow) { refreshVerification() }
-        .onChange(of: appHost.librarySnapshot?.generatedAt) { refreshVerification() }
+        .onChange(of: appHost.library.snapshot?.generatedAt) { refreshVerification() }
     }
 
     // MARK: Conversions
@@ -483,7 +483,7 @@ struct JobsView: View {
     // MARK: Servers
 
     private var serversSection: some View {
-        let split = ActivityServerRow.split(modelWorkflow.servers, models: appHost.librarySnapshot?.models ?? [], now: Date())
+        let split = ActivityServerRow.split(modelWorkflow.servers, models: appHost.library.snapshot?.models ?? [], now: Date())
         return VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
             SectionTitle(text: "Server history")
             if let error = modelWorkflow.serversError {
@@ -559,7 +559,7 @@ struct JobsView: View {
     // MARK: Status
 
     private func refreshVerification() {
-        let snapshot = appHost.librarySnapshot
+        let snapshot = appHost.library.snapshot
         var next: [UUID: VerificationStatus] = [:]
         for card in cards where card.workflow.state == .completed {
             guard let path = card.workflow.completedModelPath else { continue }
@@ -780,7 +780,7 @@ struct JobsView: View {
             onRouteSelection(.library)
         case .runModel(let record):
             guard let path = record.completedModelPath else { return }
-            guard let model = appHost.librarySnapshot?.models.first(where: { $0.item.path == path || $0.outputPaths.contains(path) }) else { return }
+            guard let model = appHost.library.snapshot?.models.first(where: { $0.item.path == path || $0.outputPaths.contains(path) }) else { return }
             guard record.state == .completed || record.state == .verified, model.readiness == .ready else { return }
             appHost.modelWorkflow.restore(record)
             appHost.modelWorkflow.prepareServe(model: model, exactPath: path)

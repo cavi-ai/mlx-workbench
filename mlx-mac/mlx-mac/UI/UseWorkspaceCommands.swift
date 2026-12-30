@@ -12,7 +12,7 @@ struct UseWorkspaceCommands: Commands {
         _selectedRouteID = selectedRouteID
     }
     private var canSend: Bool {
-        coordinator.canSend && workflow.serversError == nil && appHost.librarySnapshot?.models.contains {
+        coordinator.canSend && workflow.serversError == nil && appHost.library.snapshot?.models.contains {
             !UseMode.modes(for: $0).isEmpty && Quarantine.resolve($0.item.path) == coordinator.selected.map { Quarantine.resolve($0.modelPath) }
         } == true
     }

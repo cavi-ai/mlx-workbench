@@ -207,8 +207,8 @@ struct HostedComparisonView: View {
         Menu("Add model") {
             if mode == .chat || mode == .classification {
                 Section("MLX Workbench") {
-                    ForEach(ComparisonViewLogic.candidates(from: appHost.librarySnapshot?.models ?? [], mode: mode), id: \.item.path) { model in
-                        Button(model.displayName) { append(HostedComparisonTarget(local: model, capturedAt: appHost.librarySnapshot?.generatedAt ?? Date())) }
+                    ForEach(ComparisonViewLogic.candidates(from: appHost.library.snapshot?.models ?? [], mode: mode), id: \.item.path) { model in
+                        Button(model.displayName) { append(HostedComparisonTarget(local: model, capturedAt: appHost.library.snapshot?.generatedAt ?? Date())) }
                     }
                 }
             }

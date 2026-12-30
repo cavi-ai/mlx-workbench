@@ -249,12 +249,12 @@ struct HomeView: View {
     }
 
     private var ggufRoots: [String] {
-        if let roots = appHost.scanResult?.roots?.gguf, !roots.isEmpty { return roots }
+        if let roots = appHost.library.scanResult?.roots?.gguf, !roots.isEmpty { return roots }
         return appHost.config.ggufRoots
     }
 
     private var mlxRoots: [String] {
-        appHost.scanResult?.roots?.mlx ?? appHost.config.mlxRoots
+        appHost.library.scanResult?.roots?.mlx ?? appHost.config.mlxRoots
     }
 
     private var agentReady: Bool {
@@ -265,9 +265,9 @@ struct HomeView: View {
     private var nextAction: HomeNextAction {
         HomeNextAction.derive(
             workflow: modelWorkflow.workflow,
-            snapshot: appHost.librarySnapshot,
+            snapshot: appHost.library.snapshot,
             rootsConfigured: !ggufRoots.isEmpty || !mlxRoots.isEmpty || !appHost.config.outputDir.isEmpty,
-            isScanning: appHost.isScanning,
+            isScanning: appHost.library.isScanning,
             lastError: appHost.lastError,
             agentReady: agentReady,
             convertRuntimeReady: appHost.runtimeReport.convert.ok,
@@ -280,7 +280,7 @@ struct HomeView: View {
 
     private var selectedModel: LibraryModel? {
         ModelFlightPathPresentation.selectedModel(
-            in: appHost.librarySnapshot,
+            in: appHost.library.snapshot,
             selectedModelPath: appHost.selectedModelPath
         )
     }
@@ -371,7 +371,7 @@ struct HomeView: View {
             ErrorBanner(text: usage.persistenceError)
             FlightPathPanel(
                 model: selectedModel,
-                models: appHost.librarySnapshot?.models ?? [],
+                models: appHost.library.snapshot?.models ?? [],
                 flightPath: flightPath,
                 showsStateText: OverviewLayoutMode.showsStageState(contentWidth: contentWidth),
                 chooseModel: { onRouteSelection(.library) },
@@ -404,7 +404,7 @@ struct HomeView: View {
             )
             LibraryStrip(
                 presentation: LibraryStripPresentation(
-                    snapshot: appHost.librarySnapshot,
+                    snapshot: appHost.library.snapshot,
                     rootCount: ggufRoots.count + mlxRoots.count,
                     reclaimableBytes: appHost.reclaim.totalReclaimableBytes,
                     runs: appHost.comparison.runs
@@ -539,13 +539,13 @@ struct HomeView: View {
         switch action.kind {
         case .run(let path):
             appHost.selectedModelPath = path
-            if let model = appHost.librarySnapshot?.models.first(where: { $0.item.path == path || $0.outputPaths.contains(path) }) {
+            if let model = appHost.library.snapshot?.models.first(where: { $0.item.path == path || $0.outputPaths.contains(path) }) {
                 modelWorkflow.prepareServe(model: model, exactPath: path)
             }
         case .prepare(let path):
             appHost.selectedModelPath = path
-            if let model = appHost.librarySnapshot?.models.first(where: { $0.item.path == path }) {
-                modelWorkflow.inspect(source: model.item, snapshot: appHost.librarySnapshot, qBits: appHost.config.qBits)
+            if let model = appHost.library.snapshot?.models.first(where: { $0.item.path == path }) {
+                modelWorkflow.inspect(source: model.item, snapshot: appHost.library.snapshot, qBits: appHost.config.qBits)
             }
         case .openModel(let path):
             appHost.handoffs.send(LibraryRevealRequest(modelPath: path), as: .revealModel)

@@ -32,7 +32,7 @@ struct ModelFamilyReviewView: View {
         _reclaim = ObservedObject(wrappedValue: appHost.reclaim)
     }
 
-    private var models: [LibraryModel] { appHost.librarySnapshot?.models ?? [] }
+    private var models: [LibraryModel] { appHost.library.snapshot?.models ?? [] }
     private var replacements: [ReclaimOpportunity] {
         ComparisonInsights.superseded(models: models, runs: comparison.runs, workflow: workflow.records,
             environment: watch.currentFingerprintDescription, protected: appHost.occupancy.protectedPaths, promptSets: comparison.promptSets)

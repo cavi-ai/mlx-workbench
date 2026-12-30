@@ -174,6 +174,7 @@
 
 		24BBLD000019 /* x in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF000019 /* x */; };
 		24BBLD020 /* AppHostHealthTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF01A /* AppHostHealthTests.swift */; };
+		7D41C0A95E2B4F6083A1D9F4 /* LibraryCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D41C0A95E2B4F6083A1D9F3 /* LibraryCoordinatorTests.swift */; };
 		26SCBL001 /* ScanContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26SCREF001 /* ScanContractTests.swift */; };
 		26SCBL002 /* WorkbenchAPISubprocessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26SCREF002 /* WorkbenchAPISubprocessTests.swift */; };
 		26CFBL001 /* ContractFixtureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26CFREF001 /* ContractFixtureTests.swift */; };
@@ -706,6 +707,8 @@
 		5107DEC1510A000000000004 /* SlotDecision.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5107DEC1510A000000000003 /* SlotDecision.swift */; };
 		27ER0001 /* EndpointReconciler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = EndpointReconciler.swift; path = Services/EndpointReconciler.swift; sourceTree = "<group>"; };
 		27ERB001 /* EndpointReconciler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27ER0001 /* EndpointReconciler.swift */; };
+		7D41C0A95E2B4F6083A1D9F1 /* LibraryCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LibraryCoordinator.swift; path = Services/LibraryCoordinator.swift; sourceTree = "<group>"; };
+		7D41C0A95E2B4F6083A1D9F2 /* LibraryCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D41C0A95E2B4F6083A1D9F1 /* LibraryCoordinator.swift */; };
 		27MR0001 /* ManagedModelRecordsCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ManagedModelRecordsCoordinator.swift; path = Services/ManagedModelRecordsCoordinator.swift; sourceTree = "<group>"; };
 		27MRB001 /* ManagedModelRecordsCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27MR0001 /* ManagedModelRecordsCoordinator.swift */; };
 		27FF0001 /* FleetFitAdvisor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FleetFitAdvisor.swift; path = Services/FleetFitAdvisor.swift; sourceTree = "<group>"; };
@@ -804,6 +807,7 @@
 		E71200000000000000000F11 /* ModelServingDefaultsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ModelServingDefaultsTests.swift; path = ModelServingDefaultsTests.swift; sourceTree = "<group>"; };
 		E71200000000000000000F13 /* ModelServingDefaults.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ModelServingDefaults.swift; path = Services/ModelServingDefaults.swift; sourceTree = "<group>"; };
 		E71200000000000000000F03 /* ServingInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/ServingInspector.swift; sourceTree = "<group>"; };
+		7D41C0A95E2B4F6083A1D9F3 /* LibraryCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LibraryCoordinatorTests.swift; path = LibraryCoordinatorTests.swift; sourceTree = "<group>"; };
 		26SCREF001 /* ScanContractTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ScanContractTests.swift; path = ScanContractTests.swift; sourceTree = "<group>"; };
 		26SCREF002 /* WorkbenchAPISubprocessTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WorkbenchAPISubprocessTests.swift; path = WorkbenchAPISubprocessTests.swift; sourceTree = "<group>"; };
 		26CFREF001 /* ContractFixtureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContractFixtureTests.swift; sourceTree = "<group>"; };
@@ -1091,6 +1095,7 @@
 				MUPMPF1 /* ModelUpdatePreparationModels.swift */,
 				MIDAPF1 /* AppHostModelUpdates.swift */,
 				MIDSTF1 /* ManagedModelInstallStore.swift */,
+				7D41C0A95E2B4F6083A1D9F1 /* LibraryCoordinator.swift */,
 				27MR0001 /* ManagedModelRecordsCoordinator.swift */,
 				24FREF05E /* WatchModels.swift */,
 				24FREF05F /* WatchCoordinator.swift */,
@@ -1302,6 +1307,7 @@
 				24FREF063 /* FitAdvisorTests.swift */,
 				24FREF066 /* ComparisonPhase2Tests.swift */,
 				24FREF064 /* PremiumSettingsTests.swift */,
+				7D41C0A95E2B4F6083A1D9F3 /* LibraryCoordinatorTests.swift */,
 				26SCREF001 /* ScanContractTests.swift */,
 				INVTSTF1 /* ServingInventoryCoordinatorTests.swift */,
 				MEMTSTF1 /* EndpointMemoryPolicyReviewTests.swift */,
@@ -1806,6 +1812,7 @@
 				MUPMPB1 /* ModelUpdatePreparationModels.swift in Sources */,
 				MIDAPB1 /* AppHostModelUpdates.swift in Sources */,
 				MIDSTB1 /* ManagedModelInstallStore.swift in Sources */,
+				7D41C0A95E2B4F6083A1D9F2 /* LibraryCoordinator.swift in Sources */,
 				27MRB001 /* ManagedModelRecordsCoordinator.swift in Sources */,
 				24BBLD060 /* WatchModels.swift in Sources */,
 				24BBLD061 /* WatchCoordinator.swift in Sources */,
@@ -1911,6 +1918,7 @@
 				24BBLD065 /* FitAdvisorTests.swift in Sources */,
 				24BBLD068 /* ComparisonPhase2Tests.swift in Sources */,
 				24BBLD066 /* PremiumSettingsTests.swift in Sources */,
+				7D41C0A95E2B4F6083A1D9F4 /* LibraryCoordinatorTests.swift in Sources */,
 				26SCBL001 /* ScanContractTests.swift in Sources */,
 				INVTSTB1 /* ServingInventoryCoordinatorTests.swift in Sources */,
 				MEMTSTB1 /* EndpointMemoryPolicyReviewTests.swift in Sources */,

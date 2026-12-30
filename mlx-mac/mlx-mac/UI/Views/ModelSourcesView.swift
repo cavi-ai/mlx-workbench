@@ -238,7 +238,7 @@ struct ModelSourcesView: View {
                                       snapshot: inventory.snapshot, sourceID: sourceID, query: query)
     }
     private var allCatalog: [ModelSourceRow] {
-        ModelSourceRow.rows(rows, models: appHost.librarySnapshot?.models ?? [], sortOrder: sortOrder)
+        ModelSourceRow.rows(rows, models: appHost.library.snapshot?.models ?? [], sortOrder: sortOrder)
     }
     private var catalog: [ModelSourceRow] {
         guard let selectedCategoryID else { return allCatalog }
@@ -604,9 +604,9 @@ struct ModelSourcesView: View {
                     .buttonStyle(.workbenchPrimary)
                     .disabled(isUpdatingFolders)
                     Button {
-                        appHost.requestRescan()
+                        appHost.library.requestRescan()
                     } label: {
-                        if appHost.isScanning {
+                        if appHost.library.isScanning {
                             HStack(spacing: WorkbenchSpacing.xs) {
                                 ProgressView().controlSize(.small)
                                 Text("Scanning…")
@@ -615,7 +615,7 @@ struct ModelSourcesView: View {
                             Text("Scan now")
                         }
                     }
-                    .disabled(appHost.isScanning || isUpdatingFolders)
+                    .disabled(appHost.library.isScanning || isUpdatingFolders)
                     Spacer()
                     Button("Folder settings…") { onRouteSelection(.settings) }
                 }
@@ -693,7 +693,7 @@ struct ModelSourcesView: View {
                 }
                 if await appHost.saveSettingsConfig(updated) {
                     folderError = nil
-                    appHost.requestRescan()
+                    appHost.library.requestRescan()
                 } else {
                     folderError = appHost.lastError ?? "Folder could not be added."
                 }
@@ -711,7 +711,7 @@ struct ModelSourcesView: View {
             updated.ggufRoots.removeAll { URL(fileURLWithPath: $0).standardizedFileURL.path == normalizedTarget }
             if await appHost.saveSettingsConfig(updated) {
                 folderError = nil
-                appHost.requestRescan()
+                appHost.library.requestRescan()
             } else {
                 folderError = appHost.lastError ?? "Folder could not be removed."
             }

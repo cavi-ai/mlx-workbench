@@ -174,14 +174,14 @@ final class DiskLedgerTests: XCTestCase {
             result.assetScan = AssetScan(compared: true, candidates: 0, checked: 0, errors: [], excludedRoots: exclusions.map(Quarantine.resolve))
             return result
         })
-        host.scanResult = original
+        host.library.scanResult = original
         let task = Task { await host.compareStoredAssets() }
         await fulfillment(of: [entered], timeout: 5)
         task.cancel()
         await gate.release()
         await task.value
-        XCTAssertEqual(host.scanResult, original)
-        XCTAssertFalse(host.isScanning)
+        XCTAssertEqual(host.library.scanResult, original)
+        XCTAssertFalse(host.library.isScanning)
     }
 
     @MainActor
@@ -198,15 +198,15 @@ final class DiskLedgerTests: XCTestCase {
             result.assetScan = AssetScan(compared: true, candidates: 0, checked: 0, errors: [], excludedRoots: exclusions.map(Quarantine.resolve))
             return result
         })
-        host.scanResult = original
+        host.library.scanResult = original
         let task = Task { await host.compareStoredAssets() }
         await fulfillment(of: [entered], timeout: 5)
         host.config.outputDir = "/changed"
         await gate.release()
         await task.value
-        XCTAssertEqual(host.scanResult, original)
-        XCTAssertTrue(host.scanError?.contains("changed") == true)
-        XCTAssertFalse(host.isScanning)
+        XCTAssertEqual(host.library.scanResult, original)
+        XCTAssertTrue(host.library.scanError?.contains("changed") == true)
+        XCTAssertFalse(host.library.isScanning)
     }
 
     // MARK: Freed bytes

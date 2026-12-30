@@ -102,7 +102,7 @@ struct ComparisonInsightsView: View {
 
     private var environment: String? { appHost.watch.currentFingerprintDescription }
     private var replacements: [ReclaimOpportunity] {
-        ComparisonInsights.superseded(models: appHost.librarySnapshot?.models ?? [], runs: comparison.runs, workflow: workflow.records, environment: environment, protected: appHost.occupancy.protectedPaths, contextTokens: contextTokens, promptSets: comparison.promptSets)
+        ComparisonInsights.superseded(models: appHost.library.snapshot?.models ?? [], runs: comparison.runs, workflow: workflow.records, environment: environment, protected: appHost.occupancy.protectedPaths, contextTokens: contextTokens, promptSets: comparison.promptSets)
     }
 
     var body: some View {
@@ -236,7 +236,7 @@ struct ComparisonInsightsView: View {
     private func workflowCurrent(_ record: WorkflowEvidence) -> Bool {
         ComparisonInsights.knownEnvironment(environment) && environment == record.environmentFingerprint && modelsForEvidence.contains { $0.item.path == record.modelPath && $0.item.signature == record.modelSignature }
     }
-    private var modelsForEvidence: [LibraryModel] { appHost.librarySnapshot?.models ?? [] }
+    private var modelsForEvidence: [LibraryModel] { appHost.library.snapshot?.models ?? [] }
     private var captureModels: [WorkflowCaptureModel] { modelsForEvidence.filter { $0.readiness == .ready }.map { WorkflowCaptureModel(path: $0.item.path, name: $0.displayName, signature: $0.item.signature) } }
 
     private var workflowHistory: some View {

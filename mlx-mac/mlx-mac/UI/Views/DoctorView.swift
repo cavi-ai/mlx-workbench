@@ -179,7 +179,7 @@ struct DoctorView: View {
                     HealthDoctor.groups(
                         findings: checkState.findings,
                         prunableCount: checkState.pruneCount,
-                        models: appHost.librarySnapshot?.models ?? [],
+                        models: appHost.library.snapshot?.models ?? [],
                         diagnoses: diagnoses
                     )
                 ) { group in
@@ -346,7 +346,7 @@ struct DoctorView: View {
 
     private func inspectFindings(_ findings: [DoctorFinding]) async {
         let cacheRoot = appHost.selectedHFCache
-        let models = appHost.librarySnapshot?.models ?? []
+        let models = appHost.library.snapshot?.models ?? []
         let installs = (try? await appHost.managedModels.records()) ?? []
         let protected = appHost.reclaimOwnership().paths
         let inspected = await WorkbenchIO.perform {
@@ -462,7 +462,7 @@ struct DoctorView: View {
                 checkState = .completed(updated)
                 await inspectFindings(remaining)
             }
-            appHost.requestRescan()
+            appHost.library.requestRescan()
         }
     }
 

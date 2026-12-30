@@ -53,7 +53,7 @@ final class ReclaimAdvisorTests: XCTestCase {
         _ = await purposes.save(path: model.item.path, signature: "old-weights", note: "Abliterated writing")
         let app = AppHost(config: .defaults(ggufRoots: []), discoveredRoots: [], vendorAgentPath: "", agentHealth: .notConfigured,
             runtimeReport: .checking, modelPurposes: purposes)
-        app.librarySnapshot = snapshot(with: [model])
+        app.library.snapshot = snapshot(with: [model])
         XCTAssertTrue(app.occupancy.protectedPaths.contains(model.item.path))
         XCTAssertFalse(app.occupancy.blocksStop(modelIdentity: model.item.path))
         await app.comparison.waitForHistory()

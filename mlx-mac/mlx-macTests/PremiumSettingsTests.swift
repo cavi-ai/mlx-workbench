@@ -213,7 +213,7 @@ final class PremiumSettingsTests: XCTestCase {
         let host = makeHost()
         let changes = OSAllocatedUnfairLock(initialState: 0)
         withObservationTracking { _ = host.selectedModelPath } onChange: { changes.withLock { $0 += 1 } }
-        host.isScanning = true
+        host.library.isScanning = true
         host.lastError = "unrelated"
         XCTAssertEqual(changes.withLock { $0 }, 0)
         host.selectedModelPath = "/models/a"

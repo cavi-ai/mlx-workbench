@@ -22,52 +22,16 @@ class AppHost {
     var discoveredRoots: [String] = []
     var vendorAgentPath: String = ""
     var configPath: String = ""
-    var isScanning = false
-    @ObservationIgnored private var rescanRequested = false
-    var scanResult: ScanResult?
-    private(set) var scanError: String?
-    var librarySnapshot: LibrarySnapshot? {
-        get { publishedLibrary }
-        set {
-            HFRepoID.forgetResolvedPaths()
-            publishLibrary(newValue, index: LibraryModelIndex(models: newValue?.models ?? []))
-        }
-    }
-    private var publishedLibrary: LibrarySnapshot?
+    /// Library snapshot, index, scan state and rescans.
+    let library: LibraryCoordinator
     /// Setup guidance is scoped to one review and the scan requested by it.
     var setupScanVersion: UInt64?
 
     func scanAfterSetup() {
-        setupScanVersion = librarySnapshotVersion
-        requestRescan()
+        setupScanVersion = library.snapshotVersion
+        library.requestRescan()
     }
 
-    @ObservationIgnored private(set) var libraryRefreshTiming: LibraryRefreshTiming?
-
-    func recordLibraryDraw(version: UInt64) {
-        guard version == librarySnapshotVersion, let timing = libraryRefreshTiming else { return }
-        timing.mark(.drawn)
-        libraryRefreshTiming = nil
-    }
-
-    func beginLibraryRefreshTimingForTesting() {
-        libraryRefreshTiming = LibraryRefreshTiming.testing()
-    }
-
-    private(set) var librarySnapshotVersion: UInt64 = 0
-    private(set) var libraryIndex = LibraryModelIndex(models: [])
-
-    private func publishLibrary(_ snapshot: LibrarySnapshot?, index: LibraryModelIndex,
-                                timing: LibraryRefreshTiming? = nil) {
-        libraryRefreshTiming?.mark(.cancelled)
-        libraryRefreshTiming = timing
-        libraryIndex = index
-        librarySnapshotVersion &+= 1
-        publishedLibrary = snapshot
-        timing?.mark(.published)
-    }
-    /// The effective roots `librarySnapshot` was scanned from; nil until a scan succeeds.
-    var scannedRoots: ScanRoots?
     var catalog: CatalogState {
         didSet { catalogVersion &+= 1 }
     }
@@ -150,8 +114,6 @@ class AppHost {
     private let catalogTTL: TimeInterval
     private let preferencesStore: JSONStore<RecommendationPreferences>
     private let now: @Sendable () -> Date
-    private let scanOperation: @Sendable ([String], [String], Bool, Int?, Bool, [String]) async throws -> ScanResult
-    private let libraryBuildOperation: @Sendable (ScanResult, HardwareProfile, Date) -> LibrarySnapshot
     private let runtimeProbe: (@Sendable () -> RuntimeReport)?
     @ObservationIgnored private var isSavingConfig = false
     private var runtimeCheckGeneration = UUID()
@@ -402,11 +364,14 @@ class AppHost {
         self.hardwareProfile = hardwareProfile
         let initialNow = now()
         self.now = now
-        self.libraryBuildOperation = libraryBuildOperation
-        self.scanOperation = scanOperation ?? { ggufRoots, mlxRoots, signatures, limit, compareAssets, exclusions in
-            try await api.scan(ggufRoots: ggufRoots, mlxRoots: mlxRoots, signatures: signatures,
-                               limit: limit, compareAssets: compareAssets, assetExcludeRoots: exclusions)
-        }
+        self.library = LibraryCoordinator(
+            scanOperation: scanOperation ?? { ggufRoots, mlxRoots, signatures, limit, compareAssets, exclusions in
+                try await api.scan(ggufRoots: ggufRoots, mlxRoots: mlxRoots, signatures: signatures,
+                                   limit: limit, compareAssets: compareAssets, assetExcludeRoots: exclusions)
+            },
+            libraryBuildOperation: libraryBuildOperation,
+            now: now
+        )
         if FileManager.default.fileExists(atPath: catalogStore.cacheURL().path) {
             self.catalog = catalogClient.isConfigured ? .missing : .unavailable(message: catalogClient.unavailableMessage)
             let initialCatalogVersion = catalogVersion
@@ -427,6 +392,16 @@ class AppHost {
                 now: initialNow,
                 ttl: catalogTTL
             )
+        }
+        library.config = { [weak self] in self?.config ?? loadedConfig }
+        library.hardware = { [weak self] in self?.hardwareProfile ?? hardwareProfile }
+        library.lastError = { [weak self] in self?.lastError }
+        library.setLastError = { [weak self] in self?.lastError = $0 }
+        library.willRescan = { [weak self] in await self?.refreshManagedModelRecords() }
+        library.didScan = { [weak self] in
+            guard let self else { return }
+            await self.modelWorkflow.refreshOperationalStatus()
+            await self.finishCompletionReconciliationIfNeeded()
         }
         hosts.resourceUseBlocked = { [weak self] in
             guard let self else { return true }
@@ -475,7 +450,7 @@ class AppHost {
                     throw HostedIntegrationError.invalid("The host configuration changed. Refresh and select the model again.")
                 }
             } else if let path = target.localPath {
-                guard let model = self.librarySnapshot?.models.first(where: { $0.item.path == path }),
+                guard let model = self.library.snapshot?.models.first(where: { $0.item.path == path }),
                       model.item.signature == target.localSignature,
                       ComparisonViewLogic.candidates(from: [model], mode: mode).count == 1 else {
                     throw HostedIntegrationError.invalid("The local model changed or is no longer ready. Scan and select it again.")
@@ -566,7 +541,7 @@ class AppHost {
                 await self.reclaim.previewSource(record)
                 guard let current = self.modelWorkflow.history.first(where: { $0.id == record.id }), current == record else { return }
                 await self.reclaim.confirmSource(current)
-                await self.rescan()
+                await self.library.rescan()
             }
         }
         self.endpointTest.canUseServer = { [weak self] server in
@@ -609,14 +584,14 @@ class AppHost {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let targets = paths.map { path in
-                    (path: path, signature: self.libraryIndex.model(at: path)?.item.signature)
+                    (path: path, signature: self.library.index.model(at: path)?.item.signature)
                 }
                 self.verification.verifyBatch(targets)
             }
         }
         // Speech-to-text, vision-language, image, and classification models take their own canary.
         self.verification.taskType = { [weak self] path in
-            self?.librarySnapshot?.models.first {
+            self?.library.snapshot?.models.first {
                 HFRepoID.matches($0.item.path, path) || $0.outputPaths.contains { HFRepoID.matches($0, path) }
             }?.item.task?.type
         }
@@ -648,7 +623,7 @@ class AppHost {
                     return explicit
                 }
             }
-            if let model = self.libraryIndex.model(at: path), model.item.servingRuntime == "strata" {
+            if let model = self.library.index.model(at: path), model.item.servingRuntime == "strata" {
                 return "strata"
             }
             return nil
@@ -696,7 +671,7 @@ class AppHost {
         let records: [ManagedModelInstall]
         do { records = try await managedModels.records() }
         catch { throw ModelUpdateError.invalid("Watch cannot read managed model ownership. \(Self.render(error))") }
-        let libraryRepos = (librarySnapshot?.models ?? [])
+        let libraryRepos = (library.snapshot?.models ?? [])
             .filter { $0.readiness == .ready }
             .compactMap { HFCacheFindingInspector.ownedRepo(for: $0, managedInstalls: records) }
         let repos = await WorkbenchIO.perform {
@@ -719,21 +694,6 @@ class AppHost {
             throw HostedIntegrationError.invalid("The requested host connection changed or was removed. Select a host to continue.")
         }
         return requested
-    }
-
-    /// Window appearance and live service startup can race. Check inside the
-    /// scheduled task so neither queues another discovery behind the first.
-    @discardableResult
-    func loadLibraryIfNeeded() -> Task<Void, Never> {
-        Task {
-            guard librarySnapshot == nil, !isScanning else { return }
-            await rescan()
-        }
-    }
-
-    func requestRescan() {
-        if isScanning { rescanRequested = true; return }
-        Task { await self.rescan() }
     }
 
     var selectedHFCache: String? {
@@ -773,7 +733,7 @@ class AppHost {
 
     func modelRuntimeRecoveryIsCurrent(_ request: ModelRuntimeRecoveryRequest, source: String) -> Bool {
         handoffs[.recoverModelRuntime]?.id == request.id && config.mlxAgentPath == source
-            && librarySnapshot?.models.contains(where: request.matches) == true
+            && library.snapshot?.models.contains(where: request.matches) == true
     }
 
     /// Return only after an authoritative scan; never substitute another model or start it.
@@ -784,8 +744,8 @@ class AppHost {
         guard modelRuntimeRecoveryIsCurrent(request, source: source) else {
             throw failure("The model or engine changed. Select the model again in Library.")
         }
-        guard !isScanning else { throw failure("A library scan is already running. Wait for it to finish, then return to the model.") }
-        guard let snapshot = await scanLibrary(limit: nil) else {
+        guard !library.isScanning else { throw failure("A library scan is already running. Wait for it to finish, then return to the model.") }
+        guard let snapshot = await library.scan(limit: nil) else {
             throw failure(lastError ?? "The model inventory could not be refreshed. Retry Return to model.")
         }
         guard config.mlxAgentPath == source, handoffs[.recoverModelRuntime]?.id == request.id,
@@ -797,21 +757,13 @@ class AppHost {
         handoffs.finish(request, as: .recoverModelRuntime)
     }
 
-    func rescan(limit: Int? = nil) async {
-        if isScanning { rescanRequested = true; return }
-        await refreshManagedModelRecords()
-        guard await scanLibrary(limit: limit) != nil else { return }
-        await modelWorkflow.refreshOperationalStatus()
-        await finishCompletionReconciliationIfNeeded()
-    }
-
     func refreshManagedModelRecords() async {
         await managedModelRecordsCoordinator.refresh()
     }
 
     func refreshWorkflowStatus(jobs: [Job]? = nil) async {
         if let jobs {
-            await modelWorkflow.reconcile(snapshot: librarySnapshot, jobs: jobs)
+            await modelWorkflow.reconcile(snapshot: library.snapshot, jobs: jobs)
         } else {
             await modelWorkflow.refreshOperationalStatus()
         }
@@ -869,19 +821,19 @@ class AppHost {
     /// Hands a finished download to the existing flows; returns the route to show.
     func reuseIntake(_ resolution: IntakeResolution, qBits: Int? = nil) async -> AppRoute? {
         let targetBits = qBits ?? config.qBits
-        await rescan()
-        let ready = resolution.verdict == .gguf ? IntakeLibraryMatch.sourcePaths(in: librarySnapshot) : IntakeLibraryMatch.readyPaths(in: librarySnapshot)
+        await library.rescan()
+        let ready = resolution.verdict == .gguf ? IntakeLibraryMatch.sourcePaths(in: library.snapshot) : IntakeLibraryMatch.readyPaths(in: library.snapshot)
         guard let path = IntakeCoordinator.existingModelPath(resolution, qBits: targetBits, history: modelWorkflow.history,
             readyPaths: ready, selectedFile: intake.selectedGGUF) else { return nil }
         selectedModelPath = path
-        if resolution.verdict == .gguf, let model = librarySnapshot?.models.first(where: { $0.item.path == path }) {
-            modelWorkflow.inspect(source: model.item, snapshot: librarySnapshot, qBits: targetBits)
+        if resolution.verdict == .gguf, let model = library.snapshot?.models.first(where: { $0.item.path == path }) {
+            modelWorkflow.inspect(source: model.item, snapshot: library.snapshot, qBits: targetBits)
             return .prepare
         }
         if resolution.verdict == .convertible {
             let conversion = IntakeCoordinator.existingConversion(resolution, qBits: targetBits, history: modelWorkflow.history, readyPaths: ready)
             modelWorkflow.inspect(intake: resolution, outputDirectory: URL(fileURLWithPath: path).deletingLastPathComponent().path,
-                                  qBits: targetBits, snapshot: librarySnapshot,
+                                  qBits: targetBits, snapshot: library.snapshot,
                                   downloadedPath: IntakeCoordinator.reusableSource(conversion?.localSourcePath, for: resolution))
             return .prepare
         }
@@ -894,11 +846,11 @@ class AppHost {
         switch resolution.verdict {
         case .convertible:
             let source = downloadedPath.map { path in resolution.source.subfolder.map { URL(fileURLWithPath: path).appendingPathComponent($0).path } ?? path }
-            modelWorkflow.inspect(intake: resolution, outputDirectory: config.outputDir, qBits: targetBits, snapshot: librarySnapshot, downloadedPath: source)
+            modelWorkflow.inspect(intake: resolution, outputDirectory: config.outputDir, qBits: targetBits, snapshot: library.snapshot, downloadedPath: source)
             return .prepare
         case .alreadyMLX:
             let modelPath = downloadedPath.map { path in resolution.source.subfolder.map { URL(fileURLWithPath: path).appendingPathComponent($0).path } ?? path }
-            await rescan()
+            await library.rescan()
             selectedModelPath = modelPath
             if let modelPath {
                 do { try await recordManagedInstall(resolution, path: modelPath) }
@@ -908,12 +860,12 @@ class AppHost {
             }
             return .library
         case .gguf:
-            await rescan()
+            await library.rescan()
             guard let downloadedPath, let selectedFile else { return .library }
             let path = URL(fileURLWithPath: downloadedPath).appendingPathComponent(selectedFile).path
             selectedModelPath = path
-            if let model = librarySnapshot?.models.first(where: { $0.item.path == path }) {
-                modelWorkflow.inspect(source: model.item, snapshot: librarySnapshot, qBits: targetBits)
+            if let model = library.snapshot?.models.first(where: { $0.item.path == path }) {
+                modelWorkflow.inspect(source: model.item, snapshot: library.snapshot, qBits: targetBits)
                 return .prepare
             }
             handoffs.send(LibraryRevealRequest(modelPath: path), as: .revealModel)
@@ -980,92 +932,12 @@ class AppHost {
     }
 
     func compareStoredAssets() async {
-        _ = await scanLibrary(limit: nil, compareAssets: true)
-    }
-
-    // A foreground refresh should not queue behind utility work such as history reads.
-    private static let libraryRootsQueue = DispatchQueue(label: "workbench.library.roots", qos: .userInitiated)
-
-    private func scanLibrary(limit: Int?, compareAssets: Bool = false) async -> LibrarySnapshot? {
-        guard !isScanning else { return nil }
-        if let scanError, lastError == scanError { lastError = nil }
-        scanError = nil
-        isScanning = true
-        var superseded = false
-        let timing = LibraryRefreshTiming.begin()
-        defer {
-            if !superseded {
-                isScanning = false
-                if rescanRequested {
-                    rescanRequested = false
-                    requestRescan()
-                }
-            }
-        }
-        let scanConfig = config
-
-        do {
-            let (roots, mlxRoots) = await WorkbenchIO.perform(on: Self.libraryRootsQueue) {
-                timing?.mark(.resolvingRoots)
-                var roots = scanConfig.ggufRoots
-                let managed = scanConfig.outputDir.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !managed.isEmpty, !roots.contains(where: { Self.isPath(managed, within: $0, fileIdentity: Self.fileIdentity) }) {
-                    roots.append(managed)
-                }
-                let mlxRoots = Self.scanMLXRoots(scanConfig, ggufRoots: roots)
-                timing?.mark(.resolvedRoots)
-                return (roots, mlxRoots)
-            }
-            let exclusions = [scanConfig.quarantineDir].filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            timing?.mark(.discovery)
-            let scan = try await scanOperation(roots, mlxRoots, scanConfig.signatures, limit, compareAssets, exclusions)
-            try Task.checkCancellation()
-            timing?.mark(.received)
-            let builder = libraryBuildOperation, hardware = hardwareProfile, capturedAt = now()
-            let (snapshot, index) = try await WorkbenchIO.perform { Result {
-                let reported = Set((scan.assetScan?.excludedRoots ?? []).map(Quarantine.resolve))
-                guard exclusions.allSatisfy({ reported.contains(Quarantine.resolve($0)) }) else {
-                    throw BridgeError.remote(code: "engine_update_required", message: "This engine did not confirm the quarantine exclusion.",
-                                             remediation: "Update the engine in Health, then scan again.")
-                }
-                HFRepoID.forgetResolvedPaths()
-                let snapshot = builder(scan, hardware, capturedAt)
-                timing?.mark(.snapshot)
-                let index = LibraryModelIndex(models: snapshot.models)
-                timing?.mark(.indexed)
-                return (snapshot, index)
-            } }.get()
-            try Task.checkCancellation()
-            guard config == scanConfig else {
-                timing?.mark(.cancelled)
-                if compareAssets {
-                    scanError = "Model folders changed. Compare files again using the current folders."
-                    return nil
-                }
-                superseded = true
-                isScanning = false
-                rescanRequested = false
-                return await scanLibrary(limit: limit)
-            }
-            scanResult = scan
-            scanError = nil
-            scannedRoots = ScanRoots(gguf: roots, mlx: mlxRoots)
-            publishLibrary(snapshot, index: index, timing: timing)
-            lastError = nil
-            return snapshot
-        } catch {
-            timing?.mark(.cancelled)
-            if !(error is CancellationError) && !Task.isCancelled {
-                scanError = Self.render(error)
-                lastError = Self.render(error)
-            }
-            return nil
-        }
+        _ = await library.scan(limit: nil, compareAssets: true)
     }
 
     private func finishCompletionReconciliationIfNeeded() async {
         guard modelWorkflow.consumeCompletionRescanRequest() else { return }
-        guard let freshSnapshot = await scanLibrary(limit: nil) else {
+        guard let freshSnapshot = await library.scan(limit: nil) else {
             modelWorkflow.deferCompletionRescan()
             return
         }
@@ -1103,7 +975,7 @@ class AppHost {
             updated.mlxRoots.append(normalized)
         }
         if await saveSettingsConfig(updated) {
-            requestRescan()
+            library.requestRescan()
         }
     }
 
@@ -1525,9 +1397,9 @@ class AppHost {
     }
 
     var recommendationsKey: RecommendationsCacheKey? {
-        guard let snapshot = librarySnapshot, case .ready = agentHealth, runtimeReport.ok else { return nil }
+        guard let snapshot = library.snapshot, case .ready = agentHealth, runtimeReport.ok else { return nil }
         return RecommendationsCacheKey(
-            snapshotVersion: librarySnapshotVersion,
+            snapshotVersion: library.snapshotVersion,
             snapshotGeneratedAt: snapshot.generatedAt,
             snapshotModelCount: snapshot.models.count,
             catalogVersion: catalogVersion,
@@ -1541,7 +1413,7 @@ class AppHost {
     }
 
     func recommendations(for useCase: UseCase) async -> [Recommendation] {
-        guard let snapshot = librarySnapshot, let key = recommendationsKey else { return [] }
+        guard let snapshot = library.snapshot, let key = recommendationsKey else { return [] }
         if let cache = recommendationsCache, cache.key == key, let cached = cache.byUseCase[useCase] {
             return cached
         }
@@ -1560,13 +1432,13 @@ class AppHost {
     }
 
     func model(for recommendation: Recommendation) -> LibraryModel? {
-        librarySnapshot?.models.first(where: { $0.item.path == recommendation.modelID })
+        library.snapshot?.models.first(where: { $0.item.path == recommendation.modelID })
     }
 
     /// Whether the quality gate has verified this exact model file
     /// (path + signature).
     func isModelVerified(_ path: String) -> Bool {
-        let signature = librarySnapshot?.models
+        let signature = library.snapshot?.models
             .first(where: { $0.item.path == path || $0.outputPaths.contains(path) })?
             .item.signature
         if case .verified = verification.status(for: path, signature: signature) {
@@ -1599,7 +1471,7 @@ class AppHost {
               let currentWinner = saved.winner, currentWinner.id == winner.id, currentWinner.modelPath == winner.modelPath,
               let signature = winner.modelSignature, !signature.isEmpty,
               currentWinner.modelSignature == signature,
-              let model = librarySnapshot?.models.first(where: {
+              let model = library.snapshot?.models.first(where: {
                   $0.item.path == winner.modelPath && $0.item.signature == signature && $0.readiness == .ready
                       && ComparisonMode.chat.supports($0.item)
               }) else {
@@ -1626,7 +1498,7 @@ class AppHost {
     /// Explicit actions refresh inventory and resource probes outside view evaluation.
     func reviewModelGuidance(evidence: AgentEvidenceExport, taskID: String, path: String) async throws -> ModelGuidanceReview {
         await WatchCoordinator.refreshEnvironmentProbe()
-        guard let snapshot = await scanLibrary(limit: nil) else {
+        guard let snapshot = await library.scan(limit: nil) else {
             throw WorkflowEvidenceError.invalid(lastError ?? "Library scan is already running; try again when it finishes.")
         }
         let capture = await Task.detached(priority: .utility) { (MemorySnapshot.probe(), Date()) }.value
@@ -1685,7 +1557,7 @@ class AppHost {
     }
 
     private struct OccupancyCacheKey: Equatable {
-        let librarySnapshotVersion: UInt64
+        let snapshotVersion: UInt64
         let runningServers: [String]
         let endpointSlots: [String]
         let preferredModels: [UseCase: String]
@@ -1732,7 +1604,7 @@ class AppHost {
             : []
 
         let key = OccupancyCacheKey(
-            librarySnapshotVersion: librarySnapshotVersion,
+            snapshotVersion: library.snapshotVersion,
             runningServers: runningServers,
             endpointSlots: endpointSlots,
             preferredModels: preferredModels,
@@ -1752,7 +1624,7 @@ class AppHost {
             return cached.value
         }
 
-        var occupancy = ModelOccupancy(library: libraryIndex.occupancyPaths)
+        var occupancy = ModelOccupancy(library: library.index.occupancyPaths)
         occupancy.add(runningServers, for: .runningServer)
         occupancy.add(endpointSlots, for: .endpoint)
         occupancy.add(preferredModels.values, for: .preference)
@@ -1847,7 +1719,7 @@ class AppHost {
             }
         }
         liveClock.start()
-        loadLibraryIfNeeded()
+        library.loadIfNeeded()
         return startup
     }
 
@@ -1877,13 +1749,13 @@ class AppHost {
         }
         let protected = ownership.paths
         reclaim.analyze(
-            snapshot: librarySnapshot,
-            duplicates: scanResult?.duplicates ?? [],
+            snapshot: library.snapshot,
+            duplicates: library.scanResult?.duplicates ?? [],
             lastUsedByPath: usage.lastUsedByPath,
             isVerified: { [weak self] path in self?.isModelVerified(path) ?? false },
             occupiedPaths: protected,
             staleDays: config.reclaimStaleDays,
-            measuredSuperseded: ComparisonInsights.superseded(models: librarySnapshot?.models ?? [], runs: comparison.runs, workflow: workflowEvidence.records, environment: watch.currentFingerprintDescription, protected: protected, promptSets: comparison.promptSets)
+            measuredSuperseded: ComparisonInsights.superseded(models: library.snapshot?.models ?? [], runs: comparison.runs, workflow: workflowEvidence.records, environment: watch.currentFingerprintDescription, protected: protected, promptSets: comparison.promptSets)
         )
     }
 
@@ -1892,7 +1764,7 @@ class AppHost {
     func lineage(for path: String) -> ModelLineage {
         Self.assembleLineage(
             path: path,
-            models: librarySnapshot?.models ?? [],
+            models: library.snapshot?.models ?? [],
             workflows: modelWorkflow.history,
             reports: verification.reports,
             runs: comparison.runs,
@@ -1904,7 +1776,7 @@ class AppHost {
 
     /// Reads the quarantine ledger and assembles model lineage off the main actor.
     func lineageAsync(for path: String) async -> ModelLineage {
-        let models = librarySnapshot?.models ?? []
+        let models = library.snapshot?.models ?? []
         let workflows = modelWorkflow.history
         let reports = verification.reports
         let runs = comparison.runs
