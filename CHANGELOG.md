@@ -26,6 +26,7 @@ and is versioned independently; its pin follows mlx-agent `main`.
 - The older single login-item plist, the older OpenCode `provider` entry and conversion queue files older than schema 1.2 are no longer read.
 - Workbench no longer falls back for engines without service discovery, scoped checks, update preparation, storage admission or the active task list.
 - Prepare no longer offers fixed 4 and 8-bit choices when a source reports no supported formats.
+- The unused Python bridge, quarantine, serve-preset, GGUF preflight, audit and queue modules, their tests, and `make test-live-scan` (use `make test-swift-live-scan`).
 
 ### Fixed
 
@@ -702,7 +703,7 @@ the same agent boundary.
   Duplicates, Training, and Quantization Profiler.
 - Durable FIFO conversion queue: preview-before-run, one job at a time,
   auto-drain, resume on restart, and running state recovered from mlx-agent
-  receipts (queue schema 1.1 with legacy 1.0 migration).
+  receipts (queue schema 1.1, upgrading schema 1.0 files).
 - Move-not-delete quarantine for redundant `.gguf` weights, confined to
   configured model roots, with a JSONL ledger and classified refusals.
 - Native SwiftUI app (`mlx-mac`) with a model library built from HF-cache and

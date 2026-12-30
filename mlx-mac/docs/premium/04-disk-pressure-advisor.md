@@ -86,9 +86,7 @@ Inputs, all already available or cheap:
 
 Reuse, don't reinvent:
 
-- Moves go through the **existing quarantine pipeline**
-  (`mlx_workbench/quarantine.py` semantics: `.gguf`-in-configured-roots
-  constraint, never delete). For non-GGUF reclaim candidates (MLX output
+- Moves go through the **existing quarantine pipeline**. For non-GGUF reclaim candidates (MLX output
   dirs, HF cache blobs), the advisor emits **preview-only** plans and the
   apply step calls `doctor models --prune --confirm --preview-hash` for
   cache entries — reclaim of non-GGUF paths rides mlx-agent's own

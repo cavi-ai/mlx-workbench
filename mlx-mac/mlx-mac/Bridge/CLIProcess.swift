@@ -7,8 +7,7 @@ import os
 // One launched mlx-agent child. Foundation launches it as the leader of its
 // own process group, and the backend Python it runs for media work stays in
 // that group, so signalling the group reaches both. A child that does not
-// lead a group is signalled alone, like `_kill_process_group` in
-// mlx_workbench/bridge.py.
+// lead a group is signalled alone.
 
 struct AgentProcessGroup: Hashable {
     let pid: pid_t
@@ -108,8 +107,7 @@ final class CLIInvocationCancellation: Sendable {
 // MARK: - CLIProcess
 //
 // Runs the vendored (or configured) mlx-agent CLI with --json and returns the
-// unwrapped `data` payload. Throws a classified BridgeError on any failure,
-// mirroring mlx_workbench/bridge.py.
+// unwrapped `data` payload. Throws a classified BridgeError on any failure.
 
 struct CLIProcess {
     private let cliRelative = "scripts/mlx-agent"

@@ -5,9 +5,8 @@ import XCTest
 
 @testable import mlx_workbench
 
-/// Parity cases mirroring tests/test_quarantine.py plus ledger ordering —
-/// the Swift port must refuse and record exactly like the Python original.
-final class QuarantineParityTests: XCTestCase {
+/// Move, restore, Trash and ledger behaviour of Quarantine and source cleanup.
+final class QuarantineTests: XCTestCase {
     func testConvertedSourceCleanupPreservesSharedBlobs() throws {
         let fixture = try cleanupFixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
@@ -857,7 +856,7 @@ final class QuarantineParityTests: XCTestCase {
         }
     }
 
-    // MARK: - Symlink refusal (P1-6 parity with mlx_workbench/quarantine.py)
+    // MARK: - Symlink refusal
 
     func testMoveRefusesSymlinkedSource() throws {
         let root = try makeRoot()

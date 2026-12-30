@@ -1,8 +1,8 @@
 import Foundation
 import CoreFoundation
 
-/// One item in a conversion-queue snapshot. Field contract mirrors
-/// mlx_workbench/convert_queue.py.
+/// One item in a conversion-queue snapshot, with the fields the engine writes
+/// for each queued conversion.
 struct WebQueueItem: Equatable, Sendable, Identifiable {
     enum Kind: String, Sendable {
         case gguf, repo

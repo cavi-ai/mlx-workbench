@@ -36,7 +36,7 @@ class TartResolutionTests(unittest.TestCase):
         with patch.object(vm.shutil, "which", return_value="/tools/tart"):
             self.assertEqual(vm.resolve_tart(Path("unused")), "/tools/tart")
 
-    def test_legacy_bundle_remains_available_when_shared_install_is_missing(self):
+    def test_repository_tool_bundle_is_used_when_shared_install_is_missing(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bundled = root / ".build/native-ui-tools/tart.app/Contents/MacOS/tart"

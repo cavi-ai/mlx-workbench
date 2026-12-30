@@ -20,7 +20,7 @@ private struct AgentMemoryBudgetEnvelope: Decodable, Sendable {
 
 // MARK: - WorkbenchAPI
 //
-// Typed wrapper over CLIProcess mirroring mlx_workbench/bridge.py. Every method
+// Typed wrapper over CLIProcess. Every method
 // runs one mlx-agent subcommand, then decodes the unwrapped `data` payload.
 
 actor WorkbenchAPI {

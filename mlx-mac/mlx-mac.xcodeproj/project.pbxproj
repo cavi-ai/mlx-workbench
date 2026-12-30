@@ -254,7 +254,7 @@
 		24BBLD031 /* CatalogClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF025 /* CatalogClient.swift */; };
 		24BBLD032 /* CatalogStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF026 /* CatalogStore.swift */; };
 		24BBLD033 /* CatalogStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24FREF027 /* CatalogStoreTests.swift */; };
-		27TSTB01 /* QuarantineParityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27TST001 /* QuarantineParityTests.swift */; };
+		27TSTB01 /* QuarantineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27TST001 /* QuarantineTests.swift */; };
 		27TSTB02 /* JSONStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27TST002 /* JSONStoreTests.swift */; };
 		27TSTB03 /* JSONCTolerantTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27TST003 /* JSONCTolerantTests.swift */; };
 		27TSTB04 /* WorkflowStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27TST004 /* WorkflowStoreTests.swift */; };
@@ -684,7 +684,7 @@
 		C0DE51000000000000000002 /* InlineReasoning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/InlineReasoning.swift; sourceTree = "<group>"; };
 		24FREF041 /* ServeProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ServeProbe.swift; path = Services/ServeProbe.swift; sourceTree = "<group>"; };
 		24FREF042 /* VerificationStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = VerificationStore.swift; path = Services/VerificationStore.swift; sourceTree = "<group>"; };
-		27TST001 /* QuarantineParityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = QuarantineParityTests.swift; path = QuarantineParityTests.swift; sourceTree = "<group>"; };
+		27TST001 /* QuarantineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = QuarantineTests.swift; path = QuarantineTests.swift; sourceTree = "<group>"; };
 		27TST002 /* JSONStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JSONStoreTests.swift; path = JSONStoreTests.swift; sourceTree = "<group>"; };
 		27TST003 /* JSONCTolerantTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JSONCTolerantTests.swift; path = JSONCTolerantTests.swift; sourceTree = "<group>"; };
 		27TST004 /* WorkflowStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WorkflowStoreTests.swift; path = WorkflowStoreTests.swift; sourceTree = "<group>"; };
@@ -1320,7 +1320,7 @@
 				26FFREF01 /* FleetFitAdvisorTests.swift */,
 				26FRREF01 /* FleetRouterTests.swift */,
 				C5C000000000000000000004 /* QuickConnectSnippetsTests.swift */,
-				27TST001 /* QuarantineParityTests.swift */,
+				27TST001 /* QuarantineTests.swift */,
 				27TST002 /* JSONStoreTests.swift */,
 				27TST003 /* JSONCTolerantTests.swift */,
 				27TST004 /* WorkflowStoreTests.swift */,
@@ -1943,7 +1943,7 @@
 				AB5E000000000000000000A3 /* WorkbenchKeySetupTests.swift in Sources */,
 				E71200000000000000000F02 /* ServingInspectorPresentationTests.swift in Sources */,
 				E71200000000000000000F12 /* ModelServingDefaultsTests.swift in Sources */,
-				27TSTB01 /* QuarantineParityTests.swift in Sources */,
+				27TSTB01 /* QuarantineTests.swift in Sources */,
 				27TSTB02 /* JSONStoreTests.swift in Sources */,
 				27TSTB03 /* JSONCTolerantTests.swift in Sources */,
 				27TSTB04 /* WorkflowStoreTests.swift in Sources */,

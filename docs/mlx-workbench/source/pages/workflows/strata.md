@@ -41,7 +41,7 @@ Inspect the preview, then repeat the command with `--confirm --preview-hash HASH
 | Option | Effect |
 |---|---|
 | `--strata-decoding plain\|lookup\|mtp` | Verified decoding mode: standard, prompt lookup (no draft weights) or the prepared MTP draft head |
-| `--strata-speculation on` | Legacy draft-and-verify switch; off by default. Draft overhead can slow decoding down. Use `--strata-decoding` instead. |
+| `--strata-speculation on` | Draft-and-verify switch; off by default. Draft overhead can slow decoding down. Use `--strata-decoding` instead. |
 | `--strata-expert-memory-gb N` | Caps resident expert weights, 0.5–64 decimal GB. Omit for automatic allocation. Smaller budgets page more from disk. |
 | `--strata-context-tokens N` | Context capacity, 512–131,072 tokens |
 

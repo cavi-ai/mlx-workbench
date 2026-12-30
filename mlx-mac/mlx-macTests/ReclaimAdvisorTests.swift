@@ -167,7 +167,7 @@ final class ReclaimAdvisorTests: XCTestCase {
         XCTAssertNotNil(tracker.persistenceError)
     }
 
-    // MARK: - Quarantine guard (mirrors mlx_workbench/quarantine.py)
+    // MARK: - Quarantine guard
 
     func testGuardRejectsNonGGUF() throws {
         let root = try makeRoot()

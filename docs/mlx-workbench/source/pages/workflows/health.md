@@ -98,7 +98,7 @@ With **Settings → Advisors → Watch & regression alerts** on, the app checks 
 
 Watch checks only the selected Hugging Face cache, existing downloads recorded in the managed model folder, known client configuration files and runtime inventories. It never searches the app’s working directory. Changing the scope establishes new ownership evidence before reporting a missing model.
 
-Overview shows the last successful upstream check and offers **Check now**. An unavailable check keeps the last successful time and existing alerts, and retries automatically after an hour while Watch is enabled. A legacy check time is not treated as proof of a successful upstream check. Network failures do not send notifications.
+Overview shows the last successful upstream check and offers **Check now**. An unavailable check keeps the last successful time and existing alerts, and retries automatically after an hour while Watch is enabled. A check time without a recorded upstream result is not treated as proof of a successful upstream check. Network failures do not send notifications.
 
 Alerts are deduplicated. **Snooze**, **Snooze 7 days** and **Mute** persist across launches.
 New alerts appear and send notifications after their batch is saved. Saving runs

@@ -24,10 +24,9 @@ independently. The application has no web server.
   Check the pinned CLI when changing a command, its output or the operator guide.
 - `scripts/mlx-workbench` → `mlx_workbench/__main__.py`: opens the built app
   (`--app`, `$MLX_WORKBENCH_APP`, or the Release build under `.run/swift-build`).
-- `mlx_workbench/`: Python configuration and compatibility utilities used by
-  `make install`/`make check`. `config.py` preserves keys it does not manage;
-  `serve_presets.py` validates `serve-presets.json`; `convert_queue.py`
-  imports the engine's `mlx_agent.convert_queue`.
+- `mlx_workbench/`: Python configuration utilities used by `make install`/`make check`.
+  `config.py` preserves keys it does not manage; `deps.py` reports converter and
+  serving dependencies.
 - `tests/`: Python unit and release-doc coverage. `tests/fixtures/` is shared
   by the Python and XCTest suites; a fixture change keeps both green
   (`tests/fixtures/README.md`).
@@ -225,15 +224,12 @@ Behavior detail for each area is in the operator guide; this lists owners.
 - `config.json` accepts only loopback hosts (`127.0.0.1`, `localhost`,
   `::1`); its key universe is closed (`config._ALLOWED_KEYS`), and Settings
   edits only its visible controls.
-- Job arguments are argv tokens (no shell string execution); agent
-  subprocesses get an allowlisted environment (`bridge.agent_environment`).
+- Job arguments are argv tokens (no shell string execution).
 - Quarantine is constrained to configured model roots; purge moves files to
   the macOS Trash and never touches the ledger.
 - Durable state writes are atomic and refuse symbolic links at the target or
   temporary path (`mlx_workbench/atomicio.py`, `JSONStore`, Swift
   `Quarantine`, `WiringCoordinator`).
-- `mlx_workbench/audit.py` appends a bounded local audit trail; durable stores
-  stay authoritative.
 - Convert/serve dependencies are pinned in `requirements.txt` and
   `vendor/mlx-agent/requirements-lab.txt`; `make pip-audit` checks them and
   every optional backend lock (`PIP_AUDIT_IGNORES` lists accepted risks).
