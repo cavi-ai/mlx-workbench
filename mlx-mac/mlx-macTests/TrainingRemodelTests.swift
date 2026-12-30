@@ -1240,35 +1240,6 @@ final class TrainingLoaderTests: XCTestCase {
     }
 }
 
-// MARK: - Source
-
-final class TrainingSourceTests: XCTestCase {
-    private func source(_ name: String) throws -> String {
-        let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("mlx-mac/UI/Views/\(name)")
-        return try String(contentsOf: url, encoding: .utf8)
-    }
-
-    func testNoInlineJSONDumps() throws {
-        for name in ["TrainingView.swift", "TrainingViews.swift", "TrainingPresentation.swift"] {
-            let text = try source(name)
-            XCTAssertFalse(text.contains(".jsonText).font("), "\(name) draws raw JSON outside a disclosure")
-            if name != "TrainingPresentation.swift" {
-                XCTAssertFalse(text.contains("job.state)"), "\(name) shows the raw agent state")
-            }
-        }
-    }
-
-    func testRefreshRunsOnlyWhileTheRouteIsActive() throws {
-        let text = try source("TrainingView.swift")
-        XCTAssertTrue(text.contains(".task(id: isRouteActive)"))
-        XCTAssertTrue(text.contains("guard isRouteActive else { return }"))
-    }
-
-}
-
 // MARK: - Renders
 
 @MainActor

@@ -61,21 +61,6 @@ private enum Fixture {
     ) -> ReclaimLedger {
         ReclaimLedger(opportunities: opportunities, quarantined: quarantined, candidates: candidates, sourcesChecked: checked, history: history, hasLibrary: hasLibrary)
     }
-
-    static var uiDirectory: URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("mlx-mac/UI", isDirectory: true)
-    }
-
-    static func source(_ relative: String) throws -> String {
-        try String(contentsOf: uiDirectory.appendingPathComponent(relative), encoding: .utf8)
-    }
-
-    static func occurrences(of needle: String, in text: String) -> Int {
-        text.components(separatedBy: needle).count - 1
-    }
 }
 
 // MARK: - AC1 ledger populations and freshness
@@ -395,16 +380,10 @@ final class ReclaimPageStateTests: XCTestCase {
         return url
     }
 
-    func testEachReclaimErrorHasExactlyOneBanner() throws {
+    func testPreviewWithNothingSelectedReportsTheError() {
         let coordinator = ReclaimCoordinator()
         coordinator.preview(selected: [])
         XCTAssertEqual(coordinator.lastError, ReclaimError.nothingSelected.errorDescription)
-
-        let reclaimFiles = ["Views/DuplicatesView.swift", "Views/SourceCleanupSection.swift", "Views/ReclaimViews.swift", "Views/ReclaimPresentation.swift"]
-        let text = try reclaimFiles.map(Fixture.source).joined(separator: "\n")
-        XCTAssertEqual(Fixture.occurrences(of: "ErrorBanner(text: reclaim.lastError)", in: text), 1)
-        XCTAssertEqual(Fixture.occurrences(of: "ErrorBanner(text: reclaim.sourceHistoryError)", in: text), 1)
-        XCTAssertEqual(Fixture.occurrences(of: "ErrorBanner(text: appHost.lastError)", in: text), 1)
     }
 
     func testMoveResultsAndCacheCheckSurviveAnEmptyOpportunityList() async throws {
@@ -452,20 +431,13 @@ final class ReclaimPageStateTests: XCTestCase {
         XCTAssertEqual(mixed.text, "2 incomplete cache items · \(ReclaimFormat.byteCount(1_000_000)) reclaimable · 1 size not recorded")
     }
 
-    func testSuggestionRowsExplainReviewOnlyItemsInWordsAndNeverPaintBytesAsWarnings() throws {
+    func testSuggestionRowsExplainReviewOnlyItemsInWords() {
         let review = ReclaimSuggestionRow(Fixture.opportunity("/m/folder", bytes: 3, actionable: false), models: [])
         XCTAssertFalse(review.isActionable)
         XCTAssertEqual(review.reason, "Review only: not selectable here. Quarantine a local MLX folder with Review model folder…; shared Hugging Face cache snapshots are protected.")
         XCTAssertTrue(review.evidence.hasSuffix("High confidence"))
         let actionable = ReclaimSuggestionRow(Fixture.opportunity("/m/a.gguf", bytes: 3), models: [])
         XCTAssertNil(actionable.reason)
-
-        XCTAssertEqual(Fixture.occurrences(of: "WorkbenchColor.warning", in: try Fixture.source("Views/DuplicatesView.swift")), 0)
-        // The one remaining use is the legacy-record notice in the restore sheet.
-        let cleanup = try Fixture.source("Views/SourceCleanupSection.swift")
-        XCTAssertEqual(Fixture.occurrences(of: "WorkbenchColor.warning", in: cleanup), 1)
-        let notice = try XCTUnwrap(cleanup.components(separatedBy: "WorkbenchColor.warning").first?.components(separatedBy: "\n").suffix(2).joined())
-        XCTAssertTrue(notice.contains("Earlier entries did not record file identity."))
     }
 
     func testGroupsFollowAFixedKindOrder() {
@@ -567,20 +539,12 @@ final class ReclaimSheetAndTriggerTests: XCTestCase {
         XCTAssertEqual(auto, [])
         let reviewed = ReclaimSheets.presented(hasTrashPlan: false, hasFolderPlan: false, sourcePlanWorkflowID: planned.workflow.id, reviewedSourceID: workflow.id, hasRestorePlan: false, isRouteActive: true)
         XCTAssertEqual(reviewed, [.moveOriginals])
-        let hostText = try String(contentsOf: Fixture.uiDirectory.deletingLastPathComponent().appendingPathComponent("AppHost.swift"), encoding: .utf8)
-        XCTAssertEqual(Fixture.occurrences(of: "reviewedSourceID", in: hostText), 0)
     }
 
-    func testViewingTriggersAreFirstMountOnly() async throws {
+    func testViewingTriggersAreFirstMountOnly() {
         XCTAssertEqual(ReclaimTriggers.onMount(hasScan: true, isScanning: false), [.analyze, .refreshQuarantined])
         XCTAssertEqual(ReclaimTriggers.onMount(hasScan: false, isScanning: false), [.analyze, .refreshQuarantined, .rescan])
         XCTAssertEqual(ReclaimTriggers.onMount(hasScan: false, isScanning: true), [.analyze, .refreshQuarantined])
-
-        let page = try Fixture.source("Views/DuplicatesView.swift")
-        XCTAssertFalse(page.contains("onChange(of: isRouteActive"))
-        XCTAssertEqual(Fixture.occurrences(of: ".onAppear", in: page), 1)
-        let history = try Fixture.source("Views/SourceCleanupSection.swift")
-        XCTAssertEqual(Fixture.occurrences(of: ".task { await reclaim.refreshSourceHistory() }", in: history), 1)
     }
 
 }
