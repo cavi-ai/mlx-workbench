@@ -123,8 +123,8 @@ identity and request settings.
 Use the refresh control beside Server to read the current connections. The list
 also refreshes when opening Use and after a request, without changing the selected connection.
 
-**Request settings** controls the response token limit, temperature and system
-instructions. Apply them to the conversation, or save them as defaults for new
+**Request settings** sits beside the conversation and controls the response
+limit, temperature, advanced sampling and system instructions. Apply them to the conversation, or save them as defaults for new
 conversations. The server retains its own inference settings and memory policy.
 These controls do not change a running server's configuration.
 
@@ -181,8 +181,11 @@ types and incomplete evidence cannot produce a recipe verdict.
 
 ## Model tasks
 
-Classification, embeddings, speech, music, image, video and 3D models use their
-existing task forms and artifact viewers. A vision-language model can also open
+Classification, embeddings, speech, music, source separation, image segmentation,
+image, video and 3D models use their task forms and artifact viewers. The music
+form offers cover, repaint and added-track modes with musical structure, reference
+audio and ACE-Step tuning. Source separation takes the sound to isolate with
+optional time anchors; image segmentation takes a bounding box or point prompts. A vision-language model can also open
 **New model task** from the New menu. **Run on** selects a running typed endpoint
 or a one-off run. The selected source is retained with the work session.
 
@@ -201,6 +204,8 @@ preserving workspace revision guards, and study recipe capture validates against
 any model advertised by the engine's recipe catalog.
 
 In wide conversations, model and connection controls appear beside the transcript.
+The **Sessions** rail keeps conversation history at the leading edge; drag its
+edge to resize it.
 **Work sessions** opens conversation history separately. Model tasks keep history
 beside the work at wide sizes; at smaller sizes, **Work sessions** opens it
 separately so the task controls remain visible.
