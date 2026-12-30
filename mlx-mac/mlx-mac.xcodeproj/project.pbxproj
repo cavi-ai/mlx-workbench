@@ -365,6 +365,20 @@
 		E71200000000000000000F12 /* ModelServingDefaultsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E71200000000000000000F11 /* ModelServingDefaultsTests.swift */; };
 		E71200000000000000000F14 /* ModelServingDefaults.swift in Sources */ = {isa = PBXBuildFile; fileRef = E71200000000000000000F13 /* ModelServingDefaults.swift */; };
 		E71200000000000000000F04 /* ServingInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = E71200000000000000000F03 /* ServingInspector.swift */; };
+		5E4E5EC700000000000015B1 /* ConnectionBarSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E4E5EC700000000000015F1 /* ConnectionBarSection.swift */; };
+		5E4E5EC700000000000014B1 /* EndpointStatusSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E4E5EC700000000000014F1 /* EndpointStatusSection.swift */; };
+		5E4E5EC700000000000013B1 /* EndpointAccessSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E4E5EC700000000000013F1 /* EndpointAccessSection.swift */; };
+		5E4E5EC700000000000012B1 /* EndpointLoadSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E4E5EC700000000000012F1 /* EndpointLoadSection.swift */; };
+		5E4E5EC700000000000011B1 /* ResidencySection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E4E5EC700000000000011F1 /* ResidencySection.swift */; };
+		5E4E5EC700000000000010B1 /* SlotMenuSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E4E5EC700000000000010F1 /* SlotMenuSection.swift */; };
+		5E4E5EC700000000000009B1 /* EndpointReviewSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E4E5EC700000000000009F1 /* EndpointReviewSheets.swift */; };
+		5E4E5EC700000000000008B1 /* AddEndpointSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E4E5EC700000000000008F1 /* AddEndpointSection.swift */; };
+		5E4E5EC700000000000007B1 /* StartNowSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E4E5EC700000000000007F1 /* StartNowSection.swift */; };
+		5E4E5EC700000000000006B1 /* FleetMemorySection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E4E5EC700000000000006F1 /* FleetMemorySection.swift */; };
+		5E4E5EC700000000000005B1 /* LoginItemSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E4E5EC700000000000005F1 /* LoginItemSection.swift */; };
+		5E4E5EC700000000000004B1 /* ServeControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E4E5EC700000000000004F1 /* ServeControls.swift */; };
+		5E4E5EC700000000000003B1 /* SplashPresetSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E4E5EC700000000000003F1 /* SplashPresetSheets.swift */; };
+		5E4E5EC700000000000002B1 /* EndpointChanges.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E4E5EC700000000000002F1 /* EndpointChanges.swift */; };
 
 		24ABLD001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 24AREF001 /* Assets.xcassets */; };
 		DE0B0C2D908B432FA3F95F67 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = AE4EED57B7F44E43AE265763 /* PrivacyInfo.xcprivacy */; };
@@ -372,6 +386,7 @@
 		C0DE5D000000000000000002 /* ChildProcess.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE5D000000000000000001 /* ChildProcess.swift */; };
 		5A1E5E770000000000000044 /* AgentWorker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E5E770000000000000043 /* AgentWorker.swift */; };
 		C0DE5D000000000000000004 /* ChildProcessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE5D000000000000000003 /* ChildProcessTests.swift */; };
+		5E4E5EC700000000000001B1 /* ServeSectionModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E4E5EC700000000000001F1 /* ServeSectionModelTests.swift */; };
 		5A1E5E770000000000000046 /* AgentWorkerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E5E770000000000000045 /* AgentWorkerTests.swift */; };
 		5A1E5E770000000000000052 /* ComparisonPlaybackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E5E770000000000000051 /* ComparisonPlaybackTests.swift */; };
 		5A1E5E770000000000000054 /* ComparisonInputReuseTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E5E770000000000000053 /* ComparisonInputReuseTests.swift */; };
@@ -809,6 +824,20 @@
 		E71200000000000000000F11 /* ModelServingDefaultsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ModelServingDefaultsTests.swift; path = ModelServingDefaultsTests.swift; sourceTree = "<group>"; };
 		E71200000000000000000F13 /* ModelServingDefaults.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ModelServingDefaults.swift; path = Services/ModelServingDefaults.swift; sourceTree = "<group>"; };
 		E71200000000000000000F03 /* ServingInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/ServingInspector.swift; sourceTree = "<group>"; };
+		5E4E5EC700000000000015F1 /* ConnectionBarSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/Serve/ConnectionBarSection.swift; sourceTree = "<group>"; };
+		5E4E5EC700000000000014F1 /* EndpointStatusSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/Serve/EndpointStatusSection.swift; sourceTree = "<group>"; };
+		5E4E5EC700000000000013F1 /* EndpointAccessSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/Serve/EndpointAccessSection.swift; sourceTree = "<group>"; };
+		5E4E5EC700000000000012F1 /* EndpointLoadSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/Serve/EndpointLoadSection.swift; sourceTree = "<group>"; };
+		5E4E5EC700000000000011F1 /* ResidencySection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/Serve/ResidencySection.swift; sourceTree = "<group>"; };
+		5E4E5EC700000000000010F1 /* SlotMenuSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/Serve/SlotMenuSection.swift; sourceTree = "<group>"; };
+		5E4E5EC700000000000009F1 /* EndpointReviewSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/Serve/EndpointReviewSheets.swift; sourceTree = "<group>"; };
+		5E4E5EC700000000000008F1 /* AddEndpointSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/Serve/AddEndpointSection.swift; sourceTree = "<group>"; };
+		5E4E5EC700000000000007F1 /* StartNowSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/Serve/StartNowSection.swift; sourceTree = "<group>"; };
+		5E4E5EC700000000000006F1 /* FleetMemorySection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/Serve/FleetMemorySection.swift; sourceTree = "<group>"; };
+		5E4E5EC700000000000005F1 /* LoginItemSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/Serve/LoginItemSection.swift; sourceTree = "<group>"; };
+		5E4E5EC700000000000004F1 /* ServeControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/Serve/ServeControls.swift; sourceTree = "<group>"; };
+		5E4E5EC700000000000003F1 /* SplashPresetSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/Serve/SplashPresetSheets.swift; sourceTree = "<group>"; };
+		5E4E5EC700000000000002F1 /* EndpointChanges.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/Serve/EndpointChanges.swift; sourceTree = "<group>"; };
 		7D41C0A95E2B4F6083A1D9F3 /* LibraryCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LibraryCoordinatorTests.swift; path = LibraryCoordinatorTests.swift; sourceTree = "<group>"; };
 		26SCREF001 /* ScanContractTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ScanContractTests.swift; path = ScanContractTests.swift; sourceTree = "<group>"; };
 		26SCREF002 /* WorkbenchAPISubprocessTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WorkbenchAPISubprocessTests.swift; path = WorkbenchAPISubprocessTests.swift; sourceTree = "<group>"; };
@@ -830,6 +859,7 @@
 		C0DE5D000000000000000001 /* ChildProcess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChildProcess.swift; path = Bridge/ChildProcess.swift; sourceTree = "<group>"; };
 		5A1E5E770000000000000043 /* AgentWorker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentWorker.swift; path = Bridge/AgentWorker.swift; sourceTree = "<group>"; };
 		C0DE5D000000000000000003 /* ChildProcessTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChildProcessTests.swift; sourceTree = "<group>"; };
+		5E4E5EC700000000000001F1 /* ServeSectionModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServeSectionModelTests.swift; sourceTree = "<group>"; };
 		5A1E5E770000000000000045 /* AgentWorkerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentWorkerTests.swift; sourceTree = "<group>"; };
 		5A1E5E770000000000000051 /* ComparisonPlaybackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComparisonPlaybackTests.swift; sourceTree = "<group>"; };
 		5A1E5E770000000000000053 /* ComparisonInputReuseTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComparisonInputReuseTests.swift; sourceTree = "<group>"; };
@@ -1002,6 +1032,20 @@
 				E71400000000000000000201 /* TerminalWorkspaceView.swift */,
 				E71200000000000000000201 /* ServingWorkspaceViews.swift */,
 				E71200000000000000000F03 /* ServingInspector.swift */,
+				5E4E5EC700000000000015F1 /* ConnectionBarSection.swift */,
+				5E4E5EC700000000000014F1 /* EndpointStatusSection.swift */,
+				5E4E5EC700000000000013F1 /* EndpointAccessSection.swift */,
+				5E4E5EC700000000000012F1 /* EndpointLoadSection.swift */,
+				5E4E5EC700000000000011F1 /* ResidencySection.swift */,
+				5E4E5EC700000000000010F1 /* SlotMenuSection.swift */,
+				5E4E5EC700000000000009F1 /* EndpointReviewSheets.swift */,
+				5E4E5EC700000000000008F1 /* AddEndpointSection.swift */,
+				5E4E5EC700000000000007F1 /* StartNowSection.swift */,
+				5E4E5EC700000000000006F1 /* FleetMemorySection.swift */,
+				5E4E5EC700000000000005F1 /* LoginItemSection.swift */,
+				5E4E5EC700000000000004F1 /* ServeControls.swift */,
+				5E4E5EC700000000000003F1 /* SplashPresetSheets.swift */,
+				5E4E5EC700000000000002F1 /* EndpointChanges.swift */,
 				7C3A91E0D4B25F6A8E1C0F01 /* ServingRolesPresentation.swift */,
 				E71200000000000000000101 /* ServingTelemetry.swift */,
 				E70500000000000000000401 /* TaskDestinationPanel.swift */,
@@ -1299,6 +1343,7 @@
 				5A1E5E770000000000000033 /* RouteHandoffsTests.swift */,
 				5A1E5E770000000000000045 /* AgentWorkerTests.swift */,
 				C0DE5D000000000000000003 /* ChildProcessTests.swift */,
+				5E4E5EC700000000000001F1 /* ServeSectionModelTests.swift */,
 				5A1E5E770000000000000051 /* ComparisonPlaybackTests.swift */,
 				5A1E5E770000000000000053 /* ComparisonInputReuseTests.swift */,
 				24FREF04A /* ComparisonCoordinatorTests.swift */,
@@ -1630,6 +1675,20 @@
 				E71200000000000000000402 /* ServingClientSetup.swift in Sources */,
 				E71200000000000000000202 /* ServingWorkspaceViews.swift in Sources */,
 				E71200000000000000000F04 /* ServingInspector.swift in Sources */,
+				5E4E5EC700000000000015B1 /* ConnectionBarSection.swift in Sources */,
+				5E4E5EC700000000000014B1 /* EndpointStatusSection.swift in Sources */,
+				5E4E5EC700000000000013B1 /* EndpointAccessSection.swift in Sources */,
+				5E4E5EC700000000000012B1 /* EndpointLoadSection.swift in Sources */,
+				5E4E5EC700000000000011B1 /* ResidencySection.swift in Sources */,
+				5E4E5EC700000000000010B1 /* SlotMenuSection.swift in Sources */,
+				5E4E5EC700000000000009B1 /* EndpointReviewSheets.swift in Sources */,
+				5E4E5EC700000000000008B1 /* AddEndpointSection.swift in Sources */,
+				5E4E5EC700000000000007B1 /* StartNowSection.swift in Sources */,
+				5E4E5EC700000000000006B1 /* FleetMemorySection.swift in Sources */,
+				5E4E5EC700000000000005B1 /* LoginItemSection.swift in Sources */,
+				5E4E5EC700000000000004B1 /* ServeControls.swift in Sources */,
+				5E4E5EC700000000000003B1 /* SplashPresetSheets.swift in Sources */,
+				5E4E5EC700000000000002B1 /* EndpointChanges.swift in Sources */,
 				7C3A91E0D4B25F6A8E1C0B01 /* ServingRolesPresentation.swift in Sources */,
 				E71200000000000000000102 /* ServingTelemetry.swift in Sources */,
 				E70500000000000000000402 /* TaskDestinationPanel.swift in Sources */,
@@ -1912,6 +1971,7 @@
 				5A1E5E770000000000000034 /* RouteHandoffsTests.swift in Sources */,
 				5A1E5E770000000000000046 /* AgentWorkerTests.swift in Sources */,
 				C0DE5D000000000000000004 /* ChildProcessTests.swift in Sources */,
+				5E4E5EC700000000000001B1 /* ServeSectionModelTests.swift in Sources */,
 				5A1E5E770000000000000052 /* ComparisonPlaybackTests.swift in Sources */,
 				5A1E5E770000000000000054 /* ComparisonInputReuseTests.swift in Sources */,
 				24BBLD04C /* ComparisonCoordinatorTests.swift in Sources */,
