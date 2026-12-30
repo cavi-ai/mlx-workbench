@@ -94,6 +94,7 @@ final class UpdateCoordinator: ObservableObject {
             if channel != oldValue {
                 checkGeneration = UUID(); reviewedCheckout = nil; releaseOffer = nil
                 activeGitCancellation?.cancel()
+                cancelRecheck()
                 if phase != .applying { phase = .idle }
             }
         }
@@ -117,19 +118,34 @@ final class UpdateCoordinator: ObservableObject {
     /// Injected git runner: argv in, stdout out; throws on non-zero exit.
     private let runGit: (@Sendable ([String]) throws -> String)?
     private var activeGitCancellation: CLIInvocationCancellation?
+    private let recheckDelay: Duration
+    private let sleep: @Sendable (Duration) async throws -> Void
+    private let notify: @MainActor (_ title: String, _ body: String, _ identifier: String) -> Void
+    /// The single automatic check that follows a user check ending in `.pending`.
+    private var recheckTask: Task<Void, Never>?
 
     init(
         repoRoot: URL? = WorkbenchPython.buildCheckoutRoot(),
         installed: InstalledApp? = nil,
         defaults: UserDefaults = .standard,
-        runGit: (@Sendable ([String]) throws -> String)? = nil
+        runGit: (@Sendable ([String]) throws -> String)? = nil,
+        recheckDelay: Duration = .seconds(900),
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        notify: @escaping @MainActor (_ title: String, _ body: String, _ identifier: String) -> Void = {
+            AlertNotifier.post(title: $0, body: $1, identifier: $2)
+        }
     ) {
         self.repoRoot = repoRoot
         self.installed = repoRoot == nil ? installed : nil
         self.defaults = defaults
         self.runGit = runGit
+        self.recheckDelay = recheckDelay
+        self.sleep = sleep
+        self.notify = notify
         self.channel = Channel(rawValue: defaults.string(forKey: Self.channelKey) ?? "") ?? .official
     }
+
+    deinit { recheckTask?.cancel() }
 
     /// True when updates come from GitHub releases instead of a checkout.
     var installsReleases: Bool { installed != nil }
@@ -159,11 +175,15 @@ final class UpdateCoordinator: ObservableObject {
     /// Read-only check of the selected channel. Never mutates the checkout.
     func check() async {
         guard phase != .checking, phase != .applying else { return }
+        cancelRecheck()
         let generation = UUID(); checkGeneration = generation
         defer { if checkGeneration == generation, phase == .checking { phase = .idle } }
         let selectedChannel = channel
         if let installed {
             await checkRelease(installed, channel: selectedChannel, generation: generation)
+            if generation == checkGeneration, case .pending = phase {
+                scheduleRecheck(installed, channel: selectedChannel)
+            }
             return
         }
         guard let repoRoot else {
@@ -201,6 +221,7 @@ final class UpdateCoordinator: ObservableObject {
         }
         guard let repoRoot, case .available(let currentOffer) = phase, currentOffer == offer,
               let reviewed = reviewedCheckout, reviewed.offer == offer, reviewed.channel == channel else { return }
+        cancelRecheck()
         phase = .applying
         do {
             try await gitWork { runner in
@@ -278,8 +299,37 @@ final class UpdateCoordinator: ObservableObject {
         }
     }
 
+    private func cancelRecheck() {
+        recheckTask?.cancel()
+        recheckTask = nil
+    }
+
+    private func scheduleRecheck(_ installed: InstalledApp, channel selectedChannel: Channel) {
+        let pending = phase
+        recheckTask = Task { [weak self, sleep, recheckDelay] in
+            do { try await sleep(recheckDelay) } catch { return }
+            guard !Task.isCancelled else { return }
+            await self?.recheckRelease(installed, channel: selectedChannel, pending: pending)
+        }
+    }
+
+    /// Never schedules another check; its result stands until the user checks again.
+    private func recheckRelease(_ installed: InstalledApp, channel selectedChannel: Channel, pending: Phase) async {
+        guard phase == pending, channel == selectedChannel else { return }
+        let generation = UUID(); checkGeneration = generation
+        defer { if checkGeneration == generation, phase == .checking { phase = .idle } }
+        await checkRelease(installed, channel: selectedChannel, generation: generation)
+        guard generation == checkGeneration, case .available(let offer) = phase else { return }
+        notify(
+            "MLX Workbench update ready",
+            "\(offer.target) can be installed from Settings → Updates.",
+            "update-ready-\(offer.target)"
+        )
+    }
+
     private func applyRelease(offer: Offer, installed: InstalledApp) async {
         guard case .available = phase, let releaseOffer, releaseOffer.target == offer.target else { return }
+        cancelRecheck()
         phase = .applying
         logTail = []
         do {

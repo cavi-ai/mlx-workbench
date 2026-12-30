@@ -328,6 +328,108 @@ final class ReleaseUpdaterTests: XCTestCase {
     }
 
     @MainActor
+    func testAPendingReleaseIsCheckedOnceMoreAndAnnouncedWhenReady() async throws {
+        let installer = FakeInstaller(
+            release: release("v0.5.0", "notes.txt"),
+            laterRelease: release("v0.5.0", "mlx-workbench-0.5.0.dmg")
+        )
+        let waits = SleepRecorder()
+        let notices = NoticeRecorder()
+        let coordinator = try makeCoordinator(installer, sleep: { waits.record($0) }, notices: notices)
+
+        await coordinator.check()
+        try await waitUntil { !notices.posted.isEmpty }
+        try await settle()
+
+        XCTAssertEqual(coordinator.phase, .available(.init(target: "v0.5.0", current: "v0.4.0", dirtyFiles: 0)))
+        XCTAssertEqual(waits.durations, [.seconds(900)])
+        XCTAssertEqual(installer.fetched.count, 2)
+        XCTAssertEqual(notices.posted, [.init(
+            title: "MLX Workbench update ready",
+            body: "v0.5.0 can be installed from Settings → Updates.",
+            identifier: "update-ready-v0.5.0"
+        )])
+        XCTAssertTrue(installer.installed.isEmpty)
+    }
+
+    @MainActor
+    func testAReleaseStillPendingAfterTheRecheckIsNotCheckedAgain() async throws {
+        let installer = FakeInstaller(release: release("v0.5.0", "notes.txt"))
+        let waits = SleepRecorder()
+        let notices = NoticeRecorder()
+        let coordinator = try makeCoordinator(installer, sleep: { waits.record($0) }, notices: notices)
+
+        await coordinator.check()
+        try await waitUntil { installer.fetched.count == 2 }
+        try await settle()
+
+        guard case .pending = coordinator.phase else {
+            return XCTFail("expected pending, got \(coordinator.phase)")
+        }
+        XCTAssertEqual(installer.fetched.count, 2)
+        XCTAssertEqual(waits.durations.count, 1)
+        XCTAssertTrue(notices.posted.isEmpty)
+    }
+
+    @MainActor
+    func testChangingTheChannelCancelsTheWaitingRecheck() async throws {
+        let installer = FakeInstaller(
+            release: release("v0.5.0", "notes.txt"),
+            laterRelease: release("v0.5.0", "mlx-workbench-0.5.0.dmg")
+        )
+        let gate = SleepGate()
+        let notices = NoticeRecorder()
+        let coordinator = try makeCoordinator(installer, sleep: { _ in await gate.wait() }, notices: notices)
+
+        await coordinator.check()
+        try await waitUntil { gate.waiting == 1 }
+        coordinator.channel = .beta
+        gate.open()
+        try await settle()
+
+        XCTAssertEqual(coordinator.phase, .idle)
+        XCTAssertEqual(installer.fetched.count, 1)
+        XCTAssertTrue(notices.posted.isEmpty)
+    }
+
+    @MainActor
+    func testCheckingAgainReplacesTheWaitingRecheck() async throws {
+        let installer = FakeInstaller(release: release("v0.5.0", "notes.txt"))
+        let gate = SleepGate()
+        let notices = NoticeRecorder()
+        let coordinator = try makeCoordinator(installer, sleep: { _ in await gate.wait() }, notices: notices)
+
+        await coordinator.check()
+        try await waitUntil { gate.waiting == 1 }
+        await coordinator.check()
+        try await waitUntil { gate.waiting == 2 }
+        gate.open()
+        try await waitUntil { installer.fetched.count >= 3 }
+        try await settle()
+
+        XCTAssertEqual(installer.fetched.count, 3)
+        XCTAssertTrue(notices.posted.isEmpty)
+    }
+
+    @MainActor
+    func testAUserCheckThatFindsAnUpdateDoesNotNotify() async throws {
+        let installer = FakeInstaller(release: release("v0.5.0", "mlx-workbench-0.5.0.dmg"))
+        let waits = SleepRecorder()
+        let notices = NoticeRecorder()
+        let coordinator = try makeCoordinator(installer, sleep: { waits.record($0) }, notices: notices)
+
+        await coordinator.check()
+        try await settle()
+
+        guard case .available = coordinator.phase else {
+            return XCTFail("expected available, got \(coordinator.phase)")
+        }
+        XCTAssertEqual(installer.fetched.count, 1)
+        XCTAssertTrue(waits.durations.isEmpty)
+        XCTAssertTrue(notices.posted.isEmpty)
+    }
+
+    @MainActor
     func testCoordinatorReportsOtherFetchErrorsAsFailed() async throws {
         let bundle = try makeRoot().appendingPathComponent("MLX Workbench.app")
         let installer = FakeInstaller(release: release("v0.5.0", "notes.txt"), fetchFailure: .http(500))
@@ -372,6 +474,38 @@ final class ReleaseUpdaterTests: XCTestCase {
 
     // MARK: - Helpers
 
+    @MainActor
+    private func makeCoordinator(
+        _ installer: FakeInstaller,
+        sleep: @escaping @Sendable (Duration) async throws -> Void,
+        notices: NoticeRecorder
+    ) throws -> UpdateCoordinator {
+        UpdateCoordinator(
+            repoRoot: nil,
+            installed: .init(
+                bundle: try makeRoot().appendingPathComponent("MLX Workbench.app"),
+                build: release040, installer: installer
+            ),
+            defaults: try makeDefaults(), runGit: { _ in "" },
+            sleep: sleep,
+            notify: { notices.posted.append(.init(title: $0, body: $1, identifier: $2)) }
+        )
+    }
+
+    @MainActor
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { return XCTFail("condition not reached in 5 seconds") }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    /// Gives any unexpected follow-up work time to run before the assertions.
+    private func settle() async throws {
+        try await Task.sleep(for: .milliseconds(100))
+    }
+
     private func asset(_ name: String) -> ReleaseAsset {
         ReleaseAsset(
             name: name,
@@ -412,8 +546,47 @@ final class ReleaseUpdaterTests: XCTestCase {
         """
 }
 
+@MainActor
+private final class NoticeRecorder {
+    struct Notice: Equatable {
+        let title: String
+        let body: String
+        let identifier: String
+    }
+
+    var posted: [Notice] = []
+}
+
+private final class SleepRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _durations: [Duration] = []
+
+    var durations: [Duration] { lock.withLock { _durations } }
+
+    func record(_ duration: Duration) { lock.withLock { _durations.append(duration) } }
+}
+
+/// Holds every wait until it is opened, whether or not its task was cancelled.
+private final class SleepGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    var waiting: Int { lock.withLock { waiters.count } }
+
+    func wait() async {
+        await withCheckedContinuation { waiter in lock.withLock { waiters.append(waiter) } }
+    }
+
+    func open() {
+        let held = lock.withLock { defer { waiters = [] }; return waiters }
+        held.forEach { $0.resume() }
+    }
+}
+
 private final class FakeInstaller: ReleaseInstalling, @unchecked Sendable {
     private let release: ReleaseEntry
+    /// Returned from the second fetch on, when set.
+    private let laterRelease: ReleaseEntry?
     private let failure: ReleaseUpdateError?
     private let fetchFailure: ReleaseUpdateError?
     private let lock = NSLock()
@@ -421,8 +594,12 @@ private final class FakeInstaller: ReleaseInstalling, @unchecked Sendable {
     private var _installed: [String] = []
     private var _relaunched: [URL] = []
 
-    init(release: ReleaseEntry, failure: ReleaseUpdateError? = nil, fetchFailure: ReleaseUpdateError? = nil) {
+    init(
+        release: ReleaseEntry, laterRelease: ReleaseEntry? = nil,
+        failure: ReleaseUpdateError? = nil, fetchFailure: ReleaseUpdateError? = nil
+    ) {
         self.release = release
+        self.laterRelease = laterRelease
         self.failure = failure
         self.fetchFailure = fetchFailure
     }
@@ -432,9 +609,9 @@ private final class FakeInstaller: ReleaseInstalling, @unchecked Sendable {
     var relaunched: [URL] { lock.withLock { _relaunched } }
 
     func fetchRelease(_ url: URL) async throws -> ReleaseEntry {
-        lock.withLock { _fetched.append(url) }
+        let count = lock.withLock { _fetched.append(url); return _fetched.count }
         if let fetchFailure { throw fetchFailure }
-        return release
+        return count > 1 ? laterRelease ?? release : release
     }
 
     func install(
