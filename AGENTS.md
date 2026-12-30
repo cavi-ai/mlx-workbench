@@ -154,6 +154,7 @@ Behavior detail for each area is in the operator guide; this lists owners.
 - Wire: `WiringCoordinator` (allowlisted client configs, endpoint-bound inference-key handoffs,
   owner-only writes and backups, content-digest rollback fences and persisted progress for partial rollback retries).
   Client adapters own credential fields; Zed keys stay in its own credential store.
+  Config readers return a digest of a saved key, never the key, so the board can flag a key the endpoint no longer accepts.
 - Duplicates: `ReclaimAdvisor`, `ReclaimCoordinator`, `Services/Quarantine.swift`.
   `DiskLedger` builds Reclaim's per-model disk table, version groups and suggested removals.
   `ReclaimOwnership` is the protected-path answer; unloaded history refuses a move instead of treating every model root as protected.

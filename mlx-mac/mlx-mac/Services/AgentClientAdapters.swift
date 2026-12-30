@@ -80,7 +80,8 @@ enum AgentClientAdapters {
             reading {
                 let root = try yaml(text), model = try object(root, "model")
                 guard model["provider"] as? String == "custom", let base = model["base_url"] as? String else { return .noWorkbenchEntry }
-                return endpointReading(base: base, models: [model["default"] as? String ?? model["model"] as? String ?? ""])
+                return endpointReading(base: base, models: [model["default"] as? String ?? model["model"] as? String ?? ""],
+                                       apiKeySHA256: ClientAdapters.keyDigest(model["api_key"]))
             }
         },
         plan: { before, endpoint in
@@ -88,7 +89,7 @@ enum AgentClientAdapters {
             var model = root["model"] as? [String: Any] ?? [:]
             guard root["model"] == nil || root["model"] is String || root["model"] is [String: Any] else { throw invalid() }
             model["provider"] = "custom"; model["default"] = endpoint.modelName; model["model"] = endpoint.modelName
-            model["base_url"] = endpoint.baseURL; model["api_key"] = "workbench"
+            model["base_url"] = endpoint.baseURL; model["api_key"] = ClientAdapters.unprotectedKey
             model["api_mode"] = "chat_completions"
             for key in ["key_env", "key_cmd", "api_key_env", "api_key_command"] { model.removeValue(forKey: key) }
             root["model"] = model
@@ -114,7 +115,8 @@ enum AgentClientAdapters {
                 var active = root
                 if let profile = root["profile"]?.string { active = try table(try table(root, "profiles"), profile) }
                 let name = active["model"]?.string ?? root["model"]?.string ?? ""
-                return endpointReading(base: base, models: [name], selected: active["model_provider"]?.string ?? root["model_provider"]?.string, prefix: providerID)
+                return endpointReading(base: base, models: [name], selected: active["model_provider"]?.string ?? root["model_provider"]?.string, prefix: providerID,
+                                       apiKeySHA256: ClientAdapters.keyDigest(provider["experimental_bearer_token"]?.string))
             }
         },
         plan: { before, endpoint in
@@ -148,14 +150,15 @@ enum AgentClientAdapters {
             reading {
                 let root = try JSONCTolerant.parse(text), env = try object(root, "env")
                 guard let base = env["ANTHROPIC_BASE_URL"] as? String else { return .noWorkbenchEntry }
-                return endpointReading(base: base + (base.hasSuffix("/v1") ? "" : "/v1"), models: [root["model"] as? String ?? ""])
+                return endpointReading(base: base + (base.hasSuffix("/v1") ? "" : "/v1"), models: [root["model"] as? String ?? ""],
+                                       apiKeySHA256: ClientAdapters.keyDigest(env["ANTHROPIC_AUTH_TOKEN"]))
             }
         },
         plan: { before, endpoint in
             var root = try json5(before), env = try object(root, "env")
             root["model"] = endpoint.modelName
             env["ANTHROPIC_BASE_URL"] = String(endpoint.baseURL.dropLast(3))
-            env["ANTHROPIC_AUTH_TOKEN"] = "workbench"; env["ANTHROPIC_API_KEY"] = ""
+            env["ANTHROPIC_AUTH_TOKEN"] = ClientAdapters.unprotectedKey; env["ANTHROPIC_API_KEY"] = ""
             root["env"] = env
             return try JSONCTolerant.serialize(root)
         })
@@ -221,13 +224,14 @@ enum AgentClientAdapters {
     private static func reading(_ action: () throws -> ClientConfigReading) -> ClientConfigReading {
         do { return try action() } catch { return .unreadable("The config could not be parsed") }
     }
-    private static func endpointReading(base: String, models: [String], selected: String? = nil, prefix: String? = nil) -> ClientConfigReading {
+    private static func endpointReading(base: String, models: [String], selected: String? = nil, prefix: String? = nil,
+                                        apiKeySHA256: String? = nil) -> ClientConfigReading {
         guard ClientEndpointURL.port(of: base) != nil else { return .noWorkbenchEntry }
-        let entries = [ClientConfigEntry(baseURL: base, models: models.filter { !$0.isEmpty })]
+        let entries = [ClientConfigEntry(baseURL: base, models: models.filter { !$0.isEmpty }, apiKeySHA256: apiKeySHA256)]
         if let selected, let prefix {
             if prefix.hasSuffix("/") {
                 guard selected.hasPrefix(prefix) else { return .notDefault(entries) }
-                return .entries([ClientConfigEntry(baseURL: base, models: [String(selected.dropFirst(prefix.count))])])
+                return .entries([ClientConfigEntry(baseURL: base, models: [String(selected.dropFirst(prefix.count))], apiKeySHA256: apiKeySHA256)])
             }
             if selected != prefix { return .notDefault(entries) }
         }

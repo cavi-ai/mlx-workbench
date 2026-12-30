@@ -16,6 +16,7 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 - Quick Connect offers a JavaScript `fetch` snippet for chat routes.
 - Health has **Copy diagnostics**: the newest 200 write failures the app recorded since it started.
+- The wiring board, Check existing setup and Launch OpenCode flag a client whose saved API key the endpoint no longer accepts.
 
 ### Changed
 

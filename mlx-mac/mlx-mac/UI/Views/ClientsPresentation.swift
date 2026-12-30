@@ -137,6 +137,7 @@ enum ClientsLineKind: Equatable {
     case live
     case noWorkbenchServer
     case otherModel
+    case otherKey
     case notDefault
     case pending
 }
@@ -150,7 +151,7 @@ struct ClientsLine: Equatable {
     var tone: ClientsTone {
         switch kind {
         case .live: return .live
-        case .noWorkbenchServer, .otherModel, .notDefault: return .muted
+        case .noWorkbenchServer, .otherModel, .otherKey, .notDefault: return .muted
         case .pending: return .pending
         }
     }
@@ -321,6 +322,9 @@ struct ClientsPresentation: Equatable {
                         let named = configured.isEmpty ? "no model" : configured
                         states.append(ClientsStateText(text: "Configured for \(named); :\(port) serves \(serving)", tone: .warning))
                         if let target { addLine(target, .otherModel, state: states.count - 1) }
+                    case .otherKey:
+                        states.append(ClientsStateText(text: "Key in \(file) is not :\(port)'s current key", tone: .warning))
+                        if let target { addLine(target, .otherKey, state: states.count - 1) }
                     case .ambiguous:
                         states.append(ClientsStateText(text: "Several servers on :\(port)", tone: .warning))
                     }

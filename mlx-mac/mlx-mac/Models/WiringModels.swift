@@ -79,10 +79,18 @@ struct ClientInstallation: Equatable, Sendable {
 struct ClientConfigEntry: Equatable, Sendable {
     let baseURL: String
     let models: [String]
+    /// Digest of the API key the entry holds; nil when it holds no literal key.
+    let apiKeySHA256: String?
+
+    init(baseURL: String, models: [String], apiKeySHA256: String? = nil) {
+        self.baseURL = baseURL
+        self.models = models
+        self.apiKeySHA256 = apiKeySHA256
+    }
 }
 
 /// What one client's allowlisted config file says, never what the client uses.
-/// Only scheme, host, port, path and model names leave the reader.
+/// Only scheme, host, port, path, model names and a digest of a saved key leave the reader.
 enum ClientConfigReading: Equatable, Sendable {
     case fileAbsent
     case unreadable(String)
@@ -123,6 +131,9 @@ struct ClientSetupDiagnosis: Equatable {
                 return Self(message: "Config has a local endpoint. Server status is unavailable; check setup again.", canPreview: false)
             }
             let matches = entries.compactMap { ClientEndpointMatch.match($0, servers: servers) }
+            if matches.contains(where: { if case .otherKey = $0 { return true }; return false }) {
+                return Self(message: "Config points at a running endpoint with another API key. Review setup to write the current key.", canPreview: true)
+            }
             if !matches.isEmpty && matches.allSatisfy({ if case .live = $0 { return true }; return false }) {
                 return Self(message: "Config matches a running endpoint. Client execution has not been tested.", canPreview: true)
             }
@@ -151,16 +162,19 @@ enum ClientEndpointMatch: Equatable, Sendable {
     case live(port: Int, model: String)
     case noWorkbenchServer(port: Int)
     case otherModel(port: Int, configured: String, serving: String)
+    /// The server serves a model the entry names but no longer accepts the entry's saved key.
+    case otherKey(port: Int, model: String)
     case ambiguous(port: Int)
 
     var port: Int {
         switch self {
         case .live(let port, _), .noWorkbenchServer(let port),
-             .otherModel(let port, _, _), .ambiguous(let port): return port
+             .otherModel(let port, _, _), .otherKey(let port, _), .ambiguous(let port): return port
         }
     }
 
-    /// Exactly one running server on the entry's port serving a model the entry names is live.
+    /// Exactly one running server on the entry's port serving a model the entry names is live,
+    /// unless both sides have a key digest and the digests differ.
     static func match(_ entry: ClientConfigEntry, servers: [ServerInfo]) -> ClientEndpointMatch? {
         guard let port = ClientEndpointURL.port(of: entry.baseURL) else { return nil }
         let running = servers.filter { $0.state?.lowercased() == "running" && $0.port == port }
@@ -168,7 +182,12 @@ enum ClientEndpointMatch: Equatable, Sendable {
         case 0: return .noWorkbenchServer(port: port)
         case 1:
             let serving = running[0].modelIdentity
-            if entry.models.contains(serving) { return .live(port: port, model: serving) }
+            if entry.models.contains(serving) {
+                if let current = running[0].apiKeySHA256, let saved = entry.apiKeySHA256, saved != current {
+                    return .otherKey(port: port, model: serving)
+                }
+                return .live(port: port, model: serving)
+            }
             return .otherModel(port: port, configured: entry.models.first ?? "", serving: serving)
         default: return .ambiguous(port: port)
         }

@@ -1,4 +1,5 @@
 import Foundation
+import Yams
 
 // MARK: - Client adapters
 //
@@ -137,6 +138,17 @@ struct ClientAdapter: Sendable {
 
 enum ClientAdapters {
     static let providerID = "mlx-agent"
+    /// Fills a client's required key field when the endpoint has no key.
+    static let unprotectedKey = "workbench"
+
+    /// Digest of a literal key read from a config; nil for an empty value or a reference.
+    /// The unprotected placeholder is a literal too: an endpoint that requires a key does not accept it.
+    static func keyDigest(_ value: Any?) -> String? {
+        guard let key = value as? String, !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !key.hasPrefix("$"), !key.hasPrefix("{"),
+              !SecretRedaction.isEnvVarReference(key) else { return nil }
+        return EndpointCredentialStore.digest(key)
+    }
 
     static let all: [ClientAdapter] = [opencode, continue_, zed, aider, AgentClientAdapters.openclaw,
         AgentClientAdapters.hermes, AgentClientAdapters.codex, AgentClientAdapters.claude, lmStudio, ollama]
@@ -159,17 +171,19 @@ enum ClientAdapters {
         read: { contents in
             readJSON(contents) { config in
                 guard let local = (config["providers"] as? [String: Any])?[providerID] as? [String: Any],
-                      let baseURL = (local["settings"] as? [String: Any])?["baseURL"] as? String,
+                      let settings = local["settings"] as? [String: Any],
+                      let baseURL = settings["baseURL"] as? String,
                       ClientEndpointURL.port(of: baseURL) != nil else { return .noWorkbenchEntry }
+                let digest = keyDigest(settings["apiKey"])
                 let prefix = "\(providerID)/"
                 var models = ((local["models"] as? [String: Any])?.keys.sorted()) ?? []
                 if let selected = config["model"] as? String {
                     guard selected.hasPrefix(prefix) else {
-                        return .notDefault([ClientConfigEntry(baseURL: baseURL, models: models)])
+                        return .notDefault([ClientConfigEntry(baseURL: baseURL, models: models, apiKeySHA256: digest)])
                     }
                     models = [String(selected.dropFirst(prefix.count))]
                 }
-                return .entries([ClientConfigEntry(baseURL: baseURL, models: models)])
+                return .entries([ClientConfigEntry(baseURL: baseURL, models: models, apiKeySHA256: digest)])
             }
         }
     ) { before, endpoint in
@@ -189,7 +203,7 @@ enum ClientAdapters {
         entry["package"] = "aisdk:@ai-sdk/openai-compatible"
         var settings = entry["settings"] as? [String: Any] ?? [:]
         settings["baseURL"] = endpoint.baseURL
-        settings["apiKey"] = "workbench"
+        settings["apiKey"] = unprotectedKey
         entry["settings"] = settings
         entry["models"] = models
         providers[providerID] = entry
@@ -220,11 +234,14 @@ enum ClientAdapters {
                           let baseURL = model["apiBase"] as? String,
                           ClientEndpointURL.port(of: baseURL) != nil else { continue }
                     let name = (model["model"] as? String).map { [$0] } ?? []
+                    // Setup writes the key to the last model, so the last one on an address decides.
+                    let digest = keyDigest(model["apiKey"])
                     if let index = entries.firstIndex(where: { $0.baseURL == baseURL }) {
                         entries[index] = ClientConfigEntry(
-                            baseURL: baseURL, models: entries[index].models + name.filter { !entries[index].models.contains($0) })
+                            baseURL: baseURL, models: entries[index].models + name.filter { !entries[index].models.contains($0) },
+                            apiKeySHA256: digest)
                     } else {
-                        entries.append(ClientConfigEntry(baseURL: baseURL, models: name))
+                        entries.append(ClientConfigEntry(baseURL: baseURL, models: name, apiKeySHA256: digest))
                     }
                 }
                 return entries.isEmpty ? .noWorkbenchEntry : .entries(entries)
@@ -293,13 +310,16 @@ enum ClientAdapters {
             let lines = contents.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
             guard let base = yamlValue("openai-api-base", in: lines),
                   ClientEndpointURL.port(of: base) != nil else { return .noWorkbenchEntry }
+            // The key is written JSON-quoted, so its line is decoded as YAML to undo escapes.
+            let keyLine = lines.last { $0.hasPrefix("openai-api-key:") }
+            let digest = keyDigest(keyLine.flatMap { (try? Yams.load(yaml: $0)) as? [String: Any] }?["openai-api-key"])
             guard let model = yamlValue("model", in: lines) else {
-                return .entries([ClientConfigEntry(baseURL: base, models: [])])
+                return .entries([ClientConfigEntry(baseURL: base, models: [], apiKeySHA256: digest)])
             }
             guard model.hasPrefix("openai/") else {
-                return .notDefault([ClientConfigEntry(baseURL: base, models: [])])
+                return .notDefault([ClientConfigEntry(baseURL: base, models: [], apiKeySHA256: digest)])
             }
-            return .entries([ClientConfigEntry(baseURL: base, models: [String(model.dropFirst("openai/".count))])])
+            return .entries([ClientConfigEntry(baseURL: base, models: [String(model.dropFirst("openai/".count))], apiKeySHA256: digest)])
         }
     ) { before, endpoint in
         // Minimal top-level YAML key update: replace existing keys in place,
@@ -411,6 +431,8 @@ enum OpenCodeSetupCheck {
         case noWorkbenchEntry
         /// The Workbench entry's port has no running chat server serving a model the entry lists.
         case notServing(port: Int)
+        /// The entry's model is served on this port, but its saved API key is no longer accepted there.
+        case keyChanged(port: Int)
         case unreadable(String)
     }
 
@@ -447,6 +469,7 @@ enum OpenCodeSetupCheck {
 
     /// An entry is ready when exactly one running chat server on its port serves a model it lists,
     /// or when it points at the running front door, which routes a model it lists.
+    /// A saved key that differs from the current one is never ready.
     static func result(_ reading: ClientConfigReading, servers: [ServerInfo], frontDoor: WireEndpoint? = nil) -> Result {
         let chat = servers.filter { WireEndpoint(server: $0) != nil }
         switch reading {
@@ -455,11 +478,19 @@ enum OpenCodeSetupCheck {
         case .unreadable(let reason):
             return .unreadable(reason)
         case .entries(let entries), .notDefault(let entries):
-            if let frontDoor, let port = ClientEndpointURL.port(of: frontDoor.baseURL), entries.contains(where: { entry in
-                ClientEndpointURL.port(of: entry.baseURL) == port && entry.models.contains(where: frontDoor.models.contains)
-            }) { return .ready }
+            let doorPort = frontDoor.flatMap { ClientEndpointURL.port(of: $0.baseURL) }
+            let routed = entries.filter { entry in
+                guard let frontDoor, let doorPort else { return false }
+                return ClientEndpointURL.port(of: entry.baseURL) == doorPort && entry.models.contains(where: frontDoor.models.contains)
+            }
+            let doorKey = frontDoor?.apiKeySHA256
+            if routed.contains(where: { $0.apiKeySHA256 == nil || doorKey == nil || $0.apiKeySHA256 == doorKey }) { return .ready }
             let matches = entries.compactMap { ClientEndpointMatch.match($0, servers: chat) }
             if matches.contains(where: { if case .live = $0 { return true }; return false }) { return .ready }
+            if let doorPort, !routed.isEmpty { return .keyChanged(port: doorPort) }
+            if let changed = matches.first(where: { if case .otherKey = $0 { return true }; return false }) {
+                return .keyChanged(port: changed.port)
+            }
             return matches.first.map { .notServing(port: $0.port) } ?? .noWorkbenchEntry
         }
     }

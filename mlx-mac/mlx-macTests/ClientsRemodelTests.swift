@@ -11,8 +11,10 @@ private enum ClientsFixtures {
     static let local = WireEndpoint(baseURL: "http://127.0.0.1:8766/v1", modelName: "org/name")
     static let absolute = WireEndpoint(baseURL: "http://127.0.0.1:8766/v1", modelName: "/Users/someone/Models/Qwen-4bit")
 
-    static func entry(_ endpoint: WireEndpoint) -> ClientConfigEntry {
-        ClientConfigEntry(baseURL: endpoint.baseURL, models: [endpoint.modelName])
+    /// What a reader returns after setup; `placeholderKey` is for a client whose key field setup fills for an endpoint with no key.
+    static func entry(_ endpoint: WireEndpoint, placeholderKey: Bool = false) -> ClientConfigEntry {
+        ClientConfigEntry(baseURL: endpoint.baseURL, models: [endpoint.modelName],
+                          apiKeySHA256: placeholderKey ? EndpointCredentialStore.digest(ClientAdapters.unprotectedKey) : nil)
     }
 
     static func makeHome() throws -> URL {
@@ -368,9 +370,11 @@ final class ClientsReaderTests: XCTestCase {
                     guard case .entries(let entries) = adapter.read(after) else {
                         return XCTFail("\(name) did not read back its own plan for \(String(describing: before))")
                     }
+                    // OpenCode's provider needs a key field, so setup fills it with the unprotected placeholder.
+                    let expected = F.entry(endpoint, placeholderKey: name == "opencode")
                     // Continue accumulates entries on other ports; the planned entry is the last one.
-                    XCTAssertEqual(entries.last, F.entry(endpoint), "\(name) \(String(describing: before))")
-                    if name != "continue" { XCTAssertEqual(entries, [F.entry(endpoint)], "\(name) \(String(describing: before))") }
+                    XCTAssertEqual(entries.last, expected, "\(name) \(String(describing: before))")
+                    if name != "continue" { XCTAssertEqual(entries, [expected], "\(name) \(String(describing: before))") }
                 }
             }
         }
@@ -472,7 +476,7 @@ final class ClientsReaderTests: XCTestCase {
         let wired = try adapter.plan(nil, F.local)
         try F.write(wired, "real.jsonc", in: home)
         try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: home.appendingPathComponent("real.jsonc").path)
-        XCTAssertEqual(ClientConfigFile.load(path: path, adapter: adapter), F.status(.entries([F.entry(F.local)]), linked: true))
+        XCTAssertEqual(ClientConfigFile.load(path: path, adapter: adapter), F.status(.entries([F.entry(F.local, placeholderKey: true)]), linked: true))
 
         let binary = home.appendingPathComponent("binary.jsonc")
         try Data([0xFF, 0xFE, 0x00, 0x80]).write(to: binary)
@@ -645,6 +649,25 @@ final class ClientsPresentationTests: XCTestCase {
         XCTAssertEqual(unreadable.clients[0].states, [ClientsStateText(text: "Can't read opencode.jsonc: Isn't valid JSON", tone: .warning)])
         XCTAssertEqual(unreadable.clients[1].states, [ClientsStateText(text: "Reading config.json…", tone: .muted)])
         XCTAssertTrue(unreadable.lines.isEmpty)
+    }
+
+    func testAReplacedKeyIsAWarningOnTheClientsRow() throws {
+        let keyA = UUID().uuidString, keyB = UUID().uuidString
+        let digest = EndpointCredentialStore.digest(keyA)
+        let endpoint = WireEndpoint(baseURL: "http://127.0.0.1:8766/v1", modelName: "org/Qwen-first", apiKeySHA256: digest)
+        let reading = ClientAdapters.opencode.read(try ClientAdapters.opencode.authenticatedPlan(nil, endpoint, key: keyA))
+        let server = { (hash: String) in
+            ServerInfo(path: "org/Qwen-first", runtime: "mlx_lm", port: 8766, pid: 1, state: "running", apiKeySHA256: hash)
+        }
+        let replaced = present(["opencode": F.status(reading)], servers: [server(EndpointCredentialStore.digest(keyB))])
+        XCTAssertEqual(replaced.clients[0].states,
+            [ClientsStateText(text: "Key in opencode.jsonc is not :8766's current key", tone: .warning)])
+        XCTAssertEqual(replaced.clients[0].lines.map(\.kind), [.otherKey])
+        XCTAssertEqual(replaced.clients[0].lines.map(\.tone), [.muted])
+        XCTAssertEqual(replaced.placedLines.map(\.stateIndex), [0])
+
+        let current = present(["opencode": F.status(reading)], servers: [server(digest)])
+        XCTAssertEqual(current.clients[0].states, [ClientsStateText(text: "org/Qwen-first on :8766", tone: .live)])
     }
 
     func testAmbiguousPortDrawsNoLine() {
@@ -939,7 +962,7 @@ final class ClientsCoordinatorTests: XCTestCase {
         await waitUntil { counter.count >= 2 }
         await settle()
         XCTAssertEqual(counter.count, 2, "one read after the confirm outcome")
-        XCTAssertEqual(coordinator.readings["opencode"]?.reading, .entries([F.entry(F.local)]))
+        XCTAssertEqual(coordinator.readings["opencode"]?.reading, .entries([F.entry(F.local, placeholderKey: true)]))
 
         coordinator.rollback()
         await waitUntil { counter.count >= 3 }
@@ -980,11 +1003,11 @@ final class ClientsCoordinatorTests: XCTestCase {
         coordinator.preview(endpoint: F.local)
         XCTAssertNotNil(coordinator.confirm(endpoint: F.local, previewHash: try XCTUnwrap(coordinator.previewHash)))
         await waitUntil { coordinator.readings["opencode"] != nil }
-        XCTAssertEqual(coordinator.readings["opencode"]?.reading, .entries([F.entry(F.local)]))
+        XCTAssertEqual(coordinator.readings["opencode"]?.reading, .entries([F.entry(F.local, placeholderKey: true)]))
 
         await gate.open()
         await first.value
-        XCTAssertEqual(coordinator.readings["opencode"]?.reading, .entries([F.entry(F.local)]), "the stale read was discarded")
+        XCTAssertEqual(coordinator.readings["opencode"]?.reading, .entries([F.entry(F.local, placeholderKey: true)]), "the stale read was discarded")
     }
 
     func testADefaultHostedAppHostReadsOnlyBeneathTheTestRoot() async throws {
@@ -1005,6 +1028,6 @@ final class ClientsCoordinatorTests: XCTestCase {
         let realHome = ClientConfigLocations.resolve(hostedHome.path)
         XCTAssertTrue(host.wiring.installations.allSatisfy { ($0.configPath ?? "").hasPrefix(realHome) })
         await host.wiring.refreshReadings()
-        XCTAssertEqual(host.wiring.readings["opencode"]?.reading, .entries([F.entry(F.local)]))
+        XCTAssertEqual(host.wiring.readings["opencode"]?.reading, .entries([F.entry(F.local, placeholderKey: true)]))
     }
 }
