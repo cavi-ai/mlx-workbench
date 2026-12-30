@@ -21,6 +21,7 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 ### Fixed
 
+- **Settings → Updates** shows a release without its disk image, or a nightly that is being replaced, as not ready with a prompt to check again instead of **Update failed**.
 - Disk space shows how many quarantine history entries could not be read, or why the whole history was not read, above the quarantine list.
 - The Workbench API row on Serving shows an error with the file path when the key file local clients read cannot be written; the Workbench API keeps running.
 - Serving can set aside an `endpoint-fleet.json` that cannot be read and start with no endpoints; the original file is kept beside the new one.

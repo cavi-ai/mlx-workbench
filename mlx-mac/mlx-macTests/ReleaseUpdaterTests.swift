@@ -78,13 +78,37 @@ final class ReleaseUpdaterTests: XCTestCase {
         )
     }
 
-    func testOfficialWithoutTheDiskImageIsUnavailable() {
-        guard case .unavailable = ReleaseFeed.decide(
-            channel: .official, release: release("v0.5.0", "mlx-workbench-docs-v0.5.0.tar.gz"), installed: release040
-        ) else { return XCTFail("expected unavailable") }
-        guard case .unavailable = ReleaseFeed.decide(
-            channel: .official, release: release("v0.5.0", "mlx-workbench-0.5.0.dmg", draft: true), installed: release040
-        ) else { return XCTFail("expected unavailable for a draft") }
+    func testOfficialWithoutTheDiskImageIsPending() {
+        XCTAssertEqual(
+            ReleaseFeed.decide(
+                channel: .official, release: release("v0.5.0", "mlx-workbench-docs-v0.5.0.tar.gz"), installed: release040
+            ),
+            .pending("v0.5.0 is published without its disk image. Check again in a few minutes.")
+        )
+    }
+
+    func testDraftsAndOfficialPrereleasesStayUnavailable() {
+        for assetName in ["mlx-workbench-0.5.0.dmg", "notes.txt"] {
+            XCTAssertEqual(
+                ReleaseFeed.decide(channel: .official, release: release("v0.5.0", assetName, draft: true), installed: release040),
+                .unavailable("The release is still a draft.")
+            )
+            XCTAssertEqual(
+                ReleaseFeed.decide(channel: .official, release: release("v0.5.0", assetName, prerelease: true), installed: release040),
+                .unavailable("v0.5.0 has no MLX Workbench disk image.")
+            )
+        }
+    }
+
+    func testNightlyWithoutTheDiskImageIsPending() {
+        XCTAssertEqual(
+            ReleaseFeed.decide(channel: .beta, release: release("nightly", "notes.txt", prerelease: true), installed: release040),
+            .pending("The nightly build has no disk image yet. Check again in a few minutes.")
+        )
+        XCTAssertEqual(
+            ReleaseFeed.decide(channel: .beta, release: release("v0.5.0", "notes.txt"), installed: release040),
+            .unavailable("The nightly release has no MLX Workbench disk image.")
+        )
     }
 
     func testNightlyOffersADifferentCommit() {
@@ -95,9 +119,6 @@ final class ReleaseUpdaterTests: XCTestCase {
         )
         let same = InstalledBuild(version: "0.4.0", commit: "fedcba987654", channel: "nightly")
         XCTAssertEqual(ReleaseFeed.decide(channel: .beta, release: nightlyRelease, installed: same), .current)
-        guard case .unavailable = ReleaseFeed.decide(
-            channel: .beta, release: release("nightly", "notes.txt", prerelease: true), installed: release040
-        ) else { return XCTFail("expected unavailable") }
     }
 
     func testInstalledLabels() {
@@ -286,6 +307,42 @@ final class ReleaseUpdaterTests: XCTestCase {
     }
 
     @MainActor
+    func testCoordinatorReportsAReleaseThatIsNotReadyAsPending() async throws {
+        let bundle = try makeRoot().appendingPathComponent("MLX Workbench.app")
+        let withoutImage = "v0.5.0 is published without its disk image. Check again in a few minutes."
+        let noRelease = "No release is published on this channel yet. Check again in a few minutes."
+        let imageless = release("v0.5.0", "notes.txt")
+        for (installer, reason) in [
+            (FakeInstaller(release: imageless), withoutImage),
+            (FakeInstaller(release: imageless, fetchFailure: .noRelease), noRelease),
+        ] {
+            let coordinator = UpdateCoordinator(
+                repoRoot: nil, installed: .init(bundle: bundle, build: release040, installer: installer),
+                defaults: try makeDefaults(), runGit: { _ in "" }
+            )
+            await coordinator.check()
+            XCTAssertEqual(coordinator.phase, .pending(reason))
+            XCTAssertEqual(coordinator.summary, reason)
+            XCTAssertTrue(coordinator.canUpdate)
+        }
+    }
+
+    @MainActor
+    func testCoordinatorReportsOtherFetchErrorsAsFailed() async throws {
+        let bundle = try makeRoot().appendingPathComponent("MLX Workbench.app")
+        let installer = FakeInstaller(release: release("v0.5.0", "notes.txt"), fetchFailure: .http(500))
+        let coordinator = UpdateCoordinator(
+            repoRoot: nil, installed: .init(bundle: bundle, build: release040, installer: installer),
+            defaults: try makeDefaults(), runGit: { _ in "" }
+        )
+        await coordinator.check()
+        guard case .failed(let reason) = coordinator.phase else {
+            return XCTFail("expected failed, got \(coordinator.phase)")
+        }
+        XCTAssertTrue(reason.contains("500"), reason)
+    }
+
+    @MainActor
     func testNightlyChannelChecksTheNightlyRelease() async throws {
         let bundle = try makeRoot().appendingPathComponent("MLX Workbench.app")
         let installer = FakeInstaller(release: release("nightly", "mlx-workbench-nightly-fedcba987654.dmg", prerelease: true))
@@ -358,14 +415,16 @@ final class ReleaseUpdaterTests: XCTestCase {
 private final class FakeInstaller: ReleaseInstalling, @unchecked Sendable {
     private let release: ReleaseEntry
     private let failure: ReleaseUpdateError?
+    private let fetchFailure: ReleaseUpdateError?
     private let lock = NSLock()
     private var _fetched: [URL] = []
     private var _installed: [String] = []
     private var _relaunched: [URL] = []
 
-    init(release: ReleaseEntry, failure: ReleaseUpdateError? = nil) {
+    init(release: ReleaseEntry, failure: ReleaseUpdateError? = nil, fetchFailure: ReleaseUpdateError? = nil) {
         self.release = release
         self.failure = failure
+        self.fetchFailure = fetchFailure
     }
 
     var fetched: [URL] { lock.withLock { _fetched } }
@@ -374,6 +433,7 @@ private final class FakeInstaller: ReleaseInstalling, @unchecked Sendable {
 
     func fetchRelease(_ url: URL) async throws -> ReleaseEntry {
         lock.withLock { _fetched.append(url) }
+        if let fetchFailure { throw fetchFailure }
         return release
     }
 

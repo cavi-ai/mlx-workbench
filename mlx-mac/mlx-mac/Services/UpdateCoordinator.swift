@@ -79,6 +79,8 @@ final class UpdateCoordinator: ObservableObject {
         case available(Offer)
         case applying
         case updated(target: String)
+        /// The channel has nothing to install yet; checking again later can succeed.
+        case pending(String)
         case failed(String)
     }
 
@@ -147,6 +149,7 @@ final class UpdateCoordinator: ObservableObject {
             return installsReleases
                 ? "Installed \(target). Relaunch to run it."
                 : "Updated to \(target). Rebuild and relaunch to run it."
+        case .pending(let reason): return reason
         case .failed(let reason): return "Update failed: \(reason)"
         }
     }
@@ -261,8 +264,14 @@ final class UpdateCoordinator: ObservableObject {
             case .available(let offer):
                 releaseOffer = offer
                 phase = .available(Offer(target: offer.target, current: installed.build.label, dirtyFiles: 0))
+            case .pending(let reason):
+                phase = .pending(reason)
             case .unavailable(let reason):
                 phase = .failed(reason)
+            }
+        } catch ReleaseUpdateError.noRelease {
+            if generation == checkGeneration {
+                phase = .pending("No release is published on this channel yet. Check again in a few minutes.")
             }
         } catch {
             if generation == checkGeneration { phase = .failed(AppHost.render(error)) }

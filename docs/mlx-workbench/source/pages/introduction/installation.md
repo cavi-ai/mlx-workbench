@@ -88,7 +88,7 @@ Optional backends install into their own environments from hash-locked requireme
 
 ## Updates
 
-Installed apps update from **Settings → Updates**. **Releases** follows published releases; **Nightly** follows the nightly build of `main`. A download is installed only when its sha256 matches GitHub's published digest and it is a notarized Developer ID build of MLX Workbench. The previous app moves to the Trash.
+Installed apps update from **Settings → Updates**. **Releases** follows published releases; **Nightly** follows the nightly build of `main`. A download is installed only when its sha256 matches GitHub's published digest and it is a notarized Developer ID build of MLX Workbench. The previous app moves to the Trash. A release whose disk image is not attached yet, or a nightly that is being replaced, shows as not ready with a prompt to check again.
 
 Source builds update their checkout instead: the official channel checks out the newest `v*` tag, the beta channel fast-forwards to the reviewed commit from `origin/main`. Changing channels discards the previous offer. Both refuse a dirty or changed checkout, update submodules and rebuild with `make build-swift` before relaunching. Checks run in the background; Git checks stop after 60 seconds and update commands after 120 seconds.
 

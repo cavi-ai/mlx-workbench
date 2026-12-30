@@ -68,6 +68,8 @@ struct ReleaseOffer: Equatable, Sendable {
 enum ReleaseDecision: Equatable {
     case current
     case available(ReleaseOffer)
+    /// Published but not installable yet; checking again later can succeed.
+    case pending(String)
     case unavailable(String)
 }
 
@@ -157,18 +159,20 @@ enum ReleaseFeed {
         switch channel {
         case .official:
             let version = release.tagName.hasPrefix("v") ? String(release.tagName.dropFirst()) : release.tagName
-            guard !release.prerelease,
-                  let asset = release.assets.first(where: { $0.name == "mlx-workbench-\(version).dmg" })
+            guard !release.prerelease
             else { return .unavailable("\(release.tagName) has no MLX Workbench disk image.") }
+            guard let asset = release.assets.first(where: { $0.name == "mlx-workbench-\(version).dmg" })
+            else { return .pending("\(release.tagName) is published without its disk image. Check again in a few minutes.") }
             let newer = isNewer(release.tagName, than: installed.version)
             // A nightly returns to the release it was built after.
             let leavingNightly = installed.channel == nightlyTag && !isNewer(installed.version, than: release.tagName)
             return newer || leavingNightly ? .available(ReleaseOffer(target: release.tagName, asset: asset)) : .current
         case .beta:
-            guard release.tagName == nightlyTag,
-                  let asset = release.assets.first(where: { nightlyCommit(assetName: $0.name) != nil }),
-                  let commit = nightlyCommit(assetName: asset.name)
+            guard release.tagName == nightlyTag
             else { return .unavailable("The nightly release has no MLX Workbench disk image.") }
+            guard let asset = release.assets.first(where: { nightlyCommit(assetName: $0.name) != nil }),
+                  let commit = nightlyCommit(assetName: asset.name)
+            else { return .pending("The nightly build has no disk image yet. Check again in a few minutes.") }
             if installed.channel == nightlyTag && commit == installed.commit { return .current }
             return .available(ReleaseOffer(target: "nightly \(commit)", asset: asset))
         }
