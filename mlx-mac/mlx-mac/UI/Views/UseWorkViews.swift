@@ -166,38 +166,37 @@ struct UseRequestSettingsDraft: Equatable, Sendable {
 }
 
 struct UseRequestSettingsEditor: View {
-    let sessionID: UUID
     let savedSettings: UseRequestDefaults
+    @Binding var draft: UseRequestSettingsDraft
+    @Binding var makeDefault: Bool
     @ObservedObject var coordinator: UseWorkspaceCoordinator
     var onOpenServing: (() -> Void)? = nil
     var onCancel: (() -> Void)? = nil
     var onApplied: (() -> Void)? = nil
 
-    @State private var draft: UseRequestSettingsDraft
     @State private var showAdvancedSampling: Bool
-    @State private var makeDefault = false
     @State private var saving = false
     @State private var error: String?
 
     private static let tokenPresets = [512, 1024, 2048, 4096, 8192, 16384, 32768, 65_536, 131_072, 262_144, 524_288, 1_048_576]
 
     init(
-        sessionID: UUID,
         savedSettings: UseRequestDefaults,
+        draft: Binding<UseRequestSettingsDraft>,
+        makeDefault: Binding<Bool>,
         coordinator: UseWorkspaceCoordinator,
         onOpenServing: (() -> Void)? = nil,
         onCancel: (() -> Void)? = nil,
         onApplied: (() -> Void)? = nil
     ) {
-        self.sessionID = sessionID
         self.savedSettings = savedSettings
+        _draft = draft
+        _makeDefault = makeDefault
         self.coordinator = coordinator
         self.onOpenServing = onOpenServing
         self.onCancel = onCancel
         self.onApplied = onApplied
-        let initialDraft = UseRequestSettingsDraft(savedSettings)
-        _draft = State(initialValue: initialDraft)
-        _showAdvancedSampling = State(initialValue: initialDraft.hasAdvancedSampling)
+        _showAdvancedSampling = State(initialValue: draft.wrappedValue.hasAdvancedSampling)
     }
 
     private var isDirty: Bool {
@@ -393,15 +392,7 @@ struct UseRequestSettingsEditor: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onChange(of: sessionID) { _, _ in
-            let nextDraft = UseRequestSettingsDraft(savedSettings)
-            draft = nextDraft
-            if nextDraft.hasAdvancedSampling { showAdvancedSampling = true }
-            makeDefault = false
-            error = nil
-        }
-        .onChange(of: savedSettings) { _, updated in
-            draft = UseRequestSettingsDraft(updated)
+        .onChange(of: savedSettings) { _, _ in
             error = nil
         }
     }
@@ -443,15 +434,11 @@ struct UseRequestSettingsEditor: View {
 
 struct UseSettingsSheet: View {
     let settings: UseRequestDefaults
+    @Binding var draft: UseRequestSettingsDraft
+    @Binding var makeDefault: Bool
     @ObservedObject var coordinator: UseWorkspaceCoordinator
     var onOpenServing: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
-
-    init(settings: UseRequestDefaults, coordinator: UseWorkspaceCoordinator, onOpenServing: (() -> Void)? = nil) {
-        self.settings = settings
-        self.coordinator = coordinator
-        self.onOpenServing = onOpenServing
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.md) {
@@ -461,8 +448,9 @@ struct UseSettingsSheet: View {
             }
             ScrollView {
                 UseRequestSettingsEditor(
-                    sessionID: coordinator.selected?.id ?? UUID(),
                     savedSettings: settings,
+                    draft: $draft,
+                    makeDefault: $makeDefault,
                     coordinator: coordinator,
                     onOpenServing: onOpenServing,
                     onCancel: { dismiss() },

@@ -2100,12 +2100,14 @@ final class InferenceTaskTests: XCTestCase {
 
     private static let taskCapabilities = try! JSONDecoder().decode(TaskCapabilities.self, from: Data(#"{"schema":"task-capabilities/1","request_schema":"task-request/1","run_schema":"task-run/1","tasks":[{"kind":"classification","result_schema":"decide/1","cancellation":true,"requires_local_model":true,"model_verification":true},{"kind":"music_generation","result_schema":"music/1","cancellation":true,"requires_local_model":true,"model_verification":true}]}"#.utf8))
 
-    private static func libraryModel(type: ModelTaskType, path: String? = nil) -> LibraryModel {
-        let item = ModelItem(path: path ?? "/Models/\(type.rawValue)", name: "local-model", bytes: 100, modifiedAt: nil,
-                             shard: nil, modelKey: nil, architecture: nil, quantization: nil, parameters: nil,
+    private static func libraryModel(type: ModelTaskType, path: String? = nil, architecture: String? = nil,
+                                     musicIsTurbo: Bool? = nil) -> LibraryModel {
+        var item = ModelItem(path: path ?? "/Models/\(type.rawValue)", name: "local-model", bytes: 100, modifiedAt: nil,
+                             shard: nil, modelKey: nil, architecture: architecture, quantization: nil, parameters: nil,
                              structure: nil, signature: nil, companion: nil, readable: true, status: "ready",
                              outputs: [], tensorCount: nil, error: nil,
                              task: ModelTask(type: type, useCases: [], source: "test", confidence: "high"))
+        item.musicIsTurbo = musicIsTurbo
         return LibraryModel(item: item, readiness: .ready)
     }
 
@@ -2579,6 +2581,13 @@ extension InferenceTaskTests {
         XCTAssertEqual(request.parameters["prompt"], .string("drums"))
         XCTAssertEqual(request.parameters["anchors"]?.arrayValue?.count, 2)
 
+        let vocalRequest = try draft.request(modelPath: "/Models/vocals", requiresPrompt: false)
+        XCTAssertNil(vocalRequest.parameters["prompt"])
+        XCTAssertNil(vocalRequest.parameters["anchors"])
+        var unsupportedFile = draft
+        unsupportedFile.audioPath = "/Audio/mix.m4a"
+        XCTAssertThrowsError(try unsupportedFile.request(modelPath: "/Models/vocals", requiresPrompt: false))
+
         var reloaded = SourceSeparationTaskDraft()
         try reloaded.load(request, retainedAudioPath: "/Audio/retained.wav")
         XCTAssertEqual(reloaded.part, .rest)
@@ -2661,6 +2670,40 @@ extension InferenceTaskTests {
         XCTAssertEqual(reloaded.key, "F# minor")
     }
 
+    func testRepaintRequiresAnExplicitEngineWindow() throws {
+        var draft = MusicTaskDraft(caption: "Acoustic guitar", task: .repaint, sourcePath: "/Audio/source.wav")
+        let path = "/Models/acestep-v15-base"
+        XCTAssertThrowsError(try draft.request(modelPath: path))
+        draft.repaintStart = "0"
+        XCTAssertThrowsError(try draft.request(modelPath: path))
+        draft.repaintEnd = "601"
+        XCTAssertThrowsError(try draft.request(modelPath: path))
+        draft.repaintEnd = "600"
+        let request = try draft.request(modelPath: path)
+        XCTAssertEqual(request.parameters["repaint_start"], .number(0))
+        XCTAssertEqual(request.parameters["repaint_end"], .number(600))
+    }
+
+    func testSwitchingMusicModelsUsesTheirModesAndStepLimits() throws {
+        let base = Self.libraryModel(type: .musicGeneration, path: "/Models/acestep-v15-xl-base", architecture: "acestep")
+        let turbo = Self.libraryModel(type: .musicGeneration, path: "/Models/acestep-v15-turbo", architecture: "acestep", musicIsTurbo: true)
+        let sft = Self.libraryModel(type: .musicGeneration, path: "/Models/acestep-v15-sft", architecture: "acestep")
+        let other = Self.libraryModel(type: .musicGeneration, path: "/Models/minimax", architecture: "minimax_music3")
+        var draft = MusicTaskDraft(caption: "Acoustic guitar", task: .complete, sourcePath: "/Audio/source.wav",
+                                   referencePath: "/Audio/reference.wav", selectedTracks: ["guitar"], bpm: "112", guidance: "7.5")
+        let baseRequest = try draft.forModel(base).request(modelPath: base.item.path, maximumSteps: base.musicStepLimit)
+        XCTAssertEqual(baseRequest.parameters["task"], .string("complete"))
+        XCTAssertFalse(sft.musicModes.contains(.complete))
+        let turboRequest = try draft.forModel(turbo).request(modelPath: turbo.item.path, maximumSteps: turbo.musicStepLimit)
+        XCTAssertNil(turboRequest.parameters["task"])
+        XCTAssertEqual(turboRequest.parameters["steps"], .number(20))
+        let otherRequest = try draft.forModel(other).request(modelPath: other.item.path, maximumSteps: other.musicStepLimit)
+        XCTAssertEqual(Set(otherRequest.parameters.keys), ["caption", "duration", "steps", "seed"])
+        draft.steps = 31
+        XCTAssertThrowsError(try draft.forModel(other).request(modelPath: other.item.path, maximumSteps: other.musicStepLimit))
+        XCTAssertThrowsError(try draft.forModel(turbo).request(modelPath: turbo.item.path, maximumSteps: turbo.musicStepLimit))
+    }
+
     func testSpeakTranscribeVideoAndMeshDraftsSupportRealEngineParameters() throws {
         var clone = SpeakTaskDraft(mode: .clone, text: "Hello world")
         clone.refAudioPath = "/Audio/ref.wav"
@@ -2674,6 +2717,11 @@ extension InferenceTaskTests {
         var cloneLoaded = SpeakTaskDraft()
         try cloneLoaded.load(cloneReq)
         XCTAssertEqual(cloneLoaded.mode, .clone)
+        cloneLoaded.mode = .standard
+        XCTAssertNil(try cloneLoaded.request(modelPath: "/Models/tts").parameters["ref_text"])
+        cloneLoaded.mode = .design
+        cloneLoaded.instruct = "Warm calm narrator"
+        XCTAssertNil(try cloneLoaded.request(modelPath: "/Models/tts").parameters["ref_text"])
 
         var design = SpeakTaskDraft(mode: .design, text: "Hello", instruct: "Warm calm narrator")
         let designReq = try design.request(modelPath: "/Models/tts")
@@ -2699,6 +2747,15 @@ extension InferenceTaskTests {
         XCTAssertEqual(vidReq.parameters["image"], .string("/Images/first.png"))
         XCTAssertEqual(vidReq.parameters["audio"], .string("/Audio/score.wav"))
         XCTAssertEqual(vidReq.parameters["audio_start"], .number(2.5))
+        let textOnly = Self.libraryModel(type: .videoGeneration, path: "/Models/wan", architecture: "wan")
+        let textOnlyRequest = try video.forModel(textOnly).request(modelPath: textOnly.item.path)
+        XCTAssertEqual(textOnlyRequest.parameters, ["prompt": .string(video.prompt)])
+        let ltx = Self.libraryModel(type: .videoGeneration, path: "/Models/ltx", architecture: "ltx2")
+        XCTAssertEqual(try video.forModel(ltx).request(modelPath: ltx.item.path), vidReq)
+        video.audioPath = ""
+        let imageOnlyRequest = try video.forModel(ltx).request(modelPath: ltx.item.path)
+        XCTAssertNil(imageOnlyRequest.parameters["audio"])
+        XCTAssertNil(imageOnlyRequest.parameters["audio_start"])
 
         var mesh = MeshGenerationTaskDraft(imagePath: "/Images/obj.png")
         mesh.noTexture = true

@@ -123,8 +123,10 @@ identity and request settings.
 Use the refresh control beside Server to read the current connections. The list
 also refreshes when opening Use and after a request, without changing the selected connection.
 
-**Request settings** sits beside the conversation and controls the response
-limit, temperature, advanced sampling and system instructions. Apply them to the conversation, or save them as defaults for new
+**Request settings** sits beside the conversation on wider windows and opens
+from the conversation toolbar on narrower windows. Unapplied edits follow the
+conversation between layouts. Apply the response limit, temperature, advanced
+sampling and system instructions to the conversation, or save them as defaults for new
 conversations. The server retains its own inference settings and memory policy.
 These controls do not change a running server's configuration.
 
@@ -182,10 +184,12 @@ types and incomplete evidence cannot produce a recipe verdict.
 ## Model tasks
 
 Classification, embeddings, speech, music, source separation, image segmentation,
-image, video and 3D models use their task forms and artifact viewers. The music
-form offers cover, repaint and added-track modes with musical structure, reference
-audio and ACE-Step tuning. Source separation takes the sound to isolate with
-optional time anchors; image segmentation takes a bounding box or point prompts. A vision-language model can also open
+image, video and 3D models use their task forms and artifact viewers. ACE-Step
+models offer cover, repaint, musical structure, reference audio and tuning.
+Repaint requires a start and end time. ACE-Step base checkpoints can also add
+tracks with Complete. Source separation accepts WAV, FLAC and MP3, and SAM-Audio
+uses a sound prompt with optional time anchors. LTX-2.3 video models can use an
+image and audio. Image segmentation takes a bounding box or point prompts. A vision-language model can also open
 **New model task** from the New menu. **Run on** selects a running typed endpoint
 or a one-off run. The selected source is retained with the work session.
 

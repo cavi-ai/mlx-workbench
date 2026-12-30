@@ -43,6 +43,7 @@ struct ModelItem: Codable, Equatable, Identifiable, Hashable {
     var splashFamily: String? = nil
     /// The Hugging Face repository the scan's local record names for this file, when it knows one.
     var repo: String? = nil
+    var musicIsTurbo: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
         case path, name, bytes, shard, architecture, quantization, parameters, repo
@@ -53,6 +54,7 @@ struct ModelItem: Codable, Equatable, Identifiable, Hashable {
         case modelKey = "model_key"
         case tensorCount = "tensor_count"
         case servingRuntime = "runtime"
+        case musicIsTurbo = "music_is_turbo"
     }
 
     var id: String { path }

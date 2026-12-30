@@ -711,6 +711,13 @@ struct QuantView: View {
         if mode == .chat, !ComparisonLaneConfiguration.repeatedLanesAreDistinct(selectedChatLanes) {
             return "Choose a different runtime for each lane that repeats a model."
         }
+        if mode == .musicGeneration, let promptSet = selectedPromptSet {
+            let selectedPaths = Set(ComparePresentation.variantPaths(variantSlots))
+            if let limit = readyModels.filter({ selectedPaths.contains($0.item.path) }).map(\.musicStepLimit).min(),
+               promptSet.prompts.contains(where: { !(1...limit).contains($0.media?.steps ?? MusicTaskDraft.defaultSteps) }) {
+                return "Set each music prompt to 1–\(limit) steps for the selected models."
+            }
+        }
         return selectedStrataSlots.compactMap { strataSettings[slotIDs[$0]]?.validationError }.first
     }
 

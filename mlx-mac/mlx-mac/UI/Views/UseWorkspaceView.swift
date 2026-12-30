@@ -15,6 +15,8 @@ struct UseWorkspaceView: View {
     @State private var preferredHistoryWidth: CGFloat = WorkbenchSize.Use.historyIdealWidth
     @State private var preferredContextWidth: CGFloat = WorkbenchSize.Use.contextIdealWidth
     @State private var showSettings = false
+    @State private var requestSettingsDraft: UseRequestSettingsDraft?
+    @State private var saveRequestDefaults = false
     private struct Review: Identifiable {
         let id = UUID()
         let document: LocalTextDocument
@@ -142,6 +144,8 @@ struct UseWorkspaceView: View {
             await adoptSelectedLibraryName()
         }
         .onChange(of: controlsPresented, initial: true) { _, value in coordinator.isPresentingPanel = value }
+        .onChange(of: coordinator.selected?.id) { _, _ in discardRequestSettingsDraft() }
+        .onChange(of: coordinator.selected?.settings) { _, _ in requestSettingsDraft = nil }
         .onChange(of: isRouteActive) { _, active in
             if !active { Task { do { try await coordinator.flushDraft() } catch { coordinator.showError(error) } } }
         }
@@ -155,12 +159,14 @@ struct UseWorkspaceView: View {
             }.padding(WorkbenchSpacing.md)
                 .frame(width: WorkbenchSize.Use.settingsWidth, height: WorkbenchSize.Use.historyHeight)
         }
-        .sheet(isPresented: gated($showSettings)) {
+        .sheet(isPresented: gated($showSettings), onDismiss: discardRequestSettingsDraft) {
             if let session = coordinator.selected {
-                UseSettingsSheet(settings: session.settings, coordinator: coordinator) {
+                UseSettingsSheet(settings: session.settings, draft: requestSettingsBinding(session),
+                                 makeDefault: $saveRequestDefaults, coordinator: coordinator) {
                     showSettings = false
                     openServingReview(session, index: libraryIndex)
                 }
+                .id(session.id)
             }
         }
         .sheet(isPresented: gated($showModelChooserSheet)) {
@@ -385,11 +391,13 @@ struct UseWorkspaceView: View {
                 Divider()
                 Text("Request settings").font(WorkbenchTypography.emphasis)
                 UseRequestSettingsEditor(
-                    sessionID: session.id,
                     savedSettings: session.settings,
+                    draft: requestSettingsBinding(session),
+                    makeDefault: $saveRequestDefaults,
                     coordinator: coordinator,
                     onOpenServing: session.endpoint != nil ? { openServingReview(session, index: index) } : nil
                 )
+                .id(session.id)
                 .disabled(!coordinator.canChange)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -398,6 +406,17 @@ struct UseWorkspaceView: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .accessibilityIdentifier("use-model-context")
     }
+
+    private func requestSettingsBinding(_ session: UseSession) -> Binding<UseRequestSettingsDraft> {
+        Binding(get: { requestSettingsDraft ?? UseRequestSettingsDraft(session.settings) },
+                set: { requestSettingsDraft = $0 })
+    }
+
+    private func discardRequestSettingsDraft() {
+        requestSettingsDraft = nil
+        saveRequestDefaults = false
+    }
+
     private var refreshServersButton: some View {
         Button { Task { await refreshServers() } } label: { Image(systemName: "arrow.clockwise") }
             .accessibilityLabel("Refresh servers").accessibilityIdentifier("use-refresh-servers")

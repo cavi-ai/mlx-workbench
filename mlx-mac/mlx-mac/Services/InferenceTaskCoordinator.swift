@@ -200,12 +200,34 @@ enum MusicCompletionTrack: String, CaseIterable, Identifiable, Sendable {
     var label: String { rawValue.replacingOccurrences(of: "_", with: " ").capitalized }
 }
 
+extension LibraryModel {
+    var isAceStepMusic: Bool { item.architecture == "acestep" || item.backend?.id == "ace-step" }
+
+    var musicModes: [MusicTaskMode] {
+        guard isAceStepMusic else { return [.text2music] }
+        let name = URL(fileURLWithPath: item.path).lastPathComponent.lowercased()
+        let words = Set(name.split(whereSeparator: { "._-".contains($0) }))
+        if words.contains("base"), words.isDisjoint(with: ["sft", "turbo"]) {
+            return MusicTaskMode.allCases
+        }
+        return [.text2music, .cover, .repaint]
+    }
+
+    var musicStepLimit: Int {
+        if isAceStepMusic { return item.musicIsTurbo == true ? 20 : 64 }
+        return 30
+    }
+
+    var requiresSeparationPrompt: Bool { item.architecture == "sam_audio" }
+    var supportsVideoConditioning: Bool { item.architecture == "ltx2" }
+}
+
 struct MusicTaskDraft: Equatable, Sendable {
     var caption = ""
     var lyrics = ""
     var instrumental = false
     var duration = 15.0
-    var steps = 30
+    var steps: Int?
     var seed = 42
     var purpose = AudioGenerationPurpose.music
     var task = MusicTaskMode.text2music
@@ -227,8 +249,21 @@ struct MusicTaskDraft: Equatable, Sendable {
     var loraPath = ""
 
     static let timeSignatures = [2, 3, 4, 6]
+    static let defaultSteps = 30
 
-    var validationError: String? {
+    func forModel(_ model: LibraryModel) -> Self {
+        guard model.isAceStepMusic else {
+            return Self(caption: caption, lyrics: lyrics, instrumental: instrumental,
+                        duration: duration, steps: steps, seed: seed, purpose: purpose)
+        }
+        var draft = self
+        if !model.musicModes.contains(task) { draft.task = .text2music }
+        return draft
+    }
+
+    var validationError: String? { validationError(maximumSteps: 64) }
+
+    func validationError(maximumSteps: Int) -> String? {
         guard !caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "Describe the audio to generate." }
         return InferenceSettings.problem {
             try InferenceSettings.Music.caption.check(purpose.caption(caption))
@@ -236,7 +271,7 @@ struct MusicTaskDraft: Equatable, Sendable {
                 try InferenceSettings.Music.lyrics.check(lyrics)
             }
             try InferenceSettings.Music.duration.check(duration)
-            try InferenceSettings.Music.steps.check(steps)
+            try IntegerSetting(title: "Steps", range: 1...maximumSteps).check(steps ?? min(Self.defaultSteps, maximumSteps))
             try InferenceSettings.seed.check(seed)
             if task != .text2music {
                 guard sourcePath.hasPrefix("/"), !sourcePath.unicodeScalars.contains(where: { $0.value < 0x20 }) else {
@@ -254,7 +289,7 @@ struct MusicTaskDraft: Equatable, Sendable {
                     throw InferenceSettingError(message: "BPM must be between 30 and 300.")
                 }
             }
-            if !coverStrength.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if task == .cover && !coverStrength.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 guard let val = Double(coverStrength.trimmingCharacters(in: .whitespacesAndNewlines)), val.isFinite, (0...1).contains(val) else {
                     throw InferenceSettingError(message: "Cover strength must be between 0 and 1.")
                 }
@@ -262,10 +297,9 @@ struct MusicTaskDraft: Equatable, Sendable {
             if task == .repaint {
                 let startText = repaintStart.trimmingCharacters(in: .whitespacesAndNewlines)
                 let endText = repaintEnd.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !startText.isEmpty || !endText.isEmpty {
-                    guard let start = Double(startText), let end = Double(endText), start.isFinite, end.isFinite, start >= 0, end > start else {
-                        throw InferenceSettingError(message: "Repaint range needs start < end seconds.")
-                    }
+                guard let start = Double(startText), let end = Double(endText),
+                      start >= 0, start < end, end <= 600 else {
+                    throw InferenceSettingError(message: "Enter a repaint start and end between 0 and 600 seconds, with end after start.")
                 }
             }
             if task == .complete && selectedTracks.isEmpty {
@@ -289,12 +323,12 @@ struct MusicTaskDraft: Equatable, Sendable {
         }
     }
 
-    func request(modelPath: String) throws -> TaskRequest {
-        guard validationError == nil else { throw TaskProtocolError.invalidRequest }
+    func request(modelPath: String, maximumSteps: Int = 64) throws -> TaskRequest {
+        guard validationError(maximumSteps: maximumSteps) == nil else { throw TaskProtocolError.invalidRequest }
         var parameters: [String: JSONValue] = [
             "caption": .string(purpose.caption(caption)),
             "duration": .number(duration),
-            "steps": .number(Double(steps)),
+            "steps": .number(Double(steps ?? min(Self.defaultSteps, maximumSteps))),
             "seed": .number(Double(seed)),
         ]
         if purpose != .music || instrumental {
@@ -347,7 +381,7 @@ struct MusicTaskDraft: Equatable, Sendable {
             draft.lyrics = rawLyrics
         }
         draft.duration = request.parameters["duration"]?.numberValue ?? 15
-        draft.steps = request.parameters["steps"]?.integerValue ?? 30
+        draft.steps = request.parameters["steps"]?.integerValue
         draft.seed = request.parameters["seed"]?.integerValue ?? 42
         if let modeRaw = request.parameters["task"]?.stringValue, let mode = MusicTaskMode(rawValue: modeRaw) {
             draft.task = mode
@@ -388,6 +422,8 @@ struct SeparationAnchorDraft: Identifiable, Equatable, Sendable {
 }
 
 struct SourceSeparationTaskDraft: Equatable, Sendable {
+    static let audioExtensions = ["wav", "flac", "mp3"]
+
     var audioPath = ""
     var part = SeparationPart.stem
     var prompt = ""
@@ -397,17 +433,18 @@ struct SourceSeparationTaskDraft: Equatable, Sendable {
         guard audioPath.hasPrefix("/"), !audioPath.unicodeScalars.contains(where: { $0.value < 0x20 }) else {
             return "Choose a readable local audio file."
         }
+        guard Self.audioExtensions.contains(URL(fileURLWithPath: audioPath).pathExtension.lowercased()) else {
+            return "Choose a WAV, FLAC, or MP3 file."
+        }
+        guard requiresPrompt else { return nil }
         let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        if requiresPrompt && trimmedPrompt.isEmpty {
+        if trimmedPrompt.isEmpty {
             return "Name the sound to separate (for example: drums, vocals, or footsteps)."
         }
         if !trimmedPrompt.isEmpty && trimmedPrompt.count > 500 {
             return "Sound prompt must be 500 characters or fewer."
         }
         if !anchors.isEmpty {
-            if trimmedPrompt.isEmpty {
-                return "Time anchors require a sound prompt."
-            }
             if anchors.count > 64 {
                 return "At most 64 time anchors are supported."
             }
@@ -432,8 +469,8 @@ struct SourceSeparationTaskDraft: Equatable, Sendable {
         var parameters: [String: JSONValue] = ["audio_path": .string(audioPath)]
         if part != .stem { parameters["part"] = .string(part.rawValue) }
         let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedPrompt.isEmpty { parameters["prompt"] = .string(trimmedPrompt) }
-        if !anchors.isEmpty {
+        if requiresPrompt { parameters["prompt"] = .string(trimmedPrompt) }
+        if requiresPrompt && !anchors.isEmpty {
             let encoded: [JSONValue] = anchors.compactMap { anchor in
                 guard let start = Double(anchor.start.trimmingCharacters(in: .whitespacesAndNewlines)),
                       let end = Double(anchor.end.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
@@ -655,9 +692,6 @@ struct SpeakTaskDraft: Equatable, Sendable {
                 guard refAudioPath.hasPrefix("/"), !refAudioPath.unicodeScalars.contains(where: { $0.value < 0x20 }) else {
                     throw InferenceSettingError(message: "Choose a reference audio file to clone.")
                 }
-            }
-            if !refText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && mode != .clone {
-                throw InferenceSettingError(message: "Reference transcript requires a reference audio file.")
             }
             if mode == .design && instruct.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 throw InferenceSettingError(message: "Describe the target voice and delivery.")
@@ -898,6 +932,15 @@ struct VideoGenerationTaskDraft: Equatable, Sendable {
     var audioStart = ""
     var reuse = MediaReuseSettings()
 
+    func forModel(_ model: LibraryModel) -> Self {
+        guard !model.supportsVideoConditioning else { return self }
+        var draft = self
+        draft.imagePath = ""
+        draft.audioPath = ""
+        draft.audioStart = ""
+        return draft
+    }
+
     var validationError: String? {
         guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "Describe the video to generate." }
         return InferenceSettings.problem {
@@ -908,9 +951,10 @@ struct VideoGenerationTaskDraft: Equatable, Sendable {
             if !audioPath.isEmpty && !audioPath.hasPrefix("/") {
                 throw InferenceSettingError(message: "Conditioning audio must be an absolute local path.")
             }
-            if !audioStart.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                guard let val = Double(audioStart.trimmingCharacters(in: .whitespacesAndNewlines)), val.isFinite, val >= 0 else {
-                    throw InferenceSettingError(message: "Audio start must be a non-negative number of seconds.")
+            let offset = audioStart.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !audioPath.isEmpty && !offset.isEmpty {
+                guard let val = Double(offset), (0...3600).contains(val) else {
+                    throw InferenceSettingError(message: "Audio start must be between 0 and 3,600 seconds.")
                 }
             }
             _ = try settings()
@@ -954,9 +998,11 @@ struct VideoGenerationTaskDraft: Equatable, Sendable {
         if let value = try Rules.steps.value(steps) { values["steps"] = .number(Double(value)) }
         if let value = try InferenceSettings.seed.value(seed) { values["seed"] = .number(Double(value)) }
         if !imagePath.isEmpty { values["image"] = .string(imagePath) }
-        if !audioPath.isEmpty { values["audio"] = .string(audioPath) }
-        if let val = Double(audioStart.trimmingCharacters(in: .whitespacesAndNewlines)), !audioStart.isEmpty {
-            values["audio_start"] = .number(val)
+        if !audioPath.isEmpty {
+            values["audio"] = .string(audioPath)
+            if let val = Double(audioStart.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                values["audio_start"] = .number(val)
+            }
         }
         values.merge(try reuse.parameters) { _, value in value }
         return values
@@ -1231,18 +1277,17 @@ final class InferenceTaskCoordinator: ObservableObject {
             case .embedding: request = try embeddingDraft.request(modelPath: model.item.path)
             case .meshGeneration: request = try meshGenerationDraft.request(modelPath: model.item.path)
             case .classification: request = try classificationDraft.request(modelPath: model.item.path)
-            case .musicGeneration: request = try musicDraft.request(modelPath: model.item.path)
+            case .musicGeneration:
+                request = try musicDraft.forModel(model).request(modelPath: model.item.path, maximumSteps: model.musicStepLimit)
             case .sourceSeparation:
-                let name = (model.item.architecture ?? "") + " " + model.displayName
-                let requiresPrompt = name.localizedCaseInsensitiveContains("sam")
-                request = try sourceSeparationDraft.request(modelPath: model.item.path, requiresPrompt: requiresPrompt)
+                request = try sourceSeparationDraft.request(modelPath: model.item.path, requiresPrompt: model.requiresSeparationPrompt)
             case .imageSegmentation: request = try imageSegmentationDraft.request(modelPath: model.item.path)
             case .transcribe: request = try transcribeDraft.request(modelPath: model.item.path)
             case .speak: request = try speakDraft.request(modelPath: model.item.path)
             case .imageGeneration: request = try imageGenerationDraft.request(modelPath: model.item.path)
             case .imageUnderstanding: request = try imageUnderstandingDraft.request(modelPath: model.item.path)
             case .videoUnderstanding: request = try videoUnderstandingDraft.request(modelPath: model.item.path)
-            case .videoGeneration: request = try videoGenerationDraft.request(modelPath: model.item.path)
+            case .videoGeneration: request = try videoGenerationDraft.forModel(model).request(modelPath: model.item.path)
             case .unsupported: throw TaskProtocolError.invalidRequest
             }
         }
@@ -1735,20 +1780,20 @@ final class InferenceTaskCoordinator: ObservableObject {
         return verified
     }
 
-    func isDraftValid(for kind: TaskKind) -> Bool {
+    func isDraftValid(for kind: TaskKind, model: LibraryModel) -> Bool {
         switch kind {
         case .embedding: embeddingDraft.validationError == nil
         case .meshGeneration: meshGenerationDraft.validationError == nil
         case .classification: classificationDraft.validationError == nil
-        case .musicGeneration: musicDraft.validationError == nil
-        case .sourceSeparation: sourceSeparationDraft.validationError(requiresPrompt: false) == nil
+        case .musicGeneration: musicDraft.forModel(model).validationError(maximumSteps: model.musicStepLimit) == nil
+        case .sourceSeparation: sourceSeparationDraft.validationError(requiresPrompt: model.requiresSeparationPrompt) == nil
         case .imageSegmentation: imageSegmentationDraft.validationError == nil
         case .transcribe: transcribeDraft.validationError == nil
         case .speak: speakDraft.validationError == nil
         case .imageGeneration: imageGenerationDraft.validationError == nil
         case .imageUnderstanding: imageUnderstandingDraft.validationError == nil
         case .videoUnderstanding: videoUnderstandingDraft.validationError == nil
-        case .videoGeneration: videoGenerationDraft.validationError == nil
+        case .videoGeneration: videoGenerationDraft.forModel(model).validationError == nil
         case .unsupported: false
         }
     }

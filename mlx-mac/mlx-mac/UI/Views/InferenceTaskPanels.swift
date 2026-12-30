@@ -47,7 +47,8 @@ struct InferenceTaskPanel: View {
                 meshGeneration
             } else if model.item.task?.type == .musicGeneration {
                 music
-                if coordinator.musicDraft.purpose == .music && coordinator.musicDraft.task == .text2music {
+                let draft = coordinator.musicDraft.forModel(model)
+                if draft.purpose == .music && draft.task == .text2music {
                     ImportRecipeButton(coordinator: coordinator, kind: .musicGeneration, path: model.item.path)
                         .id(model.item.path)
                 }
@@ -225,16 +226,6 @@ struct InferenceTaskPanel: View {
         }
     }
 
-    private var isAceStepModel: Bool {
-        let fingerprint = ((model.item.architecture ?? "") + " " + model.displayName).lowercased()
-        return fingerprint.contains("acestep") || fingerprint.contains("ace-step")
-    }
-
-    private var isSamAudioModel: Bool {
-        let fingerprint = ((model.item.architecture ?? "") + " " + model.displayName).lowercased()
-        return fingerprint.contains("sam")
-    }
-
     private func capabilityBadge(icon: String, text: String, tint: Color = WorkbenchColor.accent) -> some View {
         HStack(spacing: WorkbenchSpacing.xxxs) {
             Image(systemName: icon).font(WorkbenchTypography.metadata).foregroundStyle(tint)
@@ -256,14 +247,15 @@ struct InferenceTaskPanel: View {
         }
     }
 
-    private func audioFileRow(label: String, path: Binding<String>, identifier: String) -> some View {
+    private func audioFileRow(label: String, path: Binding<String>, identifier: String,
+                              allowedExtensions: [String] = ["wav", "flac", "mp3", "m4a", "aif", "aiff", "ogg"]) -> some View {
         HStack(spacing: WorkbenchSpacing.xs) {
             TextField(label, text: path)
                 .textFieldStyle(.roundedBorder)
                 .textSelection(.enabled)
                 .accessibilityIdentifier(identifier)
             Button("Choose…") {
-                pickLocalFile(allowedExtensions: ["wav", "flac", "mp3", "m4a", "aif", "aiff", "ogg"]) { path.wrappedValue = $0 }
+                pickLocalFile(allowedExtensions: allowedExtensions) { path.wrappedValue = $0 }
             }
             if !path.wrappedValue.isEmpty {
                 Button("Clear") { path.wrappedValue = "" }.buttonStyle(.borderless).controlSize(.small)
@@ -272,7 +264,9 @@ struct InferenceTaskPanel: View {
     }
 
     private var music: some View {
-        let aceStep = isAceStepModel
+        let aceStep = model.isAceStepMusic
+        let draft = coordinator.musicDraft.forModel(model)
+        let defaultSteps = min(MusicTaskDraft.defaultSteps, model.musicStepLimit)
         return VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             HStack(spacing: WorkbenchSpacing.xs) {
                 SectionTitle(text: "Generate audio")
@@ -283,38 +277,38 @@ struct InferenceTaskPanel: View {
                 )
             }
             if aceStep {
-                Picker("Mode", selection: $coordinator.musicDraft.task) {
-                    ForEach(MusicTaskMode.allCases) { mode in Text(mode.label).tag(mode) }
+                Picker("Mode", selection: Binding(get: { coordinator.musicDraft.forModel(model).task }, set: { coordinator.musicDraft.task = $0 })) {
+                    ForEach(model.musicModes) { mode in Text(mode.label).tag(mode) }
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("task-music-mode")
-                if coordinator.musicDraft.task != .text2music {
+                if draft.task != .text2music {
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
                         Text("Source audio").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
                         audioFileRow(label: "Choose source audio (WAV, FLAC, MP3…)", path: $coordinator.musicDraft.sourcePath, identifier: "task-music-source")
                     }
                 }
-                if coordinator.musicDraft.task == .cover {
+                if draft.task == .cover {
                     LabeledContent("Cover strength (0–1)") {
                         TextField("Model default", text: $coordinator.musicDraft.coverStrength)
                             .textFieldStyle(.roundedBorder).monospacedDigit().frame(width: 120)
                     }.font(WorkbenchTypography.secondary)
                 }
-                if coordinator.musicDraft.task == .repaint {
+                if draft.task == .repaint {
                     Grid(alignment: .leading, horizontalSpacing: WorkbenchSpacing.sm, verticalSpacing: WorkbenchSpacing.xxs) {
                         GridRow {
                             VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
                                 Text("Repaint start · s").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-                                TextField("0", text: $coordinator.musicDraft.repaintStart).textFieldStyle(.roundedBorder).monospacedDigit()
+                                TextField("Start", text: $coordinator.musicDraft.repaintStart).textFieldStyle(.roundedBorder).monospacedDigit()
                             }
                             VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
                                 Text("Repaint end · s").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-                                TextField("15", text: $coordinator.musicDraft.repaintEnd).textFieldStyle(.roundedBorder).monospacedDigit()
+                                TextField("End", text: $coordinator.musicDraft.repaintEnd).textFieldStyle(.roundedBorder).monospacedDigit()
                             }
                         }
                     }
                 }
-                if coordinator.musicDraft.task == .complete {
+                if draft.task == .complete {
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
                         Text("Tracks to add").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
                         ReclaimFlowLayout(spacing: WorkbenchSpacing.xs, lineSpacing: WorkbenchSpacing.xxs) {
@@ -357,11 +351,11 @@ struct InferenceTaskPanel: View {
                     .background(WorkbenchColor.warning.opacity(WorkbenchTint.fill), in: RoundedRectangle(cornerRadius: WorkbenchRadius.control))
                 }
             }
-            TextField(coordinator.musicDraft.purpose == .music ? "Describe style, instruments, mood, and tempo" : "Describe the sound effect or ambience", text: $coordinator.musicDraft.caption, axis: .vertical)
+            TextField(draft.purpose == .music ? "Describe style, instruments, mood, and tempo" : "Describe the sound effect or ambience", text: $coordinator.musicDraft.caption, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(2...5)
                 .accessibilityIdentifier("task-music-caption")
-            if coordinator.musicDraft.purpose == .music {
+            if draft.purpose == .music {
                 Toggle("Instrumental (no vocals)", isOn: $coordinator.musicDraft.instrumental)
                     .font(WorkbenchTypography.secondary)
                 if !coordinator.musicDraft.instrumental {
@@ -377,8 +371,9 @@ struct InferenceTaskPanel: View {
                         TextField("15", value: $coordinator.musicDraft.duration, format: .number).textFieldStyle(.roundedBorder).monospacedDigit()
                     }
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                        Text("Steps (1–\(aceStep ? "64" : "30"))").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-                        TextField("30", value: $coordinator.musicDraft.steps, format: .number).textFieldStyle(.roundedBorder).monospacedDigit()
+                        Text("Steps (1–\(model.musicStepLimit))").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                        TextField(String(defaultSteps), value: $coordinator.musicDraft.steps, format: .number)
+                            .textFieldStyle(.roundedBorder).monospacedDigit()
                     }
                     VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
                         Text("Seed").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
@@ -386,81 +381,12 @@ struct InferenceTaskPanel: View {
                     }
                 }
             }
-            DisclosureGroup("Musical structure & reference") {
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                    Grid(alignment: .leading, horizontalSpacing: WorkbenchSpacing.sm, verticalSpacing: WorkbenchSpacing.xs) {
-                        GridRow {
-                            VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                                Text("BPM (30–300)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-                                TextField("Auto", text: $coordinator.musicDraft.bpm).textFieldStyle(.roundedBorder).monospacedDigit()
-                            }
-                            VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                                Text("Time signature").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-                                Picker("Time signature", selection: Binding(get: { coordinator.musicDraft.timeSignature ?? 0 }, set: { coordinator.musicDraft.timeSignature = $0 == 0 ? nil : $0 })) {
-                                    Text("Auto").tag(0)
-                                    ForEach(MusicTaskDraft.timeSignatures, id: \.self) { ts in Text("\(ts)/4").tag(ts) }
-                                }.labelsHidden()
-                            }
-                        }
-                        GridRow {
-                            VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                                Text("Key").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-                                TextField("e.g. F# minor", text: $coordinator.musicDraft.key).textFieldStyle(.roundedBorder)
-                            }
-                            VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                                Text("Language").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-                                TextField("Auto", text: $coordinator.musicDraft.language).textFieldStyle(.roundedBorder)
-                            }
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                        Text("Reference audio (optional)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-                        audioFileRow(label: "Reference style clip", path: $coordinator.musicDraft.referencePath, identifier: "task-music-reference")
-                    }
-                }
-                .padding(.top, WorkbenchSpacing.xs)
-            }
-            .font(WorkbenchTypography.label)
             if aceStep {
-                DisclosureGroup("ACE-Step tuning") {
-                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                        Grid(alignment: .leading, horizontalSpacing: WorkbenchSpacing.sm, verticalSpacing: WorkbenchSpacing.xs) {
-                            GridRow {
-                                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                                    Text("Guidance (0–20)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-                                    TextField("Default", text: $coordinator.musicDraft.guidance).textFieldStyle(.roundedBorder).monospacedDigit()
-                                }
-                                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                                    Text("Shift (0.1–10)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-                                    TextField("Default", text: $coordinator.musicDraft.shift).textFieldStyle(.roundedBorder).monospacedDigit()
-                                }
-                            }
-                            GridRow {
-                                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                                    Text("Planner").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-                                    Picker("Planner", selection: Binding(get: { coordinator.musicDraft.plannerMode?.rawValue ?? "" }, set: { coordinator.musicDraft.plannerMode = MusicPlannerMode(rawValue: $0) })) {
-                                        Text("Default").tag("")
-                                        ForEach(MusicPlannerMode.allCases) { mode in Text(mode.label).tag(mode.rawValue) }
-                                    }.labelsHidden()
-                                }
-                                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                                    Text("Planner temp (0–2)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-                                    TextField("Default", text: $coordinator.musicDraft.plannerTemp).textFieldStyle(.roundedBorder).monospacedDigit()
-                                }
-                            }
-                        }
-                        Toggle("Keep caption verbatim", isOn: $coordinator.musicDraft.keepCaption).font(WorkbenchTypography.secondary)
-                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                            Text("LoRA path (optional)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-                            TextField("/path/to/adapter", text: $coordinator.musicDraft.loraPath).textFieldStyle(.roundedBorder)
-                        }
-                    }
-                    .padding(.top, WorkbenchSpacing.xs)
-                }
-                .font(WorkbenchTypography.label)
+                musicStructure
+                musicTuning
             }
-            if let validationError = coordinator.musicDraft.validationError {
-                let untouched = coordinator.musicDraft.caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if let validationError = draft.validationError(maximumSteps: model.musicStepLimit) {
+                let untouched = draft.caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 Text(validationError).font(WorkbenchTypography.secondary)
                     .foregroundStyle(untouched ? WorkbenchColor.muted : WorkbenchColor.failure)
             }
@@ -468,8 +394,85 @@ struct InferenceTaskPanel: View {
         }
     }
 
+    private var musicStructure: some View {
+        DisclosureGroup("Musical structure & reference") {
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                Grid(alignment: .leading, horizontalSpacing: WorkbenchSpacing.sm, verticalSpacing: WorkbenchSpacing.xs) {
+                    GridRow {
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                            Text("BPM (30–300)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                            TextField("Auto", text: $coordinator.musicDraft.bpm).textFieldStyle(.roundedBorder).monospacedDigit()
+                        }
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                            Text("Time signature").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                            Picker("Time signature", selection: Binding(get: { coordinator.musicDraft.timeSignature ?? 0 }, set: { coordinator.musicDraft.timeSignature = $0 == 0 ? nil : $0 })) {
+                                Text("Auto").tag(0)
+                                ForEach(MusicTaskDraft.timeSignatures, id: \.self) { ts in Text("\(ts)/4").tag(ts) }
+                            }.labelsHidden()
+                        }
+                    }
+                    GridRow {
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                            Text("Key").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                            TextField("e.g. F# minor", text: $coordinator.musicDraft.key).textFieldStyle(.roundedBorder)
+                        }
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                            Text("Language").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                            TextField("Auto", text: $coordinator.musicDraft.language).textFieldStyle(.roundedBorder)
+                        }
+                    }
+                }
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                    Text("Reference audio (optional)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                    audioFileRow(label: "Reference style clip", path: $coordinator.musicDraft.referencePath, identifier: "task-music-reference")
+                }
+            }
+            .padding(.top, WorkbenchSpacing.xs)
+        }
+        .font(WorkbenchTypography.label)
+    }
+
+    private var musicTuning: some View {
+        DisclosureGroup("ACE-Step tuning") {
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                Grid(alignment: .leading, horizontalSpacing: WorkbenchSpacing.sm, verticalSpacing: WorkbenchSpacing.xs) {
+                    GridRow {
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                            Text("Guidance (0–20)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                            TextField("Default", text: $coordinator.musicDraft.guidance).textFieldStyle(.roundedBorder).monospacedDigit()
+                        }
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                            Text("Shift (0.1–10)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                            TextField("Default", text: $coordinator.musicDraft.shift).textFieldStyle(.roundedBorder).monospacedDigit()
+                        }
+                    }
+                    GridRow {
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                            Text("Planner").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                            Picker("Planner", selection: Binding(get: { coordinator.musicDraft.plannerMode?.rawValue ?? "" }, set: { coordinator.musicDraft.plannerMode = MusicPlannerMode(rawValue: $0) })) {
+                                Text("Default").tag("")
+                                ForEach(MusicPlannerMode.allCases) { mode in Text(mode.label).tag(mode.rawValue) }
+                            }.labelsHidden()
+                        }
+                        VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                            Text("Planner temp (0–2)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                            TextField("Default", text: $coordinator.musicDraft.plannerTemp).textFieldStyle(.roundedBorder).monospacedDigit()
+                        }
+                    }
+                }
+                Toggle("Keep caption verbatim", isOn: $coordinator.musicDraft.keepCaption).font(WorkbenchTypography.secondary)
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                    Text("LoRA path (optional)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                    TextField("/path/to/adapter", text: $coordinator.musicDraft.loraPath).textFieldStyle(.roundedBorder)
+                }
+            }
+            .padding(.top, WorkbenchSpacing.xs)
+        }
+        .font(WorkbenchTypography.label)
+    }
+
     private var sourceSeparation: some View {
-        let sam = isSamAudioModel
+        let sam = model.requiresSeparationPrompt
         return VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
             HStack(spacing: WorkbenchSpacing.xs) {
                 SectionTitle(text: "Separate audio")
@@ -481,7 +484,8 @@ struct InferenceTaskPanel: View {
             }
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xxs) {
                 Text("Source audio mix").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-                audioFileRow(label: "Choose a WAV, FLAC, or MP3 file", path: $coordinator.sourceSeparationDraft.audioPath, identifier: "task-separate-audio-path")
+                audioFileRow(label: "Choose a WAV, FLAC, or MP3 file", path: $coordinator.sourceSeparationDraft.audioPath,
+                             identifier: "task-separate-audio-path", allowedExtensions: SourceSeparationTaskDraft.audioExtensions)
             }
             Picker("Output", selection: $coordinator.sourceSeparationDraft.part) {
                 ForEach(SeparationPart.allCases) { part in Text(part.label).tag(part) }
@@ -970,57 +974,44 @@ struct InferenceTaskPanel: View {
             TextField("Describe the video", text: $coordinator.videoGenerationDraft.prompt, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(2...5).accessibilityIdentifier("task-video-generation-prompt")
-            DisclosureGroup("Conditioning inputs (image & audio)", isExpanded: $showVideoConditioning) {
-                VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                        Text("First-frame image (optional)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-                        HStack(spacing: WorkbenchSpacing.xs) {
-                            TextField("Image-to-video conditioning image", text: $coordinator.videoGenerationDraft.imagePath)
-                                .textFieldStyle(.roundedBorder)
-                            Button("Choose…") {
-                                pickLocalFile(allowedExtensions: ["png", "jpg", "jpeg", "webp"]) { coordinator.videoGenerationDraft.imagePath = $0 }
-                            }
-                            if hasImage {
-                                Button("Clear") { coordinator.videoGenerationDraft.imagePath = "" }.buttonStyle(.borderless).controlSize(.small)
-                            }
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
-                        Text("Audio track (optional)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-                        audioFileRow(label: "Conditioning audio clip", path: $coordinator.videoGenerationDraft.audioPath, identifier: "task-video-audio-path")
-                    }
-                    if !coordinator.videoGenerationDraft.audioPath.isEmpty {
-                        labeledNumber("Audio start · s", text: $coordinator.videoGenerationDraft.audioStart)
-                            .frame(maxWidth: 160)
-                    }
-                }.padding(.top, WorkbenchSpacing.xs)
-            }
-            .font(WorkbenchTypography.label)
-            DisclosureGroup("Video settings") {
-                HStack(spacing: WorkbenchSpacing.sm) {
-                    TextField("Width · planner default", text: $coordinator.videoGenerationDraft.width)
-                        .accessibilityIdentifier("task-video-generation-width")
-                    TextField("Height · planner default", text: $coordinator.videoGenerationDraft.height)
-                        .accessibilityIdentifier("task-video-generation-height")
-                    TextField("Frames · planner default", text: $coordinator.videoGenerationDraft.frames)
-                        .accessibilityIdentifier("task-video-generation-frames")
-                }
-                HStack(spacing: WorkbenchSpacing.sm) {
-                    TextField("FPS · planner default", text: $coordinator.videoGenerationDraft.fps)
-                        .accessibilityIdentifier("task-video-generation-fps")
-                    TextField("Steps · planner default", text: $coordinator.videoGenerationDraft.steps)
-                        .accessibilityIdentifier("task-video-generation-steps")
-                    TextField("Seed · planner default", text: $coordinator.videoGenerationDraft.seed)
-                        .accessibilityIdentifier("task-video-generation-seed")
-                }
-            }
+            if model.supportsVideoConditioning { videoConditioning(hasImage: hasImage) }
+            videoSettings
             MediaReuseControls(settings: $coordinator.videoGenerationDraft.reuse, capabilities: mediaCapabilities,
                                kind: .videoGeneration, modelPaths: [model.item.path])
-            if let error = coordinator.videoGenerationDraft.validationError {
+            if let error = coordinator.videoGenerationDraft.forModel(model).validationError {
                 Text(error).font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.failure)
             }
             taskActions(kind: .videoGeneration)
         }
+    }
+
+    private func videoConditioning(hasImage: Bool) -> some View {
+        DisclosureGroup("Conditioning inputs (image & audio)", isExpanded: $showVideoConditioning) {
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                    Text("First-frame image (optional)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                    HStack(spacing: WorkbenchSpacing.xs) {
+                        TextField("Image-to-video conditioning image", text: $coordinator.videoGenerationDraft.imagePath)
+                            .textFieldStyle(.roundedBorder)
+                        Button("Choose…") {
+                            pickLocalFile(allowedExtensions: ["png", "jpg", "jpeg", "webp"]) { coordinator.videoGenerationDraft.imagePath = $0 }
+                        }
+                        if hasImage {
+                            Button("Clear") { coordinator.videoGenerationDraft.imagePath = "" }.buttonStyle(.borderless).controlSize(.small)
+                        }
+                    }
+                }
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.xxxs) {
+                    Text("Audio track (optional)").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
+                    audioFileRow(label: "Conditioning audio clip", path: $coordinator.videoGenerationDraft.audioPath, identifier: "task-video-audio-path")
+                }
+                if !coordinator.videoGenerationDraft.audioPath.isEmpty {
+                    labeledNumber("Audio start · s", text: $coordinator.videoGenerationDraft.audioStart)
+                        .frame(maxWidth: 160)
+                }
+            }.padding(.top, WorkbenchSpacing.xs)
+        }
+        .font(WorkbenchTypography.label)
         .onAppear {
             if hasImage || !coordinator.videoGenerationDraft.audioPath.isEmpty { showVideoConditioning = true }
         }
@@ -1028,7 +1019,29 @@ struct InferenceTaskPanel: View {
             if !path.isEmpty { showVideoConditioning = true }
         }
         .onChange(of: coordinator.videoGenerationDraft.audioPath) { _, path in
-            if !path.isEmpty { showVideoConditioning = true }
+            if path.isEmpty { coordinator.videoGenerationDraft.audioStart = "" }
+            else { showVideoConditioning = true }
+        }
+    }
+
+    private var videoSettings: some View {
+        DisclosureGroup("Video settings") {
+            HStack(spacing: WorkbenchSpacing.sm) {
+                TextField("Width · planner default", text: $coordinator.videoGenerationDraft.width)
+                    .accessibilityIdentifier("task-video-generation-width")
+                TextField("Height · planner default", text: $coordinator.videoGenerationDraft.height)
+                    .accessibilityIdentifier("task-video-generation-height")
+                TextField("Frames · planner default", text: $coordinator.videoGenerationDraft.frames)
+                    .accessibilityIdentifier("task-video-generation-frames")
+            }
+            HStack(spacing: WorkbenchSpacing.sm) {
+                TextField("FPS · planner default", text: $coordinator.videoGenerationDraft.fps)
+                    .accessibilityIdentifier("task-video-generation-fps")
+                TextField("Steps · planner default", text: $coordinator.videoGenerationDraft.steps)
+                    .accessibilityIdentifier("task-video-generation-steps")
+                TextField("Seed · planner default", text: $coordinator.videoGenerationDraft.seed)
+                    .accessibilityIdentifier("task-video-generation-seed")
+            }
         }
     }
 
@@ -1059,9 +1072,7 @@ struct InferenceTaskPanel: View {
                     .buttonStyle(.workbenchPrimary)
                     .disabled(
                         !coordinator.canStart
-                            || (kind == .sourceSeparation
-                                ? coordinator.sourceSeparationDraft.validationError(requiresPrompt: isSamAudioModel) != nil
-                                : !coordinator.isDraftValid(for: kind))
+                            || !coordinator.isDraftValid(for: kind, model: model)
                             || (adaptive && !mediaCapabilities.allowsAdaptive(kind: kind, paths: [model.item.path]))
                     )
                     .accessibilityIdentifier("task-start")
