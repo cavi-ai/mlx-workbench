@@ -893,7 +893,7 @@ final class EndpointSupervisor: ObservableObject {
         else { snapshot = ServingEngineSnapshot(servers: try await statusProvider()) }
         let candidates = snapshot.servers.filter { $0.port == port && $0.state != "stopped" }
         if let root = managedReceiptsDirectory {
-            guard snapshot.supportsDiscovery, snapshot.problem(reading: root) == nil,
+            guard snapshot.problem(reading: root) == nil,
                   candidates.allSatisfy({ $0.receiptsDirectory == root }) else {
                 throw WorkflowEvidenceError.invalid("The role's receipt location is unavailable or the port belongs to another service.")
             }

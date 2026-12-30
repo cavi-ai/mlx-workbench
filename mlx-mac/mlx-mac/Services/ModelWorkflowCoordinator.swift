@@ -108,7 +108,7 @@ struct ModelWorkflowPersistence: Sendable {
 @MainActor
 final class ModelWorkflowCoordinator: ObservableObject {
     @Published private(set) var workflow: ConversionWorkflow {
-        didSet { if oldValue.id != workflow.id || oldValue.completedModelPath != workflow.completedModelPath { existingServers = []; discoveryCoverageLimited = false } }
+        didSet { if oldValue.id != workflow.id || oldValue.completedModelPath != workflow.completedModelPath { existingServers = [] } }
     }
     @Published private(set) var history: [ConversionWorkflow]
     @Published private(set) var servers: [ServerInfo]
@@ -120,7 +120,6 @@ final class ModelWorkflowCoordinator: ObservableObject {
     @Published private(set) var isConversionSubmissionInFlight = false
     @Published private(set) var isServeSubmissionInFlight = false
     @Published private(set) var servingProfile: ServingProfile?
-    @Published private(set) var discoveryCoverageLimited = false
     @Published private(set) var existingServers: [ServerInfo] = []
     @Published private(set) var inferenceEvidence: [InferenceOptionEvidence] = []
 
@@ -813,7 +812,6 @@ final class ModelWorkflowCoordinator: ObservableObject {
             }
             let discovered = try await api.discoverServers?()
             guard workflow.id == workflowID, workflow.completedModelPath == model else { return false }
-            discoveryCoverageLimited = discovered?.supportsDiscovery != true
             var matches: [ServerInfo] = []
             let fresh = (discovered?.servers ?? []).filter { server in
                 guard let root = server.receiptsDirectory else { return true }

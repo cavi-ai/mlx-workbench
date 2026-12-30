@@ -35,12 +35,6 @@ actor WorkbenchAPI {
     private var agentPath: String
     let receiptDirectory: String
     private var engineGeneration = UUID()
-    private var discoverySupported: Bool?
-    private var discoveryCheckedAt: Date?
-    private var scopedDoctorSupported = false
-    private var scopedWatchSupported = false
-    private var preparedUpdatesSupported = false
-    private var modelStorageSupported = false
     private var activeCommands: [CommandLane: Int] = [:]
     private var waitingCommands: [CommandLane: [WaitingCommand]] = [:]
     private let taskStateDirectory: URL?
@@ -69,12 +63,6 @@ actor WorkbenchAPI {
     func setAgentPath(_ path: String) {
         agentPath = path
         engineGeneration = UUID()
-        discoverySupported = nil
-        discoveryCheckedAt = nil
-        scopedDoctorSupported = false
-        scopedWatchSupported = false
-        preparedUpdatesSupported = false
-        modelStorageSupported = false
     }
 
     var resolvedAgentPath: String { agentPath }
@@ -302,9 +290,6 @@ actor WorkbenchAPI {
 
     func taskActiveList() async throws -> TaskPage {
         let envelope = try await taskEnvelope(taskArguments(["task", "list", "--active", "--limit", "100"]), timeout: 15)
-        if envelope["__mlx_cli_task_active_list_unsupported"] as? Bool == true {
-            return try await taskList(limit: 100)
-        }
         return try Self.decodeTask(TaskPage.self, envelope: envelope)
     }
 
@@ -476,10 +461,6 @@ actor WorkbenchAPI {
         for root in assetExcludeRoots { argv.append(contentsOf: ["--asset-exclude-root", root]) }
         do {
             return try Self.decodeScan(await readCurrent(argv, timeout: compareAssets ? 600 : nil, cancellable: true))
-        } catch let BridgeError.remote(code, message, _) where code == "skill_output_unreadable"
-            && message.contains("unrecognized arguments:") && message.contains("--asset-exclude-root") {
-            throw BridgeError.remote(code: "engine_update_required", message: "This engine cannot exclude quarantine from model-file scanning.",
-                                     remediation: "Update the engine in Health, then scan again.")
         } catch BridgeError.skillTimeout {
             throw BridgeError.remote(
                 code: "skill_timeout",
@@ -491,10 +472,8 @@ actor WorkbenchAPI {
 
     // MARK: - Convert
 
-    /// Convert/serve/lora/fuse previews wrap their plan in
-    /// `{plan, requires_confirmation}` (observed mlx-agent ≥ v0.5.x); the
-    /// preview hash and plan fields live inside `plan`. Older agents returned
-    /// the fields at the top level — accept both.
+    /// Previews wrap their plan in `{plan, requires_confirmation}`. Returns the plan, or the response itself
+    /// when it carries none, as when `serve start` reports a reused endpoint.
     static func unwrapPlan(_ data: [String: Any]) -> [String: Any] {
         if let plan = data["plan"] as? [String: Any], plan["preview_hash"] != nil {
             return plan
@@ -707,21 +686,15 @@ actor WorkbenchAPI {
     }
 
     func intakeFetchPreview(_ request: IntakeFetchRequest) async throws -> [String: Any] {
-        let generation = engineGeneration
         if request.localDir != nil {
             guard ModelUpdateReview.isCommit(request.revision) else { throw WorkflowEvidenceError.invalid("Resolve an immutable model revision before downloading.") }
-            try await requireModelStorageAdmission()
-            try requireEngineGeneration(generation)
         }
         return Self.unwrapPlan(try await raw(Self.fetchArguments(request) + ["--receipts-dir", receiptDirectory]))
     }
 
     func intakeFetchStart(_ request: IntakeFetchRequest, previewHash: String) async throws -> [String: Any] {
-        let generation = engineGeneration
         if request.localDir != nil {
             guard ModelUpdateReview.isCommit(request.revision) else { throw WorkflowEvidenceError.invalid("Resolve an immutable model revision before downloading.") }
-            try await requireModelStorageAdmission()
-            try requireEngineGeneration(generation)
         }
         return try await raw(Self.fetchArguments(request) + ["--confirm", "--preview-hash", previewHash,
                                                       "--receipts-dir", receiptDirectory])
@@ -770,36 +743,19 @@ actor WorkbenchAPI {
 
     func discoverServingServices() async throws -> ServingEngineSnapshot {
         let generation = engineGeneration
-        if discoverySupported == false, let discoveryCheckedAt, Date().timeIntervalSince(discoveryCheckedAt) < 60 {
-            return ServingEngineSnapshot(servers: try await serveStatus(), supportsDiscovery: false)
+        let data = try await raw(["serve", "discover", "--receipts-dir", receiptDirectory], timeout: 15, cancellable: true)
+        try requireEngineGeneration(generation)
+        guard data.int("schema_version") == 1, let servers = Self.servers(from: data, key: "services") else {
+            throw BridgeError.remote(code: "invalid_service_inventory", message: "The engine returned an unreadable service inventory.", remediation: "Update the engine and refresh serving status.")
         }
-        do {
-            let data = try await raw(["serve", "discover", "--receipts-dir", receiptDirectory], timeout: 15, cancellable: true)
-            try requireEngineGeneration(generation)
-            guard data.int("schema_version") == 1, let servers = Self.servers(from: data, key: "services") else {
-                throw BridgeError.remote(code: "invalid_service_inventory", message: "The engine returned an unreadable service inventory.", remediation: "Update the engine and refresh serving status.")
+        var errors: [String: String] = [:]
+        for item in data["errors"] as? [[String: Any]] ?? [] {
+            if let source = item.string("source"), let message = item.string("message") {
+                let identity = source.hasPrefix("/") ? URL(fileURLWithPath: source).standardizedFileURL.path : source
+                errors["engine:" + identity] = message
             }
-            discoverySupported = true
-            discoveryCheckedAt = Date()
-            scopedDoctorSupported = (data["capabilities"] as? [String: Any])?.bool("scoped_doctor") == true
-            scopedWatchSupported = (data["capabilities"] as? [String: Any])?.bool("scoped_watch") == true
-            preparedUpdatesSupported = (data["capabilities"] as? [String: Any])?.bool("model_update_preparation") == true
-            modelStorageSupported = (data["capabilities"] as? [String: Any])?.bool("model_storage_admission") == true
-            var errors: [String: String] = [:]
-            for item in data["errors"] as? [[String: Any]] ?? [] {
-                if let source = item.string("source"), let message = item.string("message") {
-                    let identity = source.hasPrefix("/") ? URL(fileURLWithPath: source).standardizedFileURL.path : source
-                    errors["engine:" + identity] = message
-                }
-            }
-            return ServingEngineSnapshot(servers: servers, errors: errors)
-        } catch let error as BridgeError where error.code == "skill_output_unreadable" && error.message.contains("discover") &&
-            (error.message.contains("invalid choice") || error.message.contains("unrecognized")) {
-            try requireEngineGeneration(generation)
-            discoverySupported = false
-            discoveryCheckedAt = Date()
-            return ServingEngineSnapshot(servers: try await serveStatus(), supportsDiscovery: false)
         }
+        return ServingEngineSnapshot(servers: servers, errors: errors)
     }
 
     private func requireEngineGeneration(_ generation: UUID) throws {
@@ -828,7 +784,7 @@ actor WorkbenchAPI {
         }
         let current = try await discoverServingServices()
         try requireEngineGeneration(generation)
-        guard current.supportsDiscovery, current.problem(reading: root) == nil,
+        guard current.problem(reading: root) == nil,
               let live = current.servers.first(where: { $0.receiptsDirectory == root && $0.port == port }),
               live.pid == pid, live.processStartedAt == start, live.startedAt == expected.startedAt,
               live.modelIdentity == expected.modelIdentity, live.runtime == expected.runtime, live.state == "running" else {
@@ -905,22 +861,7 @@ actor WorkbenchAPI {
         return DiscoverResult(candidates: Self.candidates(from: data))
     }
 
-    func requireModelStorageAdmission() async throws {
-        if !modelStorageSupported { _ = try await discoverServingServices() }
-        guard modelStorageSupported else {
-            throw BridgeError.remote(code: "engine_update_required", message: "This engine cannot coordinate model storage safely.", remediation: "Update the engine in Health, then review the download again.")
-        }
-    }
-
-    func requireModelUpdatePreparation() async throws {
-        if !preparedUpdatesSupported { _ = try await discoverServingServices() }
-        guard preparedUpdatesSupported else {
-            throw BridgeError.remote(code: "engine_update_required", message: "This engine cannot safely prepare model revision updates.", remediation: "Update the engine in Health, then review the update again.")
-        }
-    }
-
     func modelUpdateConversionPreview(_ preparation: ModelUpdatePreparationReview, subfolder: String?) async throws -> [String: Any] {
-        try await requireModelUpdatePreparation()
         var argv = ["convert", "start", "--q-bits", String(preparation.recipe.qBits), "--out", preparation.outputPath,
             "--fetch-receipt", preparation.fetchReceipt, "--require-completion", "--receipts-dir", receiptDirectory]
         if preparation.recipe.kind == .gguf { argv += ["--gguf", preparation.sourcePath] }
@@ -949,12 +890,6 @@ actor WorkbenchAPI {
     }
 
     private func scopedWatch(_ action: String, stateDirectory: String, scope: WatchInventoryScope) async throws -> [String: Any] {
-        if !scopedWatchSupported {
-            _ = try await discoverServingServices()
-            guard scopedWatchSupported else {
-                throw BridgeError.remote(code: "engine_update_required", message: "This engine cannot contain Watch checks to selected model locations.", remediation: "Update the engine in Health to enable Watch.")
-            }
-        }
         var argv = ["watch", action, "--state-dir", stateDirectory]
         for root in clientConfigurationRoots {
             argv.append(contentsOf: ["--wired-root", root])
@@ -974,12 +909,6 @@ actor WorkbenchAPI {
     // MARK: - Doctor
 
     func doctor(wiredRoots: [String], hfCache: String?, excludeHFCache: Bool = false) async throws -> DoctorResult {
-        if excludeHFCache && !scopedDoctorSupported {
-            _ = try await discoverServingServices()
-            guard scopedDoctorSupported else {
-                throw BridgeError.remote(code: "engine_update_required", message: "This engine cannot exclude unselected model caches.", remediation: "Update the engine in Health, or select the Hugging Face cache folder in Settings.")
-            }
-        }
         var argv = ["doctor", "models", "--project", receiptDirectory]
         let roots = wiredRoots.isEmpty ? clientConfigurationRoots : wiredRoots
         for root in roots {
@@ -1030,15 +959,13 @@ actor WorkbenchAPI {
     }
 
     static func adopt(from data: [String: Any], statePath: String? = nil) -> AdoptResult {
-        let nestedState = data["state"] as? [String: Any]
-        let s = nestedState ?? data
+        let s = data["state"] as? [String: Any] ?? [:]
         let request = (s["request"] as? [String: Any]) ?? [:]
         let role = (request["roles"] as? [String])?.first ?? s.string("role")
         let recommendations = (s["recommendations"] as? [[String: Any]]) ?? []
         let model = recommendations.first?.string("repo")
-            ?? (nestedState == nil ? s.string("model") : nil)
         return AdoptResult(
-            state: statePath ?? (nestedState == nil ? s.string("state") : nil),
+            state: statePath,
             role: role,
             model: model,
             status: s.string("status"),
@@ -1078,9 +1005,6 @@ actor WorkbenchAPI {
     // MARK: - Fleet router (spec 09 P4)
 
     /// Render the per-role router config without mutating anything.
-    /// Requires an mlx-agent with `--port-map` support (fleet ≥ the
-    /// port-map change); older agents fail the call with a classified
-    /// argparse error the UI surfaces as "update mlx-agent".
     func fleetRender(path: String, assignments: [(role: String, repo: String, port: Int)]) async throws -> [String: Any] {
         try await raw(fleetArgv("render", path: path, assignments: assignments))
     }

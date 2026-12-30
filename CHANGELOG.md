@@ -24,6 +24,7 @@ and is versioned independently; its pin follows mlx-agent `main`.
 - Serving no longer imports `endpoint-config.json` or the `roleDefaults` field of `endpoint-fleet.json`.
 - Histories no longer import `model-workflows.json`, `verification-reports.json`, `comparison-runs.json` or `hosted-comparison-runs.json`; fleet files accept only current role names.
 - The older single login-item plist, the older OpenCode `provider` entry and conversion queue files older than schema 1.2 are no longer read.
+- Workbench no longer falls back for engines without service discovery, scoped checks, update preparation, storage admission or the active task list.
 
 ### Fixed
 

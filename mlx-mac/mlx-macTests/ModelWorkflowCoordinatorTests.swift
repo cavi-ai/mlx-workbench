@@ -683,17 +683,12 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
     }
 
     @MainActor
-    func testDiscoveryFailureAndLegacyFallback() async {
+    func testDiscoveryFailureFailsThePreviewAndAnOwnedServerIsReported() async {
         let failed = await makeHost(discoverServers: { throw TestError.replacementFailed })
         failed.modelWorkflow.restore(makeWorkflow(state: .completed, receipt: nil, completedModelPath: "/Models/source"))
         await failed.modelWorkflow.previewServe(runtime: "auto", port: nil)
         XCTAssertEqual(failed.modelWorkflow.workflow.serveState, .failed)
-        let legacy = await makeHost(discoverServers: { ServingEngineSnapshot(servers: [], supportsDiscovery: false) })
-        legacy.modelWorkflow.restore(makeWorkflow(state: .completed, receipt: nil, completedModelPath: "/Models/source"))
-        await legacy.modelWorkflow.previewServe(runtime: "auto", port: nil)
-        XCTAssertEqual(legacy.modelWorkflow.workflow.serveState, .readyToConfirm)
-        XCTAssertTrue(legacy.modelWorkflow.discoveryCoverageLimited)
-        let owned = await makeHost(servers: [existingServer()], discoverServers: { ServingEngineSnapshot(servers: [], supportsDiscovery: false) })
+        let owned = await makeHost(servers: [existingServer()], discoverServers: { ServingEngineSnapshot(servers: []) })
         owned.modelWorkflow.restore(makeWorkflow(state: .completed, receipt: nil, completedModelPath: "/Models/source"))
         await owned.modelWorkflow.previewServe(runtime: "auto", port: nil)
         XCTAssertEqual(owned.modelWorkflow.existingServers.count, 1)

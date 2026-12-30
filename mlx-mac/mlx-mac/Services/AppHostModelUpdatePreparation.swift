@@ -105,7 +105,6 @@ extension AppHost {
     }
 
     func previewModelUpdatePreparation(_ review: ModelUpdateReview, source: ModelUpdateInstallation) async throws -> ModelUpdatePreparationReview {
-        try await api.requireModelUpdatePreparation()
         try source.validateDownload(for: review)
         try await validateUpdateSources(source)
         guard let recipe = review.conversion, let receipt = source.fetchReceipt else { throw ModelUpdateError.unavailable }

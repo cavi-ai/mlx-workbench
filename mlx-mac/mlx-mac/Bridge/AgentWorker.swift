@@ -242,12 +242,7 @@ final class AgentWorker: Sendable {
                 if exitCode != 0 {
                     let envelope = CLIProcess.extractEnvelope(from: stdoutData)
                     let hasErrorEnvelope = (envelope?["status"] as? String) == "error" && (envelope?["error"] as? [String: Any]) != nil
-                    let isUnsupportedTaskActiveList = argv.starts(with: ["task", "list", "--active"])
-                        && exitCode == 2
-                        && stdoutData.isEmpty
-                        && stderr.hasPrefix("usage: ")
-                        && stderr.split(whereSeparator: \.isNewline).last?.hasSuffix(": error: unrecognized arguments: --active") == true
-                    if !hasErrorEnvelope && !isUnsupportedTaskActiveList {
+                    if !hasErrorEnvelope {
                         stopRunning()
                         throw CLIProcess.nonZeroExitError(
                             exitReason: .exit,

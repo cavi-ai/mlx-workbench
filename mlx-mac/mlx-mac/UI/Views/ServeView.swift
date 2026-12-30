@@ -1620,9 +1620,6 @@ struct ServeView: View {
                 launchFields
             }
         }
-        if modelWorkflow.discoveryCoverageLimited {
-            Text("This engine checks Workbench servers only.").font(WorkbenchTypography.metadata).foregroundStyle(WorkbenchColor.muted)
-        }
         if !modelWorkflow.existingServers.isEmpty {
             VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
                 Text("This model is already serving").font(WorkbenchTypography.emphasis)

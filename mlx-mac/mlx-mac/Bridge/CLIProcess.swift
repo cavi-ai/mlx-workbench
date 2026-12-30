@@ -239,7 +239,6 @@ struct CLIProcess {
                 exitStatus: Int32(reply.exitCode),
                 stdoutData: reply.stdout,
                 stderrText: stderrText,
-                argv: argv,
                 preserveEnvelope: preserveEnvelope
             )
         }
@@ -358,7 +357,6 @@ struct CLIProcess {
             exitStatus: process.terminationStatus,
             stdoutData: stdoutData,
             stderrText: stderrText,
-            argv: argv,
             preserveEnvelope: preserveEnvelope
         )
     }
@@ -465,20 +463,9 @@ struct CLIProcess {
         exitStatus: Int32,
         stdoutData: Data,
         stderrText: String,
-        argv: [String],
         preserveEnvelope: Bool
     ) throws -> [String: Any] {
         let parsed = Self.extractEnvelope(from: stdoutData)
-        if argv.starts(with: ["task", "list", "--active"]), stdoutData.isEmpty,
-           exitReason == .exit, exitStatus == 2,
-           stderrText.hasPrefix("usage: "),
-           stderrText.split(whereSeparator: \.isNewline).last?.hasSuffix(": error: unrecognized arguments: --active") == true {
-            var envelope = Self.unreadableEnvelope(stderr: stderrText, stdout: stdoutData, exitReason: exitReason, exitStatus: exitStatus)
-            envelope["__mlx_cli_task_active_list_unsupported"] = true
-            if preserveEnvelope { return envelope }
-            return try unwrap(envelope)
-        }
-
         if exitReason != .exit || exitStatus != 0 {
             if let parsed, (parsed["status"] as? String) == "error" {
                 if preserveEnvelope { return parsed }

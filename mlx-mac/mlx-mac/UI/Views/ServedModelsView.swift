@@ -151,10 +151,6 @@ struct ServingInventoryErrors: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.xs) {
-            if !inventory.supportsEngineDiscovery {
-                Text("This engine reports Workbench endpoints only. Update the engine to discover other MLX Agent servers.")
-                    .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.warning)
-            }
             let sources = inventory.snapshot.sourceErrors.keys.sorted()
             if !sources.isEmpty {
                 DisclosureGroup(isExpanded: $showsSourceErrors) {

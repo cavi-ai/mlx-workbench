@@ -48,7 +48,6 @@ extension AppHost {
             main: resolution.source.file, available: resolution.files.gguf.map(\.name))
         let projector = bundleSelection.projector, additional = bundleSelection.additionalFiles
         let needsProjector = resolution.verdict == .gguf && bundleSelection.requiresProjector
-        try await api.requireModelUpdatePreparation()
         guard let proposedDirectory = ManagedModelInstallStore.directory(root: config.outputDir, source: resolution.source) else {
             throw ModelUpdateError.invalid("The managed source directory is unavailable.")
         }

@@ -280,7 +280,7 @@ extension AppHost {
             }
             await modelWorkflow.refreshServers()
             await servingInventory.refresh(refreshHosts: true)
-            guard modelWorkflow.serversError == nil, servingInventory.supportsEngineDiscovery, servingInventory.snapshot.sourceErrors.isEmpty,
+            guard modelWorkflow.serversError == nil, servingInventory.snapshot.sourceErrors.isEmpty,
                   !servingInventory.snapshot.services.contains(where: { $0.isLocal && ($0.stale || $0.modelPath == oldPath && $0.server?.state == "running" || $0.modelID == oldPath && $0.residency == .loaded) }),
                   !occupancy.excluding(.modelUpdate).protectedPaths.contains(oldPath) else {
                 throw ModelUpdateError.invalid("The previous model is still in use or serving status is incomplete. Its files were kept.")
