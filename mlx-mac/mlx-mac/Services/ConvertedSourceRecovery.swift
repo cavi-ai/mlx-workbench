@@ -23,7 +23,7 @@ struct SourceRestorePlan: Equatable {
     let items: [SourceRestoreItem]
     let roots: [String]
     var bytes: Int64 { items.reduce(0) { $0 + $1.snapshot.bytes } }
-    var includesLegacyRecords: Bool { items.contains { $0.record.trashFingerprint == nil } }
+    var includesItemsWithoutRecordedIdentity: Bool { items.contains { $0.record.trashFingerprint == nil } }
 }
 
 enum SourceCleanupState: String {
@@ -62,7 +62,7 @@ struct SourceCleanupBatch: Identifiable {
 
 /// Journal-backed recovery. Filesystem reads run on a worker, never in a view.
 /// Trash and original destinations are independently fenced; no overwrite or
-/// recursive deletion is used. Old journals bind identity at explicit preview.
+/// recursive deletion is used. Entries without a recorded identity bind it at explicit preview.
 enum ConvertedSourceRecovery {
     static var journalURL: URL { JSONStore<ConvertedSourceMove>.defaultFileURL("source-cleanup.json") }
 

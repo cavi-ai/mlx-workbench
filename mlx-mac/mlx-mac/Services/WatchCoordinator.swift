@@ -375,8 +375,8 @@ final class WatchCoordinator: ObservableObject {
             while !Task.isCancelled {
                 guard let self else { return }
                 let interval = self.upstreamCheckFailed ? min(intervalNanoseconds, 3_600_000_000_000) : intervalNanoseconds
-                let legacyNeedsCheck = self.state.lastUpstreamAttemptFailed == nil && self.state.lastUpstreamSuccessAt == nil
-                let elapsed = legacyNeedsCheck ? .infinity : (self.state.lastCheckedAt.map { max(0, self.now().timeIntervalSince($0)) } ?? .infinity)
+                let noAttemptRecorded = self.state.lastUpstreamAttemptFailed == nil && self.state.lastUpstreamSuccessAt == nil
+                let elapsed = noAttemptRecorded ? .infinity : (self.state.lastCheckedAt.map { max(0, self.now().timeIntervalSince($0)) } ?? .infinity)
                 let seconds = Double(interval) / 1_000_000_000
                 if elapsed >= seconds {
                     await self.checkNow()

@@ -217,7 +217,7 @@ final class QuarantineParityTests: XCTestCase {
         XCTAssertEqual(states["restored"], .restored)
         XCTAssertTrue(history.allSatisfy { $0.movedAt == nil && $0.bytes == nil })
         let preview = try ConvertedSourceRecovery.preview(ids: ["legacy"], roots: [root.path], journalURL: journal, trashRoots: [trash.path])
-        XCTAssertTrue(preview.includesLegacyRecords)
+        XCTAssertTrue(preview.includesItemsWithoutRecordedIdentity)
         XCTAssertEqual(preview.bytes, 7)
     }
 

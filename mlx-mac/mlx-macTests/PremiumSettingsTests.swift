@@ -321,23 +321,6 @@ final class PremiumSettingsTests: XCTestCase {
         XCTAssertEqual(module.load().qBits, 8)
     }
 
-    func testStaleFixedNameTempDoesNotBlockSave() throws {
-        let url = temporaryConfigURL()
-        let module = ConfigModule(pathOverride: url.path)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true
-        )
-        // Litter from the pre-replaceItemAt writer.
-        try Data("stale".utf8).write(to: url.appendingPathExtension(".tmp"))
-
-        _ = try module.save(Config.defaults())
-
-        XCTAssertEqual(module.load().qBits, Config.defaults().qBits)
-        XCTAssertFalse(
-            FileManager.default.fileExists(atPath: url.appendingPathExtension(".tmp").path)
-        )
-    }
-
     func testSaveLeavesNoTempLitter() throws {
         let url = temporaryConfigURL()
         let module = ConfigModule(pathOverride: url.path)

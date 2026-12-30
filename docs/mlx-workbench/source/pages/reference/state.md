@@ -40,7 +40,7 @@ be saved.
 | `use-inputs/` | Verified PNG and JPEG chat inputs, addressed by content digest |
 | `runtimes/<manifest-sha256>/` | Prepared bundled engine sources and their explicitly installed Python environment; existing versions are retained |
 
-Existing `model-workflows.json`, `verification-reports.json`, `comparison-runs.json` and `hosted-comparison-runs.json` arrays migrate once into their SQLite archives. Migration validates every record in one transaction and leaves the original JSON files untouched as backups. Later edits use the archives; editing a backup does not update current history. Preserve the archives when backing up or moving app state.
+Preserve the archives when backing up or moving app state.
 
 ## Other locations
 

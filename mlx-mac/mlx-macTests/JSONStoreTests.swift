@@ -218,21 +218,19 @@ final class JSONStoreTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
 
-        let legacyURL = directory.appendingPathComponent("records.json")
-        let seeded = Record(id: UUID(), title: "legacy", payload: "from-json")
-        let legacyData = try JSONEncoder().encode([seeded])
-        try legacyData.write(to: legacyURL)
+        let baseURL = directory.appendingPathComponent("records.json")
+        let seeded = Record(id: UUID(), title: "seeded", payload: "full-body")
 
-        let archive = RecordArchive<Record>(legacyURL: legacyURL, descending: true) { raw in
+        let archive = RecordArchive<Record>(baseURL: baseURL, descending: true) { raw in
             let full = try JSONDecoder().decode(Record.self, from: raw)
             return try JSONEncoder().encode(Record(id: full.id, title: full.title, payload: ""))
         }
 
-        let migrated = try archive.load()
-        XCTAssertEqual(migrated.count, 1)
-        XCTAssertEqual(migrated[0].payload, "")
+        try archive.upsert(seeded)
+        let listed = try archive.load()
+        XCTAssertEqual(listed.count, 1)
+        XCTAssertEqual(listed[0].payload, "")
         XCTAssertEqual(try archive.record(id: seeded.id), seeded)
-        XCTAssertEqual(try Data(contentsOf: legacyURL), legacyData)
 
         // Verify SQLite journal_mode is WAL.
         var db: OpaquePointer?
@@ -255,7 +253,7 @@ final class JSONStoreTests: XCTestCase {
         try archive.checkpoint()
         archive.close()
 
-        let reopened = RecordArchive<Record>(legacyURL: legacyURL, descending: true)
+        let reopened = RecordArchive<Record>(baseURL: baseURL, descending: true)
         let summaries = try reopened.load()
         XCTAssertEqual(summaries.count, 41)
         XCTAssertEqual(try reopened.record(id: addedIDs[0])?.payload, "new-body")

@@ -22,6 +22,7 @@ and is versioned independently; its pin follows mlx-agent `main`.
 ### Removed
 
 - Serving no longer imports `endpoint-config.json` or the `roleDefaults` field of `endpoint-fleet.json`.
+- Histories no longer import `model-workflows.json`, `verification-reports.json`, `comparison-runs.json` or `hosted-comparison-runs.json`; fleet files accept only current role names.
 
 ### Fixed
 

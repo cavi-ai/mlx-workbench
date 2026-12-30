@@ -68,7 +68,7 @@ Behavior detail for each area is in the operator guide; this lists owners.
   instance, decoded-value cache keyed by inode/size/mtime, temporary file and
   directory fsync around the replace, symlinks refused). Workflow,
   verification and comparison histories use `RecordArchive` (transactional
-  per-record storage, one-time JSON migration, legacy JSON kept as backup)
+  per-record storage)
   through `ModelWorkflowStore`, `VerificationStore` and
   `ComparisonRecordArchive`, on their coordinators' serial I/O queues.
   `ModelDefaultsStore` (`model-defaults.json`) holds per-model serving defaults on a serial queue;

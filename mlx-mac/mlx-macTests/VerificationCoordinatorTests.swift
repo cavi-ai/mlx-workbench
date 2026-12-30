@@ -22,9 +22,6 @@ final class VerificationCoordinatorTests: XCTestCase {
 
     func testFailedReportWriteCannotPublishAVerdictOrVerifyTheWorkflow() async throws {
         let url = temporaryURL("reports.json")
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let before = Data("[]".utf8)
-        try before.write(to: url)
         let store = VerificationStore(fileURL: url)
         _ = try store.load()
         try rejectHistoryWrites(store.databaseURL)
@@ -42,7 +39,7 @@ final class VerificationCoordinatorTests: XCTestCase {
         XCTAssertEqual(verification.status(for: "/Models/source", signature: "signature-1"), .unverified)
         XCTAssertEqual(publications, 0)
         XCTAssertNotNil(verification.persistenceError)
-        XCTAssertEqual(try Data(contentsOf: url), before)
+        XCTAssertEqual(try store.load(), [])
     }
 
     func testKeepAnywayRequiresADurableOverrideBeforeChangingTheWorkflow() async throws {
@@ -67,8 +64,6 @@ final class VerificationCoordinatorTests: XCTestCase {
 
     func testSuccessfulRetryPublishesOnlyAfterTheReportIsSaved() async throws {
         let url = temporaryURL("reports.json")
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("[]".utf8).write(to: url)
         let store = VerificationStore(fileURL: url)
         _ = try store.load()
         try rejectHistoryWrites(store.databaseURL)
@@ -102,8 +97,6 @@ final class VerificationCoordinatorTests: XCTestCase {
         let root = URL(fileURLWithPath: manifest.evidenceRoot).appendingPathComponent(UUID().uuidString)
         let reportDirectory = root.appendingPathComponent("reports"), reportsURL = reportDirectory.appendingPathComponent("reports.json")
         try FileManager.default.createDirectory(at: reportDirectory, withIntermediateDirectories: true)
-        let before = Data("[]".utf8)
-        try before.write(to: reportsURL)
         let permissions = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: reportDirectory.path)[.posixPermissions])
         defer { try? FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: reportDirectory.path) }
         let registry = CLIProcessRegistry(notificationCenter: NotificationCenter())
@@ -138,9 +131,9 @@ final class VerificationCoordinatorTests: XCTestCase {
         XCTAssertNotNil(verification.persistenceError)
         XCTAssertTrue(verification.reports.isEmpty); XCTAssertEqual(publications, 0)
         XCTAssertEqual(workflow.workflow.state, .completed)
-        XCTAssertEqual(try Data(contentsOf: reportsURL), before)
         XCTAssertEqual(try ModelWorkflowStore(fileURL: workflowsURL).load().first?.state, .completed)
         try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: reportDirectory.path)
+        XCTAssertEqual(try store.load(), [])
         workflow.restore(record)
         verification.beginVerification(recordID: record.id, modelPath: manifest.modelPath, signature: nil)
         let accepted = await waitFor(timeout: 180) { verification.activeModelPath == nil }
@@ -1076,12 +1069,12 @@ final class VerificationCoordinatorTests: XCTestCase {
     func testStoreThrowsOnCorruptFileInsteadOfOverwriting() throws {
         let url = temporaryURL("reports.json")
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("not-json".utf8).write(to: url)
-
         let store = VerificationStore(fileURL: url)
+        try Data("not-a-database".utf8).write(to: store.databaseURL)
+
         XCTAssertThrowsError(try store.load())
         XCTAssertThrowsError(try store.upsert(makeReport(outcome: .passed)))
-        XCTAssertEqual(String(decoding: try Data(contentsOf: url), as: UTF8.self), "not-json")
+        XCTAssertEqual(String(decoding: try Data(contentsOf: store.databaseURL), as: UTF8.self), "not-a-database")
     }
 
     // MARK: - Gate flow

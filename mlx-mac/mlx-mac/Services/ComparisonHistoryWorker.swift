@@ -4,8 +4,8 @@ import os
 /// Comparison summaries retain metrics and references while complete records
 /// remain available for authoritative checks and output inspection.
 enum ComparisonRecordArchive<Value: Codable & Identifiable> where Value.ID == UUID {
-    static func make(legacyURL: URL) -> RecordArchive<Value> {
-        RecordArchive(legacyURL: legacyURL, descending: true) { payload in
+    static func make(baseURL: URL) -> RecordArchive<Value> {
+        RecordArchive(baseURL: baseURL, descending: true) { payload in
             let root = try JSONSerialization.jsonObject(with: payload) as? [String: Any]
             let run = root?["run"] as? [String: Any] ?? root
             guard run?["historyDetailsOmitted"] as? Bool != true else {
@@ -55,7 +55,7 @@ final class RecordHistoryWorker<Value: Codable & Identifiable & Sendable>: @unch
     private let queue = DispatchQueue(label: "comparison-history", qos: .utility)
     init(store: JSONStore<Value>, indexed: Bool = false) {
         self.store = store
-        archive = indexed ? ComparisonRecordArchive.make(legacyURL: store.url) : nil
+        archive = indexed ? ComparisonRecordArchive.make(baseURL: store.url) : nil
     }
     private func loadSync() throws -> [Value] { try archive?.load() ?? store.loadStreaming() }
     func load() async throws -> [Value] { try await perform { try self.loadSync() } }

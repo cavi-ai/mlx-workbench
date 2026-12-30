@@ -235,8 +235,7 @@ struct ConfigModule: Sendable {
     private func save(_ value: Config, preserving keys: Set<String>) throws -> Config {
         let merged = coerce(encode(value))
         let location = URL(fileURLWithPath: configPath())
-        let legacyTemporary = location.appendingPathExtension(".tmp")
-        for url in [location, location.appendingPathExtension("tmp"), legacyTemporary] {
+        for url in [location, location.appendingPathExtension("tmp")] {
             if (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil {
                 throw CocoaError(.fileWriteInvalidFileName, userInfo: [NSFilePathErrorKey: url.path])
             }
@@ -278,8 +277,6 @@ struct ConfigModule: Sendable {
             try? FileManager.default.removeItem(at: temp)
             throw error
         }
-        // Litter from the pre-replace fixed-name temp writer, if any.
-        try? FileManager.default.removeItem(at: legacyTemporary)
         return coerce(persisted)
     }
 

@@ -47,33 +47,6 @@ final class HistoryReadTransaction: @unchecked Sendable {
 final class WorkflowStoreTests: XCTestCase {
     private let stamp = Date(timeIntervalSinceReferenceDate: 1_000_000_000)
 
-    func testWorkflowMigrationKeepsTheOriginalJSONAfterRecordUpdates() throws {
-        let url = storeURL("workflow-migration")
-        let original = workflow(sourcePath: "/models/a.gguf")
-        let backup = try JSONEncoder().encode([original])
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try backup.write(to: url)
-        let store = ModelWorkflowStore(fileURL: url)
-        XCTAssertEqual(try store.load(), [original])
-        let updated = workflow(id: original.id, sourcePath: original.sourcePath, state: .verified)
-        try store.upsert(updated)
-        XCTAssertEqual(try store.load(), [updated])
-        XCTAssertEqual(try Data(contentsOf: url), backup, "Migrated JSON remains a recovery source")
-    }
-
-    func testVerificationMigrationKeepsTheOriginalJSONAfterRecordUpdates() throws {
-        let url = storeURL("verification-migration"), original = report(modelPath: "/models/a")
-        let backup = try JSONEncoder().encode([original])
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try backup.write(to: url)
-        let store = VerificationStore(fileURL: url)
-        XCTAssertEqual(try store.load(), [original])
-        var updated = original; updated.outcome = .failed(canaryIDs: ["canary-1"])
-        try store.upsert(updated)
-        XCTAssertEqual(try store.load(), [updated])
-        XCTAssertEqual(try Data(contentsOf: url), backup, "Migrated JSON remains a recovery source")
-    }
-
     func testWorkflowUpsertDoesNotReadOrRewriteOtherRecords() throws {
         let url = storeURL("independent-workflows")
         let first = workflow(sourcePath: "/models/a.gguf"), second = workflow(sourcePath: "/models/b.gguf")
@@ -83,13 +56,13 @@ final class WorkflowStoreTests: XCTestCase {
             "UPDATE records SET payload=x'7b',summary=x'7b' WHERE id='\(second.id.uuidString)'")
         let updated = workflow(id: first.id, sourcePath: first.sourcePath, state: .verified)
         try store.upsert(updated)
-        let archive = RecordArchive<ConversionWorkflow>(legacyURL: url)
+        let archive = RecordArchive<ConversionWorkflow>(baseURL: url)
         XCTAssertEqual(try archive.record(id: first.id), updated)
         XCTAssertThrowsError(try archive.record(id: second.id), "Unrelated corruption must remain visible")
         XCTAssertThrowsError(try store.load())
     }
 
-    func testStoresOpeningOneNewArchiveTogetherMigrateItOnce() throws {
+    func testStoresOpeningOneNewArchiveTogetherCreateItOnce() throws {
         let url = storeURL("concurrent-first-open")
         let records = (0..<16).map { workflow(sourcePath: "/models/\($0).gguf") }
         let stores = records.map { _ in ModelWorkflowStore(fileURL: url) }
@@ -130,14 +103,14 @@ final class WorkflowStoreTests: XCTestCase {
     func testWorkflowCorruptFileThrowsAndBlocksWrites() throws {
         let url = storeURL("workflows")
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("{ broken".utf8).write(to: url)
-        let before = try Data(contentsOf: url)
-
         let store = ModelWorkflowStore(fileURL: url)
+        try Data("{ broken".utf8).write(to: store.databaseURL)
+        let before = try Data(contentsOf: store.databaseURL)
+
         XCTAssertThrowsError(try store.load())
         XCTAssertThrowsError(try store.upsert(workflow(sourcePath: "/models/a.gguf")))
         XCTAssertThrowsError(try store.remove(id: "anything"))
-        XCTAssertEqual(try Data(contentsOf: url), before)
+        XCTAssertEqual(try Data(contentsOf: store.databaseURL), before)
     }
 
     // MARK: - VerificationStore
@@ -160,13 +133,13 @@ final class WorkflowStoreTests: XCTestCase {
     func testVerificationCorruptFileThrowsAndBlocksWrites() throws {
         let url = storeURL("verification")
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("[]]".utf8).write(to: url)
-        let before = try Data(contentsOf: url)
-
         let store = VerificationStore(fileURL: url)
+        try Data("[]]".utf8).write(to: store.databaseURL)
+        let before = try Data(contentsOf: store.databaseURL)
+
         XCTAssertThrowsError(try store.load())
         XCTAssertThrowsError(try store.upsert(report(modelPath: "/models/a")))
-        XCTAssertEqual(try Data(contentsOf: url), before)
+        XCTAssertEqual(try Data(contentsOf: store.databaseURL), before)
     }
 
     // MARK: - Helpers

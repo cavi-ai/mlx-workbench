@@ -672,26 +672,6 @@ enum ServingRole: String, CaseIterable, Codable, Identifiable, Hashable, Sendabl
         }
     }
 
-    init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        let raw = try container.decode(String.self)
-        let token = String(raw.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
-        switch token {
-        case "generalchat": self = .general
-        case "research", "reasoningresearch": self = .reasoning
-        default:
-            guard let role = ServingRole(rawValue: token) else {
-                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown serving role: \(raw)")
-            }
-            self = role
-        }
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
-
     var title: String {
         switch self {
         case .embedding: return ModelTaskType.embedding.title

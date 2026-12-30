@@ -152,7 +152,7 @@ final class ComparisonCoordinatorTests: XCTestCase {
     func testAuthoritativeHistoryReadKeepsTheMainActorResponsive() async throws {
         let store = JSONStore<ComparisonRun>(fileURL: coordinatorRunStoreURL)
         let run = makeRun(results: [], state: .completed)
-        try store.replaceAll([run])
+        try ComparisonRecordArchive<ComparisonRun>.make(baseURL: coordinatorRunStoreURL).replaceAll([run])
         let coordinator = ComparisonCoordinator(probe: ServeProbe(lifecycle: ServeLifecycle(preview: { _, _ in "hash" },
             start: { _, _, _ in }, stop: { _ in }), prober: StubComparisonProber(gate: nil)),
             runStore: store, promptSetStore: JSONStore(fileURL: coordinatorPromptSetStoreURL),
@@ -168,27 +168,8 @@ final class ComparisonCoordinatorTests: XCTestCase {
         await heartbeat.value
     }
 
-    func testMigrationTreatsExplicitNullErrorAsASuccessfulSample() throws {
-        let sample = ComparisonSample(promptID: "p", outputExcerpt: "answer", tokensPerSecond: 10,
-            timeToFirstTokenSeconds: nil, error: nil, fullOutput: "answer", finishReason: "stop")
-        let run = makeRun(results: [VariantResult(modelPath: "/Models/a", modelSignature: nil,
-            samples: [sample], aggregateTokensPerSecond: 10, aggregateTTFTSeconds: nil, error: nil)], state: .completed)
-        var record = try JSONSerialization.jsonObject(with: JSONEncoder().encode(run)) as! [String: Any]
-        var results = record["results"] as! [[String: Any]]
-        var samples = results[0]["samples"] as! [[String: Any]]
-        samples[0]["error"] = NSNull(); results[0]["samples"] = samples; record["results"] = results
-        let original = try JSONSerialization.data(withJSONObject: [record])
-        try FileManager.default.createDirectory(at: coordinatorRunStoreURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try original.write(to: coordinatorRunStoreURL)
-        let archive = ComparisonRecordArchive<ComparisonRun>.make(legacyURL: coordinatorRunStoreURL)
-        let summary = try XCTUnwrap(archive.load().first)
-        XCTAssertEqual(summary.results.first?.samples.first?.hasCompletedAnswer, true)
-        XCTAssertEqual(try archive.record(id: run.id), run)
-        XCTAssertEqual(try Data(contentsOf: coordinatorRunStoreURL), original)
-    }
-
     func testIndexedHistoryReadDoesNotAcquireAWriterLock() throws {
-        let archive = ComparisonRecordArchive<ComparisonRun>.make(legacyURL: coordinatorRunStoreURL)
+        let archive = ComparisonRecordArchive<ComparisonRun>.make(baseURL: coordinatorRunStoreURL)
         let run = makeRun(results: [], state: .completed)
         try archive.upsert(run)
         var writer: OpaquePointer?
@@ -199,7 +180,7 @@ final class ComparisonCoordinatorTests: XCTestCase {
         XCTAssertEqual(try archive.record(id: run.id), run)
     }
 
-    func testIndexedHistoryMigratesWithoutRetainingBodiesAndPreservesUntouchedRuns() async throws {
+    func testIndexedHistoryOmitsBodiesAndPreservesUntouchedRuns() async throws {
         let store = JSONStore<ComparisonRun>(fileURL: coordinatorRunStoreURL)
         let sample = ComparisonSample(promptID: "p", outputExcerpt: "answer", tokensPerSecond: 20,
             timeToFirstTokenSeconds: 0.1, error: nil, fullOutput: String(repeating: "answer ", count: 300_000),
@@ -207,8 +188,8 @@ final class ComparisonCoordinatorTests: XCTestCase {
         let first = makeRun(results: [VariantResult(modelPath: "/Models/a", modelSignature: "sig",
             samples: [sample], aggregateTokensPerSecond: 20, aggregateTTFTSeconds: 0.1, error: nil)], state: .completed)
         let second = makeRun(results: first.results, state: .completed)
-        try store.replaceAll([first, second])
-        let original = try Data(contentsOf: store.url)
+        let archive = ComparisonRecordArchive<ComparisonRun>.make(baseURL: store.url)
+        try archive.replaceAll([first, second])
         let worker = ComparisonHistoryWorker(store: store, indexed: true)
         let entries = try await worker.load()
         XCTAssertEqual(entries.count, 2)
@@ -227,7 +208,6 @@ final class ComparisonCoordinatorTests: XCTestCase {
         XCTAssertTrue(updated)
         let untouched = try await worker.record(id: second.id)
         XCTAssertEqual(untouched, second)
-        XCTAssertEqual(try Data(contentsOf: store.url), original)
         let stale = first
         do {
             _ = try await worker.update(id: first.id) { current in
@@ -236,35 +216,17 @@ final class ComparisonCoordinatorTests: XCTestCase {
             }
             XCTFail("A stale review must fail")
         } catch {}
-        XCTAssertThrowsError(try ComparisonRecordArchive<ComparisonRun>.make(legacyURL: store.url).upsert(entries[0]))
-        // A migrated archive never replays an edited backup over current evidence.
-        try Data("corrupt backup".utf8).write(to: store.url)
+        XCTAssertThrowsError(try archive.upsert(entries[0]))
         let reopened = try await ComparisonHistoryWorker(store: store, indexed: true).record(id: second.id)
         XCTAssertEqual(reopened, second)
         // Updating one row and listing history never decode another row's body.
         var db: OpaquePointer?
-        let archive = ComparisonRecordArchive<ComparisonRun>.make(legacyURL: store.url)
         XCTAssertEqual(sqlite3_open(archive.url.path, &db), SQLITE_OK)
         XCTAssertEqual(sqlite3_exec(db, "UPDATE records SET payload=x'7b' WHERE id='\(second.id.uuidString)'", nil, nil, nil), SQLITE_OK)
         sqlite3_close(db)
         XCTAssertEqual(try archive.load().count, 2)
         XCTAssertThrowsError(try archive.record(id: second.id))
         XCTAssertTrue(try archive.update(id: first.id) { var copy = $0; copy.state = .cancelled; return copy })
-    }
-
-    func testIndexedMigrationFailureRollsBackAndCanBeRetried() throws {
-        let url = coordinatorRunStoreURL
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let bad = Data("[{broken]".utf8); try bad.write(to: url)
-        let archive = ComparisonRecordArchive<ComparisonRun>.make(legacyURL: url)
-        XCTAssertThrowsError(try archive.load())
-        XCTAssertEqual(try Data(contentsOf: url), bad)
-        let run = makeRun(results: [], state: .completed)
-        try JSONStore<ComparisonRun>(fileURL: url).replaceAll([run, run])
-        XCTAssertThrowsError(try archive.load(), "Duplicate identities must not silently discard a run")
-        try JSONStore<ComparisonRun>(fileURL: url).replaceAll([run])
-        XCTAssertEqual(try archive.load().map(\.id), [run.id])
-        XCTAssertEqual(try archive.record(id: run.id), run)
     }
 
     func testHistorySummariesPreserveAnswerAndTokenLimitDecisions() throws {
@@ -289,7 +251,7 @@ final class ComparisonCoordinatorTests: XCTestCase {
             timeToFirstTokenSeconds: nil, error: nil, fullOutput: "Full recorded answer", finishReason: "stop")
         let run = makeRun(results: [VariantResult(modelPath: "/Models/a", modelSignature: nil, samples: [sample],
             aggregateTokensPerSecond: 1, aggregateTTFTSeconds: nil, error: nil)], state: .completed)
-        try store.replaceAll([run])
+        try ComparisonRecordArchive<ComparisonRun>.make(baseURL: coordinatorRunStoreURL).replaceAll([run])
         let coordinator = ComparisonCoordinator(probe: ServeProbe(lifecycle: ServeLifecycle(preview: { _, _ in "hash" },
             start: { _, _, _ in }, stop: { _ in }), prober: StubComparisonProber(gate: nil)),
             runStore: store, promptSetStore: JSONStore(fileURL: coordinatorPromptSetStoreURL),
@@ -1089,7 +1051,7 @@ final class ComparisonCoordinatorTests: XCTestCase {
         let winner = VariantResult(modelPath: path, modelSignature: signature, samples: [Self.sample(tps: 20)],
             aggregateTokensPerSecond: 20, aggregateTTFTSeconds: 0.1, error: nil)
         let run = makeRun(results: [winner], state: .completed)
-        try JSONStore<ComparisonRun>(fileURL: coordinatorRunStoreURL).replaceAll([run])
+        try ComparisonRecordArchive<ComparisonRun>.make(baseURL: coordinatorRunStoreURL).replaceAll([run])
         let coordinator = makeCoordinator(indexedHistory: true)
         await coordinator.waitForHistory()
         XCTAssertEqual(coordinator.runs.first?.historyDetailsOmitted, true)

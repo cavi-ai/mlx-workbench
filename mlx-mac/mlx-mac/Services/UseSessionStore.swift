@@ -13,12 +13,12 @@ final class UseSessionStore: @unchecked Sendable {
     private let encoder = JSONEncoder()
     init(url: URL = JSONStore<UseSession>.defaultFileURL("use-sessions.json")) {
         let summaryEncoder = JSONEncoder()
-        let legacyDecoder = JSONDecoder()
+        let decoder = JSONDecoder()
         archive = RecordArchive(
-            legacyURL: url,
+            baseURL: url,
             descending: true,
             project: { data in
-                let session = try legacyDecoder.decode(UseSession.self, from: data)
+                let session = try decoder.decode(UseSession.self, from: data)
                 return try summaryEncoder.encode(session.summary)
             },
             projectValue: { session in

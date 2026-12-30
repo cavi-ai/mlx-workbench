@@ -463,9 +463,10 @@ final class ModelWorkflowCoordinatorTests: XCTestCase {
     func testCorruptStoreThrowsInsteadOfReturningEmptyHistory() throws {
         let url = temporaryURL("workflows.json")
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("not-json".utf8).write(to: url)
+        let store = ModelWorkflowStore(fileURL: url)
+        try Data("not-a-database".utf8).write(to: store.databaseURL)
 
-        XCTAssertThrowsError(try ModelWorkflowStore(fileURL: url).load())
+        XCTAssertThrowsError(try store.load())
     }
 
     func testRemovePersistsTheRemainingRecords() throws {

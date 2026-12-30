@@ -391,11 +391,11 @@ final class ComparisonCoordinator: ObservableObject {
 
     private func reclaimPromptInputs(of previous: PromptSet) async {
         guard runsLoaded, let savedRuns = try? await historyWorker.load() else { return }
-        let legacy = savedRuns.filter { $0.inputArtifacts == nil }.flatMap { $0.promptEntries ?? [] }
+        let unrecorded = savedRuns.filter { $0.inputArtifacts == nil }.flatMap { $0.promptEntries ?? [] }
         let store = promptSetStore, inputs = promptInputStore
         await WorkbenchIO.perform {
             guard let sets = try? store.load() else { return }
-            inputs.reclaimInputs(of: previous, sets: sets, legacyEntries: legacy)
+            inputs.reclaimInputs(of: previous, sets: sets, runEntries: unrecorded)
         }
     }
 
