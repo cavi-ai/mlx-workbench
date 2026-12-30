@@ -27,6 +27,7 @@
 		E71200000000000000000202 /* ServingWorkspaceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = E71200000000000000000201 /* ServingWorkspaceViews.swift */; };
 		E71200000000000000000102 /* ServingTelemetry.swift in Sources */ = {isa = PBXBuildFile; fileRef = E71200000000000000000101 /* ServingTelemetry.swift */; };
 		INVTSTB1 /* ServingInventoryCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = INVTSTF1 /* ServingInventoryCoordinatorTests.swift */; };
+		5107DEC1510A000000000002 /* SlotDecisionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5107DEC1510A000000000001 /* SlotDecisionTests.swift */; };
 		MEMTSTB1 /* EndpointMemoryPolicyReviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = MEMTSTF1 /* EndpointMemoryPolicyReviewTests.swift */; };
 		MNGTSTB1 /* ManagedModelInstallStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = MNGTSTF1 /* ManagedModelInstallStoreTests.swift */; };
 		MEMRVB1 /* EndpointMemoryReviewSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = MEMRVF1 /* EndpointMemoryReviewSheet.swift */; };
@@ -452,6 +453,7 @@
 		E71200000000000000000201 /* ServingWorkspaceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Views/ServingWorkspaceViews.swift; sourceTree = "<group>"; };
 		E71200000000000000000101 /* ServingTelemetry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models/ServingTelemetry.swift; sourceTree = "<group>"; };
 		INVTSTF1 /* ServingInventoryCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ServingInventoryCoordinatorTests.swift; path = ServingInventoryCoordinatorTests.swift; sourceTree = "<group>"; };
+		5107DEC1510A000000000001 /* SlotDecisionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SlotDecisionTests.swift; path = SlotDecisionTests.swift; sourceTree = "<group>"; };
 		MEMTSTF1 /* EndpointMemoryPolicyReviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = EndpointMemoryPolicyReviewTests.swift; path = EndpointMemoryPolicyReviewTests.swift; sourceTree = "<group>"; };
 		MNGTSTF1 /* ManagedModelInstallStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ManagedModelInstallStoreTests.swift; path = ManagedModelInstallStoreTests.swift; sourceTree = "<group>"; };
 		MEMRVF1 /* EndpointMemoryReviewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = EndpointMemoryReviewSheet.swift; path = UI/Views/EndpointMemoryReviewSheet.swift; sourceTree = "<group>"; };
@@ -700,6 +702,8 @@
 		27FSB001 /* EndpointFleetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27FS0001 /* EndpointFleetStore.swift */; };
 		27FP0001 /* EndpointFleetPersistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = EndpointFleetPersistence.swift; path = Services/EndpointFleetPersistence.swift; sourceTree = "<group>"; };
 		27FPB001 /* EndpointFleetPersistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27FP0001 /* EndpointFleetPersistence.swift */; };
+		5107DEC1510A000000000003 /* SlotDecision.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SlotDecision.swift; path = Services/SlotDecision.swift; sourceTree = "<group>"; };
+		5107DEC1510A000000000004 /* SlotDecision.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5107DEC1510A000000000003 /* SlotDecision.swift */; };
 		27ER0001 /* EndpointReconciler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = EndpointReconciler.swift; path = Services/EndpointReconciler.swift; sourceTree = "<group>"; };
 		27ERB001 /* EndpointReconciler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27ER0001 /* EndpointReconciler.swift */; };
 		27MR0001 /* ManagedModelRecordsCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ManagedModelRecordsCoordinator.swift; path = Services/ManagedModelRecordsCoordinator.swift; sourceTree = "<group>"; };
@@ -1040,6 +1044,7 @@
 				24FREF051 /* EndpointSupervisor.swift */,
 				27FP0001 /* EndpointFleetPersistence.swift */,
 				27ER0001 /* EndpointReconciler.swift */,
+				5107DEC1510A000000000003 /* SlotDecision.swift */,
 				24FREF052 /* LaunchAgentManager.swift */,
 				24FREF053 /* MenuBarView.swift */,
 				24FREF055 /* ReclaimModels.swift */,
@@ -1300,6 +1305,7 @@
 				26SCREF001 /* ScanContractTests.swift */,
 				INVTSTF1 /* ServingInventoryCoordinatorTests.swift */,
 				MEMTSTF1 /* EndpointMemoryPolicyReviewTests.swift */,
+				5107DEC1510A000000000001 /* SlotDecisionTests.swift */,
 				MNGTSTF1 /* ManagedModelInstallStoreTests.swift */,
 				A13C10C4000000000000F001 /* LiveStateClockTests.swift */,
 				SIVTSTF1 /* ServingInventoryPresentationTests.swift */,
@@ -1753,6 +1759,7 @@
 				24BBLD053 /* EndpointSupervisor.swift in Sources */,
 				27FPB001 /* EndpointFleetPersistence.swift in Sources */,
 				27ERB001 /* EndpointReconciler.swift in Sources */,
+				5107DEC1510A000000000004 /* SlotDecision.swift in Sources */,
 				24BBLD054 /* LaunchAgentManager.swift in Sources */,
 				24BBLD055 /* MenuBarView.swift in Sources */,
 				24BBLD057 /* ReclaimModels.swift in Sources */,
@@ -1907,6 +1914,7 @@
 				26SCBL001 /* ScanContractTests.swift in Sources */,
 				INVTSTB1 /* ServingInventoryCoordinatorTests.swift in Sources */,
 				MEMTSTB1 /* EndpointMemoryPolicyReviewTests.swift in Sources */,
+				5107DEC1510A000000000002 /* SlotDecisionTests.swift in Sources */,
 				MNGTSTB1 /* ManagedModelInstallStoreTests.swift in Sources */,
 				A13C10C4000000000000F002 /* LiveStateClockTests.swift in Sources */,
 				SIVTSTB1 /* ServingInventoryPresentationTests.swift in Sources */,
