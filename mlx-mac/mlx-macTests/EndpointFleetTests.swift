@@ -181,6 +181,56 @@ final class EndpointFleetTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: urls.fleet.path))
     }
 
+    func testSettingAsideAnUnreadableFleetKeepsItsBytesAndAllowsEdits() async throws {
+        let urls = makeStoreURLs()
+        let original = Data("not-json".utf8)
+        try original.write(to: urls.fleet)
+        let singleEndpointURL = urls.root.appendingPathComponent("endpoint-config.json")
+        try JSONStore<EndpointConfig>(fileURL: singleEndpointURL).replaceAll([
+            EndpointConfig(enabled: true, port: 8766, modelPath: "/Models/earlier", installedAtLogin: false)
+        ])
+        let supervisor = makeSupervisor(urls: urls)
+        XCTAssertNotNil(supervisor.fleetLoadProblem)
+
+        await supervisor.addSlot(modelPath: "/Models/a", port: 8767)
+        XCTAssertTrue(supervisor.fleet.slots.isEmpty)
+        XCTAssertNotNil(supervisor.persistenceError)
+        XCTAssertEqual(try Data(contentsOf: urls.fleet), original)
+
+        supervisor.setAsideUnreadableFleet()
+
+        XCTAssertNil(supervisor.fleetLoadProblem)
+        XCTAssertNil(supervisor.persistenceError)
+        XCTAssertNil(supervisor.lastError)
+        XCTAssertTrue(supervisor.fleet.slots.isEmpty)
+        let kept = try FileManager.default.contentsOfDirectory(at: urls.root, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix("endpoint-fleet.unreadable-") && $0.pathExtension == "json" }
+        XCTAssertEqual(kept.count, 1)
+        XCTAssertEqual(try kept.first.map { try Data(contentsOf: $0) }, original)
+        XCTAssertEqual(supervisor.fleetFileKeptAs?.lastPathComponent, kept.first?.lastPathComponent)
+
+        await supervisor.addSlot(modelPath: "/Models/a", port: 8767)
+        XCTAssertNil(supervisor.persistenceError)
+        let reloaded = makeStore(urls).load()
+        XCTAssertNil(reloaded.problem)
+        XCTAssertEqual(reloaded.config.slots.map(\.modelPath), ["/Models/a"])
+    }
+
+    func testSettingAsideRefusesASymbolicLink() throws {
+        let urls = makeStoreURLs()
+        let target = urls.root.appendingPathComponent("target.json")
+        let original = Data("not-json".utf8)
+        try original.write(to: target)
+        try FileManager.default.createSymbolicLink(at: urls.fleet, withDestinationURL: target)
+
+        XCTAssertThrowsError(try makeStore(urls).setAside())
+
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: urls.fleet.path), target.path)
+        XCTAssertEqual(try Data(contentsOf: target), original)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: urls.root.path).sorted(),
+                       ["endpoint-fleet.json", "target.json"])
+    }
+
     // MARK: - Invariants
 
     func testDuplicatePortsAreRejected() {
@@ -518,8 +568,8 @@ final class EndpointFleetTests: XCTestCase {
 
     private final class TestClock { var date = Date() }
 
-    private func makeSupervisor(world: FakeServeWorld = FakeServeWorld(), clock: TestClock? = nil) -> EndpointSupervisor {
-        let urls = makeStoreURLs()
+    private func makeSupervisor(world: FakeServeWorld = FakeServeWorld(), clock: TestClock? = nil, urls: StoreURLs? = nil) -> EndpointSupervisor {
+        let urls = urls ?? makeStoreURLs()
         return EndpointSupervisor(
             lifecycle: world.lifecycle,
             statusProvider: { try world.status() },

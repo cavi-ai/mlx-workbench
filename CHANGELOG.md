@@ -21,6 +21,7 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 ### Fixed
 
+- Serving can set aside an `endpoint-fleet.json` that cannot be read and start with no endpoints; the original file is kept beside the new one.
 - Activity queue import now describes the engine conversion queue. The unused Web Queue view is gone, Compare inspection reads cached file checks, and Serve recovery no longer probes the log path while building the view.
 
 ## [0.18.0] - 2026-12-17

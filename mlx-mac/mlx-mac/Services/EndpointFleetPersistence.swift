@@ -72,8 +72,11 @@ final class EndpointFleetPersistence {
     /// Persist `candidate` only when the on-disk fleet still matches `current`.
     func save(_ candidate: EndpointFleetConfig, matching current: EndpointFleetConfig) throws {
         let saved = load()
-        guard saved.problem == nil, saved.config == current else {
-            throw WorkflowEvidenceError.invalid("Saved endpoint settings changed or are unavailable. Reopen Workbench before editing them.")
+        guard saved.problem == nil else {
+            throw WorkflowEvidenceError.invalid("Saved endpoint settings cannot be read. Set the file aside in Serving to start with no endpoints")
+        }
+        guard saved.config == current else {
+            throw WorkflowEvidenceError.invalid("Saved endpoint settings changed on disk. Reopen Workbench before editing them")
         }
         try store.save(candidate)
         cached = (
@@ -81,6 +84,13 @@ final class EndpointFleetPersistence {
             EndpointFleetStamp.capture(at: store.legacyStore.url),
             EndpointFleetLoad(config: candidate, problem: nil)
         )
+    }
+
+    /// Keeps the current fleet file under a sibling name and loads the empty fleet that replaces it.
+    func setAside(at date: Date) throws -> (kept: URL, load: EndpointFleetLoad) {
+        let kept = try store.setAside(at: date)
+        invalidateCache()
+        return (kept, load())
     }
 
     func invalidateCache() {

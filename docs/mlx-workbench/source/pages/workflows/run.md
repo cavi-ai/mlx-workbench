@@ -382,6 +382,8 @@ The selected endpoint shows its configured profile or Splash preset. To change a
 
 If disabling or removing an endpoint cannot confirm its server stopped, Run keeps the failure visible. **Retry stopping servers** rechecks the server identity and retries the stop. Automatic starts for that endpoint remain paused until the stop is confirmed.
 
+If `endpoint-fleet.json` cannot be read, Serving shows the error and refuses endpoint edits. Choose **Set aside and start empty** and confirm to start with no endpoints. Workbench keeps the unreadable file in the same folder as `endpoint-fleet.unreadable-<time>.json`, with the time in UTC, and Serving shows its name.
+
 ## Local serving inventory and menu bar
 
 **Served models** shows Workbench endpoints alongside services started by MLX Agent, including Strata, and recognized local Ollama, LM Studio, ComfyUI, llama.cpp and OpenAI-compatible server processes. Discovery reads this user’s listening processes and provider APIs at their actual ports. Engine services are found through registered receipt locations and live engine process arguments. Discovery does not search model folders or add external servers to automatic restart supervision. An older engine reports that cross-location engine discovery needs an update.

@@ -38,6 +38,10 @@ final class EndpointSupervisor: ObservableObject {
     @Published private(set) var restartAttempts = 0
     @Published internal(set) var lastError: String?
     @Published internal(set) var persistenceError: String?
+    /// Set while the saved fleet file cannot be read.
+    @Published private(set) var fleetLoadProblem: String?
+    /// Where the unreadable fleet file was kept after it was set aside.
+    @Published private(set) var fleetFileKeptAs: URL?
     /// Stops awaiting confirmation, including saved removals recovered at launch.
     @Published private(set) var pendingStops: [UUID: EndpointSlot] = [:]
     @Published private(set) var isUnloading = false
@@ -148,6 +152,37 @@ final class EndpointSupervisor: ObservableObject {
             pendingStops[slot.id] = slot
         }
         self.persistenceError = loaded.problem
+        self.fleetLoadProblem = loaded.problem
+    }
+
+    /// Adopts the saved fleet if it reads again; otherwise keeps the file under a sibling name and starts empty.
+    func setAsideUnreadableFleet() {
+        guard fleetLoadProblem != nil else { return }
+        persistence.invalidateCache()
+        let current = persistence.load()
+        guard current.problem != nil else {
+            adopt(current)
+            return
+        }
+        do {
+            let result = try persistence.setAside(at: now())
+            adopt(result.load)
+            fleetFileKeptAs = result.kept
+        } catch {
+            persistenceError = "The unreadable endpoint file could not be set aside: \(AppHost.render(error))"
+            lastError = persistenceError
+        }
+    }
+
+    private func adopt(_ loaded: EndpointFleetLoad) {
+        fleet = loaded.config
+        for slot in loaded.config.slots where slot.removalStopPending == true {
+            pendingStops[slot.id] = slot
+        }
+        fleetLoadProblem = loaded.problem
+        persistenceError = loaded.problem
+        lastError = nil
+        syncShim()
     }
 
     // MARK: - User actions (single-slot shim)

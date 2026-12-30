@@ -170,6 +170,7 @@ struct ServeView: View {
     @State private var expandedDetails: Set<String> = []
     @State private var revealedModelPath: String?
     @State private var reportedActionError: String?
+    @State private var confirmsFleetSetAside = false
     private let onRouteSelection: (AppRoute) -> Void
     private let onEndpointSelection: (String?) -> Void
     @State private var runtime = "auto"
@@ -518,7 +519,9 @@ struct ServeView: View {
                     .padding(.top, WorkbenchSpacing.sm)
                 }
                 if let row = selectedRow { connectionBar(row, structural: structural) }
-                if let error = visibleActionError(structural: structural) {
+                unreadableFleetNotice
+                if let error = visibleActionError(structural: structural),
+                   endpoint.fleetLoadProblem == nil || error != endpoint.persistenceError {
                     HStack(alignment: .top, spacing: WorkbenchSpacing.xs) {
                         InlineMessage(kind: .error, text: error)
                             .lineLimit(nil)
@@ -540,6 +543,33 @@ struct ServeView: View {
                 workspaceScroll(rows: rows, selectedRow: selectedRow, structural: structural, modelIndex: modelIndex)
             }
             .accessibilityIdentifier("serving-model-workspace")
+        }
+    }
+
+    private var unreadableFleetNotice: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let problem = endpoint.fleetLoadProblem {
+                VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
+                    InlineMessage(kind: .error, text: endpoint.persistenceError ?? problem)
+                    Button("Set aside and start empty") { confirmsFleetSetAside = true }
+                        .disabled(endpoint.isChanging)
+                        .accessibilityIdentifier("serving-set-aside-fleet")
+                }
+                .padding(WorkbenchSpacing.md)
+            } else if let kept = endpoint.fleetFileKeptAs {
+                InlineMessage(kind: .info, text: "The unreadable endpoint file was kept as \(kept.lastPathComponent).")
+                    .padding(WorkbenchSpacing.md)
+                    .accessibilityIdentifier("serving-fleet-kept-as")
+            }
+        }
+        .confirmationDialog("Set the endpoint file aside?", isPresented: $confirmsFleetSetAside, titleVisibility: .visible) {
+            Button("Set aside and start empty") {
+                actionError = nil
+                endpoint.setAsideUnreadableFleet()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("endpoint-fleet.json cannot be read. Workbench keeps it beside the new file as endpoint-fleet.unreadable-<time>.json. Serving starts with no endpoints.")
         }
     }
 
