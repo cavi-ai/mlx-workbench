@@ -165,7 +165,7 @@ make docs-verify
 
 `docs/mlx-workbench/v<version>/` is a generated, ignored build output. `make docs-build` regenerates a stale tree in place and refuses a tree with unexpected files; delete it and rebuild in that case.
 
-On a published release, `publish-docs.yml` checks that the tag matches `__version__`, runs the tests, builds and verifies the docs, attaches `mlx-workbench-docs-v<version>.tar.gz` and its checksum to the release, and dispatches the release to cavi-ai.xyz. See `docs/mlx-workbench/CONSUMER.md` for the artifact contract.
+On a published release, `publish-docs.yml` checks that the tag matches `__version__`, builds and verifies the docs, attaches `mlx-workbench-docs-v<version>.tar.gz` and its checksum to the release, and dispatches the release to cavi-ai.xyz. See `docs/mlx-workbench/CONSUMER.md` for the artifact contract.
 
 ## Releases
 

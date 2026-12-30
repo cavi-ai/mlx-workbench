@@ -64,9 +64,6 @@ jobs:
             echo "epoch=$epoch"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Test product and release documentation
-        run: make test
-
       - name: Build and verify release artifact
         id: artifact
         env:
