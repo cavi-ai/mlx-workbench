@@ -62,7 +62,7 @@ final class ConversionProgressTests: XCTestCase {
         {"schema":"intake/1","source":{"input":"org/thing","repo":"org/thing","revision":"main","file":null,"url":"u"},
          "verdict":"convertible","reasons":[],"backend":"mlx-lm","backend_installed":true,"model_type":"qwen2",
          "components":[],"task":null,"custom_code":false,"gated":false,"library_name":null,"pipeline_tag":null,
-         "transformers_version":null,"bytes":10,"estimated_output_bytes":{"4":400,"8":800},
+         "transformers_version":null,"bytes":10,"estimated_output_bytes":{"4":400,"8":800},"q_bits":[4,8],
          "files":{"safetensors":1,"gguf":[],"python":[]},"warnings":[]}
         """
         let intake = try JSONDecoder().decode(IntakeResolution.self, from: Data(json.utf8))

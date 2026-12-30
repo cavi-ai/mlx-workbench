@@ -4,7 +4,7 @@ import XCTest
 @testable import mlx_workbench
 
 final class AppRouteTests: XCTestCase {
-    func testRouteRegistryPreservesLegacyIDsAndIncludesStudies() {
+    func testRouteRegistryKeepsStableIDsAndIncludesStudies() {
         let routes = AppRoute.allCases
         let expectedIDs = [
             "quickstart", "models", "use",
@@ -59,7 +59,7 @@ final class AppRouteTests: XCTestCase {
         }
     }
 
-    func testLegacyAdoptUsesTheDiscoverDestinationWithoutADuplicatePage() {
+    func testAdoptUsesTheDiscoverDestinationWithoutADuplicatePage() {
         XCTAssertEqual(AppRoute(rawID: "adopt"), .adopt)
         XCTAssertEqual(AppRoute.adopt.navigationDestination, .discover)
         XCTAssertEqual(AppRoute.discover.navigationDestination, .discover)
@@ -70,7 +70,7 @@ final class AppRouteTests: XCTestCase {
         }
     }
 
-    func testLegacyLMStudioUsesTheLibraryDestinationWithoutADuplicatePage() {
+    func testLMStudioUsesTheLibraryDestinationWithoutADuplicatePage() {
         XCTAssertEqual(AppRoute(rawID: "lmstudio"), .lmStudio)
         XCTAssertEqual(AppRoute.lmStudio.navigationDestination, .library)
         XCTAssertFalse(AppRoute.grouped.flatMap(\.routes).contains(.lmStudio))

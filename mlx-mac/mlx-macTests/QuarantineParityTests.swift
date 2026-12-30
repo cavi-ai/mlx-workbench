@@ -169,7 +169,7 @@ final class QuarantineParityTests: XCTestCase {
         try fm.createDirectory(at: trash, withIntermediateDirectories: true)
         let payload = trash.appendingPathComponent("old.gguf")
         try Data("weights".utf8).write(to: payload)
-        let move = ConvertedSourceMove(id: "legacy", from: original.path, to: payload.path)
+        let move = ConvertedSourceMove(id: "unbound", from: original.path, to: payload.path)
         try JSONStore<ConvertedSourceMove>(fileURL: journal).upsert(move, id: \.id)
         let roots = [fixture.root.path]
         let plan = try ConvertedSourceRecovery.preview(ids: [move.id], roots: roots, journalURL: journal, trashRoots: [trash.path])
@@ -195,7 +195,7 @@ final class QuarantineParityTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.blob.path))
     }
 
-    func testSourceHistoryKeepsLegacyMissingAndRestoredStatesDistinct() throws {
+    func testSourceHistoryKeepsUnboundMissingAndRestoredStatesDistinct() throws {
         let root = try makeRoot(), fm = FileManager.default
         let journal = root.appendingPathComponent("journal.json"), trash = root.appendingPathComponent("trash")
         try fm.createDirectory(at: trash, withIntermediateDirectories: true)
@@ -204,19 +204,19 @@ final class QuarantineParityTests: XCTestCase {
         var restored = ConvertedSourceMove(id: "restored", from: root.appendingPathComponent("restored.gguf").path, to: trash.appendingPathComponent("gone.gguf").path)
         restored.restoredAt = now
         let records = [
-            ConvertedSourceMove(id: "legacy", from: root.appendingPathComponent("present.gguf").path, to: present.path),
+            ConvertedSourceMove(id: "unbound", from: root.appendingPathComponent("present.gguf").path, to: present.path),
             ConvertedSourceMove(id: "missing", from: root.appendingPathComponent("missing.gguf").path, to: trash.appendingPathComponent("missing.gguf").path),
             ConvertedSourceMove(id: "interrupted", from: root.appendingPathComponent("interrupted.gguf").path, to: nil), restored
         ]
         try JSONStore<ConvertedSourceMove>(fileURL: journal).replaceAll(records)
         let history = try ConvertedSourceRecovery.history(roots: [root.path], journalURL: journal, trashRoots: [trash.path])
         let states = Dictionary(uniqueKeysWithValues: history.flatMap(\.items).map { ($0.id, $0.state) })
-        XCTAssertEqual(states["legacy"], .inTrash)
+        XCTAssertEqual(states["unbound"], .inTrash)
         XCTAssertEqual(states["missing"], .unavailable)
         XCTAssertEqual(states["interrupted"], .incomplete)
         XCTAssertEqual(states["restored"], .restored)
         XCTAssertTrue(history.allSatisfy { $0.movedAt == nil && $0.bytes == nil })
-        let preview = try ConvertedSourceRecovery.preview(ids: ["legacy"], roots: [root.path], journalURL: journal, trashRoots: [trash.path])
+        let preview = try ConvertedSourceRecovery.preview(ids: ["unbound"], roots: [root.path], journalURL: journal, trashRoots: [trash.path])
         XCTAssertTrue(preview.includesItemsWithoutRecordedIdentity)
         XCTAssertEqual(preview.bytes, 7)
     }
@@ -259,9 +259,9 @@ final class QuarantineParityTests: XCTestCase {
         await reclaim.checkSources(workflows: [fixture.workflow])
         XCTAssertNil(reclaim.sourceCandidates.first?.bytes)
         XCTAssertNotNil(reclaim.sourceCandidates.first?.reason)
-        let payload = trash.appendingPathComponent("legacy.gguf")
+        let payload = trash.appendingPathComponent("unbound.gguf")
         try Data("weights".utf8).write(to: payload)
-        let move = ConvertedSourceMove(id: "cancel", from: fixture.root.appendingPathComponent("legacy.gguf").path, to: payload.path)
+        let move = ConvertedSourceMove(id: "cancel", from: fixture.root.appendingPathComponent("unbound.gguf").path, to: payload.path)
         try JSONStore<ConvertedSourceMove>(fileURL: journal).upsert(move, id: \.id)
         await reclaim.previewSourceRestore(ids: [move.id])
         XCTAssertNotNil(reclaim.sourceRestorePlan)

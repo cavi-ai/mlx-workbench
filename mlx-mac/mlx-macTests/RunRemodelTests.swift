@@ -382,7 +382,7 @@ final class RunRemodelTests: XCTestCase {
         var starts = 0
         var missing = true
         let session = TrainingSession(preview: { _ in
-            missing ? ["preview_hash": "missing", "base_identity": NSNull()] : ["preview_hash": "legacy"]
+            missing ? ["preview_hash": "missing", "base_identity": NSNull()] : ["preview_hash": "unreported"]
         }, start: { _, _ in starts += 1 })
         session.draft = TrainingDraft(repo: "org/model", data: "/data")
         await session.previewTraining()?.value

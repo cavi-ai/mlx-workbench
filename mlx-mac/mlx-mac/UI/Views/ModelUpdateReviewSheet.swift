@@ -3,7 +3,7 @@ import SwiftUI
 enum ModelUpdateReviewPresentation {
     static func bitWidths(_ review: ModelUpdateReview) -> [Int] {
         guard let recipe = review.conversion else { return [] }
-        let supported = recipe.kind == .gguf ? [2, 3, 4, 5, 6, 8] : review.resolution.qBits ?? [4, 8]
+        let supported = recipe.kind == .gguf ? [2, 3, 4, 5, 6, 8] : review.resolution.qBits ?? []
         return Array(Set(supported)).filter { Config.Q_BITS_CHOICES.contains($0) }.sorted()
     }
 

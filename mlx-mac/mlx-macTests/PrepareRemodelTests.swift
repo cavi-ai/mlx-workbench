@@ -565,6 +565,7 @@ final class PrepareRemodelTests: XCTestCase {
         )
         record.sourceRepo = sourceRepo
         record.estimatedOutputBytes = estimates
+        record.allowedBits = [4, 8]
         return record
     }
 }

@@ -81,7 +81,7 @@ enum FleetRouter {
         var id: String { fleetRole }
         var fleetRole: String { routeRole.rawValue }
 
-        /// Backward-compatible initializer for role-based routes.
+        /// Role-based route.
         init(
             role: ServingRole,
             repo: String,

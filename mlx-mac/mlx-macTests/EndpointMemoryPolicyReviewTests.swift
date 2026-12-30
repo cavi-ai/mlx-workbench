@@ -267,12 +267,6 @@ final class EndpointMemoryPolicyReviewTests: XCTestCase {
         XCTAssertEqual(decodedPressureFalse, EndpointMemoryPolicy.automatic)
         XCTAssertNil(decodedPressureFalse.normalized.unloadUnderPressure)
 
-        let legacyJSON = Data(#"{"idle_timeout_seconds":600,"keep_loaded":false,"minimum_headroom_gb":2}"#.utf8)
-        let decodedLegacy = try JSONDecoder().decode(EndpointMemoryPolicy.self, from: legacyJSON)
-        XCTAssertNil(decodedLegacy.executionWaitSeconds)
-        XCTAssertNil(decodedLegacy.releaseAfterRequest)
-        XCTAssertEqual(decodedLegacy, EndpointMemoryPolicy.automatic)
-
         let withWait = EndpointMemoryPolicy(idleTimeoutSeconds: 600, keepLoaded: false, minimumHeadroomGB: 2, executionWaitSeconds: 60)
         XCTAssertNotEqual(withWait, EndpointMemoryPolicy.automatic)
         let withRelease = EndpointMemoryPolicy(idleTimeoutSeconds: 600, keepLoaded: false, minimumHeadroomGB: 2, releaseAfterRequest: true)

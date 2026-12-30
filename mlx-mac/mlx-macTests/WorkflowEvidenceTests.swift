@@ -373,7 +373,7 @@ final class WorkflowEvidenceTests: XCTestCase {
         XCTAssertTrue(template.records.isEmpty)
         XCTAssertTrue(template.guidance?.contains("No measurements") == true)
     }
-    func testBenchmarkUsageDoesNotChangeLastServedAndLegacyDecode() async throws {
+    func testBenchmarkUsageDoesNotChangeLastServed() async throws {
         let disk = JSONStore<UsageStamp>(fileURL: try store().url.appendingPathExtension("usage"))
         var time = Date(timeIntervalSince1970: 1)
         let tracker = UsageTracker(store: disk, now: { time })
@@ -386,7 +386,5 @@ final class WorkflowEvidenceTests: XCTestCase {
         let reloaded = UsageTracker(store: disk)
         await reloaded.waitForHistory()
         XCTAssertEqual(reloaded.lastServedByPath, tracker.lastServedByPath)
-        let legacy = try JSONDecoder().decode(UsageStamp.self, from: Data(#"{"path":"/legacy","lastUsedAt":0}"#.utf8))
-        XCTAssertNil(legacy.lastServedAt)
     }
 }

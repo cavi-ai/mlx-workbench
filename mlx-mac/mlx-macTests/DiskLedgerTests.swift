@@ -72,7 +72,7 @@ final class DiskLedgerTests: XCTestCase {
         XCTAssertTrue(DiskLedger.models(storage: storage, families: [], duplicates: [sampled]).allSatisfy { $0.removable.isEmpty })
     }
 
-    func testAssetEvidenceAndCoverageDecodeWithoutChangingLegacyContract() throws {
+    func testAssetEvidenceAndCoverageDecodeOnlyWhenReported() throws {
         var payload = Self.scanPayload
         payload["asset_scan"] = ["compared": true, "candidates": 2, "checked": 1,
             "errors": [["path": "/m/b.ckpt", "message": "unreadable"]]]

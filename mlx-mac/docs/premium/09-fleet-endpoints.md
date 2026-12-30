@@ -56,7 +56,7 @@ role; the app keeps every URL serving.
 
 ## Architecture
 
-### Data model + migration
+### Data model
 
 ```swift
 struct EndpointSlot: Codable, Equatable, Sendable, Identifiable {
@@ -91,10 +91,6 @@ desired state. It becomes fleet-shaped internally:
 - `mlx-agent serve start/stop` calls remain per-port argv tokens; the
   one-live-conversion rule does not apply to serve, and `serve status`
   already returns a list.
-- The existing single-slot public API (`enable/swap/disable`) is kept as a
-  thin shim over slot 0 during the transition so the current call sites and
-  `EndpointSupervisorTests` (352 lines) stay green; new slot APIs land
-  alongside. The shim is removed in the last phase.
 
 ### Role router (app side of `mlx-agent fleet`)
 
@@ -122,10 +118,9 @@ deletes; durable state via JSONStore with corrupt-file preservation.
 
 ## Rollout
 
-1. **P1 — model + migration + supervisor internals.** `EndpointSlot`,
-   `EndpointFleetConfig`, legacy migration, multi-slot reconcile, per-slot
-   crash guards. Single-slot shim keeps UI and tests green. Pure plumbing,
-   no visible change.
+1. **P1 — model + supervisor internals.** `EndpointSlot`,
+   `EndpointFleetConfig`, multi-slot reconcile, per-slot crash guards. Pure
+   plumbing, no visible change.
 2. **P2 — Run tab fleet UI.** Slots list, add/remove/enable/swap, per-slot
    status + fit chip, aggregated menu bar. This is the user-facing feature.
 3. **P3 — fleet memory budget.** `FleetFitAdvisor`, header verdict,
@@ -135,11 +130,9 @@ deletes; durable state via JSONStore with corrupt-file preservation.
 
 ## Test plan
 
-- Migration: legacy config → one-slot fleet; corrupt fleet file preserved.
 - Store invariants: duplicate port/role rejected.
 - Supervisor: multi-slot reconcile starts only diverged slots; crash-loop
-  guard is per-slot (one slot degraded does not starve others); legacy shim
-  tests stay untouched and green.
+  guard is per-slot (one slot degraded does not starve others).
 - `FleetFitAdvisor`: summed verdicts against a stubbed snapshot.
 - Router: render request built from running slots only; skipped roles
   reported; apply refuses a stale preview hash.

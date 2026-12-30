@@ -108,21 +108,6 @@ final class ComparisonPhase2Tests: XCTestCase {
         XCTAssertEqual(sample.toolNames, ["get_current_weather"])
     }
 
-    func testLegacySampleJSONDecodesWithNewFieldsAbsent() throws {
-        let legacy = """
-        {"promptID":"p1","outputExcerpt":"hi","tokensPerSecond":42.5,\
-        "timeToFirstTokenSeconds":0.2,"error":null}
-        """
-        let sample = try JSONDecoder().decode(ComparisonSample.self, from: Data(legacy.utf8))
-
-        XCTAssertEqual(sample.promptID, "p1")
-        XCTAssertEqual(sample.tokensPerSecond, 42.5)
-        XCTAssertNil(sample.promptTokens)
-        XCTAssertNil(sample.prefillTokensPerSecond)
-        XCTAssertNil(sample.toolCalls)
-        XCTAssertNil(sample.toolNames)
-    }
-
     // MARK: - Model performance profile
 
     func testProfileAggregatesCompletedRunsForExactPathAndSignature() {
@@ -269,25 +254,25 @@ final class ComparisonPhase2Tests: XCTestCase {
         XCTAssertEqual(restored.fullOutput, response)
     }
 
-    func testTextComparisonPreservesLegacyExcerptsEmptyResponsesAndGuardsLongDiffs() throws {
+    func testTextComparisonPreservesExcerptsEmptyResponsesAndGuardsLongDiffs() throws {
         func result(_ path: String, full: String?, error: String? = nil) -> VariantResult {
             VariantResult(modelPath: path, modelSignature: nil, samples: [
-                ComparisonSample(promptID: "p", outputExcerpt: "legacy excerpt", tokensPerSecond: nil,
+                ComparisonSample(promptID: "p", outputExcerpt: "recorded excerpt", tokensPerSecond: nil,
                     timeToFirstTokenSeconds: nil, error: nil, fullOutput: full)
             ], aggregateTokensPerSecond: nil, aggregateTTFTSeconds: nil, error: error)
         }
-        let legacy = result("a", full: nil)
+        let excerptOnly = result("a", full: nil)
         let empty = result("b", full: "")
-        let pair = try XCTUnwrap(ComparisonDiff.pairs(legacy, empty).first)
+        let pair = try XCTUnwrap(ComparisonDiff.pairs(excerptOnly, empty).first)
         XCTAssertTrue(pair.leftIsExcerpt)
         XCTAssertFalse(pair.rightIsExcerpt)
         XCTAssertEqual(pair.right, "")
-        XCTAssertEqual(ComparisonDiff.output(legacy, promptID: "p")?.text, "legacy excerpt")
-        XCTAssertNil(ComparisonDiff.output(legacy, promptID: "missing"))
+        XCTAssertEqual(ComparisonDiff.output(excerptOnly, promptID: "p")?.text, "recorded excerpt")
+        XCTAssertNil(ComparisonDiff.output(excerptOnly, promptID: "missing"))
         XCTAssertNil(ComparisonDiff.output(result("c", full: "partial", error: "failed"), promptID: "p"))
-        XCTAssertTrue(ComparisonDiff.pairs(legacy, legacy).isEmpty)
+        XCTAssertTrue(ComparisonDiff.pairs(excerptOnly, excerptOnly).isEmpty)
         let lines = try XCTUnwrap(ComparisonDiff.differences(pair))
-        XCTAssertTrue(lines.contains { $0.kind == .removed && $0.text == "legacy excerpt" })
+        XCTAssertTrue(lines.contains { $0.kind == .removed && $0.text == "recorded excerpt" })
         XCTAssertNil(ComparisonDiff.differences(.init(promptID: "p", left: String(repeating: "x", count: 20_001), right: "x")))
         XCTAssertNil(ComparisonDiff.differences(.init(promptID: "p", left: String(repeating: "line\n", count: 501), right: "x")))
     }

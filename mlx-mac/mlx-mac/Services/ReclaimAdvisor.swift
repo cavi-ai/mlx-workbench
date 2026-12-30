@@ -59,18 +59,6 @@ enum ReclaimAdvisor {
 
     // MARK: - Superseded variants
 
-    /// Compatibility helper: quantization and verification alone cannot
-    /// establish task quality. Evidence-backed replacement reviews come
-    /// from ComparisonInsights and are supplied to opportunities explicitly.
-    static func supersededVariants(
-        snapshot: LibrarySnapshot?,
-        isVerified: (String) -> Bool,
-        occupiedPaths: Set<String>
-    ) -> [ReclaimOpportunity] {
-        // Verification and quantization alone are not evidence of task quality.
-        return []
-    }
-
     /// First digit run in a quant string: "Q4_K_M" → 4, "8-bit" → 8,
     /// "fp16" → 16. Unknown → 0 (never wins a supersede comparison).
     static func quantBits(_ quantization: String?) -> Int {

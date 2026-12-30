@@ -983,7 +983,7 @@ class AppHost {
         _ = await scanLibrary(limit: nil, compareAssets: true)
     }
 
-    // A foreground refresh should not queue behind utility work such as history migration.
+    // A foreground refresh should not queue behind utility work such as history reads.
     private static let libraryRootsQueue = DispatchQueue(label: "workbench.library.roots", qos: .userInitiated)
 
     private func scanLibrary(limit: Int?, compareAssets: Bool = false) async -> LibrarySnapshot? {

@@ -3,9 +3,9 @@ import os
 
 // MARK: - HFRepoID
 //
-// Repo identities are for display, wiring and compatibility with older serve
-// receipts. Launches preserve exact local paths through --path, including
-// Hugging Face snapshots; they must not resolve that repo again for execution.
+// Repo identities are for display, wiring and matching servers reported by repo
+// id. Launches preserve exact local paths through --path, including Hugging Face
+// snapshots; they must not resolve that repo again for execution.
 
 enum HFRepoID {
     /// The repo id for a path inside the Hugging Face cache layout, else nil.
@@ -40,8 +40,8 @@ enum HFRepoID {
         resolvedPaths.withLock { $0.removeAll() }
     }
 
-    /// Current path receipts distinguish revisions. Older repo-only receipts
-    /// remain compatible without collapsing two explicit filesystem paths.
+    /// Path identities distinguish revisions. A repo id matches a path of that
+    /// repository without collapsing two explicit filesystem paths.
     static func matches(_ lhs: String, _ rhs: String) -> Bool {
         Identity(lhs).matches(Identity(rhs))
     }

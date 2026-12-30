@@ -546,7 +546,7 @@ final class WiringCoordinatorTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty)
     }
 
-    func testSetupDiagnosisBlocksUnreadableAndLinkedConfigsAndLabelsLegacyContinue() {
+    func testSetupDiagnosisBlocksUnreadableLinkedAndMissingContinueConfigs() {
         for status in [ClientConfigStatus(reading: .unreadable("Invalid JSON"), isLinked: false),
                        ClientConfigStatus(reading: .noWorkbenchEntry, isLinked: true)] {
             XCTAssertFalse(ClientSetupDiagnosis.make(clientID: "opencode", status: status, servers: []).canPreview)
@@ -746,12 +746,12 @@ final class WiringCoordinatorTests: XCTestCase {
         let path = "/cache/models--org--model/snapshots/revision-a"
         let local = ServerInfo(path: path, port: 8766, pid: 1, state: "running")
         let otherRevision = ServerInfo(path: "/cache/models--org--model/snapshots/revision-b", port: 8767, pid: 2, state: "running")
-        let legacy = ServerInfo(repo: "org/model", port: 8768, pid: 3, state: "running")
+        let repoOnly = ServerInfo(repo: "org/model", port: 8768, pid: 3, state: "running")
         let request = ClientWiringRequest(modelPath: path, preferredPort: nil)
-        XCTAssertEqual(ClientWiringSelection.matchingServers(request: request, servers: [local, otherRevision, legacy]).map(\.port), [8766, 8768])
+        XCTAssertEqual(ClientWiringSelection.matchingServers(request: request, servers: [local, otherRevision, repoOnly]).map(\.port), [8766, 8768])
         let exact = ClientWiringRequest(modelPath: path, preferredPort: 8766)
-        XCTAssertEqual(ClientWiringSelection.matchingServers(request: exact, servers: [local, legacy]), [local])
-        XCTAssertTrue(ClientWiringSelection.matchingServers(request: exact, servers: [legacy]).isEmpty)
+        XCTAssertEqual(ClientWiringSelection.matchingServers(request: exact, servers: [local, repoOnly]), [local])
+        XCTAssertTrue(ClientWiringSelection.matchingServers(request: exact, servers: [repoOnly]).isEmpty)
     }
 
     func testEndpointUsesFullRepositoryIdentityAndRejectsInvalidStatus() {
@@ -1051,33 +1051,6 @@ final class WiringCoordinatorTests: XCTestCase {
         coordinator.rollback()
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: config.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: trash(home).path))
-        XCTAssertNotNil(coordinator.transactions.first?.rolledBackAt)
-        XCTAssertEqual(coordinator.transactions.first?.failures, [])
-        XCTAssertNil(coordinator.lastError)
-    }
-
-    func testLegacyTransactionWithoutCreatedFieldKeepsCreatedConfigOnRollback() throws {
-        let home = try makeHome()
-        let config = home.appendingPathComponent(".config/zed/settings.json")
-        try FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let contents = "{\"language_models\": {}}"
-        try contents.write(to: config, atomically: true, encoding: .utf8)
-        let storeURL = temporaryURL("transactions.json")
-        try FileManager.default.createDirectory(at: storeURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let legacy = """
-        [{"appliedAt":0,"endpointBaseURL":"http://127.0.0.1:8766/v1","failures":[],"id":"\(UUID().uuidString)",\
-        "modelName":"qwen3-8b","previewHash":"legacy","receipts":[{"appliedAt":0,"clientID":"zed","configPath":"\(config.path)"}]}]
-        """
-        try legacy.write(to: storeURL, atomically: true, encoding: .utf8)
-        let coordinator = makeCoordinator(home: home, store: JSONStore<WiringTransaction>(fileURL: storeURL))
-        let receipt = try XCTUnwrap(coordinator.transactions.first?.receipts.first)
-        XCTAssertNil(receipt.backupPath)
-        XCTAssertNil(receipt.createdFileSHA256)
-
-        coordinator.rollback()
-
-        XCTAssertEqual(try String(contentsOf: config), contents)
         XCTAssertFalse(FileManager.default.fileExists(atPath: trash(home).path))
         XCTAssertNotNil(coordinator.transactions.first?.rolledBackAt)
         XCTAssertEqual(coordinator.transactions.first?.failures, [])

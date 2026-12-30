@@ -643,26 +643,17 @@ final class ModelManagementAndRolesTests: XCTestCase {
     }
 
     func testEndpointSlotRuntimeCodableAndServeLaunch() throws {
-        let legacyJSON = """
-        {
-          "id": "22222222-2222-2222-2222-222222222222",
-          "enabled": true,
-          "port": 8095,
-          "modelPath": "/Models/Qwen4-35B-A3B-4bit"
-        }
-        """
-        let decodedLegacy = try JSONDecoder().decode(EndpointSlot.self, from: Data(legacyJSON.utf8))
-        XCTAssertNil(decodedLegacy.runtime)
-        XCTAssertEqual(try ServeLaunch.saved(decodedLegacy).runtime, "auto")
+        let automaticSlot = EndpointSlot(enabled: true, port: 8095, modelPath: "/Models/Qwen4-35B-A3B-4bit")
+        XCTAssertEqual(try ServeLaunch.saved(automaticSlot).runtime, "auto")
 
-        var splashSlot = decodedLegacy
+        var splashSlot = automaticSlot
         splashSlot.runtime = "splash"
         let encoded = try JSONEncoder().encode(splashSlot)
         let roundTripped = try JSONDecoder().decode(EndpointSlot.self, from: encoded)
         XCTAssertEqual(roundTripped.runtime, "splash")
         XCTAssertEqual(try ServeLaunch.saved(roundTripped).runtime, "splash")
 
-        var strataSlot = decodedLegacy
+        var strataSlot = automaticSlot
         strataSlot.runtime = "strata"
         XCTAssertEqual(try ServeLaunch.saved(strataSlot).runtime, "strata")
     }

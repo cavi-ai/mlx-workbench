@@ -49,7 +49,7 @@ The tool-call check has a 10-second time limit and reports a timeout separately.
 
 **Check existing setup…** checks supported config files, running Workbench endpoints and saved model-host connections. Progress names the current check; results show the check time, missing configs, unreadable files, links that loop, and endpoint mismatches. Checks never install applications, write configs, start servers or generate output.
 
-Choose a running endpoint, then **Review config…** beside one client. OpenCode, Zed and Aider can create a config even when its folder does not exist. The wiring preview lists only that client; **Confirm client wiring** performs the existing server and file checks before writing. Rollback restores a backup or moves an unchanged newly created config to Trash. Unreadable configs and links that loop require manual review. Continue’s adapter supports existing legacy JSON files; its guide covers current YAML setup, and the doctor does not create a legacy file for a new installation.
+Choose a running endpoint, then **Review config…** beside one client. OpenCode, Zed and Aider can create a config even when its folder does not exist. The wiring preview lists only that client; **Confirm client wiring** performs the existing server and file checks before writing. Rollback restores a backup or moves an unchanged newly created config to Trash. Unreadable configs and links that loop require manual review. Continue’s adapter supports existing JSON files; its guide covers current YAML setup, and the doctor does not create a JSON file for a new installation.
 
 **Install / setup guide** opens the application’s official instructions. Creating a config does not establish that the application is installed or that it used the endpoint.
 

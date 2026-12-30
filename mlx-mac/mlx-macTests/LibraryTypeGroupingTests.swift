@@ -30,10 +30,10 @@ final class LibraryTypeGroupingTests: XCTestCase {
     }
 
     func testTypeRowsFallBackWhenAgentSentNoTask() {
-        let rows = LibraryTablePresentation.typeRows(groups: groups([model("/m/legacy", key: "legacy", type: nil)]), sortOrder: [])
+        let rows = LibraryTablePresentation.typeRows(groups: groups([model("/m/untyped", key: "untyped", type: nil)]), sortOrder: [])
         XCTAssertEqual(rows.map(\.id), ["type:other"])
         XCTAssertEqual(rows[0].children?.map(\.name), ["Unclassified"])
-        XCTAssertEqual(rows[0].children?.first?.children?.map(\.id), ["/m/legacy"])
+        XCTAssertEqual(rows[0].children?.first?.children?.map(\.id), ["/m/untyped"])
     }
 
     func testSelectionIgnoresBucketsAndFindsNestedFamilies() {
@@ -86,7 +86,7 @@ final class LibraryTypeGroupingTests: XCTestCase {
         XCTAssertEqual(noUseCases.first { $0.label == "Type" }?.value, "Other")
         XCTAssertFalse(noUseCases.contains { $0.label == "Use cases" })
 
-        let legacy = ModelDetailsPresentation.identityRows(for: model("/m/legacy", key: "legacy", type: nil), prepareDestination: nil)
-        XCTAssertFalse(legacy.contains { $0.label == "Type" || $0.label == "Use cases" || $0.label == "Classified by" })
+        let untyped = ModelDetailsPresentation.identityRows(for: model("/m/untyped", key: "untyped", type: nil), prepareDestination: nil)
+        XCTAssertFalse(untyped.contains { $0.label == "Type" || $0.label == "Use cases" || $0.label == "Classified by" })
     }
 }

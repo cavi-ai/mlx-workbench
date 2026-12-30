@@ -250,9 +250,9 @@ final class WatchCoordinatorTests: XCTestCase {
         let gated = WatchAlertPresentation(alert: alert("gated_changed", "gated changed from False to manual"))
         XCTAssertEqual(gated.primary?.kind, .openOnHuggingFace(repo: "org/model"))
 
-        let legacy = WatchAlertPresentation(alert: alert(nil, nil, body: "[owned_missing] previously owned via lmstudio; no longer present. Re-sync via Prepare when ready."))
-        XCTAssertEqual(legacy.primary?.title, "Download again")
-        XCTAssertFalse(legacy.message.contains("["))
+        let tagged = WatchAlertPresentation(alert: alert(nil, nil, body: "[owned_missing] previously owned via lmstudio; no longer present. Re-sync via Prepare when ready."))
+        XCTAssertEqual(tagged.primary?.title, "Download again")
+        XCTAssertFalse(tagged.message.contains("["))
 
         let drift = WatchAlert(id: UUID(), kind: .environmentDrift, fingerprint: "e", modelKey: "environment", title: "Runtime environment changed",
                                body: "2 verified model(s) were verified under a previous macOS/MLX.", route: "models", createdAt: now,
@@ -260,12 +260,12 @@ final class WatchCoordinatorTests: XCTestCase {
         XCTAssertEqual(WatchAlertPresentation(alert: drift).primary?.kind, .reverify)
     }
 
-    func testLegacyUnknownAccessAlertsAreNotActive() {
-        var legacy = makeAlert()
-        legacy = WatchAlert(id: legacy.id, kind: .upstreamChange, fingerprint: "g", modelKey: "org/tts", title: "t",
+    func testUnknownAccessAlertsAreNotActive() {
+        var unknownAccess = makeAlert()
+        unknownAccess = WatchAlert(id: unknownAccess.id, kind: .upstreamChange, fingerprint: "g", modelKey: "org/tts", title: "t",
                             body: "[gated_changed] gated changed from public to unknown. Re-sync via Prepare when ready.",
                             route: "convert", createdAt: now, snoozedUntil: nil, muted: false, dismissedAt: nil)
-        XCTAssertFalse(legacy.isActive(at: now))
+        XCTAssertFalse(unknownAccess.isActive(at: now))
     }
 
     func testUpstreamAlertsDedupeByFingerprint() async {
@@ -321,14 +321,6 @@ final class WatchCoordinatorTests: XCTestCase {
         await restarted.checkNow()
         XCTAssertFalse(restarted.upstreamCheckFailed)
         XCTAssertEqual(restarted.lastUpstreamSuccessAt, now)
-    }
-
-    func testLegacyWatchStateDoesNotImplyUpstreamSuccess() throws {
-        let data = Data("{\"lastCheckedAt\":1000,\"baselineEstablished\":true}".utf8)
-        let state = try JSONDecoder().decode(WatchState.self, from: data)
-        XCTAssertNotNil(state.lastCheckedAt)
-        XCTAssertNil(state.lastUpstreamSuccessAt)
-        XCTAssertNil(state.lastUpstreamAttemptFailed)
     }
 
     func testMonitoringRetriesFailedSnapshotAndRecovers() async throws {

@@ -1484,7 +1484,7 @@ final class InferenceTaskTests: XCTestCase {
     }
 
     @MainActor
-    func testBoundedLegacyHistoryClearsUnknownOnlyWhenItCoversTheStart() async throws {
+    func testBoundedHistoryClearsUnknownOnlyWhenItCoversTheStart() async throws {
         for (coversStart, completeActiveList) in [(true, false), (false, false), (false, true)] {
             let formatter = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
             let timestamp = formatter.format(Date().addingTimeInterval(coversStart ? -3600 : 3600))

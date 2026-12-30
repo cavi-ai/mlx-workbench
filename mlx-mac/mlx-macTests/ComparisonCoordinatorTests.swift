@@ -827,7 +827,7 @@ final class ComparisonCoordinatorTests: XCTestCase {
             laneConfigurations: lanes, settingsSearchGoal: setup.goal)
     }
 
-    func testSettingsSearchObjectiveUsesCompleteResponsesAndPreservesLegacyRanking() async throws {
+    func testSettingsSearchObjectiveUsesCompleteResponsesAndKeepsFirstAnswerRanking() async throws {
         var run = try settingsSearchFixture()
         let lanes = try XCTUnwrap(run.laneConfigurations)
         run.qualityReviews = Dictionary(uniqueKeysWithValues: lanes.map {
@@ -849,9 +849,6 @@ final class ComparisonCoordinatorTests: XCTestCase {
         XCTAssertEqual(completed.settingsSearchCandidateID, lanes[2].id)
         XCTAssertEqual(try JSONDecoder().decode(ComparisonRun.self, from: JSONEncoder().encode(completed)), completed)
         XCTAssertEqual(completed.results[2].completedResponseSeconds, 5)
-        let legacy = try JSONDecoder().decode(StrataSettingsSearchGoal.self, from: Data("{\"contextTokens\":8192,\"headroomGB\":8}".utf8))
-        XCTAssertEqual(legacy.effectiveObjective, .firstAnswer)
-        XCTAssertNil(legacy.warmEachPrompt)
         let source = JSONStore<ComparisonRun>(fileURL: temporaryURL("completion-objective.json"))
         let coordinator = ComparisonCoordinator(probe: ServeProbe(lifecycle: ServeLifecycle(preview: { _, _ in
             XCTFail("Reading an objective must not serve"); return "unused"
@@ -954,9 +951,6 @@ final class ComparisonCoordinatorTests: XCTestCase {
             let changed = try JSONDecoder().decode(ComparisonRun.self, from: JSONSerialization.data(withJSONObject: object))
             XCTAssertNil(changed.settingsSearchCandidateID)
         }
-        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(reviewed)) as? [String: Any])
-        legacy.removeValue(forKey: "settingsSearchGoal")
-        XCTAssertNil(try JSONDecoder().decode(ComparisonRun.self, from: JSONSerialization.data(withJSONObject: legacy)).settingsSearchGoal)
         run.qualityReviews?[lanes[0].id] = ComparisonQualityReview(score: 2, rubricID: ComparisonQualityReview.taskOutcomeRubric, reviewedAt: Date())
         XCTAssertEqual(run.settingsSearchCandidateID, lanes[1].id)
         run.settingsSearchGoal = StrataSettingsSearchGoal(contextTokens: setup.contextTokens, headroomGB: 31)
@@ -1333,7 +1327,7 @@ final class ComparisonCoordinatorTests: XCTestCase {
         XCTAssertTrue(wired.runs.isEmpty)
     }
 
-    func testLegacyRunDecodingPreservesPathsAndDoesNotInventCompletionOrLanes() throws {
+    func testRunWithoutLanesRoundTripsPathsAndDoesNotInventCompletion() throws {
         let original = makeRun(results: [VariantResult(modelPath: "/Models/a", modelSignature: "sig", samples: [
             ComparisonSample(promptID: "p", outputExcerpt: "historical", tokensPerSecond: 10,
                              timeToFirstTokenSeconds: 0.1, error: nil)],
@@ -1550,16 +1544,6 @@ final class ComparisonCoordinatorTests: XCTestCase {
         let reloaded = try JSONStore<ComparisonRun>(fileURL: coordinatorRunStoreURL).load()
         XCTAssertEqual(reloaded.first?.results.first?.servingEvidence?.runtime, "strata")
         XCTAssertEqual(reloaded.first?.results.first?.servingEvidence?.speculation, false)
-    }
-
-    func testHistoricalResultRemainsUnknownAfterDecoding() throws {
-        let data = Data(#"{"modelPath":"/old/model","samples":[],"aggregateTokensPerSecond":12}"#.utf8)
-        let result = try JSONDecoder().decode(VariantResult.self, from: data)
-        XCTAssertNil(result.servingEvidence)
-        XCTAssertNil(result.startupSeconds)
-        XCTAssertEqual(ComparisonViewLogic.servingDetails(result), ["Runtime not recorded"])
-        let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(result)) as? [String: Any])
-        XCTAssertNil(encoded["servingEvidence"])
     }
 
     func testRunMeasuresEveryVariantAndFeedsBenchmarks() async throws {

@@ -315,24 +315,6 @@ final class ComfyWorkflowTests: XCTestCase {
         XCTAssertTrue(fixture.paths.allSatisfy { ["/object_info", "/prompt", "/history/owned-id"].contains($0) })
     }
 
-    func testBackwardCompatibleFourFieldCodableDecoding() throws {
-        let legacyJSON = #"""
-        {
-          "apiJSON": "{\"4\":{\"class_type\":\"CheckpointLoaderSimple\",\"inputs\":{\"ckpt_name\":\"a.safetensors\"}}}",
-          "checkpointNodeID": "4",
-          "promptNodeID": "6",
-          "outputNodeID": "9"
-        }
-        """#
-        let decoded = try JSONDecoder().decode(ComfyWorkflow.self, from: Data(legacyJSON.utf8))
-        XCTAssertEqual(decoded.checkpointNodeID, "4")
-        XCTAssertEqual(decoded.promptNodeID, "6")
-        XCTAssertEqual(decoded.outputNodeID, "9")
-        XCTAssertNil(decoded.negativePromptNodeID)
-        XCTAssertNil(decoded.samplerNodeID)
-        XCTAssertNil(decoded.latentNodeID)
-    }
-
     func testKSamplerTypedOverridesAndBoundsChecking() throws {
         let bound = ComfyWorkflow(
             apiJSON: apiGraph,

@@ -15,7 +15,7 @@ final class HFRepoIDTests: XCTestCase {
         XCTAssertEqual(HFRepoID.forPath(path), "beshkenadze/moondream3-preview-mlx-4bit")
     }
 
-    func testServingIdentityDistinguishesLocalCacheRevisionsAndAcceptsLegacyRepoReceipts() {
+    func testServingIdentityDistinguishesLocalCacheRevisionsAndAcceptsRepoIDs() {
         let a = "/cache/models--org--model/snapshots/first"
         let b = "/cache/models--org--model/snapshots/second"
         XCTAssertFalse(HFRepoID.matches(a, b))

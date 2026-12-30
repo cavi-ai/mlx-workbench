@@ -21,7 +21,6 @@ struct PrepareWorkflowPresentation: Equatable {
     let subfolder: String?
     /// The bit widths the source converts to; a port can allow fewer than 4 and 8.
     let bitWidths: [Int]
-    let capabilitiesKnown: Bool
     let sourceBackend: String?
     /// The width the destination names (`-MLX-<bits>bit`); nil when it names none.
     let destinationBits: Int?
@@ -43,8 +42,7 @@ struct PrepareWorkflowPresentation: Equatable {
         sourceRepo = workflow.sourceRepo
         localSourcePath = workflow.localSourcePath
         subfolder = workflow.subfolder
-        bitWidths = (workflow.allowedBits ?? [4, 8]).sorted()
-        capabilitiesKnown = workflow.allowedBits != nil
+        bitWidths = (workflow.allowedBits ?? []).sorted()
         sourceBackend = workflow.backend
         destinationBits = workflow.destinationBits
         estimatedOutputBytes = workflow.estimatedOutputBytes
@@ -739,10 +737,6 @@ struct ConvertView: View {
             Divider()
             VStack(alignment: .leading, spacing: WorkbenchSpacing.sm) {
                 Text("Output precision").font(WorkbenchTypography.section)
-                if !presentation.capabilitiesKnown {
-                    Text("The engine did not report supported formats. Showing 4 and 8-bit choices.")
-                        .font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
-                }
                 if presentation.bitWidths.isEmpty {
                     Text("This source has no available conversion format.").font(WorkbenchTypography.secondary).foregroundStyle(WorkbenchColor.muted)
                 } else { tiles }

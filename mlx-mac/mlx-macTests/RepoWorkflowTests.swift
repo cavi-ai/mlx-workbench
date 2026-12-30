@@ -15,7 +15,7 @@ final class RepoWorkflowTests: XCTestCase {
          "verdict":"\(verdict.rawValue)","reasons":[],"backend":\(backend.map { "\"\($0)\"" } ?? "null"),"backend_installed":true,"model_type":"whisper",
          "components":[],"task":{"type":"speech_to_text","use_cases":["transcription"],"source":"pipeline_tag","confidence":"confirmed"},
          "custom_code":false,"gated":false,"library_name":"transformers","pipeline_tag":"automatic-speech-recognition","transformers_version":null,
-         "bytes":151000000,"files":{"safetensors":1,"gguf":[],"python":[]},"warnings":[]}
+         "bytes":151000000,"q_bits":[4,8],"files":{"safetensors":1,"gguf":[],"python":[]},"warnings":[]}
         """
         return try JSONDecoder().decode(IntakeResolution.self, from: Data(json.utf8))
     }

@@ -163,16 +163,16 @@ final class IntakeCoordinatorTests: XCTestCase {
         }
     }
 
-    func testUpdateComponentReusesOneVerifiedLegacyLocation() throws {
+    func testUpdateComponentReusesOneVerifiedRecordedLocation() throws {
         let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
-        let legacy = root.appendingPathComponent("managed-dependencies/previous-review/0").path
+        let recorded = root.appendingPathComponent("managed-dependencies/previous-review/0").path
         let revision = String(repeating: "a", count: 40)
         let resolution = try Self.resolution(verdict: "already_mlx", backend: "mlx-lm", resolvedRevision: revision)
         let job = FetchJob(receipt: "/state/original.json", repo: resolution.source.repo, revision: revision,
-            file: nil, subfolder: nil, localDir: legacy, state: "done", path: legacy, logPath: nil,
+            file: nil, subfolder: nil, localDir: recorded, state: "done", path: recorded, logPath: nil,
             startedAt: "original", completedAt: "done", previewHash: "original-hash")
         let reused = try XCTUnwrap(AppHost.reusableUpdateDependency(resolution, extras: [], root: root.path, fetches: [job]))
-        XCTAssertEqual(reused.directory, legacy)
+        XCTAssertEqual(reused.directory, recorded)
         XCTAssertEqual(reused.previewHash, "original-hash")
         XCTAssertEqual(reused.fetchReceipt, job.receipt)
         XCTAssertEqual(reused.shared, true)

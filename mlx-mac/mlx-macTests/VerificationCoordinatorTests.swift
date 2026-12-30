@@ -632,9 +632,9 @@ final class VerificationCoordinatorTests: XCTestCase {
         changed = profile; changed.verification = ServingProfileVerification(options: profile.options, modelFingerprint: "new-model",
             runtimeFingerprint: "runtime", suiteVersion: CanarySuite.version, canaries: profile.verification!.canaries, verifiedAt: Date())
         XCTAssertThrowsError(try ServingProfileComparisonEvidence(profile: changed, run: run))
-        var legacy = profile; legacy.sourceRunID = nil; legacy.sourceLaneID = nil
-        try store.upsert(legacy, id: \.id)
-        await assertAsyncThrows(try await coordinator.comparisonEvidence(for: legacy))
+        var unsourced = profile; unsourced.sourceRunID = nil; unsourced.sourceLaneID = nil
+        try store.upsert(unsourced, id: \.id)
+        await assertAsyncThrows(try await coordinator.comparisonEvidence(for: unsourced))
         try store.upsert(profile, id: \.id)
         try Data("[]".utf8).write(to: source.url)
         await assertAsyncThrows(try await coordinator.comparisonEvidence(for: profile))
@@ -1648,29 +1648,7 @@ extension VerificationCoordinatorTests {
         return verification
     }
 
-    func testVerificationReportBenchmarkMetricsCodableAndBackwardsCompatible() throws {
-        let legacyJSON = """
-        {
-          "id": "11111111-1111-1111-1111-111111111111",
-          "modelPath": "/Models/legacy",
-          "modelSignature": "sig-legacy",
-          "workflowRecordID": null,
-          "suiteVersion": 2,
-          "canaries": [],
-          "tokensPerSecond": 42.5,
-          "timeToFirstTokenSeconds": 0.4,
-          "metricsEstimated": false,
-          "startedAt": 1000,
-          "finishedAt": 1010,
-          "outcome": { "passed": {} }
-        }
-        """
-        let decodedLegacy = try JSONDecoder().decode(VerificationReport.self, from: Data(legacyJSON.utf8))
-        XCTAssertNil(decodedLegacy.loadSeconds)
-        XCTAssertNil(decodedLegacy.latencySeconds)
-        XCTAssertNil(decodedLegacy.runtime)
-        XCTAssertEqual(decodedLegacy.tokensPerSecond, 42.5)
-
+    func testVerificationReportBenchmarkMetricsRoundTrip() throws {
         let full = VerificationReport(
             id: UUID(),
             modelPath: "/Models/splash-model",

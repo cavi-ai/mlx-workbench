@@ -92,7 +92,7 @@ final class CompareRemodelTests: XCTestCase {
             XCTAssertEqual(run.results[0].aggregateTokensPerSecond, 200, "Raw measurements remain available")
         }
         run.results = [result([sample("stop")])]; run.promptEntries = nil
-        XCTAssertNil(run.winner, "Legacy evidence cannot prove prompt coverage")
+        XCTAssertNil(run.winner, "A run without recorded prompts cannot prove prompt coverage")
         run.promptEntries = prompts; run.state = .cancelled
         XCTAssertNil(run.winner)
         run.state = .completed

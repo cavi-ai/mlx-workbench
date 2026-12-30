@@ -229,7 +229,7 @@ final class ModelWorkflowCoordinator: ObservableObject {
         servePreviewIntent = nil
         inferenceEvidence = []
         let precision = SourcePrecision.parse(quantization: source.quantization, filename: source.path, isMLX: false)
-        let effectiveBits = precision?.bestAllowedBits(preferred: qBits, among: source.qBits ?? [4, 8]) ?? qBits
+        let effectiveBits = precision?.bestAllowedBits(preferred: qBits, among: source.qBits ?? []) ?? qBits
         switch ModelWorkflowResolver.destination(for: source, library: snapshot, qBits: effectiveBits) {
         case .reuseExisting(let model):
             let exactPath = preferredModelPath(
@@ -280,7 +280,7 @@ final class ModelWorkflowCoordinator: ObservableObject {
         servePreviewIntent = nil
         inferenceEvidence = []
         let localPrecision = downloadedPath.flatMap { SourcePrecision.inspectLocalCheckpoint(at: $0, fileManager: fileManager) }
-        let bits = localPrecision?.bestAllowedBits(preferred: qBits, among: intake.qBits ?? [4, 8]) ?? qBits
+        let bits = localPrecision?.bestAllowedBits(preferred: qBits, among: intake.qBits ?? []) ?? qBits
         let output = Self.repoOutputPath(directory: outputDirectory, repo: intake.source.repo, subfolder: intake.source.subfolder, qBits: bits)
         var record = repoRecord(repo: intake.source.repo, subfolder: intake.source.subfolder, backend: intake.backend ?? "mlx-lm", output: output)
         record.estimatedOutputBytes = intake.estimatedOutputBytes
@@ -301,7 +301,7 @@ final class ModelWorkflowCoordinator: ObservableObject {
     }
 
     func selectPrecision(_ qBits: Int) {
-        guard workflow.allowedBits?.contains(qBits) ?? [4, 8].contains(qBits),
+        guard workflow.allowedBits?.contains(qBits) == true,
               workflow.state == .inspectingSource || workflow.state == .failed || workflow.state == .existingModelFound else { return }
         if let precision = currentSourcePrecision(), !precision.isAllowed(targetBits: qBits) {
             return
@@ -331,7 +331,7 @@ final class ModelWorkflowCoordinator: ObservableObject {
     func selectRepoBits(_ qBits: Int) {
         guard let repo = workflow.sourceRepo,
               workflow.state == .existingModelFound || workflow.state == .inspectingSource || workflow.state == .failed,
-              workflow.allowedBits?.contains(qBits) ?? true else { return }
+              workflow.allowedBits?.contains(qBits) == true else { return }
         let directory = URL(fileURLWithPath: workflow.outputPath).deletingLastPathComponent().path
         let output = Self.repoOutputPath(directory: directory, repo: repo, subfolder: workflow.subfolder, qBits: qBits)
         guard canonicalPath(output) != canonicalPath(workflow.outputPath) else { return }

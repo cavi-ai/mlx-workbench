@@ -57,7 +57,7 @@ struct ModelUpdateReview: Codable, Equatable, Identifiable {
         if requiredCompanionSelection == true { return "Review the companion files missing from this new revision and choose their replacements." }
         if previous.needsSourceConfirmation == true && sourceConfirmed != true { return "Confirm the repository source for this local model." }
         if let conversion, conversion.kind == .repository,
-           !(resolution.qBits ?? [4, 8]).contains(conversion.qBits) { return "Choose a bit width supported by this revision." }
+           !(resolution.qBits ?? []).contains(conversion.qBits) { return "Choose a bit width supported by this revision." }
         if resolution.verdict == .gguf && resolution.source.file == nil { return "Choose the GGUF file to download from this revision." }
         if requiresProjector == true && projectorFile == nil { return "Choose the vision projector to preserve image support." }
         return nil

@@ -5,7 +5,7 @@ import XCTest
 @testable import mlx_workbench
 
 final class ScanContractTests: XCTestCase {
-    func testLegacyProjectorClassificationAndIdentityDecodeForDetails() throws {
+    func testProjectorClassificationAndIdentityDecodeForDetails() throws {
         var payload = fixture(named: "convert-scan-valid")
         payload["models"] = [["path": "/models/mmproj.gguf", "name": "mmproj.gguf", "bytes": 123,
             "companion": true, "task": ["type": "classification"],
@@ -283,17 +283,6 @@ final class ScanContractTests: XCTestCase {
         XCTAssertThrowsError(try WorkbenchAPI.decodeScan(fixture(named: "convert-scan-missing-bytes"))) { error in
             XCTAssertEqual(error as? ScanContractError, .invalidRequiredField("models[0].bytes"))
         }
-    }
-
-    func testDecodeScanAcceptsOlderPayloadWithoutReclaimableBytes() throws {
-        var payload = fixture(named: "convert-scan-valid")
-        var totals = try XCTUnwrap(payload["totals"] as? [String: Any])
-        totals.removeValue(forKey: "reclaimable_bytes")
-        payload["totals"] = totals
-
-        let result = try WorkbenchAPI.decodeScan(payload)
-
-        XCTAssertEqual(result.totals.reclaimableBytes, 0)
     }
 
     private func fixture(named name: String) -> [String: Any] {

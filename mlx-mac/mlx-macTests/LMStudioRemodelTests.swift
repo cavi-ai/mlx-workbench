@@ -267,13 +267,13 @@ final class LMStudioResolverTests: XCTestCase {
         XCTAssertEqual(resolution.folders.map(\.source), [.settings])
     }
 
-    func testADefaultAndALegacyFolderSymlinkedToItAreListedOnce() throws {
+    func testADefaultAndAnEarlierDefaultFolderSymlinkedToItAreListedOnce() throws {
         let home = try makeHome()
         let models = home.appendingPathComponent(".lmstudio/models")
-        let legacy = home.appendingPathComponent(".cache/lm-studio/models")
+        let earlierDefault = home.appendingPathComponent(".cache/lm-studio/models")
         try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: legacy.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try FileManager.default.createSymbolicLink(at: legacy, withDestinationURL: models)
+        try FileManager.default.createDirectory(at: earlierDefault.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: earlierDefault, withDestinationURL: models)
         let resolution = LMStudioShelfResolver.resolve(home: home, scannedRoots: nil, configGGUFRoots: [], configMLXRoots: [])
         XCTAssertEqual(resolution.folders.map(\.source), [.default])
     }
