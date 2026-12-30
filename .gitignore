@@ -23,6 +23,7 @@ docs/superpowers/
 mlx-mac/build/
 /docs/mlx-workbench/v*/
 /.release/
+/data/
 default.profraw
 
 # Local tooling & scratch hygiene
