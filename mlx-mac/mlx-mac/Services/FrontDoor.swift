@@ -87,6 +87,8 @@ final class FrontDoorCoordinator: ObservableObject {
     @Published private(set) var listening: FrontDoorListener?
     @Published private(set) var collisions: [FrontDoorCollision] = []
     @Published private(set) var error: String?
+    /// Set while a key file local clients read could not be written; the Workbench API can still be running.
+    @Published private(set) var keyFileProblem: String?
     @Published private(set) var busy = false
     var fleetFileURL: URL?
     private let token: @Sendable (String) async throws -> String
@@ -190,7 +192,16 @@ final class FrontDoorCoordinator: ObservableObject {
         } else {
             key = nil
         }
-        if let key { try? keyFile(key) }
+        if let key {
+            do {
+                try keyFile(key)
+                keyFileProblem = nil
+            } catch {
+                reportKeyFileFailure(error, path: Self.keyFilePath(for: key))
+            }
+        } else {
+            keyFileProblem = nil
+        }
         let id = UUID(); generation = id
         session = Task { [weak self, run] in
             do {
@@ -213,6 +224,18 @@ final class FrontDoorCoordinator: ObservableObject {
             await end()
             error = "The Workbench API did not answer on port \(port). Start it again."
         }
+    }
+
+    func reportKeyFileFailure(_ error: Error, path: String) {
+        var reason = AppHost.render(error)
+        while reason.hasSuffix(".") { reason.removeLast() }
+        keyFileProblem = "The Workbench API key file could not be written to \(path): \(reason). Clients that read the file cannot connect until it is written."
+    }
+
+    /// The file the default key writer targets: named by the key digest, beside the active key file.
+    private static func keyFilePath(for key: String) -> String {
+        EndpointCredentialStore.activeAgentKeyFileURL.deletingLastPathComponent()
+            .appendingPathComponent("\(EndpointCredentialStore.digest(key)).key").path
     }
 
     /// Read the routed models again; endpoints join and leave as they start and stop.

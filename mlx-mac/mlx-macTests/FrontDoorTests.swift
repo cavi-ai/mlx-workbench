@@ -63,6 +63,42 @@ final class FrontDoorTests: XCTestCase {
         await coordinator.stop()
     }
 
+    func testStartReportsAKeyFileThatCannotBeWrittenAndKeepsRunning() async {
+        let coordinator = FrontDoorCoordinator(api: Self.unusedAPI(), token: { [token] _ in token }, keyFile: { _ in
+            throw CocoaError(.fileWriteNoPermission)
+        }, run: { _, _ in
+            try await Task.sleep(nanoseconds: 3_600_000_000_000)
+        }, models: { _, _ in ["gemma-3"] }, portInUse: { _ in false })
+
+        await coordinator.start(FrontDoorSettings(port: 8939, apiKeySHA256: digest))
+        XCTAssertEqual(coordinator.listening?.models, ["gemma-3"])
+        XCTAssertNil(coordinator.error)
+        let file = WorkbenchStatePaths.applicationSupport().appendingPathComponent("keys/\(digest).key")
+        XCTAssertTrue(coordinator.keyFileProblem?.contains(file.path) == true, coordinator.keyFileProblem ?? "no key file problem")
+        XCTAssertFalse(coordinator.keyFileProblem?.contains(token) == true)
+        await coordinator.stop()
+    }
+
+    func testStartAfterAKeyFileFailureClearsTheProblemOnceTheFileIsWritten() async {
+        let calls = FrontDoorCalls()
+        let coordinator = FrontDoorCoordinator(api: Self.unusedAPI(), token: { [token] _ in token }, keyFile: { _ in
+            calls.record("key file")
+            if calls.count("key file") == 1 { throw CocoaError(.fileWriteNoPermission) }
+        }, run: { _, _ in
+            try await Task.sleep(nanoseconds: 3_600_000_000_000)
+        }, models: { _, _ in ["gemma-3"] }, portInUse: { _ in false })
+
+        await coordinator.start(FrontDoorSettings(port: 8939, apiKeySHA256: digest))
+        XCTAssertNotNil(coordinator.keyFileProblem)
+        await coordinator.stop()
+
+        await coordinator.start(FrontDoorSettings(port: 8939, apiKeySHA256: digest))
+        XCTAssertEqual(calls.count("key file"), 2)
+        XCTAssertNotNil(coordinator.listening)
+        XCTAssertNil(coordinator.keyFileProblem)
+        await coordinator.stop()
+    }
+
     func testStartRefusesAPortInUseAndReportsAChildThatExits() async {
         let calls = FrontDoorCalls()
         func make(portInUse: Bool) -> FrontDoorCoordinator {

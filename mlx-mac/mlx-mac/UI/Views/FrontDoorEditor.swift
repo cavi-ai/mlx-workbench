@@ -170,6 +170,10 @@ struct WorkbenchAPIRowView: View {
                 InlineMessage(kind: .warning, text: collision.warningMessage)
                     .accessibilityIdentifier("front-door-collision-\(collision.modelName)")
             }
+            if let problem = coordinator.keyFileProblem {
+                InlineMessage(kind: .error, text: problem)
+                    .accessibilityIdentifier("front-door-key-file-problem")
+            }
             if let error = message ?? coordinator.error { InlineMessage(kind: .error, text: error) }
         }
         .padding(.vertical, WorkbenchSpacing.xs)

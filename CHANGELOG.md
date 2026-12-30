@@ -21,6 +21,7 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 ### Fixed
 
+- The Workbench API row on Serving shows an error with the file path when the key file local clients read cannot be written; the Workbench API keeps running.
 - Serving can set aside an `endpoint-fleet.json` that cannot be read and start with no endpoints; the original file is kept beside the new one.
 - Activity queue import now describes the engine conversion queue. The unused Web Queue view is gone, Compare inspection reads cached file checks, and Serve recovery no longer probes the log path while building the view.
 
