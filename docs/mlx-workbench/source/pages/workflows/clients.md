@@ -100,10 +100,11 @@ Every running endpoint in **Serving** (under **Server → Connection examples**)
 - **curl**: Chat Completions (`/v1/chat/completions`), Responses (`/v1/responses` on load-on-request gateways and the Workbench API), Anthropic Messages (`/v1/messages`), Embeddings (`/v1/embeddings` on typed embeddings routes), and System One (`/v1/systemone` on classification routes).
 - **Python OpenAI SDK**: `OpenAI(base_url=..., api_key=...)` for chat or embeddings routes.
 - **Python Anthropic SDK**: `Anthropic(base_url=..., api_key=...)` pointed at the gateway root URL.
+- **JavaScript**: a `fetch` call to Chat Completions (`/v1/chat/completions`) for chat routes.
 
 When an endpoint shares the **Workbench API** key, the Quick Connect strip includes a **Direct / Workbench API** route switcher so you can copy snippets for either the single endpoint or the unified Workbench API listener.
 
-Quick Connect snippets never read or embed raw Keychain secrets. For API-key protected endpoints and Workbench API routes, shell snippets reference `${MLX_AGENT_API_KEY}` and Python snippets read `os.environ["MLX_AGENT_API_KEY"]`. Export the key into your shell from **Connection & security → Copy API key** before running a protected snippet:
+Quick Connect snippets never read or embed raw Keychain secrets. For API-key protected endpoints and Workbench API routes, shell snippets reference `${MLX_AGENT_API_KEY}`, Python snippets read `os.environ["MLX_AGENT_API_KEY"]` and the JavaScript snippet reads `process.env.MLX_AGENT_API_KEY`. Export the key into your shell from **Connection & security → Copy API key** before running a protected snippet:
 
 ```bash
 export MLX_AGENT_API_KEY="<paste copied key>"

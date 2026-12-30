@@ -12,6 +12,10 @@ and is versioned independently; its pin follows mlx-agent `main`.
 
 ## [Unreleased]
 
+### Added
+
+- Quick Connect offers a JavaScript `fetch` snippet for chat routes.
+
 ### Changed
 
 - EndpointSupervisor keeps the serving interface while fleet persistence and slot reconcile live in EndpointFleetPersistence and EndpointReconciler.

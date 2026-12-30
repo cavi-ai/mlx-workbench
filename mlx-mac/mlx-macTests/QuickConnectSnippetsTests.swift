@@ -111,7 +111,7 @@ final class QuickConnectSnippetsTests: XCTestCase {
         let all = QuickConnectSnippets.snippets(for: target)
         XCTAssertEqual(
             all.map(\.format),
-            [.curlChat, .curlResponses, .curlAnthropic, .pythonOpenAI, .pythonAnthropic]
+            [.curlChat, .curlResponses, .curlAnthropic, .pythonOpenAI, .pythonAnthropic, .javascriptFetch]
         )
 
         for item in all {
@@ -130,6 +130,74 @@ final class QuickConnectSnippetsTests: XCTestCase {
 
         let anthropicPy = QuickConnectSnippets.pythonAnthropic(for: target)
         XCTAssertTrue(anthropicPy.contains("api_key=os.environ[\"MLX_AGENT_API_KEY\"]"))
+    }
+
+    // MARK: - JavaScript
+
+    func testProtectedJavaScriptSnippetReadsTheKeyFromTheEnvironment() throws {
+        let digest = String(repeating: "a", count: 64)
+        let listener = FrontDoorListener(port: 8790, apiKeySHA256: digest, models: ["org/Llama-3.2-3B"])
+        let target = try XCTUnwrap(QuickConnectTarget.frontDoor(listener))
+
+        let snippet = QuickConnectSnippets.snippet(for: target, format: .javascriptFetch)
+        XCTAssertEqual(snippet.language, "javascript")
+        XCTAssertTrue(snippet.code.contains("Authorization: `Bearer ${process.env.MLX_AGENT_API_KEY}`,"))
+        XCTAssertFalse(snippet.code.contains(digest))
+    }
+
+    func testUnprotectedJavaScriptSnippetOmitsTheKey() {
+        let target = QuickConnectTarget(baseURL: "http://127.0.0.1:8766/v1", modelID: "org/model")
+        let code = QuickConnectSnippets.snippet(for: target, format: .javascriptFetch).code
+        XCTAssertTrue(code.hasPrefix("fetch(\"http://127.0.0.1:8766/v1/chat/completions\", {"))
+        XCTAssertFalse(code.contains("Authorization"))
+        XCTAssertFalse(code.contains("process.env"))
+        XCTAssertFalse(
+            code.split(separator: "\n").contains { $0.trimmingCharacters(in: .whitespaces).hasPrefix(".") },
+            "The Node REPL runs a statement as soon as it is complete, so no line may continue it with a leading dot"
+        )
+        XCTAssertTrue(code.hasSuffix("});"))
+    }
+
+    func testJavaScriptSnippetPreservesSpecialCharactersInModelAndURL() throws {
+        let special = "a\"b\\c\nd`e${x}"
+        let target = QuickConnectTarget(
+            baseURL: "http://127.0.0.1:8766/\(special)/v1",
+            modelID: "org/\(special)",
+            requiresAPIKey: true
+        )
+        let code = QuickConnectSnippets.snippet(for: target, format: .javascriptFetch).code
+        XCTAssertEqual(try decodeLiteral(in: code, after: "model: ", before: ","), "org/\(special)")
+        XCTAssertEqual(
+            try decodeLiteral(in: code, after: "fetch(", before: ", {"),
+            "http://127.0.0.1:8766/\(special)/v1/chat/completions"
+        )
+    }
+
+    func testJavaScriptIsTheLastFormatForChatRoutesOnly() {
+        let chat = QuickConnectTarget(
+            baseURL: "http://127.0.0.1:8766/v1",
+            modelID: "org/model",
+            supportsAnthropic: true,
+            supportsEmbeddings: true
+        )
+        XCTAssertEqual(QuickConnectSnippets.availableFormats(for: chat).last, .javascriptFetch)
+
+        let embeddings = QuickConnectTarget(
+            baseURL: "http://127.0.0.1:8766/v1",
+            modelID: "org/embed",
+            supportsChat: false,
+            supportsEmbeddings: true
+        )
+        XCTAssertFalse(QuickConnectSnippets.availableFormats(for: embeddings).contains(.javascriptFetch))
+    }
+
+    /// Decodes the string literal between a marker and the text that ends its line.
+    private func decodeLiteral(in code: String, after marker: String, before ending: String) throws -> String {
+        let start = try XCTUnwrap(code.range(of: marker)).upperBound
+        let line = try XCTUnwrap(code[start...].split(separator: "\n").first)
+        XCTAssertTrue(line.hasSuffix(ending))
+        let literal = Data(line.dropLast(ending.count).utf8)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: literal, options: .fragmentsAllowed) as? String)
     }
 
     // MARK: - Typed Embeddings Routes & Format Discovery
@@ -187,7 +255,7 @@ final class QuickConnectSnippetsTests: XCTestCase {
         XCTAssertNotNil(running.quickConnectTarget)
         XCTAssertEqual(
             running.quickConnectSnippets.map(\.format),
-            [.curlChat, .curlResponses, .curlAnthropic, .pythonOpenAI, .pythonAnthropic]
+            [.curlChat, .curlResponses, .curlAnthropic, .pythonOpenAI, .pythonAnthropic, .javascriptFetch]
         )
 
         let ghost = ClientsEndpointRow(
@@ -335,13 +403,13 @@ final class QuickConnectSnippetsTests: XCTestCase {
         XCTAssertTrue(codingTarget.supportsAnthropic)
         XCTAssertEqual(
             QuickConnectSnippets.availableFormats(for: codingTarget),
-            [.curlChat, .curlResponses, .curlAnthropic, .pythonOpenAI, .pythonAnthropic]
+            [.curlChat, .curlResponses, .curlAnthropic, .pythonOpenAI, .pythonAnthropic, .javascriptFetch]
         )
 
         let unassignedSlot = EndpointSlot(enabled: true, port: 8766, modelPath: "/models/chat", role: nil)
         let unassignedTarget = QuickConnectTarget.direct(slot: unassignedSlot)
         XCTAssertTrue(unassignedTarget.supportsChat)
-        XCTAssertEqual(QuickConnectSnippets.availableFormats(for: unassignedTarget), [.curlChat, .pythonOpenAI])
+        XCTAssertEqual(QuickConnectSnippets.availableFormats(for: unassignedTarget), [.curlChat, .pythonOpenAI, .javascriptFetch])
     }
 
     func testURLNormalizationHandlesTrailingSlashesAndV1Suffix() {
