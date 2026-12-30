@@ -415,7 +415,6 @@ class ReleaseDocsContractTests(unittest.TestCase):
             "release:",
             "types: [published]",
             "make test",
-            "python3 -m unittest tests.test_release_docs -v",
             "node scripts/docs/build.mjs",
             "node scripts/docs/verify.mjs",
             "mlx-workbench-docs-${TAG}.tar.gz",

@@ -33,6 +33,7 @@ jobs:
   dmg:
     if: github.event_name != 'release' || github.event.release.tag_name != 'nightly'
     runs-on: macos-latest
+    timeout-minutes: 90
     permissions:
       contents: write
     env:
